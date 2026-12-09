@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "candidate": {
+    "name": "Casey Morgan",
+    "headline": "Growth Marketing Analyst",
+    "contact": {
+      "email": "casey@example.invalid",
+      "phone": "",
+      "linkedin": ""
+    }
+  },
+  "sources": {
+    "resume": "Synthetic preview résumé",
+    "letter": "Synthetic preview correspondence",
+    "standards": "Preview editorial guide"
+  },
+  "style": {
+    "name": "Office V3",
+    "revision": "abc1234",
+    "source": "style.md",
+    "scope": "Editorial guidance only"
+  },
+  "resume": {
+    "summary": "Marketing analyst with experience in campaign attribution, paid search reporting, and spreadsheet automation.",
+    "experience": [
+      {
+        "organization": "Sample Studio",
+        "title": "Growth Marketing Analyst",
+        "dates": "2022 – 2025",
+        "proof_ids": [
+          "preview-attribution",
+          "preview-campaigns"
+        ]
+      }
+    ],
+    "projects": [
+      {
+        "organization": "Sample Reporting Project",
+        "title": "Workflow Builder",
+        "dates": "2025",
+        "proof_ids": [
+          "preview-automation"
+        ]
+      }
+    ],
+    "skills": [
+      "Campaign attribution",
+      "Paid search",
+      "Google Sheets"
+    ],
+    "education": []
+  },
+  "focus": {
+    "performance": {
+      "headline": "Growth Marketing Analyst",
+      "summary": "Marketing analyst with experience in campaign attribution, paid search reporting, and spreadsheet automation."
+    }
+  },
+  "proofs": [
+    {
+      "id": "preview-attribution",
+      "text": "Built a weekly campaign attribution report for a regional campaign team.",
+      "letter": "I built a weekly campaign attribution report for a regional campaign team.",
+      "source": "master-resume#preview-attribution",
+      "tags": [
+        "campaign attribution",
+        "reporting",
+        "analytics"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-campaigns",
+      "text": "Coordinated paid search campaign reviews and documented conversion trends.",
+      "letter": "I coordinated paid search reviews and documented conversion trends.",
+      "source": "master-resume#preview-campaigns",
+      "tags": [
+        "paid search",
+        "analysis",
+        "campaign management"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-automation",
+      "text": "Automated a recurring marketing data reconciliation in a spreadsheet.",
+      "letter": "I automated a recurring marketing data reconciliation in a spreadsheet.",
+      "source": "master-resume#preview-automation",
+      "tags": [
+        "automation",
+        "Google Sheets",
+        "reporting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    }
+  ],
+  "fallback_proof_ids": [
+    "preview-attribution",
+    "preview-automation"
+  ],
+  "master_letter": {
+    "subject": "Growth Marketing Analyst",
+    "recipient": {
+      "name": "Hiring team",
+      "first_name": "Hiring team",
+      "title": "",
+      "organization": "Sample Company"
+    },
+    "date": "",
+    "salutation": "Hello hiring team,",
+    "paragraphs": [
+      "I built a weekly campaign attribution report for a regional campaign team.",
+      "I coordinated paid search reviews and documented conversion trends."
+    ],
+    "signoff": "Thank you,",
+    "signature": "Casey Morgan"
+  }
+}

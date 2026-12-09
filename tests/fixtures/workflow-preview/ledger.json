@@ -1,0 +1,78 @@
+{
+  "contract": "materials.claim-ledger.v1",
+  "sources": [
+    {
+      "id": "master-resume",
+      "kind": "resume",
+      "hash": "sha256:23478039271d20abcc54d301a4b8aebaf564b673bfb44e1511dafeda540c2db9"
+    }
+  ],
+  "employers": [
+    {
+      "id": "sample-studio",
+      "name": "Sample Studio",
+      "title": "Growth Marketing Analyst",
+      "start": "2022",
+      "end": "2025",
+      "scope": "employment",
+      "location": "Remote"
+    },
+    {
+      "id": "sample-project",
+      "name": "Sample Reporting Project",
+      "title": "Workflow Builder",
+      "start": "2025",
+      "end": "2025",
+      "scope": "project",
+      "location": "Remote"
+    }
+  ],
+  "claims": [
+    {
+      "id": "preview-attribution",
+      "employerId": "sample-studio",
+      "kind": "achievement",
+      "text": "Built a weekly campaign attribution report for a regional campaign team.",
+      "sourceRefs": [
+        "master-resume#preview-attribution"
+      ],
+      "verified": true,
+      "tools": [
+        "campaign attribution",
+        "reporting",
+        "analytics"
+      ]
+    },
+    {
+      "id": "preview-campaigns",
+      "employerId": "sample-studio",
+      "kind": "achievement",
+      "text": "Coordinated paid search campaign reviews and documented conversion trends.",
+      "sourceRefs": [
+        "master-resume#preview-campaigns"
+      ],
+      "verified": true,
+      "tools": [
+        "paid search",
+        "analysis",
+        "campaign management"
+      ]
+    },
+    {
+      "id": "preview-automation",
+      "employerId": "sample-project",
+      "kind": "system",
+      "text": "Automated a recurring marketing data reconciliation in a spreadsheet.",
+      "sourceRefs": [
+        "master-resume#preview-automation"
+      ],
+      "verified": true,
+      "tools": [
+        "automation",
+        "Google Sheets",
+        "reporting"
+      ]
+    }
+  ],
+  "ledgerHash": "sha256:aabbbea73839e1b3a27b6e424bc5e39067a2d0b6c86c7c374eb1e19e2b647dba"
+}
