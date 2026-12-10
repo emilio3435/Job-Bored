@@ -93,7 +93,16 @@ function normalizeInput(type, raw) {
       if (audience && !AUDIENCES.has(audience)) {
         throw workflowError("workflow_bad_audience", "Choose a job application, consulting client, or prospect introduction.", 400);
       }
-      return { audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion: text(input.dossierVersion, 180) };
+      const revision = isRecord(input.revision) ? input.revision : null;
+      if (revision && JSON.stringify(revision).length > 30_000) throw workflowError("workflow_revision_too_long", "Keep the requested changes under 30,000 characters.", 400);
+      const claimIds = revision && isRecord(revision.resume) && Array.isArray(revision.resume.claimIds)
+        ? revision.resume.claimIds.slice(0, 80).map((id) => text(id, 160)).filter(Boolean) : null;
+      const paragraphs = revision && isRecord(revision.letter) && Array.isArray(revision.letter.paragraphs)
+        ? revision.letter.paragraphs.slice(0, 12).map((value) => typeof value === "string" ? value.slice(0, 1500) : "") : null;
+      return {
+        audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion: text(input.dossierVersion, 180),
+        ...(claimIds?.length || paragraphs?.length ? { revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
+      };
     }
     case "retry":
       if (!JOB_KINDS.some((kind) => kind === input.job)) throw workflowError("workflow_bad_retry", "Choose the work that should be retried.", 400);

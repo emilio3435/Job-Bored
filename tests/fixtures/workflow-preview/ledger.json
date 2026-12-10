@@ -25,6 +25,33 @@
       "end": "2025",
       "scope": "project",
       "location": "Remote"
+    },
+    {
+      "id": "lakeside-media",
+      "name": "Lakeside Media Group",
+      "title": "Marketing Analyst",
+      "start": "2019",
+      "end": "2022",
+      "scope": "employment",
+      "location": "Chicago, IL"
+    },
+    {
+      "id": "fieldnote-coop",
+      "name": "Fieldnote Cooperative",
+      "title": "Marketing Coordinator",
+      "start": "2017",
+      "end": "2019",
+      "scope": "employment",
+      "location": "Madison, WI"
+    },
+    {
+      "id": "open-metrics",
+      "name": "Open Metrics Workshop",
+      "title": "Volunteer Instructor",
+      "start": "2024",
+      "end": "2024",
+      "scope": "project",
+      "location": "Remote"
     }
   ],
   "claims": [
@@ -72,7 +99,184 @@
         "Google Sheets",
         "reporting"
       ]
+    },
+    {
+      "id": "preview-forecast",
+      "kind": "achievement",
+      "text": "Built a monthly channel forecast that the regional team used to set paid media budgets.",
+      "sourceRefs": [
+        "master-resume#preview-forecast"
+      ],
+      "verified": true,
+      "tools": [
+        "forecasting",
+        "paid media",
+        "budgeting"
+      ],
+      "employerId": "sample-studio"
+    },
+    {
+      "id": "preview-dashboard",
+      "kind": "system",
+      "text": "Designed a Looker Studio dashboard that replaced four manual weekly status emails.",
+      "sourceRefs": [
+        "master-resume#preview-dashboard"
+      ],
+      "verified": true,
+      "tools": [
+        "dashboards",
+        "Looker Studio",
+        "reporting"
+      ],
+      "employerId": "sample-studio"
+    },
+    {
+      "id": "preview-tests",
+      "kind": "achievement",
+      "text": "Ran landing page A/B tests with the web team and summarized results for campaign owners.",
+      "sourceRefs": [
+        "master-resume#preview-tests"
+      ],
+      "verified": true,
+      "tools": [
+        "experimentation",
+        "A/B testing",
+        "analysis"
+      ],
+      "employerId": "sample-studio"
+    },
+    {
+      "id": "preview-lakeside-mix",
+      "kind": "achievement",
+      "text": "Analyzed channel mix across search, social and email for twelve client accounts.",
+      "sourceRefs": [
+        "master-resume#preview-lakeside-mix"
+      ],
+      "verified": true,
+      "tools": [
+        "channel analysis",
+        "marketing analytics",
+        "reporting"
+      ],
+      "employerId": "lakeside-media"
+    },
+    {
+      "id": "preview-lakeside-tagging",
+      "kind": "system",
+      "text": "Introduced a shared UTM tagging standard so campaign results could be compared across clients.",
+      "sourceRefs": [
+        "master-resume#preview-lakeside-tagging"
+      ],
+      "verified": true,
+      "tools": [
+        "tracking",
+        "attribution",
+        "data quality"
+      ],
+      "employerId": "lakeside-media"
+    },
+    {
+      "id": "preview-lakeside-sql",
+      "kind": "achievement",
+      "text": "Wrote SQL queries that pulled weekly performance data into the client reporting deck.",
+      "sourceRefs": [
+        "master-resume#preview-lakeside-sql"
+      ],
+      "verified": true,
+      "tools": [
+        "SQL",
+        "reporting",
+        "data analysis"
+      ],
+      "employerId": "lakeside-media"
+    },
+    {
+      "id": "preview-fieldnote-email",
+      "kind": "achievement",
+      "text": "Coordinated the monthly member newsletter and tracked open and click rates.",
+      "sourceRefs": [
+        "master-resume#preview-fieldnote-email"
+      ],
+      "verified": true,
+      "tools": [
+        "email marketing",
+        "campaign management",
+        "reporting"
+      ],
+      "employerId": "fieldnote-coop"
+    },
+    {
+      "id": "preview-fieldnote-events",
+      "kind": "achievement",
+      "text": "Organized event sign-up tracking for twelve community workshops.",
+      "sourceRefs": [
+        "master-resume#preview-fieldnote-events"
+      ],
+      "verified": true,
+      "tools": [
+        "event marketing",
+        "tracking",
+        "operations"
+      ],
+      "employerId": "fieldnote-coop"
+    },
+    {
+      "id": "preview-workshop",
+      "kind": "achievement",
+      "text": "Taught an introductory spreadsheet analytics session to small business owners.",
+      "sourceRefs": [
+        "master-resume#preview-workshop"
+      ],
+      "verified": true,
+      "tools": [
+        "teaching",
+        "Google Sheets",
+        "analytics"
+      ],
+      "employerId": "open-metrics"
+    },
+    {
+      "id": "preview-education",
+      "kind": "education",
+      "text": "B.A. in Economics, Lakeview State University.",
+      "sourceRefs": [
+        "master-resume#preview-education"
+      ],
+      "verified": true,
+      "tools": [
+        "economics",
+        "education"
+      ]
+    },
+    {
+      "id": "preview-cert",
+      "kind": "credential",
+      "text": "Google Analytics certification.",
+      "sourceRefs": [
+        "master-resume#preview-cert"
+      ],
+      "verified": true,
+      "tools": [
+        "Google Analytics",
+        "GA4",
+        "analytics"
+      ]
+    },
+    {
+      "id": "preview-skills",
+      "kind": "credential",
+      "text": "SQL, Looker Studio, Google Sheets and GA4 reporting.",
+      "sourceRefs": [
+        "master-resume#preview-skills"
+      ],
+      "verified": true,
+      "tools": [
+        "SQL",
+        "Looker Studio",
+        "Google Sheets",
+        "GA4"
+      ]
     }
   ],
-  "ledgerHash": "sha256:aabbbea73839e1b3a27b6e424bc5e39067a2d0b6c86c7c374eb1e19e2b647dba"
+  "ledgerHash": "sha256:8cb2f2e9dd2e3f01bed36bb72bbc77ffb518db860a70480de63701f61b769b65"
 }

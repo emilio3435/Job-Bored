@@ -345,7 +345,7 @@ if (WORKFLOW_PREVIEW) {
   app.use((req, res, next) => {
     const read = req.method === "GET" || req.method === "HEAD";
     if (req.path.startsWith("/api/workflow/") ||
-        (read && ["/health", "/api/materials/templates"].includes(req.path))) return next();
+        (read && ["/health", "/api/materials/templates", "/api/brand-logos/company"].includes(req.path))) return next();
     return res.status(404).json({
       error: "This API route is unavailable in the fixture preview.",
       code: "preview_fixture_only",
@@ -808,7 +808,16 @@ app.post("/api/brand-logos/:slug", async (req, res) => {
     sendAppError(res, e);
   }
 });
-registerCompanyLogoRoute(app);
+/* The fixture preview answers its fictional employers from bundled synthetic
+   marks and never runs the network resolver; the real app resolves live. */
+registerCompanyLogoRoute(app, WORKFLOW_PREVIEW ? {
+  loadMark: async (company) => {
+    const { PREVIEW_COMPANY_MARKS } = await import("./workflow-preview-logos.mjs");
+    const slug = String(company).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const src = Object.hasOwn(PREVIEW_COMPANY_MARKS, slug) ? PREVIEW_COMPANY_MARKS[slug] : "";
+    return src ? { src, alt: `${company} logo`, shape: "mark" } : null;
+  },
+} : undefined);
 
 /* F21: the claim ledger, built from resume.txt + profile.json on each
  * profile save (see POST /profile) and read by the materials pipeline.

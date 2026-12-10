@@ -21,7 +21,7 @@ import { applyWorkflowEditorialMarks } from "./workflow-editorial-marks.mjs";
 /** @typedef {{ headline: string, summary: Span | null, experience?: PreparedEntry[], projects?: PreparedEntry[], skills?: Span[], recognition?: Span[], education?: Span[], languages?: Span[] }} PreparedResume */
 /** @typedef {{ candidate: Candidate, resume: PreparedResume, letter?: PreparedLetter, provenance?: Record<string, string> }} PreparedPacket */
 /** @typedef {{ document: "resume" | "coverLetter", name: string, format: "html" | "pdf" | "docx" }} Output */
-/** @typedef {{ html: string, pages: number, pageBreakBeforeSection?: number }} ResumeLayout */
+/** @typedef {{ html: string, pages: number, pageBreakBeforeSection?: number, cut?: number }} ResumeLayout */
 
 const OUTPUTS = /** @type {const} */ ([
   { document: "resume", name: "Resume.html", format: "html" },
@@ -116,7 +116,7 @@ function correspondence(letter, templateId) {
   const proofBeats = ["analytics-proof", "ai-ops-proof"];
   const paragraphs = letter.paragraphs.map((span, index) => ({
     id: `paragraph-${index + 1}`,
-    beat: index === 0 ? "thesis" : index === letter.paragraphs.length - 1 ? "next-step" : proofBeats[index - 1],
+    beat: index === 0 ? "thesis" : index === letter.paragraphs.length - 1 ? "next-step" : proofBeats[(index - 1) % proofBeats.length],
     text: span.text,
     ...(span.claimId ? { claimId: span.claimId } : {}),
     ...(span.supportClaimIds?.length ? { supportClaimIds: span.supportClaimIds } : {}),
@@ -262,7 +262,34 @@ async function rasterizeMarks(model, session) {
   return printModel;
 }
 
-/** @param {RenderModel} model @param {PdfSession} session @param {boolean} master @returns {Promise<ResumeLayout>} */
+/**
+ * Every place a two-page résumé may continue, in reading order: between
+ * sections, and between entries inside a career section (the continued
+ * section repeats its heading). Each cut is the [first page, second page]
+ * section lists.
+ * @param {Section[]} sections @returns {Section[][][]}
+ */
+function resumeCuts(sections) {
+  /** @type {Section[][][]} */
+  const cuts = [];
+  sections.forEach((section, index) => {
+    const entries = section.entries || [];
+    for (let at = 1; at < entries.length; at++) {
+      cuts.push([
+        [...sections.slice(0, index), { ...section, entries: entries.slice(0, at) }],
+        [{ ...section, entries: entries.slice(at) }, ...sections.slice(index + 1)],
+      ]);
+    }
+    if (index + 1 < sections.length) cuts.push([sections.slice(0, index + 1), sections.slice(index + 1)]);
+  });
+  return cuts;
+}
+
+/**
+ * One page when the résumé fits; otherwise the latest continuation point
+ * whose first page still fits, so page one is full before page two starts.
+ * @param {RenderModel} model @param {PdfSession} session @param {boolean} master @returns {Promise<ResumeLayout>}
+ */
 async function resumeLayout(model, session, master) {
   const sections = model.documents.resume?.sections || [];
   const family = resolveFamily(model.template.family, model.template.version);
@@ -274,21 +301,27 @@ async function resumeLayout(model, session, master) {
       if (layout.fits) return { html, pages: 1 };
     }
   }
-  const preferred = sections.findIndex(section => section.kind === "projects");
-  const breaks = Array.from({ length: Math.max(0, sections.length - 1) }, (_, i) => i + 1);
-  if (preferred > 0) breaks.sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
   const fit = { fitVerified: true, fitTokens: ["resume-tight"] };
-  for (const index of breaks) {
-    const resumePages = [sections.slice(0, index), sections.slice(index)];
-    const first = renderDocument(model, "resume", { ...fit, resumePages: [resumePages[0]] });
-    if (!(await session.measure(first, measurement)).fits) continue;
+  const cuts = resumeCuts(sections);
+  /** @param {Section[]} first */
+  const firstFits = async (first) => (await session.measure(renderDocument(model, "resume", { ...fit, resumePages: [first] }), measurement)).fits;
+  /* The first page grows with each later cut, so its fit is monotonic:
+     find the last cut that still fits. */
+  let low = 0;
+  let high = cuts.length - 1;
+  let best = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (await firstFits(cuts[mid][0])) { best = mid; low = mid + 1; } else high = mid - 1;
+  }
+  for (let index = best; index >= 0; index--) {
+    const [first, rest] = cuts[index];
     const continuation = {
       ...model,
-      documents: { ...model.documents, resume: { .../** @type {NonNullable<RenderModel["documents"]["resume"]>} */ (model.documents.resume), sections: resumePages[1] } },
+      documents: { ...model.documents, resume: { .../** @type {NonNullable<RenderModel["documents"]["resume"]>} */ (model.documents.resume), sections: rest } },
     };
-    const second = renderDocument(continuation, "resume", { ...fit, resumePageNumber: 2 });
-    if (!(await session.measure(second, measurement)).fits) continue;
-    return { html: renderDocument(model, "resume", { ...fit, resumePages }), pages: 2, pageBreakBeforeSection: index };
+    if (!(await session.measure(renderDocument(continuation, "resume", { ...fit, resumePageNumber: 2 }), measurement)).fits) break;
+    return { html: renderDocument(model, "resume", { ...fit, resumePages: [first, rest] }), pages: 2, pageBreakBeforeSection: first.length, cut: index };
   }
   throw renderError("The approved résumé exceeds its print layout. Review the selected evidence and retry.", "editorial_resume_overflow");
 }
@@ -332,7 +365,13 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
       if (file.format === "html") {
         await writeFile(path, html, { mode: 0o600 });
       } else if (file.format === "docx") {
-        await writeFile(path, buildDocx(model, isResume ? "resume" : "cover_letter", {
+        /* Word follows the print pages: a section continued on page two
+           appears there under its repeated heading. */
+        const paged = isResume && resume.cut !== undefined ? resumeCuts(model.documents.resume?.sections || [])[resume.cut] : null;
+        const wordModel = paged
+          ? { ...model, documents: { ...model.documents, resume: { .../** @type {NonNullable<RenderModel["documents"]["resume"]>} */ (model.documents.resume), sections: [...paged[0], ...paged[1]] } } }
+          : model;
+        await writeFile(path, buildDocx(wordModel, isResume ? "resume" : "cover_letter", {
           compact: isResume,
           pageBreakBeforeSection: isResume ? resume.pageBreakBeforeSection : undefined,
         }), { mode: 0o600 });

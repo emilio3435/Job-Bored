@@ -43,8 +43,19 @@ function employmentEntry(employer, claims) {
   };
 }
 
-/** @param {WorkflowEvidence} evidence @param {WorkflowBrief | null} brief @param {{master?: boolean, ownership?: boolean}} [options] */
-export function buildWorkflowResume(evidence, brief, { master = false, ownership = false } = {}) {
+/* How many approved lines a targeted résumé carries per entry, newest role
+   first. The print layout fits them to one page, or fills page one before it
+   continues on a second. */
+const RESUME_LINES = { lead: 5, recent: 3, earlier: 2, project: 3, projects: 3 };
+
+/**
+ * @param {WorkflowEvidence} evidence @param {WorkflowBrief | null} brief
+ * @param {{master?: boolean, ownership?: boolean, selection?: string[] | null}} [options]
+ *   selection: the owner's chosen approved claim IDs; when present it replaces
+ *   the automatic choice, and only approved claims can be chosen.
+ */
+export function buildWorkflowResume(evidence, brief, { master = false, ownership = false, selection = null } = {}) {
+  const chosenIds = Array.isArray(selection) ? new Set(selection) : null;
   const ranked = brief ? rankWorkflowClaims(evidence, brief) : evidence.claims.map((claim) => ({ claim, score: 0 }));
   const rank = new Map(ranked.map(({ claim, score }, index) => [claim.id, { score, index }]));
   const project = (/** @type {import("./workflow-office-evidence.mjs").Employer} */ entry) => /project|earlier-venture/i.test(entry.scope || "");
@@ -55,16 +66,23 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
   const experience = employment.flatMap((entry, index) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
-    const limit = master ? eligible.length : index === 0 ? 3 : 1;
+    if (chosenIds) {
+      const picked = sortClaims(eligible.filter((claim) => chosenIds.has(claim.id)));
+      return picked.length ? [employmentEntry(entry, picked)] : [];
+    }
+    const limit = master ? eligible.length : index === 0 ? RESUME_LINES.lead : index < 3 ? RESUME_LINES.recent : RESUME_LINES.earlier;
     return [employmentEntry(entry, sortClaims(eligible).slice(0, limit))];
   });
   // Expanding the master's source coverage must not silently invent a match
   // on the targeted CV. A project below the relevance threshold stays out.
-  const projects = (master ? projectEvidence : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : 2)).flatMap(({ entry }) => {
+  const projectPool = master ? projectEvidence : chosenIds ? projectEvidence
+    : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : RESUME_LINES.projects);
+  const projects = projectPool.flatMap(({ entry }) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
-    const limit = master ? eligible.length : 2;
-    const chosen = sortClaims(eligible).slice(0, limit);
+    const limit = master ? eligible.length : RESUME_LINES.project;
+    const chosen = chosenIds ? eligible.filter((claim) => chosenIds.has(claim.id)) : sortClaims(eligible).slice(0, limit);
+    if (!chosen.length) return [];
     // In the approved source order, the test description precedes its result.
     return [employmentEntry(entry, eligible.sort((a, b) => evidence.claims.indexOf(a) - evidence.claims.indexOf(b)).filter((claim) => chosen.includes(claim)))];
   });
@@ -77,7 +95,7 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
     // authority for the job title its own auditable source span.
     summary = { ...summary, text: summary.text.replace(/\s+([.!?])$/, "$1") };
   }
-  const credentials = evidence.claims.filter((claim) => !claim.employerId).map(proofSpan);
+  const credentials = evidence.claims.filter((claim) => !claim.employerId && (!chosenIds || chosenIds.has(claim.id))).map(proofSpan);
   const credential = (/** @type {EditorialSpan} */ item) => evidence.claims.find((claim) => claim.id === item.claimId);
   const education = credentials.filter((item) => credential(item)?.kind === "education");
   const languages = credentials.filter((item) => /^languages?$/.test(item.claimId));
@@ -114,15 +132,46 @@ function invitation(brief, singleAsk) {
   return `In the role, I’d ${brief.next_step}. A useful first check would be ${brief.measure}. Would you be open to talking through where you’d want that first pass to start?`;
 }
 
-/** @param {WorkflowEvidence} evidence @param {WorkflowBrief} brief @param {EditorialStyle | null} style */
-export function composeWorkflowEditorial(evidence, brief, style) {
+/** @param {string} text */
+function words(text) { return String(text || "").split(/\s+/u).filter(Boolean).length; }
+
+/* The owner's own wording replaces a generated paragraph. It is kept as the
+   owner's text (kind "owner"): it is never presented as an approved claim,
+   and the dossier labels it as an edit that was not checked against evidence. */
+const MAX_OWNER_PARAGRAPH = 1500;
+/** @param {unknown} value */
+function ownerText(value) {
+  return typeof value === "string" ? value.replace(/\r/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").replace(/[ \t]+/g, " ").trim().slice(0, MAX_OWNER_PARAGRAPH) : null;
+}
+
+/**
+ * @param {WorkflowEvidence} evidence @param {WorkflowBrief} brief @param {EditorialStyle | null} style
+ * @param {{resume?: {claimIds?: string[]}, letter?: {paragraphs?: string[]}} | null} [revision]
+ *   the owner's requested changes: which approved lines the résumé carries,
+ *   and their own wording for letter paragraphs.
+ */
+export function composeWorkflowEditorial(evidence, brief, style, revision = null) {
   const ranked = rankWorkflowClaims(evidence, brief);
   const direct = ranked.filter(({ score, claim }) => score > 0 && claim.employerId);
   const safeLetterProof = direct.filter(({ claim }) => OWNERSHIP_VERBS.test(claim.text));
   const asksForPaidSearch = brief.requirements.some((row) => /paid search|google ads/i.test(row.text));
   const paidSearchProof = asksForPaidSearch && safeLetterProof.find(({ claim }) => /paid search|google ads/i.test(claim.text));
-  const eligible = paidSearchProof ? [paidSearchProof, ...safeLetterProof.filter((row) => row !== paidSearchProof)] : safeLetterProof;
-  const proof = eligible.slice(0, brief.audience === "job" && style?.rules.includes("bridge") ? 2 : 1).map(({ claim }) => claim);
+  const ordered = paidSearchProof ? [paidSearchProof, ...safeLetterProof.filter((row) => row !== paidSearchProof)] : safeLetterProof;
+  /* Spread the proof across employers before repeating one. */
+  const seenEmployers = new Set();
+  const eligible = [...ordered.filter(({ claim }) => !seenEmployers.has(claim.employerId) && seenEmployers.add(claim.employerId)), ...ordered]
+    .filter((row, index, all) => all.indexOf(row) === index);
+  const baseProof = brief.audience === "job" && style?.rules.includes("bridge") ? 2 : 1;
+  const [, wordCeiling] = brief.audience === "job" ? [150, 220] : brief.audience === "client" ? [110, 175] : [65, 110];
+  /* A job letter carries a third proof paragraph when the letter still fits
+     its word target with it. */
+  const fixedWords = words(sourceObservation(brief)) + words(brief.rationale) + words(brief.bridge) + words(invitation(brief, true));
+  let proofCount = Math.min(baseProof, eligible.length);
+  if (brief.audience === "job") {
+    while (proofCount < Math.min(3, eligible.length) &&
+      fixedWords + eligible.slice(0, proofCount + 1).reduce((sum, { claim }) => sum + words(claim.text) + 4, 0) <= wordCeiling) proofCount += 1;
+  }
+  const proof = eligible.slice(0, proofCount).map(({ claim }) => claim);
   const specificOpening = style?.rules.includes("opening");
   const observation = [sourceObservation(brief), specificOpening && brief.rationale].filter(Boolean).join(" ");
   const letterParagraphs = [span(observation, "target:observation", "recipient", [brief.observation.source])];
@@ -136,23 +185,65 @@ export function composeWorkflowEditorial(evidence, brief, style) {
   const bridgeSpan = brief.audience !== "prospect" && proof.length && brief.bridge && style?.rules.includes("rhythm") ? span(brief.bridge, "target:bridge", "proposal", [brief.observation.source], proof.map((claim) => claim.id)) : null;
   const close = span(invitation(brief, Boolean(style?.rules.includes("close"))), "target:proposal", "proposal", [brief.observation.source]);
   const contentSpans = [...letterParagraphs, ...(bridgeSpan ? [bridgeSpan] : []), close];
+  /* The letter template holds four paragraphs. A third proof joins the
+     second proof's paragraph; each stays its own auditable span. */
+  while (letterParagraphs.length > 3) {
+    const extra = /** @type {EditorialSpan} */ (letterParagraphs.pop());
+    const previous = letterParagraphs[letterParagraphs.length - 1];
+    letterParagraphs[letterParagraphs.length - 1] = { ...previous, text: `${previous.text} ${extra.text}` };
+  }
   if (bridgeSpan && proof.length) {
     const previous = letterParagraphs[letterParagraphs.length - 1];
     letterParagraphs[letterParagraphs.length - 1] = { ...previous, text: `${previous.text} ${bridgeSpan.text}` };
   } else if (bridgeSpan) letterParagraphs.push(bridgeSpan);
   letterParagraphs.push(close);
-  const resume = buildWorkflowResume(evidence, brief, { ownership: Boolean(style?.rules.includes("ownership")) });
+  const selection = Array.isArray(revision?.resume?.claimIds) ? revision.resume.claimIds.filter((id) => evidence.claims.some((claim) => claim.id === id)) : null;
+  const resume = buildWorkflowResume(evidence, brief, { ownership: Boolean(style?.rules.includes("ownership")), selection: selection && selection.length ? selection : null });
+  /* Owner edits replace paragraphs by position; an emptied paragraph is
+     dropped, and the letter always keeps at least one paragraph. */
+  const edits = Array.isArray(revision?.letter?.paragraphs) ? revision.letter.paragraphs.slice(0, 12).map(ownerText) : [];
+  let editedCount = 0;
+  if (edits.length) {
+    const original = [...letterParagraphs];
+    const next = [];
+    const spans = [];
+    original.forEach((paragraph, index) => {
+      const edit = index < edits.length ? edits[index] : paragraph.text;
+      if (edit === null || edit === paragraph.text) {
+        next.push(paragraph);
+        spans.push(...contentSpans.filter((item) => paragraph.text.includes(item.text)));
+        return;
+      }
+      if (!edit) { editedCount += 1; return; }
+      editedCount += 1;
+      const owned = span(edit, `owner:paragraph-${index + 1}`, "owner", []);
+      next.push(owned);
+      spans.push(owned);
+    });
+    for (const extra of edits.slice(original.length, Math.max(original.length, 4))) {
+      if (!extra) continue;
+      editedCount += 1;
+      const owned = span(extra, `owner:paragraph-${next.length + 1}`, "owner", []);
+      next.push(owned);
+      spans.push(owned);
+    }
+    if (next.length) {
+      letterParagraphs.splice(0, letterParagraphs.length, ...next);
+      contentSpans.splice(0, contentSpans.length, ...spans.filter((item, index, all) => all.indexOf(item) === index));
+    } else editedCount = 0;
+  }
   const recipient = brief.recipient;
   const greeting = recipient.firstName ? `Hi ${recipient.firstName},` : brief.audience === "job" ? `Hi ${brief.organization} hiring team,` : brief.audience === "client" ? `Hi ${brief.organization} team,` : "Hello,";
   const letter = { recipient, subject: brief.title, date: "", salutation: greeting, paragraphs: letterParagraphs, contentSpans, signoff: "Thanks for your time,", signature: evidence.candidate.name };
   const wordCount = letterParagraphs.reduce((sum, paragraph) => sum + paragraph.text.split(/\s+/u).length, 0);
   const [minimum, maximum] = brief.audience === "job" ? [150, 220] : brief.audience === "client" ? [110, 175] : [65, 110];
-  const nameSwapPass = observation.includes(brief.observation.text.replace(/[.!?]$/, "")) && topicTokens(brief.observation.text).size >= 4;
+  const nameSwapPass = letterParagraphs.some(({ text }) => text.includes(brief.observation.text.replace(/[.!?]$/, ""))) && topicTokens(brief.observation.text).size >= 4;
   const avoid = style?.avoid || [];
   const avoidPass = letterParagraphs.every(({ text }) => avoid.every((phrase) => !text.toLowerCase().includes(phrase.toLowerCase())));
   const review = { editorialRoute: style?.id === "office-v3" ? "office-v3-editorial" : style?.id === "legacy" ? "legacy-voice-composition" : "simple-local", wordCount, wordTarget: [minimum, maximum], withinWordTarget: wordCount >= minimum && wordCount <= maximum,
-    checks: { nameSwap: nameSwapPass, plainLanguage: avoidPass, oneAsk: letterParagraphs.filter((p) => p.kind === "proposal").flatMap((p) => [...p.text.matchAll(/\?/g)]).length <= 1, ownership: true },
+    checks: { nameSwap: nameSwapPass, plainLanguage: avoid.length ? avoidPass : null, oneAsk: letterParagraphs.filter((p) => p.kind === "proposal").flatMap((p) => [...p.text.matchAll(/\?/g)]).length <= 1, ownership: true },
     selectedProof: proof.map((claim) => ({ id: claim.id, refs: claim.sourceRefs })),
+    edits: { resumeSelection: selection && selection.length ? selection.length : 0, letterParagraphs: editedCount },
     requirements: brief.requirements.map((row) => ({ ...row, relatedClaimIds: direct.filter(({ claim }) => overlap(topicTokens(row.text), topicTokens(claim.text)) >= 2).map(({ claim }) => claim.id) })),
   };
   return { candidate: evidence.candidate, resume, letter, review };

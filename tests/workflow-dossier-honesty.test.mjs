@@ -35,12 +35,12 @@ function load() {
 }
 const Case = load();
 
-function model(workflow, health = { state: "open", label: "Posting open", detail: "", checkedAt: "" }) {
+function model(workflow, health = { state: "open", label: "Posting open", detail: "", checkedAt: "" }, job = {}) {
   const deps = {
     vm: { job: {
       jobKey: "job-1", role: "Growth Analyst", company: "Northwind", location: "Remote", employment: "", salary: "", source: "", stage: "researching",
       daysInStage: 1, appliedAt: "", fitScore: null, tags: [], links: [{ label: "Posting", href: "https://example.invalid/jobs/1" }], foundAt: "2026-12-01",
-      talkingPoints: [], notes: { body: "", editedAt: "" }, priority: "", favorite: false, logoUrl: "", matchScore: null, requirements: [], skills: [],
+      talkingPoints: [], notes: { body: "", editedAt: "" }, priority: "", favorite: false, logoUrl: "", matchScore: null, requirements: [], skills: [], ...job,
     } },
     keywords: null, scorecard: null, manifest: { documents: [] }, materialsError: "", health,
     workflow, stages, providerLabel: "", nowMs: NOW, parseDate: (s) => { const t = Date.parse(s); return Number.isFinite(t) ? t : null; },
@@ -69,18 +69,17 @@ function ready(extra = {}) {
 describe("workflow dossier says only what its data establishes", () => {
   it("B1: requirements the comparison skipped are 'not compared', not gaps", () => {
     const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }));
-    assert.match(html, /<strong>3 of 5<\/strong> requirements share wording/);
-    assert.match(html, /2 weren’t compared/);
+    assert.match(html, /<strong>3 requirements share<\/strong> wording with your approved evidence; 2 aren’t listed\./);
     assert.doesNotMatch(html, /class="case__gaps"/, "no explicit gap means no gaps panel");
     assert.match(html, /class="case__unassessed"[\s\S]*?Requirement number 4[\s\S]*?Requirement number 5[\s\S]*?preferred/);
-    assert.match(html, /aria-label="3 matched, 0 without a match, 2 not compared"/);
+    assert.match(html, /aria-label="3 matched, 0 without a match, 2 not listed"/);
   });
 
   it("B1: explicit gaps stay in the gaps panel", () => {
     const dossier = ready({ gaps: [{ requirementId: "req-4", text: "Unconfirmed in approved evidence: Requirement number 4 for growth" }] });
     const html = render(model({ role: { dossier, jobs: {} }, transport: {} }));
     assert.match(html, /class="case__gaps"[\s\S]*?Requirement number 4 for growth/);
-    assert.match(html, /1 has no match; 1 wasn’t compared/);
+    assert.match(html, /1 has no match; 1 isn’t listed/);
   });
 
   it("B2: a failed recheck shows its own date and the last successful verification apart", () => {
@@ -121,7 +120,8 @@ describe("workflow dossier says only what its data establishes", () => {
     assert.match(html, /For Growth Analyst at Northwind/);
     assert.doesNotMatch(html, /For Renamed In Tracker/);
     assert.doesNotMatch(html, /Office V3 local-composition|Claims you own|Right company and role/);
-    assert.match(html, /legacy voice/);
+    assert.match(html, /standard wording, no voice guide/);
+    assert.doesNotMatch(html, /Avoids phrases your voice rules out/, "no voice guide means no plain-language claim");
     assert.match(html, /Uses a detail from this posting/);
     const stale = render(model({ role: { dossier: ready(), packet: { ...packet, dossierVersion: "dossier-0" }, jobs: {} }, transport: {} }));
     assert.doesNotMatch(stale, /class="case__doc-for"/, "an export from an earlier dossier claims no target");
@@ -148,5 +148,59 @@ describe("workflow dossier says only what its data establishes", () => {
     const full = render(model({ role: { dossier: ready(), applying: { ...applying, approval: { ...applying.approval, grants: ["profile", "attachments"] } }, jobs: {} }, transport: {} }));
     assert.match(full, /Permission recorded\. Review the handoff/);
     assert.match(full, /data-group="ready"[\s\S]*?data-complete="true"/);
+  });
+
+  it("B2: a same-day verification and failed check show their times", () => {
+    const dossier = ready({ status: "blocked", reason: "Recheck failed.",
+      source: { url: "https://example.invalid/jobs/1", kind: "employer", status: "unavailable", verifiedAt: "2026-12-10T08:00:00Z", checkedAt: "2026-12-10T10:30:00Z", text } });
+    const html = render(model({ role: { dossier, jobs: {} }, transport: {} }, { state: "unavailable", label: "", detail: "", checkedAt: "2026-12-10" }));
+    assert.match(html, /10:30 AM UTC[\s\S]*?8:00 AM UTC/);
+  });
+
+  it("B3: alphabetic slugs never become labels", () => {
+    const dossier = ready({ matches: [{ requirementId: "req-1", requirementText: "Requirement number 1", evidenceText: "Built growth reporting", sharedTerms: ["growth"], scope: "business-ledger", sourceRefs: ["juniper-labs#role"] }] });
+    const html = render(model({ role: { dossier, jobs: {} }, transport: {} }));
+    assert.match(html, /<footer>From Approved evidence<\/footer>/);
+    assert.doesNotMatch(html, /business-ledger|juniper-labs|Business ledger|Juniper labs/i);
+  });
+
+  it("B7: a stale transport flag doesn't claim a check is running once the jobs finished", () => {
+    const applying = { status: "ready", handoff, approval: { version: "h-1", grants: ["profile"], approvedAt: "2026-12-10T11:00:00Z" } };
+    const html = render(model({ role: { dossier: ready(), applying, jobs: { form: { status: "complete" }, audit: { status: "complete" } } }, transport: { preparing: true } }));
+    assert.match(html, /Give permission for the required steps/);
+    assert.doesNotMatch(html, /Checking the application form/);
+  });
+
+  it("B9: applied and closed roles point to notes, not to an unavailable posting", () => {
+    for (const stage of ["applied", "passed"]) {
+      const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, { state: "unavailable", label: "", detail: "", checkedAt: "" }, { stage }));
+      const next = html.match(/class="case__next"[\s\S]*?<\/header>/)[0];
+      assert.match(next, /data-case-tab="notes">Open notes/, stage);
+      assert.doesNotMatch(next, /Open posting/, stage);
+    }
+  });
+
+  it("document review shows the text, editors and one-action revisions", () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "Built <reports>.", sections: [{ label: "Experience", entries: [{ organization: "Sample Studio", title: "Analyst", dates: "2022–2025", lines: [{ text: "Ran weekly reporting." }] }] }] },
+      letter: { salutation: "Hi team,", paragraphs: [{ text: "Opening.", owner: false }, { text: "My own words.", owner: true }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [{ organization: "Sample Studio", title: "Analyst", claims: [{ id: "c-1", text: "Ran weekly reporting.", included: true }, { id: "c-2", text: "Built a forecast.", included: false }] }],
+    };
+    const packet = { version: "packet-1", dossierVersion: "dossier-1", audience: "job", files, preview, edits: { resumeSelection: 0, letterParagraphs: 1 } };
+    const html = render(model({ role: { dossier: ready(), packet, jobs: {} }, transport: {} }));
+    assert.match(html, /data-doc-tab="resume" aria-pressed="true"/);
+    assert.match(html, /class="case__paper-name">Casey Morgan/);
+    assert.match(html, /Built &lt;reports&gt;\./, "document text is escaped");
+    assert.match(html, /data-revise-claim value="c-1" checked/);
+    assert.match(html, /data-revise-claim value="c-2">/);
+    assert.match(html, /<textarea[^>]*data-revise-paragraph[^>]*>My own words\.<\/textarea>/);
+    assert.match(html, /data-owner="true">My own words\./);
+    assert.match(html, /Includes your wording/);
+    assert.match(html, /data-action="workflow-revise"[^>]*data-doc="coverLetter"/);
+    assert.match(html, /data-action="workflow-revise-reset"[^>]*data-doc="coverLetter"/);
+    assert.doesNotMatch(html, /data-action="workflow-revise-reset"[^>]*data-doc="resume"/, "an unedited résumé has nothing to reset");
+    assert.doesNotMatch(html, /data-workflow-input="audience"|data-workflow-input="style"/, "no audience or voice dropdowns");
+    assert.doesNotMatch(html, /Regenerate documents/, "a current packet changes through the editors");
   });
 });

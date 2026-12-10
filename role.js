@@ -152,13 +152,56 @@
     } catch (e) { return vm; }
   }
 
+  function restoreReview(region, review) {
+    var tabs = Array.from(region.querySelectorAll("[data-doc-tab]"));
+    if (review.tab && tabs.some(function (b) { return b.getAttribute("data-doc-tab") === review.tab; })) {
+      tabs.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-doc-tab") === review.tab ? "true" : "false"); });
+      Array.from(region.querySelectorAll("[data-doc-review]")).forEach(function (panel) { panel.hidden = panel.getAttribute("data-doc-review") !== review.tab; });
+    }
+    Array.from(region.querySelectorAll("[data-doc-review]")).forEach(function (panel) {
+      var kind = panel.getAttribute("data-doc-review");
+      var version = panel.getAttribute("data-packet-version") || "";
+      var editor = panel.querySelector("[data-doc-editor]");
+      var toggle = panel.querySelector("[data-doc-edit]");
+      if (editor && toggle && review.open[kind + "@" + version]) {
+        editor.hidden = false;
+        toggle.hidden = true;
+        toggle.setAttribute("aria-expanded", "true");
+      }
+      Array.from(panel.querySelectorAll("[data-revise-paragraph]")).forEach(function (area, index) {
+        var saved = review.paragraphs[version + ":" + index];
+        if (typeof saved === "string") area.value = saved;
+      });
+      Array.from(panel.querySelectorAll("[data-revise-claim]")).forEach(function (input) {
+        var saved = review.claims[version + ":" + input.value];
+        if (typeof saved === "boolean") input.checked = saved;
+      });
+    });
+  }
+
   function renderDossier(region, rawVm) {
     var vm = reviewedVm(rawVm);
     var job = (vm && vm.job) || {};
     var key = job.jobKey || getCurrentJobKey();
     var draftInputs = {};
     var disclosures = {};
+    /* Document review state survives a re-render of the same packet: the
+       chosen document, an open editor and its unsaved changes. */
+    var review = null;
     if (region.__jbDossierKey === key && typeof region.querySelectorAll === "function") {
+      var reviewPanels = Array.from(region.querySelectorAll("[data-doc-review]"));
+      if (reviewPanels.length) {
+        review = { tab: "", open: {}, paragraphs: {}, claims: {} };
+        reviewPanels.forEach(function (panel) {
+          var kind = panel.getAttribute("data-doc-review");
+          var version = panel.getAttribute("data-packet-version") || "";
+          if (!panel.hidden) review.tab = kind;
+          var editor = panel.querySelector("[data-doc-editor]");
+          review.open[kind + "@" + version] = Boolean(editor && !editor.hidden);
+          Array.from(panel.querySelectorAll("[data-revise-paragraph]")).forEach(function (area, index) { review.paragraphs[version + ":" + index] = area.value; });
+          Array.from(panel.querySelectorAll("[data-revise-claim]")).forEach(function (input) { review.claims[version + ":" + input.value] = input.checked; });
+        });
+      }
       Array.from(region.querySelectorAll("[data-workflow-input]")).forEach(function (control) {
         draftInputs[control.getAttribute("data-workflow-input")] = control.value;
       });
@@ -191,6 +234,7 @@
           var name = details.getAttribute("data-case-disclosure");
           if (Object.hasOwn(disclosures, name)) details.open = disclosures[name];
         });
+        if (review) restoreReview(region, review);
       }
       /* A render replaces the People rows, so a saved mark that is still
          inside its 1.6s window is re-painted rather than lost (ground rule:
@@ -497,7 +541,7 @@
   // the swallowed render is QUEUED, not dropped: it flushes on focusout so the
   // dossier never sits stale after the user stops typing. Scoped to ONLY an
   // edit-surface activeElement so genuine updates (e.g. enrichment) still land.
-  var EDIT_SURFACE_SELECTOR = '[data-action="edit-field"], [data-action="notes"], [data-workflow-input]';
+  var EDIT_SURFACE_SELECTOR = '[data-action="edit-field"], [data-action="notes"], [data-workflow-input], [data-revise-paragraph], [data-revise-claim]';
   var hasPendingRender = false;
   var pendingRenderKey = null;
 

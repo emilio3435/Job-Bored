@@ -160,3 +160,38 @@ test("a complete Editorial packet and master have valid tagged PDFs and editable
     if (error.code !== "ENOENT") throw error;
   }
 });
+
+test("a long targeted résumé fills page one before it continues, splitting a section between entries", async (context) => {
+  const probe = await openPdfSession();
+  if (!probe) return context.skip("Local Chromium is unavailable");
+  await probe.close();
+  const work = await mkdtemp(join(tmpdir(), "jobbored-editorial-fill-"));
+  context.after(() => rm(work, { recursive: true, force: true }));
+  const experience = Array.from({ length: 9 }, (_, index) => ({
+    id: `employer-${index + 1}`,
+    organization: `Synthetic Employer ${index + 1}`,
+    title: "Operations Analyst",
+    dates: `${2024 - index * 2}–${2026 - index * 2}`,
+    scope: "employment",
+    bullets: Array.from({ length: 4 }, (_, line) => ({
+      text: `Ran synthetic reporting task ${line + 1} for team ${index + 1} and wrote down how each weekly count was produced.`,
+      claimId: `claim-${index + 1}-${line + 1}`,
+    })),
+  }));
+  const long = { ...prepared, resume: { ...prepared.resume, experience, projects: [] } };
+  const packet = await renderWorkflowPacket({ workDir: join(work, "packet"), prepared: long });
+  assert.equal(packet.files.length, 6);
+  const [pdf, html, word] = await Promise.all([
+    readFile(join(work, "packet", "Resume.pdf")),
+    readFile(join(work, "packet", "Resume.html"), "utf8"),
+    readFile(join(work, "packet", "Resume.docx")),
+  ]);
+  assert.equal(pdfPageCount(pdf), 2);
+  const [pageOne, pageTwo] = html.split(/data-page="2"/);
+  assert.ok(pageTwo, "the résumé continues on a second page");
+  const onFirst = experience.filter((entry) => pageOne.includes(entry.organization)).length;
+  assert.ok(onFirst >= 5, `page one carries most of the experience (${onFirst} of 9 employers)`);
+  assert.match(pageTwo, /data-section="experience"/, "the experience section continues under its heading on page two");
+  const xml = zipEntry(word, "word/document.xml");
+  for (const entry of experience) assert.ok(xml.includes(entry.organization));
+});

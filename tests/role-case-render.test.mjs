@@ -126,11 +126,12 @@ describe("The Case renders every block from the model", () => {
     assert.doesNotMatch(html, /data-case-disclosure="posting"/, "the posting is not hidden behind a disclosure");
     assert.match(html, /<dt>Work arrangement<\/dt><dd>Remote in the US/);
     assert.doesNotMatch(html, /Not stated/, "empty facts are suppressed instead of filled with Not stated");
-    assert.match(html, /doesn’t state pay or schedule/);
+    assert.match(html, /JobBored didn’t find pay or schedule in the posting text\./);
     assert.match(html, /Led accessible forms work for a small team\./);
     assert.match(html, /From Approved evidence · Team lead/, "evidence provenance is labelled in words");
     assert.doesNotMatch(html, />[^<]*approved:forms/, "raw evidence IDs stay out of the visible text");
-    assert.match(html, /class="case__gaps"[\s\S]*?Schedule still unknown/, "gaps get their own place");
+    assert.match(html, /class="case__fit-notes"[\s\S]*?Worth checking[\s\S]*?Schedule still unknown/, "a comparison note not tied to a requirement is a note, not a gap");
+    assert.doesNotMatch(html, /class="case__gaps"/);
     assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">[\s\S]*?Hold<\/span>/);
     assert.match(html, /data-action="workflow-draft"[^>]*data-dossier-version="dossier-fixture-1">Create résumé and cover letter/);
     assert.match(html, /Office V3 voice/);

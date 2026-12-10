@@ -56,6 +56,56 @@ function buildClaimMap(prepared, brief, evidence) {
   return { delivery, links, presentation };
 }
 
+/**
+ * The owner's requested changes, bounded: approved claim IDs for the résumé
+ * and replacement wording for letter paragraphs. Anything else is ignored.
+ * @param {unknown} raw
+ */
+function normalizeRevision(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const value = /** @type {Record<string, any>} */ (raw);
+  const claimIds = Array.isArray(value.resume?.claimIds) ? [...new Set(value.resume.claimIds.filter((id) => typeof id === "string" && id.length <= 160))].slice(0, 80) : null;
+  const paragraphs = Array.isArray(value.letter?.paragraphs) ? value.letter.paragraphs.slice(0, 12).map((text) => typeof text === "string" ? text.slice(0, 1500) : null) : null;
+  if (!claimIds?.length && !paragraphs?.length) return null;
+  return { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) };
+}
+
+/**
+ * What the dossier shows and edits: the composed lines of both documents and
+ * every approved line the résumé could carry. Text only; the exports stay the
+ * reviewed source of record.
+ * @param {Prepared} prepared @param {WorkflowEvidence} evidence
+ */
+function packetPreview(prepared, evidence) {
+  const { resume, letter, candidate } = prepared;
+  const line = (/** @type {EditorialSpan} */ item) => ({ id: item.claimId, text: item.text });
+  const entries = (/** @type {typeof resume.experience} */ list) => list.map((entry) => ({ organization: entry.organization, title: entry.title, dates: entry.dates, lines: entry.bullets.map(line) }));
+  const included = new Set([...resume.experience, ...resume.projects].flatMap((entry) => entry.bullets.map((item) => item.claimId))
+    .concat([...resume.skills, ...resume.recognition, ...resume.education, ...resume.languages].map((item) => item.claimId)));
+  const groups = evidence.employers.map((employer) => ({
+    organization: employer.name, title: evidenceText(employer.title), scope: employer.scope || "employment",
+    claims: evidence.claims.filter((claim) => claim.employerId === employer.id).map((claim) => ({ id: claim.id, text: claim.text, included: included.has(claim.id) })),
+  })).filter((group) => group.claims.length);
+  const loose = evidence.claims.filter((claim) => !claim.employerId).map((claim) => ({ id: claim.id, text: claim.text, included: included.has(claim.id) }));
+  if (loose.length) groups.push({ organization: "Skills, education and recognition", title: "", scope: "credentials", claims: loose });
+  return {
+    resume: {
+      name: candidate.name, headline: resume.headline, summary: resume.summary?.text || "",
+      sections: [
+        ...(resume.experience.length ? [{ label: "Professional Experience", entries: entries(resume.experience) }] : []),
+        ...(resume.projects.length ? [{ label: "Projects", entries: entries(resume.projects) }] : []),
+        ...[["Skills", resume.skills], ["Recognition", resume.recognition], ["Education", resume.education], ["Languages", resume.languages]]
+          .filter(([, list]) => list.length).map(([label, list]) => ({ label, lines: /** @type {EditorialSpan[]} */ (list).map(line) })),
+      ],
+    },
+    letter: {
+      salutation: letter.salutation, signoff: letter.signoff, signature: letter.signature,
+      paragraphs: letter.paragraphs.map((paragraph) => ({ text: paragraph.text, owner: paragraph.kind === "owner" })),
+    },
+    evidence: groups,
+  };
+}
+
 /** @param {PacketFile[]} files */
 function requirePacketFiles(files) {
   if (!Array.isArray(files) || files.length !== 6 || new Set(files.map((file) => file?.id)).size !== 6 || new Set(files.map((file) => file?.name)).size !== 6 || new Set(files.map((file) => `${file?.kind}:${file?.format}`)).size !== 6 || files.some((file) => !file?.id || typeof file.name !== "string" || !file.name.endsWith(`.${file.format}`) || !FORMATS.has(file.format) || !DOCUMENTS.has(file.kind))) {
@@ -75,7 +125,8 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
     throw workflowOfficeError("draft_evidence_changed", "The active résumé changed after research. Refresh the dossier, then start a new draft.", 409);
   }
   const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
-  const prepared = composeWorkflowEditorial(evidence, brief, appliedVoice);
+  const revision = normalizeRevision(input.revision);
+  const prepared = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
   const version = suppliedVersion || input.packetVersion || basename(workDir);
   if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
@@ -100,7 +151,8 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   await writeFile(join(workDir, REVIEW), reviewBody, { flag: "wx", mode: 0o600 });
   return { version, id: packetId, audience: brief.audience, evidenceVersion: evidence.version, evidenceRevision: evidence.version, dossierVersion: dossier.version, style,
     family: rendered.family, templateVersion: rendered.templateVersion, files,
-    cacheKey: workflowSha256(JSON.stringify([dossier.version, evidence.version, style.hash, brief.audience, rendered.family, rendered.templateVersion])),
+    cacheKey: workflowSha256(JSON.stringify([dossier.version, evidence.version, style.hash, brief.audience, rendered.family, rendered.templateVersion, revision])),
+    edits: prepared.review.edits, preview: packetPreview(prepared, evidence), ...(revision ? { revision } : {}),
     review: { sha256: workflowSha256(reviewBody), route: prepared.review.editorialRoute, wordCount: prepared.review.wordCount, withinWordTarget: prepared.review.withinWordTarget, checks: prepared.review.checks, selectedProof, sourceStatus: brief.source_status, sourceUrl: brief.source_url },
   };
 }

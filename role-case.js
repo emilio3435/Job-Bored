@@ -638,6 +638,11 @@
     if (!Number.isFinite(date.getTime())) return raw;
     return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
   }
+  function timeWords(value) {
+    var date = new Date(String(value || ""));
+    if (!Number.isFinite(date.getTime()) || !/T\d/.test(String(value))) return dateWords(value);
+    return dateWords(value) + ", " + date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: "UTC" }) + " UTC";
+  }
   function shortVersion(value) {
     var raw = String(value || "");
     if (/^[0-9a-f]{16,}$/i.test(raw)) return raw.slice(0, 7);
@@ -654,14 +659,12 @@
      rather than printed, so internal references never show as labels. */
   function slugWords(value) {
     var raw = String(value || "").trim();
-    if (!raw) return "";
-    if (/\s/.test(raw)) return raw;
-    if (!/^[A-Za-z]+(?:[-_][A-Za-z]+)*$/.test(raw)) return "";
-    return /[A-Z]/.test(raw) ? raw : humanize(raw);
+    /* Written words (with a space) are a label; any bare slug may be an id. */
+    return /\s/.test(raw) ? raw : "";
   }
   function refWords(ref) {
     var base = String(ref || "").split(/[#:]/)[0].trim().toLowerCase();
-    return REF_WORDS[base] || slugWords(base);
+    return REF_WORDS[base] || "";
   }
   function bytesWords(n) {
     var value = Number(n);
@@ -721,7 +724,11 @@
     var permitted = Boolean(approval && handoff.version && approval.version === handoff.version &&
       (handoff.requiredGrants || []).every(function (grant) { return (approval.grants || []).indexOf(grant) !== -1; }));
     return {
-      appView: appView, stalePrep: stalePrep, preparing: Boolean(transport.preparing || appView && appView.status === "preparing"), permitted: permitted,
+      appView: appView, stalePrep: stalePrep, permitted: permitted,
+      /* transport.preparing stays true for a live attempt after its checks
+         finish, so "checking" comes from the attempt and its jobs. */
+      preparing: Boolean(stalePrep || appView && appView.status === "preparing" ||
+        ["form", "audit"].some(function (kind) { return jobs[kind] && (jobs[kind].status === "queued" || jobs[kind].status === "running"); }) && applying),
       role: role, transport: transport, dossier: dossier, jobs: jobs, research: research, draft: draft, packet: packet,
       ready: ready, current: current, applyingModel: applyingModel, applying: applying, receipt: role.receipt || null,
       drafting: draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft",
@@ -774,6 +781,7 @@
     var tab = function (target, label, extra) { return '<button type="button" class="case__btn case__btn--primary" data-case-tab="' + target + '"' + (extra || "") + ">" + esc(label) + "</button>"; };
     if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
     if (s.receipt) return { copy: "Submitted. Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
+    if (!s.active) return { copy: m.stage.terminal ? "This role is closed. Its history stays in your notes." : "Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
     if (s.applying) {
       var handoff = s.appView && s.appView.handoff || {};
       if (s.preparing) return { copy: "Checking the application form and documents.", action: tab("application", "View checks") };
@@ -789,6 +797,22 @@
     if (s.current) return { copy: "Review both documents, then prepare the application.", action: tab("drafts", "Review documents") };
     if (!s.decision) return { copy: "Compare the requirements with your evidence and decide.", action: tab("fit", "Review fit") };
     return { copy: "Create the tailored résumé and cover letter.", action: tab("drafts", "Open documents") };
+  }
+
+  /* The employer's live logo, through the same local logo service the board
+     uses (company-logo.js: the Sheet's logo URL, else the server's cached or
+     resolved mark, swapped in when it arrives). Initials stay only as the
+     fallback while nothing is found. */
+  function companyMark(id, initial) {
+    var logos = root.JobBoredApp && root.JobBoredApp.companyLogo;
+    if (logos && typeof logos.renderLogoHtml === "function" && id.company) {
+      try {
+        return '<span class="case__logo-slot" aria-hidden="true">' + logos.renderLogoHtml({ company: id.company, logoUrl: id.logoUrl || "" }, "drawer") + "</span>";
+      } catch (_) { /* fall through to initials */ }
+    }
+    var logo = /^https?:\/\//i.test(String(id.logoUrl || "")) ? String(id.logoUrl) : "";
+    return logo ? '<span class="case__logo-slot" aria-hidden="true"><img class="co-logo" src="' + attr(logo) + '" alt="" referrerpolicy="no-referrer"></span>'
+      : '<span class="case__monogram" aria-hidden="true">' + esc(initial) + "</span>";
   }
 
   var DECISION_WORDS = { apply: "Decision: apply", hold: "Decision: hold", pass: "Decision: pass" };
@@ -808,7 +832,7 @@
     return '<header class="case__work-head">' +
       '<div class="case__id">' +
         '<button type="button" class="case__back" data-action="close-role">← Back to pipeline</button>' +
-        '<div class="case__id-main"><span class="case__monogram" aria-hidden="true">' + esc(initial) + '</span><div>' +
+        '<div class="case__id-main">' + companyMark(id, initial) + '<div>' +
           '<p class="case__work-company">' + esc(id.company) + '</p><h2>' + esc(id.title || "Opportunity") + "</h2></div></div>" +
         (terms.length ? '<ul class="case__work-terms" aria-label="Role facts">' + terms.map(function (t) {
           return '<li data-term="' + t[0] + '">' + esc(t[1]) + "</li>";
@@ -828,7 +852,7 @@
     if (key === "fit") {
       if (!s.ready) return "";
       var rows = fitRows(s);
-      return rows.total ? mark(rows.gaps.length || rows.unassessed.length ? "warn" : "done", rows.backed.length + "/" + rows.total, rows.backed.length + " of " + rows.total + " matched") : "";
+      return rows.total ? mark(rows.gaps.length ? "warn" : "done", String(rows.backed.length), rows.backed.length + " matched" + (rows.gaps.length ? ", " + rows.gaps.length + " with no match" : "")) : "";
     }
     if (key === "drafts") return s.drafting ? mark("busy", "…", "drafting") : s.current ? mark("done", "✓", "ready to review") : s.packet.version ? mark("warn", "Old", "earlier version") : "";
     if (key === "application") {
@@ -867,8 +891,11 @@
     var kindWords = { employer: "Employer posting", ats: "Employer’s applicant tracking system", pasted: "Description you pasted", cached: "Previously captured posting" }[source.kind] || (sampleUrl ? "Sample posting" : "No posting yet");
     var method = { "ats-api": "ATS listing", "json-ld": "employer posting data", dom: "employer page" }[source.method];
     var checked = dateWords(source.verifiedAt || source.checkedAt || m.health.checkedAt);
-    var lastCheck = dateWords(source.checkedAt || m.health.checkedAt);
-    var lastVerified = dateWords(source.verifiedAt);
+    var checkRaw = source.checkedAt || m.health.checkedAt || "";
+    var verifiedRaw = source.verifiedAt || "";
+    var sameDay = verifiedRaw && checkRaw && verifiedRaw !== checkRaw && dateWords(verifiedRaw) === dateWords(checkRaw);
+    var lastCheck = sameDay ? timeWords(checkRaw) : dateWords(checkRaw);
+    var lastVerified = verifiedRaw && verifiedRaw !== checkRaw ? (sameDay ? timeWords(verifiedRaw) : dateWords(verifiedRaw)) : "";
     var verify;
     var tone;
     if (m.health.state === "verified" && !m.health.stale) { tone = "ok"; verify = "Verified with the employer" + (checked ? " " + checked : "") + (method ? " · " + method : ""); }
@@ -876,7 +903,7 @@
     else if (source.status === "unavailable" || m.health.state === "unavailable") {
       tone = "warn";
       verify = "The last check" + (lastCheck ? " (" + lastCheck + ")" : "") + " couldn’t confirm this posting." +
-        (lastVerified && lastVerified !== lastCheck ? " Last verified " + lastVerified + "." : "");
+        (lastVerified ? " Last verified " + lastVerified + "." : "");
     }
     else if (source.status === "closed" || m.health.state === "closed") { tone = "warn"; verify = "The employer has closed this posting."; }
     else if (source.kind === "pasted") { tone = "muted"; verify = "Not checked against the employer’s site."; }
@@ -911,7 +938,7 @@
     if (!rows.length && !missing.length) return "";
     return '<section class="case__card case__card--terms" aria-labelledby="case-terms-h"><h4 id="case-terms-h">Stated terms</h4>' +
       (rows.length ? '<dl class="case__terms">' + rows.map(function (row) { return "<div><dt>" + esc(row[0]) + "</dt><dd>" + esc(row[1]) + "</dd></div>"; }).join("") + "</dl>" : "") +
-      (missing.length ? '<p class="case__source-line">The posting doesn’t state ' + esc(missing.map(function (x) { return x.toLowerCase(); }).join(", ").replace(/, ([^,]*)$/, " or $1")) + ".</p>" : "") +
+      (missing.length ? '<p class="case__source-line">JobBored didn’t find ' + esc(missing.map(function (x) { return x.toLowerCase(); }).join(", ").replace(/, ([^,]*)$/, " or $1")) + " in the posting text.</p>" : "") +
       "</section>";
   }
 
@@ -977,11 +1004,11 @@
     var evidence = s.dossier.evidence || {};
     var count = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
     var tail = [rows.gaps.length ? count(rows.gaps.length, "has no match", "have no match") : "",
-      rows.unassessed.length ? count(rows.unassessed.length, "wasn’t compared", "weren’t compared") : ""].filter(Boolean);
+      rows.unassessed.length ? count(rows.unassessed.length, "isn’t listed", "aren’t listed") : ""].filter(Boolean);
     html += '<div class="case__view-head"><div><h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3>' +
-      '<p class="case__fit-sum"><strong>' + rows.backed.length + " of " + rows.total + "</strong> requirements share wording with your approved evidence" +
+      '<p class="case__fit-sum"><strong>' + count(rows.backed.length, "requirement shares", "requirements share") + "</strong> wording with your approved evidence" +
       (tail.length ? "; " + esc(tail.join("; ")) + "." : ".") + "</p></div>" +
-      (rows.total ? '<div class="case__fit-meter" role="img" aria-label="' + attr(rows.backed.length + " matched, " + rows.gaps.length + " without a match, " + rows.unassessed.length + " not compared") + '">' +
+      (rows.total ? '<div class="case__fit-meter" role="img" aria-label="' + attr(rows.backed.length + " matched, " + rows.gaps.length + " without a match, " + rows.unassessed.length + " not listed") + '">' +
         rows.backed.map(function () { return '<span data-tone="ok"></span>'; }).join("") + rows.gaps.map(function () { return '<span data-tone="gap"></span>'; }).join("") +
         rows.unassessed.map(function () { return '<span data-tone="none"></span>'; }).join("") + "</div>" : "") +
       "</div>";
@@ -998,15 +1025,18 @@
         }).join("") + "</ol>" +
         '<p class="case__source-line">Matches are based on shared wording. Check that each one really meets the requirement.</p>';
     }
-    if (rows.gaps.length || rows.loose.length) {
+    if (rows.gaps.length) {
       html += '<section class="case__gaps" aria-labelledby="case-gaps-h"><h4 id="case-gaps-h">Gaps to address</h4>' +
         "<p>No approved evidence shares enough wording with these. Address them in the letter or an interview, or decide they’re not worth it.</p>" +
-        '<ul aria-label="Gaps or unknowns">' + rows.gaps.map(function (row) { return "<li>" + esc(row.text) + "</li>"; }).join("") +
-        rows.loose.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul></section>";
+        '<ul aria-label="Gaps">' + rows.gaps.map(function (row) { return "<li>" + esc(row.text) + "</li>"; }).join("") + "</ul></section>";
+    }
+    if (rows.loose.length) {
+      html += '<section class="case__fit-notes" aria-labelledby="case-fit-notes-h"><h4 id="case-fit-notes-h">Worth checking</h4>' +
+        '<ul aria-label="Comparison notes">' + rows.loose.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul></section>";
     }
     if (rows.unassessed.length) {
-      html += '<section class="case__unassessed" aria-labelledby="case-unassessed-h"><h4 id="case-unassessed-h">Not compared</h4>' +
-        "<p>The comparison checks required items only and keeps its top three matches and gaps. Compare these with your evidence yourself.</p>" +
+      html += '<section class="case__unassessed" aria-labelledby="case-unassessed-h"><h4 id="case-unassessed-h">Not listed by the comparison</h4>' +
+        "<p>The comparison lists at most three matches and three gaps, and skips preferred items. Check these against your evidence yourself.</p>" +
         '<ul aria-label="Requirements not compared">' + rows.unassessed.map(function (row) {
           return "<li>" + esc(row.text) + (row.kind === "preferred" ? ' <span class="case__soft">preferred</span>' : "") + "</li>";
         }).join("") + "</ul></section>";
@@ -1036,7 +1066,11 @@
     /* Each label says what its check actually tested; a check that is always
        true proves nothing and stays off the card. */
     var checkWords = { nameSwap: "Uses a detail from this posting", plainLanguage: "Avoids phrases your voice rules out", oneAsk: "At most one question" };
-    var checks = kind === "coverLetter" && review.checks ? Object.keys(review.checks).filter(function (key) { return checkWords[key]; }) : [];
+    /* A phrase check only means something when a voice guide listed phrases. */
+    var guided = review.route && review.route !== "simple-local";
+    var checks = kind === "coverLetter" && review.checks ? Object.keys(review.checks).filter(function (key) {
+      return checkWords[key] && typeof review.checks[key] === "boolean" && (key !== "plainLanguage" || guided);
+    }) : [];
     /* The target comes from the dossier the packet was built from, never the
        editable tracker title, so a renamed role can't relabel an old export. */
     var target = s.current && s.dossier.role || null;
@@ -1053,7 +1087,103 @@
 
   function styleWords(style) {
     if (!style || !style.id) return "";
-    return style.id === "office-v3" ? "Office V3" + (style.revision ? " " + style.revision : "") : slugWords(style.id) ? slugWords(style.id).toLowerCase() + " voice" : "";
+    if (style.id === "office-v3") return "Office V3" + (style.revision ? " " + style.revision : "");
+    return style.revision === "local-composition-v1" ? "standard wording, no voice guide" : "earlier voice guide";
+  }
+
+  /* ---------- Document review: what the exports say, editable in place. ---------- */
+  function docExports(kind, files) {
+    var order = { html: 0, pdf: 1, docx: 2 };
+    return files.filter(function (file) {
+      return file && file.kind === kind && typeof file.url === "string" && (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url));
+    }).sort(function (a, b) { return (order[a.format] || 9) - (order[b.format] || 9); });
+  }
+
+  function docToolbar(kind, label, files) {
+    var words = { html: "Open full page", pdf: "PDF", docx: "Word" };
+    var extra = { html: " · opens in a new tab", pdf: " · opens in a new tab", docx: " · downloads" };
+    return docExports(kind, files).map(function (file) {
+      var size = bytesWords(file.bytes);
+      return '<a class="' + (file.format === "html" ? "case__doc-open" : "case__doc-file") + '" href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer" data-format="' + attr(file.format) + '" aria-label="' +
+        attr(label + " · " + words[file.format] + extra[file.format]) + '"><span>' + esc(words[file.format] || file.format) + "</span>" + (size && file.format !== "html" ? "<small>" + esc(size) + "</small>" : "") + "</a>";
+    }).join("");
+  }
+
+  function resumePaper(r) {
+    var head = '<header class="case__paper-head"><p class="case__paper-name">' + esc(r.name) + '</p>' + (r.headline ? '<p class="case__paper-role">' + esc(r.headline) + "</p>" : "") + "</header>" +
+      (r.summary ? '<p class="case__paper-summary">' + esc(r.summary) + "</p>" : "");
+    return head + (r.sections || []).map(function (section) {
+      var body = section.entries ? section.entries.map(function (entry) {
+        return '<div class="case__paper-entry"><p class="case__paper-org"><strong>' + esc(entry.organization) + "</strong>" + (entry.title ? " <em>" + esc(entry.title) + "</em>" : "") +
+          (entry.dates ? '<span class="case__paper-dates">' + esc(entry.dates) + "</span>" : "") + "</p>" +
+          (entry.lines && entry.lines.length ? "<ul>" + entry.lines.map(function (line) { return "<li>" + esc(line.text) + "</li>"; }).join("") + "</ul>" : "") + "</div>";
+      }).join("") : "<ul>" + (section.lines || []).map(function (line) { return "<li>" + esc(line.text) + "</li>"; }).join("") + "</ul>";
+      return '<section class="case__paper-section"><h5>' + esc(section.label) + "</h5>" + body + "</section>";
+    }).join("");
+  }
+
+  function letterPaper(l, name) {
+    return '<header class="case__paper-head"><p class="case__paper-name">' + esc(name) + "</p></header>" +
+      '<p class="case__paper-salute">' + esc(l.salutation) + "</p>" +
+      (l.paragraphs || []).map(function (p) {
+        return '<p class="case__paper-para"' + (p.owner ? ' data-owner="true"' : "") + ">" + esc(p.text) + (p.owner ? '<span class="case__vh"> (your edit)</span>' : "") + "</p>";
+      }).join("") +
+      '<p class="case__paper-sign">' + esc(l.signoff) + "<br><strong>" + esc(l.signature) + "</strong></p>";
+  }
+
+  function resumeEditor(preview) {
+    var groups = preview.evidence || [];
+    if (!groups.length) return "<p>No approved evidence lines are available to choose from.</p>";
+    return '<p class="case__edit-note">Choose the approved lines this résumé carries. Only lines from your approved résumé can appear; to add a new line, add it there first.</p>' +
+      groups.map(function (group, gi) {
+        return '<fieldset class="case__edit-group"><legend>' + esc(group.organization) + (group.title ? " <span>" + esc(group.title) + "</span>" : "") + "</legend>" +
+          group.claims.map(function (claim, ci) {
+            var id = "case-rev-" + gi + "-" + ci;
+            return '<label class="case__check-row" for="' + id + '"><input type="checkbox" id="' + id + '" data-revise-claim value="' + attr(claim.id) + '"' + (claim.included ? " checked" : "") + "> " + esc(claim.text) + "</label>";
+          }).join("") + "</fieldset>";
+      }).join("");
+  }
+
+  function letterEditor(preview) {
+    var paragraphs = (preview.letter && preview.letter.paragraphs) || [];
+    return '<p class="case__edit-note">Rewrite any paragraph in your own words. Your wording is kept exactly as written and marked as your edit; JobBored doesn’t check it against your evidence. Clear a paragraph to remove it.</p>' +
+      paragraphs.map(function (p, index) {
+        var id = "case-rev-p-" + index;
+        return '<label class="case__edit-para" for="' + id + '"><span>Paragraph ' + (index + 1) + (p.owner ? " · your edit" : "") + '</span><textarea id="' + id + '" rows="' + Math.min(9, Math.max(3, Math.ceil(p.text.length / 80))) + '" data-revise-paragraph autocomplete="off" spellcheck="true">' + esc(p.text) + "</textarea></label>";
+      }).join("");
+  }
+
+  function docReview(kind, m, s, files) {
+    var preview = s.packet.preview;
+    var resume = kind === "resume";
+    var label = resume ? "Résumé" : "Cover letter";
+    var target = s.current && s.dossier.role || null;
+    var edits = s.packet.edits || {};
+    var edited = resume ? edits.resumeSelection > 0 : edits.letterParagraphs > 0;
+    var canEdit = s.active && s.current && !s.drafting && !s.receipt && !s.applying && !s.transport.offline;
+    var review = s.packet.review || {};
+    var guided = review.route && review.route !== "simple-local";
+    var checkWords = { nameSwap: "Uses a detail from this posting", plainLanguage: "Avoids phrases your voice rules out", oneAsk: "At most one question" };
+    var checks = !resume && review.checks ? Object.keys(review.checks).filter(function (key) {
+      return checkWords[key] && typeof review.checks[key] === "boolean" && (key !== "plainLanguage" || guided);
+    }) : [];
+    var meta = (target && target.title ? "For " + target.title + (target.company ? " at " + target.company : "") : "") ;
+    return '<article class="case__review" data-doc-review="' + kind + '" data-packet-version="' + attr(s.packet.version) + '"' + (kind === "coverLetter" ? " hidden" : "") + ' aria-labelledby="case-review-' + kind + '">' +
+      '<header class="case__review-bar"><div><h4 id="case-review-' + kind + '">' + label + "</h4>" +
+        (meta ? '<p class="case__doc-for">' + esc(meta) + "</p>" : "") +
+        (edited ? '<p class="case__edited-tag">' + (resume ? "Lines chosen by you" : "Includes your wording") + "</p>" : "") + "</div>" +
+        '<div class="case__doc-actions">' + docToolbar(kind, label, files) + "</div></header>" +
+      (canEdit ? '<div class="case__review-edit"><button type="button" class="case__btn" data-doc-edit aria-expanded="false">' + (resume ? "Choose résumé lines" : "Edit the letter") + "</button>" +
+        '<div class="case__editor" data-doc-editor hidden>' + (resume ? resumeEditor(preview) : letterEditor(preview)) +
+        '<div class="case__workflow-actions">' + workflowButton("revise", "Create revised version", ' data-tone="primary" data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '"') +
+        '<button type="button" class="case__btn" data-doc-cancel>Cancel</button></div></div>' +
+        (edited ? workflowButton("revise-reset", resume ? "Use the suggested lines" : "Use the suggested letter", ' data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '"') : "") +
+        "</div>" : "") +
+      (checks.length ? '<ul class="case__doc-checks" aria-label="Letter checks">' + checks.map(function (key) {
+        return '<li data-ok="' + (review.checks[key] ? "true" : "false") + '">' + esc(checkWords[key]) + (review.checks[key] ? "" : " · needs review") + "</li>";
+      }).join("") + (review.wordCount ? '<li data-ok="' + (review.withinWordTarget === false ? "warn" : "true") + '">' + esc(review.wordCount + " words" + (review.withinWordTarget === false ? " · outside the target length" : "")) + "</li>" : "") + "</ul>" : "") +
+      '<div class="case__paper" data-doc-paper aria-label="' + attr(label + " text") + '">' + (resume ? resumePaper(preview.resume) : letterPaper(preview.letter, preview.resume.name)) + "</div>" +
+      "</article>";
   }
 
   function wfMaterials(m, s) {
@@ -1077,7 +1207,12 @@
     }
     if (packet.version) {
       var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-      html += '<div class="case__docs">' + documentCard("resume", "Résumé", files, packet, s) + documentCard("coverLetter", "Cover letter", files, packet, s) + "</div>";
+      html += packet.preview && packet.preview.resume && packet.preview.letter
+        ? '<div class="case__doc-switch" role="group" aria-label="Choose a document">' +
+          '<button type="button" class="case__doc-tab" data-doc-tab="resume" aria-pressed="true">Résumé</button>' +
+          '<button type="button" class="case__doc-tab" data-doc-tab="coverLetter" aria-pressed="false">Cover letter</button></div>' +
+          docReview("resume", m, s, files) + docReview("coverLetter", m, s, files)
+        : '<div class="case__docs">' + documentCard("resume", "Résumé", files, packet, s) + documentCard("coverLetter", "Cover letter", files, packet, s) + "</div>";
       var history = Array.isArray(s.role.packetHistory) ? s.role.packetHistory.length : 0;
       html += '<p class="case__source-line case__provenance" title="' + attr([packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + '">' +
         esc(["Version " + shortVersion(packet.version), packet.dossierVersion && "dossier " + shortVersion(packet.dossierVersion),
@@ -1088,7 +1223,9 @@
     if (s.ready && !packet.version && !s.drafting) html += '<p class="case__materials-copy">One action creates both documents from the job description and the résumé evidence on file, in the job-application format. The cover letter uses your Office V3 voice.</p>';
     if (s.active) {
       var prepare = s.current && !s.receipt && !s.applying ? workflowButton("move-applying", "Prepare application", ' data-tone="primary"') : "";
-      var create = s.ready && !s.drafting && !transport.offline ? workflowButton("draft", s.current ? "Regenerate documents" : "Create résumé and cover letter", (s.current ? "" : ' data-tone="primary"') + ' data-dossier-version="' + attr(s.dossier.version) + '"') : "";
+      /* Drafting is deterministic, so a current packet is changed through the
+         review editors rather than regenerated to the same result. */
+      var create = s.ready && !s.current && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"') : "";
       if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
     }
     return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
@@ -1130,6 +1267,13 @@
     var job = core && core.getJobByStableKey && core.getJobByStableKey(jobKey);
     if (!app || !job) return Promise.resolve({ ok: false, message: "This role is no longer available on the loaded board." });
     return app.request(job, type, input);
+  }
+
+  function workflowRole(jobKey) {
+    var core = root.JobBoredApp && root.JobBoredApp.core;
+    var app = root.JBRoleWorkflow;
+    var job = core && core.getJobByStableKey && core.getJobByStableKey(jobKey);
+    return app && job && typeof app.getRole === "function" ? app.getRole(job) : null;
   }
 
   function bindApplying(mount, jobKey) {
@@ -1189,6 +1333,27 @@
       request = workflowRequest(jobKey, "research", {});
     } else if (action === "draft") {
       request = workflowRequest(jobKey, "draft", { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") });
+    } else if (action === "revise" || action === "revise-reset") {
+      var review = button.closest("[data-doc-review]");
+      var doc = button.getAttribute("data-doc");
+      var role = workflowRole(jobKey);
+      var prior = role && role.packet && role.packet.revision || {};
+      var revision = {};
+      if (prior.resume) revision.resume = prior.resume;
+      if (prior.letter) revision.letter = prior.letter;
+      if (action === "revise-reset") delete revision[doc === "resume" ? "resume" : "letter"];
+      else if (doc === "resume") {
+        var ids = Array.prototype.map.call(review.querySelectorAll("[data-revise-claim]:checked"), function (input) { return input.value; });
+        if (!ids.length) { if (message) message.textContent = "Keep at least one approved line on the résumé."; return; }
+        revision.resume = { claimIds: ids };
+      } else {
+        var paragraphs = Array.prototype.map.call(review.querySelectorAll("[data-revise-paragraph]"), function (area) { return area.value; });
+        if (!paragraphs.some(function (text) { return text.trim(); })) { if (message) message.textContent = "Keep at least one paragraph in the letter."; return; }
+        revision.letter = { paragraphs: paragraphs };
+      }
+      var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") };
+      if (revision.resume || revision.letter) payload.revision = revision;
+      request = workflowRequest(jobKey, "draft", payload);
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
     }
@@ -1540,6 +1705,28 @@
     }
     select(previous && previous.jobKey === jobKey && previous.phase === phase ? previous.target : phase);
     page.addEventListener("click", function (event) {
+      var docTab = event.target.closest("[data-doc-tab]");
+      if (docTab) {
+        page.querySelectorAll("[data-doc-tab]").forEach(function (b) { b.setAttribute("aria-pressed", b === docTab ? "true" : "false"); });
+        page.querySelectorAll("[data-doc-review]").forEach(function (panel) { panel.hidden = panel.getAttribute("data-doc-review") !== docTab.getAttribute("data-doc-tab"); });
+        return;
+      }
+      var edit = event.target.closest("[data-doc-edit], [data-doc-cancel]");
+      if (edit) {
+        var box = edit.closest(".case__review-edit");
+        var editor = box && box.querySelector("[data-doc-editor]");
+        var toggle = box && box.querySelector("[data-doc-edit]");
+        if (editor && toggle) {
+          var open = edit.hasAttribute("data-doc-edit");
+          editor.hidden = !open;
+          toggle.hidden = open;
+          toggle.setAttribute("aria-expanded", open ? "true" : "false");
+          var first = open && editor.querySelector("input, textarea");
+          if (first) first.focus({ preventScroll: false });
+          else if (!open) toggle.focus();
+        }
+        return;
+      }
       var button = event.target.closest("[data-case-tab]");
       if (!button) return;
       select(button.dataset.caseTab, button.closest(".case__work-nav") ? true : "jump");
