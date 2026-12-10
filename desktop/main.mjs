@@ -23,6 +23,7 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
+import { createDailyDiscovery } from "./daily-discovery.mjs";
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
@@ -40,6 +41,8 @@ let supervisor = null;
 let supervisorReady = null;
 /** @type {ReturnType<typeof createUpdater> | null} */
 let updater = null;
+/** @type {ReturnType<typeof createDailyDiscovery> | null} */
+let dailyDiscovery = null;
 /** @type {Tray | null} */
 let tray = null;
 /** @type {ReturnType<typeof createLogSink> | null} */
@@ -188,6 +191,7 @@ function refreshTray() {
 
 async function installUpdate() {
   quitting = true;
+  dailyDiscovery?.stop();
   await supervisor?.stop();
   if (!updater?.installNow()) app.exit(0);
 }
@@ -274,14 +278,16 @@ async function runApp() {
   );
   tray.setToolTip("JobBored");
 
+  const runtimeEnv = await loadRuntimeEnv(appRoot);
+  const baseEnv = childBaseEnv(process.env, tmp);
   supervisor = createSupervisor({
     appRoot,
     home,
     execPath: process.execPath,
     desktopVersion: app.getVersion(),
     ports: DEFAULT_PORTS,
-    runtimeEnv: await loadRuntimeEnv(appRoot),
-    baseEnv: childBaseEnv(process.env, tmp),
+    runtimeEnv,
+    baseEnv,
     onChange: refreshTray,
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
@@ -299,6 +305,34 @@ async function runApp() {
   supervisorReady = supervisor.start().catch((err) => log(`supervisor start failed: ${err.message}`));
   ready = true;
   await supervisorReady;
+
+  // The one daily discovery timer (replaces the launchd refresh job). It
+  // follows the dashboard's schedule setting and reuses the worker's env.
+  try {
+    const sup = supervisor;
+    dailyDiscovery = createDailyDiscovery({
+      appRoot,
+      statePath: join(home, ".jobbored", "desktop", "daily-discovery.json"),
+      workerSpec: runtimeEnv.resolveWorkerEnv({
+        appRoot,
+        home,
+        execPath: process.execPath,
+        desktop: true,
+        desktopVersion: app.getVersion(),
+        ports: DEFAULT_PORTS,
+        baseEnv,
+      }),
+      isWorkerReady: () => {
+        const state = sup.snapshot().worker?.state;
+        return state === "running" || state === "attached";
+      },
+      onOutput: (chunk) => logs?.child("discovery", chunk),
+      log,
+    });
+    dailyDiscovery.start();
+  } catch (err) {
+    log(`daily discovery timer not started: ${err instanceof Error ? err.message : err}`);
+  }
   if (pendingTarget) {
     const target = pendingTarget;
     pendingTarget = null;
@@ -406,6 +440,7 @@ app.on("before-quit", (event) => {
   quitting = true;
   log("quitting: stopping the services this app started");
   updater?.stop();
+  dailyDiscovery?.stop();
   supervisor.stop().finally(() => app.exit(0));
 });
 

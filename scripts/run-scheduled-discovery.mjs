@@ -18,6 +18,11 @@ import {
   workerConfigPath,
 } from "./lib/schedule.mjs";
 import { spawnNpm } from "./lib/spawn-npm.mjs";
+import {
+  profileToDiscoveryIntent,
+  readUserProfile,
+  resolveProfilePath,
+} from "./lib/profile-intent.mjs";
 
 const require = createRequire(import.meta.url);
 const payloadBuilder = require("../discovery-payload.js");
@@ -160,7 +165,16 @@ function deriveIntentFromAtsCompanies(workerConfig) {
   return Array.from(tagSet);
 }
 
-function buildDiscoveryProfile(workerConfig, env) {
+/**
+ * Search intent for one scheduled run. Priority, field by field:
+ *   1. COMMAND_CENTER_DISCOVERY_PROFILE_JSON (explicit override, whole object)
+ *   2. the user profile from the resume + wizard (roles, seniority, work mode)
+ *   3. worker-config.json (everything else, and fallback for the above)
+ * @param {Record<string, any>} workerConfig
+ * @param {Record<string, any>} env
+ * @param {Record<string, any> | null} [userProfile]
+ */
+export function buildDiscoveryProfile(workerConfig, env, userProfile = null) {
   const envProfile = parseJsonObject(env.COMMAND_CENTER_DISCOVERY_PROFILE_JSON);
   if (Object.keys(envProfile).length) return envProfile;
   const storedProfile =
@@ -168,7 +182,9 @@ function buildDiscoveryProfile(workerConfig, env) {
     typeof workerConfig.discoveryProfile === "object"
       ? workerConfig.discoveryProfile
       : {};
-  let targetRoles = joinStoredList(workerConfig.targetRoles);
+  const fromProfile = profileToDiscoveryIntent(userProfile);
+  let targetRoles =
+    fromProfile.targetRoles.join(", ") || joinStoredList(workerConfig.targetRoles);
   let keywordsInclude = joinStoredList(workerConfig.includeKeywords);
   // Intent fallback: when neither targetRoles nor includeKeywords are set,
   // borrow role hints from atsCompanies so the preflight's blank-intent guard
@@ -182,8 +198,10 @@ function buildDiscoveryProfile(workerConfig, env) {
   return {
     targetRoles,
     locations: joinStoredList(workerConfig.locations),
-    remotePolicy: String(workerConfig.remotePolicy || "").trim(),
-    seniority: String(workerConfig.seniority || "").trim(),
+    remotePolicy:
+      fromProfile.remotePolicy || String(workerConfig.remotePolicy || "").trim(),
+    seniority:
+      fromProfile.seniority || String(workerConfig.seniority || "").trim(),
     keywordsInclude,
     keywordsExclude: joinStoredList(workerConfig.excludeKeywords),
     maxLeadsPerRun:
@@ -246,13 +264,27 @@ function buildPreferencesContext(env) {
   return parseJsonObject(env.COMMAND_CENTER_DISCOVERY_PREFERENCES_JSON);
 }
 
-function resolveSheetId(args, env, workerConfig) {
+/**
+ * One sheet: the sheet the dashboard saved into worker-config.json wins. A
+ * --sheet-id baked into an old scheduler artifact only applies when the
+ * worker config has none, and a disagreement is logged so it is visible.
+ */
+export function resolveSheetId(args, env, workerConfig, warn = () => {}) {
+  const configured = normalizeSheetIdCandidate(workerConfig.sheetId);
+  const passed = normalizeSheetIdCandidate(args.sheetId);
+  if (configured) {
+    if (passed && passed !== configured) {
+      warn(
+        `--sheet-id ${passed} differs from the dashboard's sheet ${configured} in ${workerConfigPath}; using the dashboard's sheet.`,
+      );
+    }
+    return configured;
+  }
   return (
-    normalizeSheetIdCandidate(args.sheetId) ||
+    passed ||
     normalizeSheetIdCandidate(env.BROWSER_USE_DISCOVERY_SHEET_ID) ||
     normalizeSheetIdCandidate(env.JOBBORED_SHEET_ID) ||
     normalizeSheetIdCandidate(env.SHEET_ID) ||
-    normalizeSheetIdCandidate(workerConfig.sheetId) ||
     readWorkerConfigSheetId()
   );
 }
@@ -392,14 +424,17 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const env = { ...parseDotEnv(envPath), ...process.env };
   const workerConfig = readJson(workerConfigPath);
-  const sheetId = resolveSheetId(args, env, workerConfig);
+  const sheetId = resolveSheetId(args, env, workerConfig, (message) =>
+    console.warn(`${FAIL_PREFIX}: ${message}`),
+  );
+  const userProfile = readUserProfile(resolveProfilePath(env));
   if (!sheetId) {
     fail(`sheetId is required. Pass --sheet-id or set it in ${envPath} or ${workerConfigPath}.`);
   }
   const requestedAt = new Date().toISOString();
   const payload = payloadBuilder.buildDiscoveryWebhookPayload({
     sheetId,
-    discoveryProfile: buildDiscoveryProfile(workerConfig, env),
+    discoveryProfile: buildDiscoveryProfile(workerConfig, env, userProfile),
     resume: buildResumeContext(workerConfig, env),
     preferences: buildPreferencesContext(env),
     schedule: buildScheduleContext(workerConfig),
