@@ -125,6 +125,15 @@ a decision card.
   `fix/discovery-streamline` (f8b54bba). Sol round 1: BLOCK, 14 findings,
   all repaired with tests (0788661b). Sol round 2: BLOCK, 6 carried + 4 new
   open, all repaired with tests; round 3 (final) pending.
+- 2026-12-10: Sol round 3 on 707274d0: BLOCK, 11 blocking + 1 ship-later.
+  Fixed: B1-B3, B6, B8, B10, B12, B13, B15-B17. Open: B4, B5, B7, B9
+  (reopened), B11, B14, B18, and new B19 (in-flight claim reads as sent),
+  B20 (failed claim write keeps the day), B21 (a manual run in progress
+  drops the scheduled run), B22 (a kept launchd job ignores the dashboard's
+  off switch). Ship-later: add an `examples/` fixture for
+  `intentFromProfile`. Most open ids come from the old launchd scheduler
+  coexisting with the new timer. Round cap reached: decision card to
+  Emilio (hold, cut, or defer). Review text: /tmp/discovery-stage1-r3-review.md.
 
 ## Later ideas (out of scope for this plan)
 
