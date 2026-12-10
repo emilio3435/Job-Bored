@@ -3,6 +3,23 @@ import { basename, join } from "node:path";
 import { auditWorkflowAnswers, auditWorkflowFile, readWorkflowFile } from "./workflow-office-audit.mjs";
 import { RESUME_LINES_COMPACT, buildWorkflowResume, composeWorkflowEditorial } from "./workflow-office-editorial.mjs";
 import { evidenceText, loadWorkflowEvidence, workflowBrief } from "./workflow-office-evidence.mjs";
+import { targetSlug } from "./brand-logos.mjs";
+
+/* Real employer logos for the résumé entries: the loader reads the local
+   cache first and may look a missing one up. A logo never fails a draft;
+   an employer without one keeps its monogram. */
+/**
+ * @template {{resume: {experience?: unknown[], projects?: unknown[]}}} T
+ * @param {T} prepared @param {Map<string, {src: string, alt: string, shape?: string}>} marks @returns {T}
+ */
+function attachMarks(prepared, marks) {
+  const entries = /** @type {Array<{organization: string, logo?: unknown}>} */ ([...(prepared.resume.experience || []), ...(prepared.resume.projects || [])]);
+  for (const entry of entries) {
+    const mark = marks.get(targetSlug(entry.organization));
+    if (mark) entry.logo = { src: mark.src, alt: mark.alt, ...(mark.shape ? { shape: mark.shape } : {}) };
+  }
+  return prepared;
+}
 import { LEGACY_STYLE_ID, OFFICE_STYLE_ID, loadOfficeStyle, loadWorkflowLegacyVoice, normalizeOfficeStyleId, officeStyleMetadata, workflowOfficeError, workflowSha256 } from "./workflow-office-style.mjs";
 
 export { loadWorkflowEvidence, buildWorkflowResume };
@@ -15,7 +32,7 @@ export { loadWorkflowEvidence, buildWorkflowResume };
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
 /** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
 /** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, reviewContract?: number, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
-/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}}>}} DraftOptions */
+/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}}>, loadMarks?: (names: string[]) => Promise<Array<{slug: string, src: string, alt: string, shape?: string}>>}} DraftOptions */
 
 const REVIEW = "Review.json";
 const REVIEW_CONTRACT = "jobbored.workflow-review.v1";
@@ -120,7 +137,7 @@ function requirePacketFiles(files) {
 }
 
 /** @param {DraftOptions} options @returns {Promise<WorkflowPacket>} */
-export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, version: suppliedVersion, packetId, renderPacket, workDir }) {
+export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, version: suppliedVersion, packetId, renderPacket, workDir, loadMarks }) {
   signal?.throwIfAborted();
   const styleId = normalizeOfficeStyleId(input.styleId ?? input.style) || OFFICE_STYLE_ID;
   const brief = workflowBrief(role, dossier, input.audience);
@@ -132,7 +149,12 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   }
   const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
   const revision = normalizeRevision(input.revision);
-  let prepared = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
+  const employerNames = [...new Set(evidence.employers.map((entry) => entry.name))];
+  /** @type {Map<string, {src: string, alt: string, shape?: string}>} */
+  const marks = new Map(typeof loadMarks === "function"
+    ? (await Promise.resolve().then(() => loadMarks(employerNames)).catch(() => [])).map((/** @type {any} */ mark) => [mark.slug, mark])
+    : []);
+  let prepared = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision), marks);
   const version = suppliedVersion || input.packetVersion || basename(workDir);
   if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
@@ -143,7 +165,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   if (!revision?.resume && rendered.continuation?.page?.length) {
     let fitted = false;
     for (const lines of RESUME_LINES_COMPACT) {
-      const compact = composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines);
+      const compact = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines), marks);
       const onePage = await renderPacket({ workDir, packetId, role, dossier, brief, prepared: compact, signal });
       if (!onePage.continuation?.page?.length) { prepared = compact; rendered = onePage; fitted = true; break; }
     }

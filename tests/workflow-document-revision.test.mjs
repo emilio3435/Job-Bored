@@ -188,3 +188,22 @@ test("round-1 repairs: raw paragraph length, bound resets, and no approval while
   assert.throws(() => applyWorkflowAction(ready, action("approval", { version: "h-1", grants: ["profile"] }, 4), NOW, ok), /Review the current form/);
   assert.throws(() => applyWorkflowAction(ready, action("receipt", { version: "h-1", confirmationId: "c-1" }, 5), NOW, ok), /Confirm the approved submission/);
 });
+
+test("the summary line isn't repeated as a bullet, and overlapping lines aren't both picked", async (t) => {
+  const { buildWorkflowResume } = await import("../server/workflow-office-editorial.mjs");
+  const ledger = { ...LEDGER, claims: [
+    ...LEDGER.claims,
+    { id: "budget", kind: "achievement", verified: true, employerId: "work", text: "Directed campaign measurement for a $10M+ annual portfolio.", sourceRefs: ["resume#budget"] },
+    { id: "budget-again", kind: "achievement", verified: true, employerId: "work", text: "Owned a $10M+ annual campaign measurement budget for the growth team.", sourceRefs: ["resume#budget2"], overlaps: ["budget"] },
+  ] };
+  const { evidence } = await inputs(t, ledger);
+  const { dossier, role } = opportunity(evidence);
+  const { workflowBrief } = await import("../server/workflow-office-evidence.mjs");
+  const resume = buildWorkflowResume(evidence, workflowBrief(role, dossier));
+  const bullets = resume.experience.flatMap((entry) => entry.bullets.map((span) => span.claimId));
+  assert.ok(!bullets.includes(resume.summary.claimId), "the summary's line is not printed again as a bullet");
+  assert.ok(!(bullets.includes("budget") && bullets.includes("budget-again")), "two overlapping lines are not both picked");
+  const picked = buildWorkflowResume(evidence, workflowBrief(role, dossier), { selection: ["budget", "budget-again", "weekly"] });
+  const chosen = picked.experience.flatMap((entry) => entry.bullets.map((span) => span.claimId)).concat(picked.summary.claimId);
+  assert.ok(chosen.includes("budget") && chosen.includes("budget-again"), "the owner's own selection keeps both");
+});

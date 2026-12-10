@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { normalizeWorkflowAudience, workflowOfficeError, workflowSha256 } from "./workflow-office-style.mjs";
 
-/** @typedef {{ id: string, kind?: string, text: string, employerId?: string | null, sourceRefs: string[], tools?: string[], metrics?: {token: string, unit?: string}[], tags?: string[], transferable?: string[], permission?: string }} ApprovedClaim */
+/** @typedef {{ id: string, kind?: string, text: string, employerId?: string | null, sourceRefs: string[], tools?: string[], metrics?: {token: string, unit?: string}[], tags?: string[], transferable?: string[], permission?: string, overlaps?: string[] }} ApprovedClaim */
 /** @typedef {{id: string, name: string, title?: string, location?: string, start?: string | null, end?: string | null, scope?: string, site?: string, sourceRefs?: string[]}} Employer */
 /** @typedef {{name: string, headline?: string, contact: Record<string, string>}} Candidate */
 /** @typedef {{id: string, text: string, kind: "required" | "preferred" | "context" | "unknown", source: string}} TargetRequirement */

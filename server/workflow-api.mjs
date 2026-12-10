@@ -118,7 +118,9 @@ async function createOperations({ env, preview }) {
         ]);
         if (!args.dossier) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
         const input = { ...args.input, office: pinned ?? sourcesFor(args.role.id), packetVersion: version };
-        const packet = await prepareWorkflowDraft({ ...args, dossier: args.dossier, input, workDir, version, renderPacket: renderWorkflowPacket });
+        /* The preview stays offline: only a live draft reads or looks up employer logos. */
+        const loadMarks = preview ? undefined : async (/** @type {string[]} */ names) => (await import("./brand-logos.mjs")).loadEmployerMarks(names);
+        const packet = await prepareWorkflowDraft({ ...args, dossier: args.dossier, input, workDir, version, renderPacket: renderWorkflowPacket, loadMarks });
         args.signal.throwIfAborted();
         const output = { ...packet, version, _sources: input.office, files: packet.files.map((file) => ({ ...file, sha256: file.sha256 ?? "" })) };
         await writeFile(`${manifest}.tmp`, JSON.stringify(output), { mode: 0o600 });

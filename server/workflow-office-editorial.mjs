@@ -26,14 +26,15 @@ function approvedDate(value) {
   return "";
 }
 
-/** @param {import("./workflow-office-evidence.mjs").Employer} employer @param {ApprovedClaim[]} claims @returns {ResumeEntry} */
-function employmentEntry(employer, claims) {
+/** @param {import("./workflow-office-evidence.mjs").Employer} employer @param {ApprovedClaim[]} claims @param {ApprovedClaim[]} [support] @returns {ResumeEntry} */
+function employmentEntry(employer, claims, support = claims) {
   const organization = employer.name;
   const title = isCleanEditorialText(employer.title) ? evidenceText(employer.title) : "";
   const start = approvedDate(employer.start);
   const end = approvedDate(employer.end);
   const dates = start && end && start !== end ? `${start}–${end}` : start || end;
-  const refs = Array.isArray(employer.sourceRefs) && employer.sourceRefs.length ? employer.sourceRefs : claims.flatMap((claim) => claim.sourceRefs);
+  /* An entry printed without bullets still names its source through the employer's approved lines. */
+  const refs = Array.isArray(employer.sourceRefs) && employer.sourceRefs.length ? employer.sourceRefs : (claims.length ? claims : support).flatMap((claim) => claim.sourceRefs);
   return {
     organization, title, dates, scope: employer.scope,
     organizationSpan: span(organization, `employer:${employer.id}:name`, "candidate", refs),
@@ -49,7 +50,7 @@ function employmentEntry(employer, claims) {
 const RESUME_LINES = { lead: 5, recent: 3, earlier: 2, project: 3, projects: 3 };
 /* A shorter budget for when the full one spills a little onto page two:
    a one-page résumé beats a second page holding a line or two. */
-export const RESUME_LINES_COMPACT = [{ lead: 4, recent: 2, earlier: 1, project: 2, projects: 2 }, { lead: 3, recent: 1, earlier: 1, project: 2, projects: 2 }];
+export const RESUME_LINES_COMPACT = [{ lead: 4, recent: 2, earlier: 1, project: 2, projects: 2 }, { lead: 3, recent: 2, earlier: 1, project: 2, projects: 1 }, { lead: 3, recent: 1, earlier: 1, project: 2, projects: 2 }];
 
 /**
  * @param {WorkflowEvidence} evidence @param {WorkflowBrief | null} brief
@@ -69,15 +70,42 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
   const pool = chosenIds ? ranked.filter(({ claim }) => chosenIds.has(claim.id)) : ranked;
   const featured = pool.find(({ claim }) => claim.employerId && !projectEvidence.some(({ entry }) => entry.id === claim.employerId) && claim.kind !== "role")?.claim;
   const sortClaims = (/** @type {ApprovedClaim[]} */ claims) => claims.sort((a, b) => (rank.get(a.id)?.index || 0) - (rank.get(b.id)?.index || 0));
+  const summaryClaim = featured || pool.find(({ claim }) => claim.employerId)?.claim || pool[0]?.claim || evidence.claims[0];
+  /* The summary already says its line, so the bullets skip it when the
+     entry has another line to show. JobBored's own picks also skip a line
+     the ledger marks as overlapping one already chosen (two lines carrying
+     the same "$10M+"), keeping the higher-ranked of the two. The owner's
+     selection is kept as chosen, apart from the summary repeat. */
+  const taken = new Set(master ? [] : [summaryClaim?.id]);
+  const overlaps = (/** @type {ApprovedClaim} */ claim) => [...taken].some((id) => {
+    const other = evidence.claims.find((item) => item.id === id);
+    return (Array.isArray(claim.overlaps) && claim.overlaps.includes(id)) || (Array.isArray(other?.overlaps) && other.overlaps.includes(claim.id));
+  });
+  /** @param {ApprovedClaim[]} claims @param {number} limit */
+  const distinct = (claims, limit) => {
+    /** @type {ApprovedClaim[]} */
+    const picked = [];
+    for (const claim of claims) {
+      if (picked.length >= limit) break;
+      if (claim.id === summaryClaim?.id || overlaps(claim)) continue;
+      picked.push(claim); taken.add(claim.id);
+    }
+    /* An entry whose only line is the summary, or overlaps one already
+       shown, keeps its heading and prints no bullet. */
+    return picked.length || claims.every((claim) => claim.id === summaryClaim?.id || overlaps(claim)) ? picked : claims.slice(0, Math.min(1, limit));
+  };
+  /** @param {ApprovedClaim[]} picked */
+  const withoutSummary = (picked) => picked.length > 1 ? picked.filter((claim) => claim.id !== summaryClaim?.id) : picked;
   const experience = employment.flatMap((entry, index) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
     if (chosenIds) {
-      const picked = sortClaims(eligible.filter((claim) => chosenIds.has(claim.id)));
+      const picked = withoutSummary(sortClaims(eligible.filter((claim) => chosenIds.has(claim.id))));
       return picked.length ? [employmentEntry(entry, picked)] : [];
     }
-    const limit = master ? eligible.length : index === 0 ? lines.lead : index < 3 ? lines.recent : lines.earlier;
-    return [employmentEntry(entry, sortClaims(eligible).slice(0, limit))];
+    if (master) return [employmentEntry(entry, sortClaims(eligible))];
+    const limit = index === 0 ? lines.lead : index < 3 ? lines.recent : lines.earlier;
+    return [employmentEntry(entry, distinct(sortClaims(eligible), limit), eligible)];
   });
   // Expanding the master's source coverage must not silently invent a match
   // on the targeted CV. A project below the relevance threshold stays out.
@@ -87,14 +115,13 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
     const limit = master ? eligible.length : lines.project;
-    const chosen = chosenIds ? eligible.filter((claim) => chosenIds.has(claim.id)) : sortClaims(eligible).slice(0, limit);
+    const chosen = chosenIds ? withoutSummary(eligible.filter((claim) => chosenIds.has(claim.id))) : master ? eligible : distinct(sortClaims(eligible), limit);
     if (!chosen.length) return [];
     // In the approved source order, the test description precedes its result.
     return [employmentEntry(entry, eligible.sort((a, b) => evidence.claims.indexOf(a) - evidence.claims.indexOf(b)).filter((claim) => chosen.includes(claim)))];
   });
   const first = experience[0] || projects[0];
   const headlineSpan = first?.titleSpan || span("Professional experience", "structure:experience", "structure", []);
-  const summaryClaim = featured || pool.find(({ claim }) => claim.employerId)?.claim || pool[0]?.claim || evidence.claims[0];
   let summary = proofSpan(summaryClaim);
   if (ownership && first?.title && summaryClaim.employerId === employment[0]?.id && OWNERSHIP_VERBS.test(summary.text)) {
     // Keep all of the claim's exact words. A sentence break gives the
