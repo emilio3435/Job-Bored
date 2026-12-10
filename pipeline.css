@@ -509,6 +509,39 @@ body.jb-v2 [data-region="pipeline"] .pipe-board {
   transition: grid-template-columns var(--jb-transition-base);
 }
 
+body.jb-v2 [data-region="pipeline"] .pipe-board[data-local-workflow] {
+  --pipe-col-applying: var(--pipe-col-open);
+  grid-template-columns:
+    var(--pipe-col-new)
+    var(--pipe-col-researching)
+    var(--pipe-col-applying)
+    var(--pipe-col-applied)
+    var(--pipe-col-phone-screen)
+    var(--pipe-col-interviewing)
+    var(--pipe-col-offer);
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-col[data-stage="applying"] {
+  --pipe-stage: var(--jb-stage-researching);
+}
+
+.pipe-sticker__workflow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .6rem;
+  padding-block: .35rem;
+  font-size: .75rem;
+}
+
+.pipe-sticker__workflow button {
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--jb-line);
+  border-radius: .35rem;
+  padding: .25rem .45rem;
+}
+
 /* UX01 C19 (TR-08 / AX-01): the single focused column that took
    minmax(0, 1fr) is gone. It squeezed to 22 px at 375; now every open stage
    keeps --pipe-col-open and the shell scrolls, or the list view takes over. */
@@ -1424,6 +1457,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-shell[data-view="list"] .pipe-col__bod
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-col__toggle,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-col[data-collapsed="true"] .pipe-col__toggle,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker__favorite,
+body.jb-v2 [data-region="pipeline"][data-view="list"] .jb-a11y-stage-menu__trigger,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-tool__chip {
   width: auto;
   height: auto;
@@ -1587,7 +1621,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
 /* On a fine pointer the card's tools (edit, favorite, Move to stage) sit
    out of the flow at the card's foot and appear on hover or keyboard focus,
    so a resting card is only as tall as its facts. A favorited star stays. */
-@media (pointer: fine) {
+@media (pointer: fine) and (min-width: 761px) {
   body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__head {
     grid-template-columns: minmax(0, 1fr) auto;
   }

@@ -300,9 +300,9 @@
       "properties": {
         "family": {
           "enum": [
-            "signal",
+            "editorial",
             "dossier",
-            "editorial"
+            "signal"
           ]
         },
         "version": {
@@ -593,10 +593,22 @@
       }
     },
     "inputs": {
-      "description": "Fingerprints of what the run drafted from (resume text, claim ledger, posting), so a thin package can be traced to a thin input.",
+      "description": "Fingerprints of the draft inputs and optional style metadata.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "style": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "revision", "hash", "scope"],
+          "properties": {
+            "id": { "const": "office-v3" },
+            "revision": { "type": "string", "pattern": "^[0-9a-f]{7,64}$" },
+            "hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "scope": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "enum": ["resume", "coverLetter"] } }
+          }
+        },
+        "audience": { "enum": ["job", "client", "prospect"] },
         "resume": {
           "type": "object",
           "required": [

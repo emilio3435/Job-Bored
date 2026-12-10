@@ -148,7 +148,7 @@ export function coverLetterText(model) {
   if (rail.length) blocks.push(rail);
   blocks.push([letter.salutation]);
   for (const paragraph of letter.paragraphs || []) blocks.push([wrapText(paragraph.text, opts.wrap)]);
-  blocks.push([letter.signoff || "Best,", model.identity.name]);
+  blocks.push([letter.signoff || "Best,", letter.signature || model.identity.name]);
   return `${blocks.map((b) => b.join("\n")).join("\n\n")}\n`;
 }
 

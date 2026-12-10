@@ -497,25 +497,33 @@
     var ae = document.activeElement;
     var fromView = state.view && state.view !== "role" ? state.view : null;
     var selector = null;
+    var selectorFor = null;
     if (ae && ae !== document.body && typeof ae.closest === "function") {
       var sticker = ae.closest(".pipe-sticker[data-stable-key]");
       var todayBtn = ae.closest("[data-today-key]");
       var leadBtn = ae.closest("[data-lead-action]");
       if (sticker) {
         fromView = "pipeline";
-        selector = '.pipe-sticker[data-stable-key="' + cssEscape(sticker.getAttribute("data-stable-key")) + '"]';
+        selectorFor = function (key) { return '.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]'; };
+        selector = selectorFor(sticker.getAttribute("data-stable-key"));
       } else if (todayBtn) {
         fromView = "today";
-        selector = '[data-today-action][data-today-key="' + cssEscape(todayBtn.getAttribute("data-today-key")) + '"]';
+        selectorFor = function (key) { return '[data-today-action][data-today-key="' + cssEscape(key) + '"]'; };
+        selector = selectorFor(todayBtn.getAttribute("data-today-key"));
       } else if (leadBtn) {
         fromView = "today";
-        selector = '[data-lead-action="open-dossier"][data-key="' + cssEscape(leadBtn.getAttribute("data-key")) + '"]';
+        selectorFor = function (key) { return '[data-lead-action="open-dossier"][data-key="' + cssEscape(key) + '"]'; };
+        selector = selectorFor(leadBtn.getAttribute("data-key"));
       }
     }
     if (!selector && jobKey != null && fromView === "pipeline") {
-      selector = '.pipe-sticker[data-stable-key="' + cssEscape(jobKey) + '"]';
+      selectorFor = function (key) { return '.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]'; };
+      selector = selectorFor(jobKey);
     }
-    state.returnTo = { view: fromView || "pipeline", selector: selector };
+    var writer = root.JobBoredApp?.sheetsWrite;
+    var ref = root.JBRoleWorkflow?.enabled() && jobKey != null && writer?.jobRefAt
+      ? writer.jobRefAt(Number(jobKey)) : null;
+    state.returnTo = { view: fromView || "pipeline", selector: selector, selectorFor: selectorFor, ref: ref };
   }
 
   function focusable(node) {
@@ -565,7 +573,13 @@
     if (!back.selector) return;
     /* The board may re-render on close; look the opener up after it has. */
     root.setTimeout(function () {
-      var node = document.querySelector(back.selector);
+      var selector = back.selector;
+      var writer = root.JobBoredApp?.sheetsWrite;
+      if (back.ref && back.selectorFor && writer?.indexOfJobRef) {
+        var key = writer.indexOfJobRef(back.ref);
+        selector = key >= 0 ? back.selectorFor(key) : null;
+      }
+      var node = selector ? document.querySelector(selector) : null;
       var target = focusable(node);
       if (target && typeof target.focus === "function") target.focus();
       else focusView(back.view);

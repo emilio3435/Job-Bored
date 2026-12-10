@@ -20,14 +20,12 @@
 
   {{#if letter.headline}}<h2 class="headline">{{letter.headline}}</h2>{{/if}}
 
-  <p class="standfirst">
-    <span class="salute" data-node="{{letter.salutationNodeId}}">{{letter.salutation}}</span>
-    {{#if letter.lede}}<span data-paragraph="{{letter.lede.id}}"{{#if letter.lede.claimId}} data-claim="{{letter.lede.claimId}}"{{/if}} data-node="{{letter.lede.nodeId}}">{{letter.lede.html}}</span>{{/if}}
-  </p>
+  <p class="standfirst salute" data-node="{{letter.salutationNodeId}}">{{letter.salutation}}</p>
+  {{#if letter.lede}}<p class="standfirst lede" data-paragraph="{{letter.lede.id}}"{{#if letter.lede.claimId}} data-claim="{{letter.lede.claimId}}"{{/if}}{{#if letter.lede.supportClaimIds}} data-claims="{{letter.lede.supportClaimIds}}"{{/if}} data-node="{{letter.lede.nodeId}}">{{letter.lede.html}}</p>{{/if}}
 
   <section class="feature{{#unless letter.pullQuote}} no-margin{{/unless}}">
     <div class="prose">
-      {{#each letter.body}}<p data-paragraph="{{id}}"{{#if claimId}} data-claim="{{claimId}}"{{/if}} data-node="{{nodeId}}">{{html}}</p>
+      {{#each letter.body}}<p data-paragraph="{{id}}"{{#if claimId}} data-claim="{{claimId}}"{{/if}}{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</p>
       {{/each}}
     </div>
     {{#if letter.pullQuote}}
@@ -39,7 +37,7 @@
 
   <div class="sign">
     <p class="off">{{letter.signoff}}</p>
-    <p class="who">{{identity.name}}</p>
+    <p class="who">{{letter.signature}}</p>
     {{#if identity.contact.signatureText}}<p class="how">{{identity.contact.signatureText}}</p>{{/if}}
   </div>
 

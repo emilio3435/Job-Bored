@@ -1,0 +1,309 @@
+import { createHash } from "node:crypto";
+import { workflowError } from "./workflow-store.mjs";
+
+/** @typedef {import("./workflow-types.d.mts").WorkflowAction} WorkflowAction */
+/** @typedef {import("./workflow-types.d.mts").ActionInput} ActionInput */
+/** @typedef {import("./workflow-types.d.mts").ActionType} ActionType */
+/** @typedef {import("./workflow-types.d.mts").JobKind} JobKind */
+/** @typedef {import("./workflow-types.d.mts").StoredRole} StoredRole */
+/** @typedef {import("./workflow-types.d.mts").ApprovedPaths} ApprovedPaths */
+/** @typedef {import("./workflow-types.d.mts").ApprovalOps} ApprovalOps */
+
+export const WORKFLOW_CONTRACT = "job-bored-workflow.v1";
+/** @type {JobKind[]} */
+export const JOB_KINDS = ["research", "draft", "form", "audit"];
+const STAGES = new Set(["New", "Researching", "Applied", "Phone Screen", "Interviewing", "Offer", "Rejected", "Passed", "Expired", "Dismissed"]);
+const AUDIENCES = new Set(["job", "consulting", "prospect"]);
+const DECISIONS = new Set(["apply", "hold", "pass"]);
+const ACTIVE_JOB = new Set(["queued", "running"]);
+const TYPES = new Set(["transition", "research", "draft", "applying", "cancelApplying", "retry", "dismiss", "decision", "answers", "approval", "receipt", "recorded"]);
+const SNAPSHOT_FIELDS = ["title", "company", "url", "link", "stage", "audience", "requisition", "location", "employmentType", "schedule", "pay", "remote", "source", "notes"];
+
+/** @param {string | Buffer} value */
+export const hashValue = (value) => createHash("sha256").update(value).digest("hex");
+/** @param {unknown} value @returns {value is Record<string, unknown>} */
+const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value));
+/** @param {unknown} value @param {number} [max] */
+const text = (value, max = 300) => typeof value === "string" ? value.trim().slice(0, max) : "";
+/** @param {string} value */
+const stage = (value) => value === "Discovered" || value === "Discovery" ? "New" : value;
+/** @param {unknown} value @returns {value is string} */
+const validRoleId = (value) => typeof value === "string" && value.length > 0 && value.length <= 1500 && !/[\u0000-\u0020]/u.test(value);
+/** @param {unknown} value @returns {value is string} */
+const validSheetId = (value) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,160}$/.test(value);
+
+/** @param {unknown} sheetId @param {unknown} [roleId] */
+export function normalizeWorkflowScope(sheetId, roleId = undefined) {
+  if (!validSheetId(sheetId) || (roleId !== undefined && !validRoleId(roleId))) {
+    throw workflowError("workflow_bad_identity", "Choose a valid Sheet and stable role before starting work.", 400);
+  }
+  return { sheetId, roleId };
+}
+
+/** @param {unknown} value @returns {unknown} */
+function sortedValue(value) {
+  if (Array.isArray(value)) return value.map(sortedValue);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedValue(value[key])]));
+}
+
+/** @param {WorkflowAction} action */
+export function fingerprintAction(action) {
+  return hashValue(JSON.stringify(sortedValue(action)));
+}
+
+/** @param {unknown} body @returns {WorkflowAction} */
+export function normalizeWorkflowAction(body) {
+  if (!isRecord(body)) throw workflowError("workflow_bad_action", "Provide a workflow action.", 400);
+  const { sheetId, roleId } = normalizeWorkflowScope(body.sheetId, body.roleId ?? null);
+  if (typeof roleId !== "string") throw workflowError("workflow_bad_identity", "Choose a stable role before starting work.", 400);
+  const { actionId, type } = body;
+  if (typeof actionId !== "string" || !/^[a-zA-Z0-9:._-]{8,180}$/.test(actionId) || typeof type !== "string" || !TYPES.has(type)) {
+    throw workflowError("workflow_bad_action", "Provide a recognized action and unique action ID.", 400);
+  }
+  const rawRole = isRecord(body.role) ? body.role : {};
+  const snapshot = Object.fromEntries(SNAPSHOT_FIELDS.flatMap((key) => {
+    const value = text(rawRole[key], ["url", "link", "notes"].includes(key) ? 2000 : 300);
+    return value ? [[key, value]] : [];
+  }));
+  if (!snapshot.url && snapshot.link) snapshot.url = snapshot.link;
+  snapshot.stage = stage(snapshot.stage);
+  const from = stage(text(body.from));
+  const to = stage(text(body.to));
+  const input = normalizeInput(type, body.input);
+  if (type === "transition" && (!STAGES.has(from) || !STAGES.has(to))) {
+    throw workflowError("workflow_bad_transition", "Provide the committed previous and next stages.", 400);
+  }
+  return { sheetId, roleId, actionId, type: /** @type {ActionType} */ (type), snapshot, from, to, input };
+}
+
+/** @param {string} type @param {unknown} raw @returns {ActionInput} */
+function normalizeInput(type, raw) {
+  const input = isRecord(raw) ? raw : {};
+  switch (type) {
+    case "transition":
+      return { undo: input.undo === true, sourceSnapshotRef: text(input.sourceSnapshotRef, 300), receiptId: text(input.receiptId, 180) };
+    case "research": {
+      const description = typeof input.description === "string" ? input.description : "";
+      if (description.length > 60_000) throw workflowError("workflow_description_too_long", "Use a posting description of 60,000 characters or fewer.", 400);
+      return { description, sourceUrl: text(input.sourceUrl, 2000) };
+    }
+    case "draft": {
+      const audience = text(input.audience, 40);
+      if (audience && !AUDIENCES.has(audience)) {
+        throw workflowError("workflow_bad_audience", "Choose a job application, consulting client, or prospect introduction.", 400);
+      }
+      return { audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion: text(input.dossierVersion, 180) };
+    }
+    case "retry":
+      if (!JOB_KINDS.some((kind) => kind === input.job)) throw workflowError("workflow_bad_retry", "Choose the work that should be retried.", 400);
+      return { job: /** @type {JobKind} */ (input.job) };
+    case "decision":
+      if (typeof input.decision !== "string" || !DECISIONS.has(input.decision)) throw workflowError("workflow_bad_decision", "Choose Apply, Hold, or Pass.", 400);
+      return { decision: input.decision };
+    case "answers":
+      if (!Array.isArray(input.answers) || input.answers.length > 80 || JSON.stringify(input.answers).length > 60_000) {
+        throw workflowError("workflow_bad_answers", "Provide prepared screening answers with evidence references.", 400);
+      }
+      return { answers: input.answers.map((answer) => ({
+        fieldId: text(answer?.fieldId, 180),
+        fieldSignature: text(answer?.fieldSignature, 180),
+        version: text(answer?.version, 180),
+        value: text(answer?.value, 10_000),
+        evidenceRefs: Array.isArray(answer?.evidenceRefs) ? answer.evidenceRefs.slice(0, 40).map((/** @type {unknown} */ ref) => text(ref, 300)).filter(Boolean) : [],
+      })) };
+    case "approval":
+      return { version: text(input.version, 180), grants: Array.isArray(input.grants) ? input.grants.slice(0, 10).map((grant) => text(grant, 60)) : [] };
+    case "receipt":
+      return {
+        version: text(input.version, 180), confirmationId: text(input.confirmationId, 200),
+        confirmedAt: text(input.confirmedAt, 70), destination: text(input.destination, 2000),
+        files: Array.isArray(input.files) ? input.files.slice(0, 10).map((file) => ({
+          fieldId: text(file?.fieldId, 180), id: text(file?.id, 100),
+          sha256: text(file?.sha256, 64), filename: text(file?.filename, 200),
+        })) : [],
+        ownerConfirmed: input.ownerConfirmed === true,
+      };
+    case "recorded":
+      return { receiptId: text(input.receiptId, 180) };
+    default:
+      return {};
+  }
+}
+
+/** @param {WorkflowAction} action @param {string} now @returns {StoredRole} */
+function newRole(action, now) {
+  return {
+    sheetId: action.sheetId, roleId: action.roleId, snapshot: {},
+    stage: action.from || (STAGES.has(action.snapshot.stage) ? action.snapshot.stage : "New"),
+    dossier: null, packet: null, packetHistory: [], applying: null, decision: null, receipt: null,
+    jobs: { research: null, draft: null, form: null, audit: null },
+    revision: 0, createdAt: now, updatedAt: now,
+  };
+}
+
+/** @param {StoredRole} role */
+function canDraft(role) {
+  return role.stage === "Researching" && role.dossier?.status === "ready";
+}
+
+/** @param {StoredRole} role @param {JobKind} kind @param {{actionId:string,input?:ActionInput}} action @param {string} now @param {{replace?:boolean,input?:ActionInput,pinned?:ApprovedPaths|null}} [options] */
+function beginJob(role, kind, action, now, options = {}) {
+  const current = role.jobs[kind];
+  if (current && ACTIVE_JOB.has(current.status) && !options.replace) return false;
+  role.jobs[kind] = {
+    kind, actionId: action.actionId, status: "queued", queuedAt: now, runs: 0,
+    attemptId: ["form", "audit"].includes(kind) ? role.applying?.attemptId : null,
+    context: {
+      snapshot: role.snapshot, dossier: role.dossier, packet: role.packet,
+      answers: role.applying?.answers ?? [], input: options.input ?? action.input ?? {},
+      pinned: options.pinned ?? null,
+    },
+  };
+  return true;
+}
+
+/** @param {StoredRole} role @param {JobKind[]} kinds @param {string} now */
+export function supersedeJobs(role, kinds, now) {
+  for (const kind of kinds) {
+    const job = role.jobs[kind];
+    if (job && ACTIVE_JOB.has(job.status)) {
+      role.jobs[kind] = { ...job, status: "superseded", finishedAt: now };
+    }
+  }
+}
+
+/** @param {StoredRole} role @param {string} now */
+function leaveApplying(role, now) {
+  if (role.applying) {
+    role.applying.status = "superseded";
+    role.applying.approval = null;
+    role.applying.finishedAt = now;
+  }
+  supersedeJobs(role, ["form", "audit"], now);
+}
+
+/** @param {StoredRole} role @param {{actionId:string}} action @param {string} now */
+export function queueAudit(role, action, now) {
+  if (!role.applying || role.applying.status === "superseded") return;
+  if (role.packet) {
+    beginJob(role, "audit", action, now, { replace: true, input: {} });
+  } else {
+    role.jobs.audit = { kind: "audit", status: "blocked", error: "Waiting for draft", actionId: action.actionId, runs: 0, finishedAt: now };
+    role.applying.audit = { status: "waiting-for-draft" };
+  }
+}
+
+/** @param {StoredRole} role */
+function requireResearching(role) {
+  if (role.stage !== "Researching") {
+    throw workflowError("workflow_stage_changed", "Move the role to Researching before starting this work.");
+  }
+}
+
+/** @param {StoredRole|null} existing @param {WorkflowAction} action @param {string} now @param {ApprovalOps} [dependencies] @param {ApprovedPaths|null} [pinned] */
+export function applyWorkflowAction(existing, action, now, dependencies = {}, pinned = null) {
+  const role = existing ?? newRole(action, now);
+  const input = action.input;
+  role.snapshot = { ...role.snapshot, ...action.snapshot };
+  switch (action.type) {
+    case "transition":
+      if (action.to === "Applied" && input.receiptId && role.receipt?.id === input.receiptId) {
+        role.receipt = { ...role.receipt, status: "recorded", recordedAt: role.receipt.recordedAt ?? now };
+      }
+      if (role.stage === action.to) break;
+      if (role.stage !== action.from && !(action.input.undo && role.stage === "Dismissed")) {
+        throw workflowError("workflow_stage_changed", "A newer stage is already saved for this role.");
+      }
+      role.stage = action.to;
+      if (action.to !== "Researching") {
+        supersedeJobs(role, JOB_KINDS, now);
+        leaveApplying(role, now);
+      } else if (action.from === "New" && !input.undo) {
+        beginJob(role, "research", action, now);
+      }
+      break;
+    case "dismiss":
+      role.stage = "Dismissed";
+      supersedeJobs(role, JOB_KINDS, now);
+      leaveApplying(role, now);
+      break;
+    case "research":
+      requireResearching(role);
+      beginJob(role, "research", action, now, { replace: Boolean(input.description) });
+      break;
+    case "draft":
+      if (input.dossierVersion && input.dossierVersion !== role.dossier?.version) {
+        throw workflowError("workflow_dossier_changed", "Reload the current dossier before drafting.");
+      }
+      if (!canDraft(role)) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
+      beginJob(role, "draft", action, now, { pinned });
+      break;
+    case "applying":
+      requireResearching(role);
+      if (role.applying && role.applying.status !== "superseded") break;
+      role.applying = { attemptId: action.actionId, status: "preparing", form: null, audit: null, handoff: null, approval: null, answers: [], startedAt: now };
+      beginJob(role, "form", action, now);
+      queueAudit(role, action, now);
+      break;
+    case "cancelApplying":
+      leaveApplying(role, now);
+      break;
+    case "retry": {
+      if (!input.job) break;
+      const previous = role.jobs[input.job];
+      if (!previous || ACTIVE_JOB.has(previous.status) || (input.job === "draft" && previous.status === "complete")) break;
+      requireResearching(role);
+      if (input.job === "draft" && !canDraft(role)) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
+      if (input.job === "audit") {
+        queueAudit(role, action, now);
+      } else if (input.job !== "form" || (role.applying && role.applying.status !== "superseded")) {
+        beginJob(role, input.job, action, now, { input: previous.context?.input ?? {}, pinned: previous.context?.pinned ?? pinned });
+      }
+      break;
+    }
+    case "decision":
+      role.decision = input.decision ?? null;
+      break;
+    case "answers":
+      if (!role.applying || role.applying.status === "superseded") throw workflowError("workflow_applying_needed", "Open the Applying work before preparing answers.");
+      if (JSON.stringify(role.applying.answers) !== JSON.stringify(input.answers)) {
+        role.applying.answers = input.answers ?? [];
+        role.applying.approval = null;
+        queueAudit(role, action, now);
+      }
+      break;
+    case "approval": {
+      const outcome = dependencies.validateApproval?.({ handoff: role.applying?.handoff, approval: input, now: () => new Date(now) });
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.approval || [role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE_JOB.has(job.status))) {
+        throw workflowError(outcome?.code || "workflow_approval_blocked", outcome?.detail || "Review the current form and materials before approving.");
+      }
+      role.applying.approval = outcome.approval;
+      break;
+    }
+    case "receipt": {
+      if (role.receipt && role.receipt.confirmationId === input.confirmationId && role.receipt.version === input.version) break;
+      if (role.receipt) throw workflowError("workflow_receipt_exists", "This role already has a submission receipt.");
+      const outcome = dependencies.validateReceipt?.({ handoff: role.applying?.handoff, approval: role.applying?.approval, receipt: input, now: () => new Date(now) });
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.receipt || [role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE_JOB.has(job.status))) {
+        throw workflowError(outcome?.code || "workflow_receipt_blocked", outcome?.detail || "Confirm the approved submission before recording it.");
+      }
+      role.receipt = outcome.receipt;
+      break;
+    }
+    case "recorded":
+      if (role.stage !== "Applied") throw workflowError("workflow_stage_pending", "Finish the guarded Applied stage write before recording this receipt.");
+      if (!role.receipt || role.receipt.id !== input.receiptId) throw workflowError("workflow_unknown_receipt", "Confirm the matching submission receipt first.");
+      role.receipt = { ...role.receipt, status: "recorded", recordedAt: role.receipt.recordedAt ?? now };
+      break;
+  }
+  role.snapshot.stage = role.stage;
+  return role;
+}
+
+/** @param {StoredRole} role @param {string} now */
+export function finalizeRole(role, now) {
+  role.updatedAt = now;
+  role.revision += 1;
+  return role;
+}

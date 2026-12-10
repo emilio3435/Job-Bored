@@ -931,6 +931,7 @@
         window.removeEventListener("scroll", onViewportChange, true);
         window.removeEventListener("resize", onViewportChange);
       }
+      if (typeof o.onOpenChange === "function") o.onOpenChange(open);
     }
 
     function closeMenu(restoreFocus) {

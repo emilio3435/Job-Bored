@@ -80,14 +80,14 @@ describe("slice 7: visualThemeId is retired from preferences", () => {
   it("should default to the registry family with volt accent and standard density", async () => {
     const { UC } = loadStore();
     assert.ok(!("visualThemeId" in UC.DEFAULT_PREFERENCES), "the retired key leaves DEFAULT_PREFERENCES");
-    assert.equal(UC.DEFAULT_PREFERENCES.materialsTemplate, "signal");
+    assert.equal(UC.DEFAULT_PREFERENCES.materialsTemplate, "editorial");
     assert.equal(UC.DEFAULT_PREFERENCES.materialsAccent, "volt");
     assert.equal(UC.DEFAULT_PREFERENCES.materialsDensity, "standard");
     assert.deepEqual(JSON.parse(JSON.stringify(UC.MATERIALS_ACCENTS)).map((a) => a.id), ["volt", "ink"]);
     assert.deepEqual(JSON.parse(JSON.stringify(UC.MATERIALS_DENSITIES)).map((d) => d.id), ["standard"]);
     const prefs = await UC.getPreferences();
     assert.ok(!("visualThemeId" in prefs), "reads never return the retired key");
-    assert.equal(prefs.materialsTemplate, "signal");
+    assert.equal(prefs.materialsTemplate, "editorial");
     assert.equal(prefs.materialsAccent, "volt");
     assert.equal(prefs.materialsDensity, "standard");
   });
@@ -99,7 +99,7 @@ describe("slice 7: visualThemeId is retired from preferences", () => {
       ["serif_emphasis", "editorial", "volt"],
       ["muted", "signal", "ink"],
       ["high_contrast", "signal", "ink"],
-      ["not-a-theme", "signal", "volt"],
+      ["not-a-theme", "editorial", "volt"],
     ];
     for (const [theme, family, accent] of cases) {
       const { UC } = loadStore({ preferences: { visualThemeId: theme, tone: "warm" } });
@@ -175,7 +175,7 @@ describe("slice 7: visual-themes.js is a thin adapter over the registry list", (
       [...familyIds()].sort(),
       "the adapter fallback stays identical to the server registry list",
     );
-    assert.equal(VT.getDefaultVisualThemeId(), "signal");
+    assert.equal(VT.getDefaultVisualThemeId(), "editorial");
     assert.equal(VT.resolveVisualTheme("editorial").label, "Editorial");
   });
 });

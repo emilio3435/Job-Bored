@@ -109,8 +109,9 @@ describe("P0 — the dossier never prints a claim it has not earned", () => {
     assert.match(out, /data-pill="closes"[\s\S]*?Closed 3 days ago/);
     assert.doesNotMatch(out, /case__pill--open/);
   });
-  it("a live posting still gets its open pill", () => {
-    assert.match(html(), /case__pill--open/);
+  it("an active role with a URL still shows an unchecked posting", () => {
+    assert.match(html(), /case__pill--unchecked">Posting unchecked/);
+    assert.doesNotMatch(html(), /case__pill--open/);
   });
 
   /* P0-5. The caption branched only on `drafting`, so 0/4 read "All ready". */
@@ -342,7 +343,8 @@ describe("P2 — the copy says what it means", () => {
   it("source tags read as English, not as SHEET / SCRAPE / AI / DERIVED / FILES", () => {
     /* The `ai` tag hangs off model-written prose, so this needs a role that
        has some: the fixture's talking points are empty. */
-    const out = html({ vmPatch: { enrichment: { ...baseDeps().vm.job.enrichment, talkingPoints: ["Cut visual drift 80%"] } } });
+    const base = baseDeps().vm.job;
+    const out = html({ postingSource: { kind: "cached", text: [...base.requirements, ...base.enrichment.mustHaves].join("\n") }, vmPatch: { enrichment: { ...base.enrichment, talkingPoints: ["Cut visual drift 80%"] } } });
     assert.match(out, /case__src--sheet" aria-hidden="true">from your sheet</);
     assert.match(out, /case__src--scrape" aria-hidden="true">from the posting</);
     assert.match(out, /case__src--ai" aria-hidden="true">written by AI</);

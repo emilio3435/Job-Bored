@@ -221,7 +221,43 @@ body.jb-v2 [data-region="role"] .case .case__section { min-width: 0; }
    jump (SPEC §5.3). */
 body.jb-v2 [data-region="role"] .case .case__body :is(a, button, input, textarea, select, [tabindex]),
 body.jb-v2 [data-region="role"] .case .case__section { scroll-margin-top: calc(var(--dsr-chrome-h) + 68px); }
-/* The posting in its own words, at the top of the canvas. */
+/* Posting provenance and the current workflow. */
+body.jb-v2 [data-region="role"] .case .case__overview { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 20px; padding: 22px var(--dsr-pad-x); }
+@container dossier (inline-size >= 52rem) {
+  body.jb-v2 [data-region="role"] .case .case__overview { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); }
+  body.jb-v2 [data-region="role"] .case .case__section--workflow,
+  body.jb-v2 [data-region="role"] .case .case__applying { grid-column: 1 / -1; }
+}
+body.jb-v2 [data-region="role"] .case .case__overview :is(a, button, input, textarea, select, summary) { scroll-margin-top: calc(var(--dsr-chrome-h) + 84px); }
+body.jb-v2 [data-region="role"] .case .case__source-line { margin: 0 0 10px; font-size: 12px; color: var(--mute); overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__source-line a,
+body.jb-v2 [data-region="role"] .case .case__packet-files a { color: var(--navy); text-decoration: underline; }
+body.jb-v2 [data-region="role"] .case .case__source-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 11px 14px; margin: 0 0 14px; }
+body.jb-v2 [data-region="role"] .case .case__source-facts dt { margin: 0 0 3px; font-size: 11px; color: var(--mute); }
+body.jb-v2 [data-region="role"] .case .case__source-facts dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__source-details { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px; }
+body.jb-v2 [data-region="role"] .case .case__source-details summary { cursor: pointer; font-size: 13px; font-weight: 600; }
+body.jb-v2 [data-region="role"] .case .case__source-text { margin: 14px 0 0; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__source-details .case__source-line { margin-top: 12px; }
+body.jb-v2 [data-region="role"] .case .case__workflow-state { margin: 0 0 10px; color: var(--navy); font-size: 14px; }
+body.jb-v2 [data-region="role"] .case .case__workflow-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
+body.jb-v2 [data-region="role"] .case .case__workflow-actions .case__btn[aria-pressed="true"] { background: var(--navy); color: var(--parchment); border-color: var(--navy); }
+body.jb-v2 [data-region="role"] .case .case__workflow-actions:empty,
+body.jb-v2 [data-region="role"] .case :is([data-workflow-message], [data-workflow-source-message]):empty { display: none; }
+body.jb-v2 [data-region="role"] .case :is(.case__paste, .case__workflow-options) { display: grid; gap: 10px; margin: 10px 0; }
+body.jb-v2 [data-region="role"] .case .case__workflow-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); max-width: 32rem; }
+body.jb-v2 [data-region="role"] .case :is(.case__paste, .case__workflow-options) label { display: grid; font-size: 13px; gap: 5px; }
+body.jb-v2 [data-region="role"] .case [data-workflow-input] { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--parchment); color: var(--ink); font: inherit; }
+body.jb-v2 [data-region="role"] .case .case__paste textarea { resize: vertical; }
+body.jb-v2 [data-region="role"] .case .case__paste button { justify-self: start; }
+body.jb-v2 [data-region="role"] .case :is(.case__evidence-list, .case__evidence-gaps, .case__packet-files) { margin: 0 0 12px; padding-inline-start: 18px; font-size: 13px; overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__evidence-list p { margin: 0 0 4px; }
+body.jb-v2 [data-region="role"] .case .case__evidence-list li + li { margin-top: 9px; }
+body.jb-v2 [data-region="role"] .case .case__packet-files { display: flex; flex-wrap: wrap; gap: 6px 18px; list-style: none; padding-inline-start: 0; }
+body.jb-v2 [data-region="role"] .case .case__applying { min-width: 0; overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__applying :is(fieldset, textarea, input, select) { min-width: 0; max-width: 100%; }
+body.jb-v2 [data-region="role"] .case .case__applying [data-applying-prompt] { display: block; width: 100%; }
+/* Generated summary on the canvas. */
 body.jb-v2 [data-region="role"] .case .case__quote { margin: 0; padding: 16px 18px; border-left: 3px solid var(--amber); border-radius: 0 8px 8px 0; background: var(--parchment-deep); font-family: var(--serif); font-style: italic; font-size: 16px; line-height: 1.6; color: var(--navy); text-wrap: pretty; }
 body.jb-v2 [data-region="role"] .case .case__quote .case__k { display: block; margin-bottom: 6px; font-family: var(--mono); font-style: normal; font-size: var(--dsr-label); letter-spacing: 0.2em; text-transform: uppercase; color: var(--mute); white-space: nowrap; }
 /* The head wraps. Its title and its provenance chips are each nowrap, so a

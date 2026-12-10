@@ -22,7 +22,7 @@
     "textOrRuns": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/runs" }] },
     "family": {
       "description": "Template registry family. Adding a family adds a value here, a folder under templates/materials/<family>/, and a reference fixture under docs/materials-v3/mocks/.",
-      "enum": ["signal", "dossier", "editorial"]
+      "enum": ["editorial", "dossier", "signal"]
     },
     "logo": {
       "description": "An employer or school mark. Always produced by the brand-logo resolver (upload, then favicon, then monogram) and rendered unaltered: no recolouring, cropping, filters or stretching. Templates never embed their own logo files.",
@@ -71,7 +71,7 @@
       "required": ["family", "version", "pageBudget"],
       "additionalProperties": false,
       "properties": {
-        "family": { "$ref": "#/$defs/family", "default": "signal" },
+        "family": { "$ref": "#/$defs/family", "default": "editorial" },
         "version": { "description": "The family's own version, from templates/materials/<family>/family.json. Part of the cache key as <family>@<version>.", "type": "string" },
         "pageBudget": { "type": "integer", "minimum": 1, "maximum": 2 },
         "accent": { "description": "Optional. Only values listed in the family's family.json are accepted; ink is the grayscale and plain-print fallback every initial family supports.", "enum": ["volt", "ink"] },
@@ -92,7 +92,6 @@
         "targetSource": { "description": "Wave 3: 'role' when the headline is the per-role positioning headline (kept over an unconfirmed profile headline on regenerate).", "type": "string", "enum": ["role"] },
         "contact": {
           "type": "array",
-          "minItems": 1,
           "items": {
             "type": "object",
             "required": ["kind", "text"],
@@ -123,6 +122,7 @@
               "additionalProperties": false,
               "properties": {
                 "runs": { "$ref": "#/$defs/runs" },
+                "claimIds": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
                 "words": { "type": "integer", "minimum": 20, "maximum": 55 }
               }
             },
@@ -144,7 +144,7 @@
                 "required": ["kind", "label"],
                 "additionalProperties": false,
                 "properties": {
-                  "kind": { "enum": ["experience", "earlier", "tokens", "readouts", "ventures", "toolkit", "credentials"] },
+                  "kind": { "enum": ["experience", "earlier", "tokens", "readouts", "ventures", "toolkit", "credentials", "projects", "skills", "recognition", "languages"] },
                   "label": { "type": "string", "minLength": 1 },
                   "entries": {
                     "type": "array",
@@ -154,6 +154,7 @@
                       "additionalProperties": false,
                       "properties": {
                         "employerId": { "type": "string" },
+                        "scope": { "enum": ["employment", "project", "prior-project", "earlier-venture"] },
                         "claimId": { "description": "For one-line entries (ventures, earlier roles) that render a single claim through line.", "type": "string" },
                         "logo": { "$ref": "#/$defs/logo" },
                         "meta": { "type": "array", "items": { "type": "string" } },
@@ -162,14 +163,14 @@
                         "line": { "type": "string" },
                         "bullets": {
                           "type": "array",
-                          "minItems": 2,
-                          "maxItems": 5,
+                          "minItems": 1,
                           "items": {
                             "type": "object",
                             "required": ["claimId", "runs"],
                             "additionalProperties": false,
                             "properties": {
                               "claimId": { "type": "string", "minLength": 1 },
+                              "supportClaimIds": { "type": "array", "items": { "type": "string", "minLength": 1 } },
                               "runs": { "$ref": "#/$defs/runs" }
                             }
                           }
@@ -268,7 +269,7 @@
             "salutation": { "type": "string", "minLength": 1 },
             "paragraphs": {
               "type": "array",
-              "minItems": 3,
+              "minItems": 1,
               "maxItems": 4,
               "items": {
                 "type": "object",
@@ -296,6 +297,7 @@
               }
             },
             "bodyWords": { "type": "integer", "minimum": 150, "maximum": 280 },
+            "signature": { "type": "string", "minLength": 1 },
             "signoff": { "type": "string" },
             "foot": { "type": "object", "additionalProperties": { "type": "string" } }
           }

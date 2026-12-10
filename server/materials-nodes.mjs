@@ -86,7 +86,10 @@ function addressBook(model) {
         }
         if (entry.line !== undefined) add(`line:${employerId}`, "line", entry.line, { kind: "line", entry });
       }
-      (section.lines || []).forEach((line, index) => add(`cred:${line.claimId || index}`, "credential", runsToText(line.runs), { kind: "credential", target: line, owner: section.lines }, [], true));
+      (section.lines || []).forEach((line, index) => {
+        const id = section.kind === "credentials" ? line.claimId || index : `${section.kind}:${index}:${line.claimId || ""}`;
+        add(`cred:${id}`, "credential", runsToText(line.runs), { kind: "credential", target: line, owner: section.lines }, [], true);
+      });
       for (const group of section.groups || []) add(`tool:${group.label}`, "toolkit", group.items.join(", "), { kind: "toolkit", target: group, owner: section.groups });
     }
   }

@@ -605,6 +605,11 @@
       };
       item.dueMs = verdict.dueMs == null ? null : verdict.dueMs;
       item.action = actionFor(item, nowMs);
+      if ((item.action.id === "start-research" || item.action.event === "jb:role:open") &&
+          root.JBRoleWorkflow?.enabled()) {
+        const writer = root.JobBoredApp?.sheetsWrite;
+        if (writer?.jobRefAt) item.action.detail.jobRef = writer.jobRefAt(i);
+      }
       item.more = moreActionsFor(item, nowMs, item.dueMs);
       counts[verdict.reason] += 1;
       items.push(item);

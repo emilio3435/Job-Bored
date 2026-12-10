@@ -1,0 +1,186 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import { auditWorkflowAnswers, auditWorkflowFile, readWorkflowFile } from "./workflow-office-audit.mjs";
+import { buildWorkflowResume, composeWorkflowEditorial } from "./workflow-office-editorial.mjs";
+import { evidenceText, loadWorkflowEvidence, workflowBrief } from "./workflow-office-evidence.mjs";
+import { LEGACY_STYLE_ID, OFFICE_STYLE_ID, loadOfficeStyle, loadWorkflowLegacyVoice, normalizeOfficeStyleId, officeStyleMetadata, workflowOfficeError, workflowSha256 } from "./workflow-office-style.mjs";
+
+export { loadWorkflowEvidence, buildWorkflowResume };
+
+/** @typedef {import("./workflow-office-editorial.mjs").EditorialSpan} EditorialSpan */
+/** @typedef {import("./workflow-office-audit.mjs").PacketFile} PacketFile */
+/** @typedef {import("./workflow-office-audit.mjs").WorkflowAnswer} WorkflowAnswer */
+/** @typedef {import("./workflow-office-audit.mjs").Issue} Issue */
+/** @typedef {import("./workflow-office-evidence.mjs").WorkflowBrief} WorkflowBrief */
+/** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
+/** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
+/** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string}} WorkflowPacket */
+/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[]}>}} DraftOptions */
+
+const REVIEW = "Review.json";
+const REVIEW_CONTRACT = "jobbored.workflow-review.v1";
+const FORMATS = new Set(["html", "pdf", "docx"]);
+const DOCUMENTS = new Set(["resume", "coverLetter"]);
+
+/** @param {string} text @param {string} claimId @param {string} kind @param {string[]} sourceRefs @returns {EditorialSpan} */
+function recordSpan(text, claimId, kind, sourceRefs) {
+  return { text, claimId, supportClaimIds: [], sourceRefs, kind };
+}
+
+/** @param {Prepared} prepared @param {WorkflowBrief} brief @param {WorkflowEvidence} evidence */
+function buildClaimMap(prepared, brief, evidence) {
+  const { candidate, resume, letter } = prepared;
+  const identity = recordSpan(candidate.name, "candidate:identity", "candidate", [evidence.identityRef]);
+  const contacts = Object.entries(candidate.contact).map(([key, value]) => recordSpan(value, `candidate:contact:${key}`, "candidate", evidence.contactRefs));
+  const links = Object.entries(candidate.contact).flatMap(([key, value]) => {
+    if (key === "email") return [`mailto:${value}`];
+    if (key === "phone") return [`tel:${value.replace(/[^\d+]/g, "")}`];
+    if (key === "linkedin" || key === "portfolio") return [value];
+    return [];
+  });
+  const roleEntries = [...resume.experience, ...resume.projects];
+  const roleSpans = roleEntries.flatMap((entry) => [entry.organizationSpan, entry.titleSpan, entry.datesSpan, ...entry.bullets]);
+  const delivery = {
+    resume: [identity, ...contacts, resume.headlineSpan, ...(resume.summary ? [resume.summary] : []), ...roleSpans, ...resume.skills, ...resume.recognition, ...resume.education, ...resume.languages],
+    coverLetter: [identity, ...contacts, resume.headlineSpan, recordSpan(letter.recipient.organization, "target:organization", "recipient", [brief.source]),
+      recordSpan(letter.recipient.name, "target:recipient", "recipient", [brief.source]), recordSpan(letter.recipient.title, "target:recipient-title", "recipient", [brief.source]),
+      recordSpan(letter.subject, "target:title", "recipient", [brief.source]), recordSpan(letter.salutation, "letter:salutation", "structure", []),
+      ...letter.contentSpans, recordSpan(letter.signoff, "letter:signoff", "structure", []), recordSpan(letter.signature, "candidate:signature", "candidate", [evidence.identityRef])],
+  };
+  const marginProof = letter.paragraphs[1]?.text.match(/^.{1,138}?[.!?](?=\s|$)/u)?.[0];
+  const signatureContacts = contacts.filter((entry) => /:(?:email|phone|portfolio)$/.test(entry.claimId)).map((entry) => entry.text);
+  const presentation = {
+    resume: { html: [], pdf: [], docx: [] },
+    coverLetter: { html: [resume.headline, ...signatureContacts, marginProof].filter(Boolean), pdf: [resume.headline, ...signatureContacts].filter(Boolean), docx: [] },
+  };
+  return { delivery, links, presentation };
+}
+
+/** @param {PacketFile[]} files */
+function requirePacketFiles(files) {
+  if (!Array.isArray(files) || files.length !== 6 || new Set(files.map((file) => file?.id)).size !== 6 || new Set(files.map((file) => file?.name)).size !== 6 || new Set(files.map((file) => `${file?.kind}:${file?.format}`)).size !== 6 || files.some((file) => !file?.id || typeof file.name !== "string" || !file.name.endsWith(`.${file.format}`) || !FORMATS.has(file.format) || !DOCUMENTS.has(file.kind))) {
+    throw workflowOfficeError("packet_incomplete", "Drafting needs an HTML, PDF and Word copy of both documents before publishing.");
+  }
+}
+
+/** @param {DraftOptions} options @returns {Promise<WorkflowPacket>} */
+export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, version: suppliedVersion, packetId, renderPacket, workDir }) {
+  signal?.throwIfAborted();
+  const styleId = normalizeOfficeStyleId(input.styleId ?? input.style) || OFFICE_STYLE_ID;
+  const brief = workflowBrief(role, dossier, input.audience);
+  const selectedVoice = styleId === OFFICE_STYLE_ID ? loadOfficeStyle(input.office?.stylePath)
+    : input.office && !input.office.legacyVoicePath ? Promise.resolve(null) : loadWorkflowLegacyVoice(input.office?.legacyVoicePath);
+  const [evidence, appliedVoice] = await Promise.all([loadWorkflowEvidence(input.office), selectedVoice]);
+  if (dossier.evidence?.revision && ![evidence.ledgerRevision, evidence.version].includes(dossier.evidence.revision)) {
+    throw workflowOfficeError("draft_evidence_changed", "The active résumé changed after research. Refresh the dossier, then start a new draft.", 409);
+  }
+  const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
+  const prepared = composeWorkflowEditorial(evidence, brief, appliedVoice);
+  const version = suppliedVersion || input.packetVersion || basename(workDir);
+  if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
+  await mkdir(workDir, { recursive: true, mode: 0o700 });
+  signal?.throwIfAborted();
+  const rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  signal?.throwIfAborted();
+  requirePacketFiles(rendered.files);
+  const files = await Promise.all(rendered.files.map(async ({ id, name, format, kind }) => ({ id, name, format, kind, sha256: workflowSha256(await readWorkflowFile(workDir, name)) })));
+  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence);
+  const selectedProof = prepared.review.selectedProof.map(({ id, refs }) => ({ id, sourceRefs: refs }));
+  const review = {
+    contract: REVIEW_CONTRACT, packetId, packetVersion: version, mode: brief.mode, audience: brief.audience,
+    target: { organization: brief.organization, title: brief.title, url: brief.source_url, observation: brief.observation, sourceStatus: brief.source_status, sourceHash: workflowSha256(evidenceText(dossier.source?.text)) },
+    selected_proof: selectedProof, requirements: prepared.review.requirements, editorial_review: prepared.review,
+    claim_map: delivery, allowed_links: links, presentation,
+    provenance: { dossierVersion: dossier.version, evidenceVersion: evidence.version, ledgerRevision: evidence.ledgerRevision, style, family: rendered.family, templateVersion: rendered.templateVersion },
+    approved_claims: evidence.claims.map(({ id, text, sourceRefs, employerId }) => ({ id, text, sourceRefs, employerId })),
+    approved_employers: evidence.employers,
+  };
+  const reviewBody = `${JSON.stringify(review, null, 2)}\n`;
+  signal?.throwIfAborted();
+  await writeFile(join(workDir, REVIEW), reviewBody, { flag: "wx", mode: 0o600 });
+  return { version, id: packetId, audience: brief.audience, evidenceVersion: evidence.version, evidenceRevision: evidence.version, dossierVersion: dossier.version, style,
+    family: rendered.family, templateVersion: rendered.templateVersion, files,
+    cacheKey: workflowSha256(JSON.stringify([dossier.version, evidence.version, style.hash, brief.audience, rendered.family, rendered.templateVersion])),
+    review: { sha256: workflowSha256(reviewBody), route: prepared.review.editorialRoute, wordCount: prepared.review.wordCount, withinWordTarget: prepared.review.withinWordTarget, checks: prepared.review.checks, selectedProof, sourceStatus: brief.source_status, sourceUrl: brief.source_url },
+  };
+}
+
+/** @param {Record<string, any>} record @param {Record<string, any>} dossier */
+function reviewProvenance(record, dossier) {
+  /** @type {Issue[]} */
+  const issues = [];
+  /** @type {Map<string, {text:string,refs:string[],employerId?:string}>} */
+  const approved = new Map();
+  for (const claim of record.approved_claims || []) {
+    if (claim.sourceRefs?.length && claim.text) approved.set(claim.id, { text: claim.text, refs: claim.sourceRefs, employerId: claim.employerId });
+  }
+  const sourceText = evidenceText(dossier.source?.text);
+  const observation = evidenceText(record.target?.observation?.text);
+  if (!observation || !sourceText.includes(observation) || record.target?.sourceHash !== workflowSha256(sourceText) || record.target?.sourceStatus !== dossier.source?.status || (dossier.role?.company && evidenceText(dossier.role.company) !== evidenceText(record.target?.organization)) || (dossier.role?.title && evidenceText(dossier.role.title) !== evidenceText(record.target?.title))) {
+    issues.push({ status: "conflicts-with-source", code: "recipient_source_mismatch", message: "The recipient or observation does not match the saved dossier. Refresh research and draft again." });
+  }
+  for (const spans of Object.values(record.claim_map || {})) {
+    for (const span of /** @type {EditorialSpan[]} */ (spans)) {
+      if (!span.text || span.kind === "structure") continue;
+      const source = approved.get(span.claimId);
+      if (span.kind !== "candidate") continue;
+      if (span.claimId.startsWith("candidate:") && span.sourceRefs.some((ref) => ref.startsWith("resume:"))) continue;
+      if (span.claimId.startsWith("employer:") && span.sourceRefs.length) {
+        const [, id, field] = span.claimId.split(":");
+        const employer = (record.approved_employers || []).find((/** @type {any} */ entry) => entry.id === id);
+        const dates = employer ? [...new Set([employer.start, employer.end].filter(Boolean))].join("–") : "";
+        if (employer && evidenceText(field === "dates" ? dates : employer[field]) === span.text) continue;
+      }
+      if (source && source.refs.every((ref) => span.sourceRefs.includes(ref))) {
+        const employer = (record.approved_employers || []).find((/** @type {any} */ entry) => entry.id === source.employerId);
+        const attribution = employer && `At ${employer.name}, `;
+        const body = attribution && span.text.startsWith(attribution) ? span.text.slice(attribution.length) : span.text;
+        const normalized = (/** @type {string} */ text) => text.replace(/(^|[.!?] )I (?=[a-z])/g, "$1").replace(/[.!?]$/, "").toLowerCase();
+        if (normalized(body) === normalized(source.text)) continue;
+      }
+      issues.push({ status: source ? "conflicts-with-source" : "needs-evidence", code: "claim_source_mismatch", message: "Check the claim, ownership and timeframe against its approved source, then draft again.", claimId: span.claimId });
+    }
+  }
+  return { approved, issues };
+}
+
+/** @param {{role:Record<string,any>, dossier:Record<string,any>, packet?: WorkflowPacket | null, answers?: WorkflowAnswer[], signal?:AbortSignal, workDir:string, selectedFileIds?:string[], office?:{contentPath?:string,ledgerPath?:string},activeOffice?:{contentPath?:string,ledgerPath?:string}}} options */
+export async function auditWorkflowPacket({ dossier, packet, answers = [], signal, workDir, selectedFileIds, office, activeOffice }) {
+  signal?.throwIfAborted();
+  const binding = { packetVersion: packet?.version || "", dossierVersion: dossier?.version || "", evidenceRevision: packet?.evidenceRevision || packet?.evidenceVersion || "" };
+  if (!packet) return { ...binding, status: /** @type {const} */ ("waiting-for-draft"), files: [], answers: [], issues: [] };
+  /** @type {Issue[]} */
+  const issues = [];
+  try {
+    const reviewBody = await readWorkflowFile(workDir, REVIEW);
+    const review = JSON.parse(reviewBody.toString("utf8"));
+    const provenance = review.provenance || {};
+    if (workflowSha256(reviewBody) !== packet.review?.sha256 || review.contract !== REVIEW_CONTRACT || review.packetId !== packet.id || review.packetVersion !== packet.version || provenance.dossierVersion !== dossier?.version || packet.dossierVersion !== dossier?.version || provenance.evidenceVersion !== packet.evidenceVersion || provenance.style?.hash !== packet.style?.hash || provenance.family !== packet.family || provenance.templateVersion !== packet.templateVersion || review.audience !== packet.audience) {
+      throw new Error("The materials review is stale for this draft.");
+    }
+    requirePacketFiles(packet.files);
+    if (office || process.env.JOBBORED_EDITORIAL_CONTENT_PATH || process.env.JOBBORED_EDITORIAL_LEDGER_PATH) {
+      const pinned = await loadWorkflowEvidence(office);
+      if (pinned.version !== packet.evidenceVersion) throw new Error("The pinned evidence has changed.");
+    }
+    if (activeOffice) {
+      const active = await loadWorkflowEvidence(activeOffice).catch(() => null);
+      if (!active || active.version !== packet.evidenceVersion) issues.push({ status: "needs-evidence", code: "approved_evidence_changed", message: "The active résumé or ledger changed. Refresh the dossier and draft a new version before preparing delivery." });
+    }
+    const proof = reviewProvenance(review, dossier);
+    issues.push(...proof.issues);
+    const chosen = selectedFileIds?.length ? packet.files.filter((file) => selectedFileIds.includes(file.id)) : packet.files;
+    if (selectedFileIds?.length && (chosen.length !== new Set(selectedFileIds).size || new Set(chosen.map((file) => file.kind)).size !== DOCUMENTS.size)) {
+      issues.push({ status: "needs-evidence", code: "artifact_selection_changed", message: "Choose the current résumé and letter copies before checking the packet." });
+    }
+    const fileResults = await Promise.all(chosen.map((file) => auditWorkflowFile(file, workDir, review.claim_map[file.kind], review.allowed_links, review.presentation?.[file.kind]?.[file.format] || [], signal)));
+    const answerResult = auditWorkflowAnswers(answers, proof.approved);
+    issues.push(...fileResults.flatMap((result) => result.issues), ...answerResult.issues);
+    const status = issues.some((issue) => issue.status === "conflicts-with-source") ? "conflicts-with-source" : issues.length ? "needs-evidence" : "verified";
+    return { ...binding, status, files: fileResults.map(({ file }) => file), answers: answerResult.answers, issues };
+  } catch {
+    signal?.throwIfAborted();
+    issues.push({ status: "needs-evidence", code: "packet_review_stale", message: "The pinned review could not be matched to this packet. Refresh the dossier or regenerate the materials." });
+    return { ...binding, status: /** @type {const} */ ("needs-evidence"), files: [], answers: [], issues };
+  }
+}

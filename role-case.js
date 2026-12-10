@@ -49,7 +49,6 @@
        active row with an http link, having verified nothing, so it never gets
        to print "Posting open" beside a close date already in the past. */
     var closesSoon = closesIn != null && closesIn <= 14 && closesIn >= -30;
-    var closedAlready = closesIn != null && closesIn < 0;
     /* Spec §5: all four rail identity fields edit in place. Location and
        salary are borderless inline inputs on the navy rail — the same
        edit-field contract role.js wires for title and company, not the
@@ -87,12 +86,12 @@
         : (closesIn === 0 ? "Closes today" : "Closed " + Math.abs(closesIn) + " day" + (Math.abs(closesIn) === 1 ? "" : "s") + " ago");
       pills += '<span class="case__pill case__pill--due" data-pill="closes"><span class="case__dot case__dot--amber"></span>' + esc(closes) + "</span>";
     }
-    if (m.health && m.health.state !== "unknown" && !(m.health.state === "open" && closedAlready)) {
-      var cls = m.health.state === "open" ? "open" : (m.health.state === "expired" ? "expired" : "review");
-      pills += '<span class="case__pill case__pill--' + cls + '"><span class="case__dot case__dot--' + (cls === "open" ? "mint" : "crimson") + '"></span>' +
+    if (m.health) {
+      var cls = { verified: "open", closed: "expired", unavailable: "review" }[m.health.state] || "unchecked";
+      pills += '<span class="case__pill case__pill--' + cls + '">' + (cls === "unchecked" ? "" : '<span class="case__dot case__dot--' + (cls === "open" ? "mint" : "crimson") + '"></span>') +
         esc(m.health.label) + (m.health.checkedAt ? " · checked " + esc(m.health.checkedAt.slice(0, 10)) : "") + "</span>";
     }
-    var link = safeHref(id.link);
+    var link = safeHref(m.posting && m.posting.url || id.link);
     /* `View posting` stays here and NOT in the docket: it is navigation, and
        it belongs with "via Ashby · found · posted" rather than with the
        controls that change this role. Keeping it out of the docket is also
@@ -152,13 +151,16 @@
   }
   function docketAction(m, type, action, label, aria, primary) {
     var doc = (m.moves.materials || []).filter(function (d) { return d && d.type === type; })[0] || null;
+    var down = m.moves.materialsServer === "down";
+    if (down && doc && doc.status === "failed") {
+      return '<span class="case__inflight case__inflight--failed" aria-describedby="case-materials-server">' + esc(label) + " failed · drafting server offline</span>";
+    }
     /* The same request cannot be issued twice from the same surface: while a
        run is in flight its button IS the chip. */
     if (doc && (doc.status === "pending" || doc.status === "failed")) return inflightChip(doc);
     /* C12 (TA-06): with the materials server down the button is off, not a
        promise of a queue nothing will ever read. The Materials section says
        why and how to start it; the disabled control names the reason too. */
-    var down = m.moves.materialsServer === "down";
     return '<button type="button" class="case__btn' + (primary ? " case__btn--primary" : "") + '" data-action="' + action + '"' +
       ' aria-label="' + attr(down ? aria + " (the drafting server isn't running)" : aria) + '"' +
       (down ? ' disabled aria-describedby="case-materials-server"' : "") + ">" + esc(label) + "</button>";
@@ -167,7 +169,7 @@
     var actions = "";
     /* On a closed role the drafting actions are removed entirely — there is
        nothing to draft for a role that is over. */
-    if (!m.stage.terminal) {
+    if (!m.stage.terminal && !m.workflow) {
       actions += docketAction(m, "cover_letter", "resume-cover", "Draft cover letter", "Draft a cover letter for this role", true);
       actions += docketAction(m, "resume", "resume-tailor", "Tailor resume", "Tailor your resume for this role", false);
     }
@@ -530,6 +532,227 @@
   function sectionHead(title, marks) {
     return '<div class="case__section-head"><h3 class="case__section-title">' + esc(title) + "</h3>" + (marks || "") + "</div>";
   }
+
+  function workflowButton(action, label, more) {
+    return '<button type="button" class="case__btn" data-action="workflow-' + attr(action) + '"' + (more || "") + ">" + esc(label) + "</button>";
+  }
+
+  function renderPosting(m) {
+    var posting = m.posting;
+    var role = m.workflow && m.workflow.role || {};
+    var dossier = role.dossier || {};
+    var research = (role.jobs || {}).research || {};
+    var facts = dossier.facts || {};
+    var source = posting || {};
+    var sourceName = { employer: "Employer posting", ats: "Employer's ATS", pasted: "Pasted description", cached: "Previously captured posting" }[source.kind];
+    if (!sourceName && !m.workflow && !m.identity.link) return "";
+    var html = '<section class="case__section case__section--posting" aria-labelledby="case-posting-title">' +
+      '<div class="case__section-head"><h3 class="case__section-title" id="case-posting-title">Posting</h3></div>';
+    if (sourceName) {
+      var sourceUrl = /^https?:\/\//i.test(source.url || "") ? safeHref(source.url) : "";
+      html += '<p class="case__source-line">' + esc(sourceName) + (sourceUrl ? ' · <a href="' + attr(sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(sourceUrl) + "</a>" : "") +
+        (source.capturedAt ? " · captured " + esc(source.capturedAt.slice(0, 10)) : "") +
+        (source.verifiedAt && (m.health.state !== "verified" || source.verifiedAt !== m.health.checkedAt) ? " · last verified " + esc(source.verifiedAt.slice(0, 10)) : "") + "</p>";
+    }
+    if (dossier.version) {
+      var factLabels = [["employmentType", "Contract type"], ["remote", "Remote eligibility"], ["schedule", "Schedule"], ["pay", "Pay"]];
+      if (facts.location) factLabels.push(["location", "Location"]);
+      if (facts.postedAt) factLabels.push(["postedAt", "Posted"]);
+      if (facts.closesAt) factLabels.push(["closesAt", "Closes"]);
+      if (facts.requisition) factLabels.push(["requisition", "Requisition"]);
+      html += '<dl class="case__source-facts">' + factLabels.map(function (field) {
+        return "<div><dt>" + esc(field[1]) + "</dt><dd>" + esc(facts[field[0]] || "Not stated") + "</dd></div>";
+      }).join("") + "</dl>";
+    }
+    if (source.text) {
+      var title = source.excerpt ? "Read captured posting excerpt" : (source.kind === "pasted" ? "Read pasted description" : "Read posting text");
+      html += '<details class="case__source-details" data-case-disclosure="posting"><summary>' + esc(title) + '</summary><div class="case__source-text">' + esc(source.text) + "</div>";
+      if (source.verifiedAt) {
+        var method = { "ats-api": "ATS listing", "json-ld": "employer posting data", dom: "employer page" }[source.method];
+        html += '<p class="case__source-line">Retrieved <time datetime="' + attr(source.verifiedAt) + '">' + esc(source.verifiedAt.slice(0, 16).replace("T", " ")) + " UTC</time>" + (method ? " · " + esc(method) : "") + "</p>";
+      }
+      if (source.fetchedUrl && source.fetchedUrl !== source.url && /^https?:\/\//i.test(source.fetchedUrl)) {
+        html += '<p class="case__source-line">Retrieved from <a href="' + attr(safeHref(source.fetchedUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(source.fetchedUrl) + "</a></p>";
+      }
+      if (source.checkedUrl && source.checkedUrl !== source.url && source.status === "unavailable" && /^https?:\/\//i.test(source.checkedUrl)) {
+        html += '<p class="case__source-line">Latest check attempted <a href="' + attr(safeHref(source.checkedUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(source.checkedUrl) + "</a></p>";
+      }
+      html += "</details>";
+    }
+    var active = m.stage.current === "researching" || m.stage.current === "applying";
+    var working = research.status === "queued" || research.status === "running";
+    var researchPending = m.workflow && m.workflow.transport && m.workflow.transport.pendingType === "research";
+    var status = working || researchPending ? "Building dossier" : research.status === "failed" ? "Research interrupted" : dossier.status === "ready" ? "Dossier ready" : dossier.status === "blocked" ? "Needs one detail" : "";
+    var reason = dossier.reason || research.error && (research.error.message || research.error) || "";
+    if (!source.text && !status) reason = m.workflow && m.stage.current === "new" ? "Move to Researching to read the employer’s source." : "Posting text has yet to be captured.";
+    if (status || reason) html += '<p class="case__workflow-state" role="status">' + (status ? '<strong>' + esc(status) + '</strong>' : "") + (status && reason ? " · " : "") + esc(reason) + "</p>";
+    if (m.health.stale) html += '<p class="case__hint">Recheck the employer’s source to confirm current availability.</p>';
+    if (m.workflow && active && !working && !researchPending) {
+      var recover = dossier.status === "blocked";
+      var canCheck = !recover || dossier.retryable || research.status === "failed";
+      html += '<div class="case__workflow-actions">' + (canCheck && (source.url || m.identity.link) ? workflowButton("research", recover ? "Retry source check" : source.text ? "Recheck posting" : "Check posting") : "") + "</div>";
+      html += '<details class="case__source-details" data-case-disclosure="paste"><summary>Paste description or use a direct URL</summary>' +
+        '<div class="case__paste"><label>Direct posting URL<input type="url" data-workflow-input="sourceUrl" placeholder="https://"' + GUARDS + '></label>' +
+        '<label>Posting description<textarea rows="6" data-workflow-input="description"' + GUARDS + "></textarea></label>" +
+        workflowButton("paste", "Save source") + '<p class="case__hint" data-workflow-source-message role="status"></p></div></details>';
+    } else if (m.workflow && m.stage.current === "new") {
+      html += '<div class="case__workflow-actions">' + workflowButton("move-research", "Start research") + "</div>";
+    }
+    return html + "</section>";
+  }
+
+  function renderEvidence(m) {
+    if (!m.workflow) return "";
+    var role = m.workflow.role || {};
+    var dossier = role.dossier || {};
+    var evidence = dossier.evidence || {};
+    var matches = dossier.matches || [];
+    var gaps = dossier.gaps || [];
+    var html = '<section class="case__section case__section--evidence">' + sectionHead("Evidence and decision");
+    if (evidence.revision) {
+      html += '<p class="case__source-line">Approved evidence ' + esc(evidence.filename || "revision") + " · " + esc(evidence.revision) + "</p>";
+    } else if (dossier.version) html += '<p class="case__source-line">Approved evidence revision unavailable.</p>';
+    if (matches.length) {
+      html += '<ul class="case__evidence-list" aria-label="Evidence overlap">' + matches.map(function (match) {
+        var refs = match.sourceRefs && match.sourceRefs.length ? '<details><summary>Evidence references</summary><ul>' + match.sourceRefs.map(function (ref) { return "<li>" + esc(ref) + "</li>"; }).join("") + "</ul></details>" : "";
+        return '<li><p><strong>Posting requirement</strong> ' + esc(match.requirementText) + '</p><p><strong>Approved evidence</strong> ' + esc(match.evidenceText) + '</p>' +
+          '<p class="case__source-line">' + esc([match.claimId, match.scope, (match.sharedTerms || []).join(", ")].filter(Boolean).join(" · ")) + "</p>" + refs + "</li>";
+      }).join("") + "</ul>";
+    }
+    if (gaps.length) html += '<ul class="case__evidence-gaps" aria-label="Gaps or unknowns">' + gaps.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul>";
+    if (!m.stage.terminal) {
+      html += '<div class="case__workflow-actions" role="group" aria-label="Your decision">' + [["apply", "Apply"], ["hold", "Hold"], ["pass", "Pass"]].map(function (pair) {
+        return workflowButton("decision", pair[1], ' data-value="' + pair[0] + '" aria-pressed="' + (role.decision === pair[0] ? "true" : "false") + '"');
+      }).join("") + "</div>";
+    }
+    return html + "</section>";
+  }
+
+  function renderWorkflow(m) {
+    if (!m.workflow) return "";
+    var wf = m.workflow;
+    var role = wf.role || {};
+    var transport = wf.transport || {};
+    var dossier = role.dossier || {};
+    var jobs = role.jobs || {};
+    var draft = jobs.draft || {};
+    var packet = role.packet || {};
+    var drafting = draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft";
+    var ready = dossier.status === "ready";
+    var current = packet.version && packet.dossierVersion === dossier.version;
+    var active = m.stage.current === "researching" || m.stage.current === "applying";
+    var applyingModel = role.applying || null;
+    var applying = Boolean(transport.preparing || applyingModel && applyingModel.active !== false && applyingModel.status !== "superseded" && applyingModel.status !== "canceled");
+    var audience = packet.audience || (dossier.role && dossier.role.audience);
+    var audienceOptions = [["job", "Job application"], ["consulting", "Consulting client"], ["prospect", "Prospect introduction"]];
+    var html = '<section class="case__section case__section--workflow">' + sectionHead("Application materials");
+    if (transport.offline) html += '<p class="case__workflow-state" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
+    else if (transport.uncertain) html += '<p class="case__workflow-state" role="status">Checking that the stage move was saved.</p>';
+    else if (transport.error) html += '<p class="case__workflow-state" role="status">' + esc(transport.error) + "</p>";
+    html += '<p class="case__workflow-state" role="status">' + (drafting ? "Drafting résumé and letter" :
+      draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready for review" :
+        packet.version ? "An earlier packet is available" : (ready ? "Ready to draft" : "Waiting for the dossier")) + "</p>";
+    if (draft.error) html += '<p class="case__hint">' + esc(draft.error.message || draft.error) + "</p>";
+    if (dossier.version) html += '<p class="case__source-line">Target revision ' + esc(dossier.version) + "</p>";
+    if (packet.version) {
+      html += '<p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p>";
+      html += renderPacketFiles(packet);
+    }
+    if (active && ready && !drafting && !transport.offline) {
+      html += '<div class="case__workflow-options"><label>Audience<select data-workflow-input="audience">' + audienceOptions.map(function (option) {
+        return '<option value="' + option[0] + '"' + (audience === option[0] ? " selected" : "") + '>' + option[1] + "</option>";
+      }).join("") + '</select></label><label>Voice<select data-workflow-input="style"><option value="office-v3">Emilio · Office V3</option><option value="legacy">Existing voice</option></select></label></div>';
+    }
+    if (active) {
+      html += '<div class="case__workflow-actions">' + (ready && !drafting && !transport.offline ? workflowButton("draft", current ? "Draft a new version" : "Start drafting", ' data-dossier-version="' + attr(dossier.version) + '"') : "") +
+        (role.receipt ? "" : applying ? workflowButton("move-research", "Return to Researching") : workflowButton("move-applying", "Move to Applying")) + "</div>";
+    }
+    html += '<p class="case__hint" data-workflow-message role="status"></p></section>';
+    if ((applying || role.receipt) && root.JBRoleApplying && typeof root.JBRoleApplying.render === "function") {
+      var api = root.JBRoleWorkflow;
+      var controls = { retry: active && applying && !role.receipt, recordReceipt: Boolean(api && typeof api.recordReceipt === "function") };
+      var applyingData = Object.assign({}, applyingModel, { receipt: role.receipt || (applyingModel && applyingModel.receipt) });
+      html += '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, jobs, controls) + "</div>";
+    }
+    return html;
+  }
+
+  function renderPacketFiles(packet) {
+    var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
+    var links = files.filter(function (file) { return file && typeof file.url === "string" && (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url)); }).map(function (file) {
+      return '<li><a href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer">' + esc(file.label || file.name || file.filename || file.format || "Open file") + "</a></li>";
+    });
+    return links.length ? '<ul class="case__packet-files" aria-label="Review packet files">' + links.join("") + "</ul>" : "";
+  }
+
+  function workflowRequest(jobKey, type, input) {
+    var core = root.JobBoredApp && root.JobBoredApp.core;
+    var app = root.JBRoleWorkflow;
+    var job = core && core.getJobByStableKey && core.getJobByStableKey(jobKey);
+    if (!app || !job) return Promise.resolve({ ok: false, message: "This role is no longer available on the loaded board." });
+    return app.request(job, type, input);
+  }
+
+  function bindApplying(mount, jobKey) {
+    var applying = root.JBRoleApplying;
+    if (!applying || typeof applying.bind !== "function" || typeof mount.querySelector !== "function") return;
+    var panel = mount.querySelector("[data-workflow-applying]");
+    if (!panel) return;
+    var api = root.JBRoleWorkflow;
+    applying.bind(panel, {
+      approve: function (approval) { return workflowRequest(jobKey, "approval", approval); },
+      retry: function (job) { return workflowRequest(jobKey, "retry", { job: job }); },
+      confirmReceipt: function (receipt) { return workflowRequest(jobKey, "receipt", receipt); },
+      recordReceipt: api && typeof api.recordReceipt === "function" ? function (receiptId) { return api.recordReceipt(jobKey, receiptId); } : undefined,
+    });
+  }
+
+  function handleWorkflowClick(region, button, action, jobKey) {
+    var message = action === "paste" ? region.querySelector("[data-workflow-source-message]") : region.querySelector("[data-workflow-message]");
+    var value = function (field) {
+      var control = region.querySelector('[data-workflow-input="' + field + '"]');
+      return control ? control.value : "";
+    };
+    var request;
+    if (action === "move-applying" || action === "move-research") {
+      var now = region.querySelector(".case__step--now");
+      var stage = now && now.getAttribute("data-stage");
+      var toStage = action === "move-applying" ? "applying" : "researching";
+      var fromStage = action === "move-research" && stage !== "new" ? "applying" : stage;
+      var adapter = root.JobBoredPipelineTransitionAdapter;
+      if (adapter) request = adapter.move({ jobKey: jobKey, fromStage: fromStage, toStage: toStage, source: "dossier" });
+    } else if (action === "paste") {
+      var description = value("description");
+      var sourceUrl = value("sourceUrl").trim();
+      if (!description.trim() && !sourceUrl) {
+        if (message) message.textContent = "Paste the description or enter the employer’s direct URL.";
+        return;
+      }
+      if (description.trim() && (description.trim().length < 80 || description.trim().split(/\s+/).length < 10)) {
+        if (message) message.textContent = "Paste the full description including duties and requirements.";
+        return;
+      }
+      if (sourceUrl && !/^https?:\/\/[^\s]+$/i.test(sourceUrl)) {
+        if (message) message.textContent = "Enter the complete employer URL beginning with https://.";
+        return;
+      }
+      request = workflowRequest(jobKey, "research", { description: description, sourceUrl: sourceUrl });
+    } else if (action === "research") {
+      request = workflowRequest(jobKey, "research", {});
+    } else if (action === "draft") {
+      request = workflowRequest(jobKey, "draft", { audience: value("audience"), style: value("style"), dossierVersion: button.getAttribute("data-dossier-version") });
+    } else if (action === "decision") {
+      request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
+    }
+    if (!request) return;
+    button.disabled = true;
+    Promise.resolve(request).then(function (result) {
+      if (result && result.ok === false && message) message.textContent = result.message || "This action could not be saved. Try again.";
+    }).catch(function (error) {
+      if (message) message.textContent = error.message || "This action could not be saved. Try again.";
+    }).finally(function () { button.disabled = false; });
+  }
+
   function renderTheyWant(m) {
     var w = m.theyWant;
     var theyId = "case-they-" + safeId(m.jobKey);
@@ -539,17 +762,19 @@
     /* DOSSIER-02: a payload the pipeline had to recover, or one the validator
        sent to review, is not evidence yet. The section says so at its head and
        again over the requirements, because that list is what a hunter acts on. */
-    var review = !!(m.provenance && m.provenance.needsReview);
+    var review = !!(m.provenance && m.provenance.needsReview && !m.workflow);
+    var kind = w.source === "scrape" ? src("scrape") : w.source === "pasted" ? src("sheet", "pasted description") : src("unknown", "source unverified");
     var html = '<section class="case__section case__section--they" id="' + attr(theyId) + '">' +
-      sectionHead("They want", src("scrape") + (h ? src("derived", "matched") : "") + (review ? src("review", "unverified") : ""));
+      sectionHead("They want", kind + (h ? src("derived", "matched") : "") + (review ? src("review", "unverified") : ""));
     /* C11 (TA-15): the sentence that says what is missing is also the way to
        fix it. Once a resume is on file the hint says matching is on its way. */
-    if (!h) {
+    if (!h && !m.workflow) {
       html += m.moves.resume
-        ? '<p class="case__hint">Matching against your resume…</p>'
+        ? '<p class="case__hint">' + (m.loading.keywords ? "Matching against your resume…" : "No résumé match result is available.") + "</p>"
         : '<p class="case__hint"><button type="button" class="case__link" data-action="open-resume">Add your resume</button> to see what matches.</p>';
     }
-    var reqSub = review ? "Requirements · unverified — read these against the posting before you rely on them" : ("Requirements" + (h ? " · vs. your resume" : ""));
+    var reqSub = review ? "Requirements · unverified — read these against the posting before you rely on them" :
+      (!w.source ? "Requirements · confirm against the posting" : ("Requirements" + (h ? " · vs. your resume" : "")));
     /* Spec §3.2: the first visibleCount requirements render; the rest sit in
        .case__more behind a client-state toggle. Nice-to-haves keep their own
        list but move inside .case__more when collapsed, so the visible lane
@@ -833,12 +1058,14 @@
        designed for 320px, and anything the reader might want while looking at
        something else is in the docket. */
     var canvas = '<div class="case__canvas">' +
-      (model.oneLine ? '<blockquote class="case__quote"><span class="case__k">In their words</span>' + esc(model.oneLine) + "</blockquote>" : "") +
+      (model.oneLine ? '<div class="case__quote"><span class="case__k">' + esc(model.oneLineSource || "AI summary") + '</span>' + esc(model.oneLine) + "</div>" : "") +
       renderTheyWant(model) + renderYouHave(model) +
       renderSayThis(model) + renderNotes(model) +
     "</div>";
+    var existingMaterials = (model.moves.materials || []).some(function (doc) { return doc.status === "ready" || doc.status === "review"; });
     var ledger = '<aside class="case__ledger" aria-label="Role ledger">' +
-      renderMaterialsSection() + renderPeople(model) + renderRecord(model) +
+      (!model.workflow ? renderMaterialsSection() : existingMaterials ? '<details class="case__source-details" data-case-disclosure="earlier-materials"><summary>Earlier materials</summary>' + renderMaterialsSection() + "</details>" : "") +
+      renderPeople(model) + renderRecord(model) +
     "</aside>";
     /* Source order is reading order, tab order and the single-column order
        (SPEC §2): masthead, verdict, docket, then the read. The ledger follows
@@ -859,12 +1086,17 @@
       fitUi.openJobKey = fitUi.renderedJobKey;
       fitUi.openKey = "";
     }
+    var posting = renderPosting(model);
+    var overview = posting ? '<div class="case__overview">' + posting + renderEvidence(model) + renderWorkflow(model) + "</div>" : "";
     mount.innerHTML = '<div class="case">' +
-      renderRail(model) + notice + renderVerdict(model) + renderDocket(model, stages) +
+      renderRail(model) + notice + (model.workflow ? renderDocket(model, stages) + overview + renderVerdict(model) : overview + renderVerdict(model) + renderDocket(model, stages)) +
       '<div class="case__body">' + canvas + ledger + "</div>" +
     "</div>";
+    bindApplying(mount, model.jobKey);
   }
 
   root.JobBoredCase = root.JobBoredCase || {};
   root.JobBoredCase.render = render;
+  root.JobBoredCase.handleWorkflowClick = handleWorkflowClick;
+  root.JobBoredCase.workflowRequest = workflowRequest;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -17,10 +17,10 @@
    */
   var FALLBACK_FAMILIES = [
     {
-      id: "signal",
-      label: "Signal",
+      id: "editorial",
+      label: "Editorial",
       description:
-        "The default. A Volt name band with a graduated scale, a strip of verified figures, and a logo-labelled log.",
+        "A magazine profile. Bodoni display type, the statement as a pull quote, and a logo-anchored timeline.",
       default: true,
     },
     {
@@ -31,10 +31,10 @@
       default: false,
     },
     {
-      id: "editorial",
-      label: "Editorial",
+      id: "signal",
+      label: "Signal",
       description:
-        "A magazine profile. Bodoni display type, the statement as a pull quote, and a logo-anchored timeline.",
+        "A Volt name band with a graduated scale, a strip of verified figures, and a logo-labelled log.",
       default: false,
     },
   ];
@@ -89,7 +89,7 @@
 
   function getDefaultVisualThemeId() {
     var d = defaultFamily(registryFamilies());
-    return d ? d.id : "signal";
+    return d ? d.id : "editorial";
   }
 
   /**
@@ -106,8 +106,8 @@
     var t = found || defaultFamily(list);
     if (!t) {
       return {
-        id: "signal",
-        label: "Signal",
+        id: "editorial",
+        label: "Editorial",
         description: "",
       };
     }

@@ -109,6 +109,46 @@ function railMeta(html) {
 }
 
 describe("The Case renders every block from the model", () => {
+  it("shows exact employer text, approved excerpts and a pinned draft action before legacy guidance", () => {
+    const dossier = {
+      version: "dossier-fixture-1", status: "ready",
+      source: { url: "https://careers.example.test/jobs/1", kind: "employer", status: "verified", checkedAt: new Date(NOW).toISOString(), text: "First employer paragraph.\n\nUse <example> exactly, including these characters." },
+      facts: { employmentType: "Contract", remote: "Remote in the US" },
+      requirements: [{ id: "req-a", text: "Design accessible forms", kind: "must-have" }],
+      evidence: { revision: "approved-fixture-11", filename: "Fixture résumé" },
+      matches: [{ requirementId: "req-a", requirementText: "Design accessible forms", claimId: "claim-a", evidenceText: "Led accessible forms work for a small team.", scope: "Team lead", sourceRefs: ["approved:forms"] }],
+      gaps: [{ text: "Schedule still unknown." }],
+    };
+    const html = renderHtml(model({ workflow: { role: { dossier, decision: "hold", jobs: {} }, transport: {} } }));
+    assert.match(html, /Posting verified · checked 2026-09-01/);
+    assert.match(html, /First employer paragraph\.\n\nUse &lt;example&gt; exactly/);
+    assert.match(html, /<dt>Schedule<\/dt><dd>Not stated/);
+    assert.match(html, /claim-a · Team lead/);
+    assert.match(html, /approved:forms/);
+    assert.match(html, /Schedule still unknown/);
+    assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">Hold/);
+    assert.match(html, /data-action="workflow-draft" data-dossier-version="dossier-fixture-1">Start drafting/);
+    assert.match(html, /Emilio · Office V3/);
+    assert.match(html, /approved-fixture-11/);
+    assert.ok(html.indexOf("Read posting text") < html.indexOf("AI summary"));
+    assert.doesNotMatch(html, /In their words|data-action="resume-cover"/);
+  });
+
+  it("keeps a prior packet openable when a URL is blocked and the drafting API is offline", () => {
+    const role = {
+      dossier: { status: "blocked", reason: "Paste the description to proceed.", retryable: false, source: { url: "https://jobs.example.test/1", kind: "none", status: "unavailable", checkedAt: new Date(NOW).toISOString(), text: "" } },
+      packet: { version: "packet-fixture", dossierVersion: "earlier-dossier", files: [{ url: "/api/workflow/fixture.pdf", name: "Fixture résumé.pdf" }] },
+      jobs: { research: { status: "blocked" }, draft: { status: "failed", error: "Earlier draft run interrupted." } },
+    };
+    const html = renderHtml(model({ workflow: { role, transport: { offline: true, queued: true } } }));
+    assert.match(html, /Posting unavailable · checked 2026-09-01/);
+    assert.match(html, /Needs one detail/);
+    assert.match(html, /Paste description or use a direct URL/);
+    assert.match(html, /Queued work resumes when the workflow API is reachable/);
+    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*>Fixture résumé\.pdf/);
+    assert.doesNotMatch(html, /Retry source check|data-action="workflow-draft"/);
+  });
+
   it("rail, stepper, numbers, one-line", () => {
     const html = renderHtml(model());
     assert.match(html, /<header class="case__rail">/);
@@ -118,7 +158,7 @@ describe("The Case renders every block from the model", () => {
     assert.match(html, /<textarea class="case__title" rows="1" data-action="edit-field" data-field="title" data-original="Senior PM"[^>]*>Senior PM<\/textarea>/);
     assert.match(html, /data-action="brief-view-posting"[^>]*href="https:\/\/jobs\.test\/1"/);
     assert.match(html, /class="case__pill case__pill--due"[^>]*>[\s\S]*?2026-09-04[\s\S]*?in 3 days/);
-    assert.match(html, /class="case__pill case__pill--open"/);
+    assert.match(html, /class="case__pill case__pill--unchecked"/);
     assert.match(html, /<button[^>]*data-action="stage-step"[^>]*data-stage="applied"/);
     assert.match(html, /class="case__step case__step--now"[^>]*>[\s\S]*?researching[\s\S]*?day 2/i);
     /* DFIT: the dial is the Fit tile's one home and the Keywords drawer
@@ -230,7 +270,7 @@ describe("The Case renders every block from the model", () => {
     const ledger = /<aside class="case__ledger" aria-label="Role ledger">([\s\S]*)<\/aside>/.exec(html);
     assert.ok(canvas && ledger, "the canvas must precede the ledger in source order");
 
-    assert.match(canvas[1], /class="case__quote"[^>]*>[\s\S]*?In their words/, "the lede opens the canvas");
+    assert.match(canvas[1], /class="case__quote"[^>]*>[\s\S]*?AI summary/, "the generated lede is labeled");
     assert.match(canvas[1], /class="case__section case__section--they"[\s\S]*?<li[^>]*data-status="found"[^>]*>[\s\S]*?5\+ years design systems/);
     assert.match(canvas[1], /class="case__chip"[^>]*data-status="partial"[^>]*>[\s\S]*?Storybook/);
     /* HOLES SCORE (§0.3) + GRADE D7: "You have" is the verdict button; the
@@ -346,7 +386,7 @@ describe("The Case renders every block from the model", () => {
       mustHaves: ["5+ years design systems"], status: "ready", parseMode: "schema",
       reviewState: { status: "ok", reason: "", pollutedFields: [] },
     } } }));
-    assert.match(html, /<div class="case__sub">Requirements · vs\. your resume<\/div>/, "the normal sub-head stands");
+    assert.match(html, /<div class="case__sub">Requirements · confirm against the posting<\/div>/, "clean schema parsing leaves the source unverified");
     assert.doesNotMatch(html, /case__src--review/);
   });
 

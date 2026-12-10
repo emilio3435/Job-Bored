@@ -298,6 +298,8 @@
         jobKey: key == null ? "" : String(key),
         ctx: {
           fromStage: first.fromStage,
+          jobRef: first.jobRef,
+          workflowReceiptId: first.workflowReceiptId,
           appliedDate: prefill.date || prefill.appliedDate,
           source: prefill.source,
           receiptNote: prefill.receiptNote,
@@ -311,11 +313,20 @@
 
   /** Write Applied through the one planner; the legacy writer is the fallback
    *  only when no planner row can be resolved (no adapter host in the page). */
-  async function persistApplied(jobKey, fromStage, evidence) {
+  async function persistApplied(jobKey, fromStage, evidence, ref, receiptId) {
+    var writer = host().sheetsWrite;
+    var sheets = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    if (ref && sheets && typeof sheets.indexOfJobRef === "function") {
+      var resolved = sheets.indexOfJobRef(ref);
+      if (resolved < 0) return { ok: false, code: "stale_role" };
+      jobKey = resolved;
+    }
     var adapter = root.JobBoredPipelineTransitionAdapter;
     if (adapter && typeof adapter.move === "function") {
       var res = await adapter.move({
         jobKey: jobKey,
+        jobRef: ref,
+        receiptId: receiptId,
         fromStage: fromStage,
         toStage: "applied",
         confirmation: {
@@ -338,7 +349,6 @@
       }
     }
 
-    var writer = host().sheetsWrite;
     if (typeof writer.updateJobStatus !== "function") {
       return { ok: false, code: "writer-unavailable" };
     }
@@ -364,6 +374,8 @@
     var args = normalizeArgs(first, second);
     var jobKey = args.jobKey;
     var ctx = args.ctx || {};
+    var sheets = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    var ref = ctx.jobRef || (sheets && typeof sheets.jobRefAt === "function" ? sheets.jobRefAt(Number(jobKey)) : null);
     var a11y = root.JobBoredA11y;
     var confirm = a11y && a11y.dialog && a11y.dialog.confirm;
     if (typeof confirm !== "function") {
@@ -413,7 +425,7 @@
     var evidence = evidenceFrom(decision.values, defaults, materials);
     var outcome;
     try {
-      outcome = await persistApplied(jobKey, ctx.fromStage, evidence);
+      outcome = await persistApplied(jobKey, ctx.fromStage, evidence, ref, ctx.workflowReceiptId);
     } catch (err) {
       outcome = { ok: false, code: "persist-failed", error: err && err.message ? err.message : String(err) };
     }
@@ -422,20 +434,21 @@
       if (!outcome.reported) {
         dispatchWriteFailure(jobKey, outcome.code || "persist-failed", outcome.error || "Applied write failed");
       }
-      showToast(a11y, "Couldn't save Applied for " + roleName(job) + ". Nothing was written.", "error", {
-        label: "Retry",
-        onClick: function () {
-          confirmApplied({ dataIndex: jobKey, fromStage: ctx.fromStage, prefill: {
-            source: evidence.source,
-            date: evidence.appliedDate,
-            followUpDate: evidence.followUpDate,
-            receiptNote: evidence.receiptNote,
-            materials: materials.map(function (m) {
-              return { id: m.id, label: m.label, checked: (evidence.sent || []).indexOf(m.label) !== -1 };
-            }),
-          } });
-        },
-      });
+      function pendingToast() {
+        showToast(a11y, "Submitted · recording pending for " + roleName(job) + ".", "error", {
+          label: "Retry tracker write",
+          onClick: async function () {
+            var retry = await persistApplied(jobKey, ctx.fromStage, evidence, ref, ctx.workflowReceiptId).catch(function () { return { ok: false }; });
+            if (retry.ok) {
+              showToast(a11y, "Recorded Applied for " + roleName(job) + ".", "success");
+              offerCalendar(a11y, jobKey, job, evidence);
+            } else {
+              pendingToast();
+            }
+          },
+        });
+      }
+      pendingToast();
       return { confirmed: false, evidence: evidence, code: outcome.code || "persist-failed" };
     }
 
