@@ -38,7 +38,7 @@ def preview_directory():
     if configured:
         return Path(configured).expanduser().resolve()
     git_dir = subprocess.check_output(["git", "rev-parse", "--absolute-git-dir"], cwd=ROOT, text=True).strip()
-    return Path(git_dir) / "workflow-preview"
+    return Path(git_dir) / "workflow-preview-v1"
 
 
 def check_service(service, port, instance):
@@ -95,8 +95,8 @@ def main():
     node = find_node()
     runtime = preview_directory()
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
-    web = int(os.environ.get("JOBBORED_PREVIEW_WEB_PORT", "8097"))
-    api = int(os.environ.get("JOBBORED_PREVIEW_API_PORT", "3857"))
+    web = int(os.environ.get("JOBBORED_PREVIEW_WEB_PORT", "8107"))
+    api = int(os.environ.get("JOBBORED_PREVIEW_API_PORT", "3867"))
     if web == api or not all(0 < port <= 65535 for port in (web, api)):
         raise RuntimeError("The dashboard and API need two distinct TCP ports.")
     url = f"http://{LOCAL}:{web}"
