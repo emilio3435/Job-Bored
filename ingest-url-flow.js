@@ -426,8 +426,10 @@ async function appendManualPipelineRowDirect(manual) {
     ? Math.max(0, Math.min(10, Number(src.fitScore)))
     : "";
 
-  if (!h("getSHEET_ID")) throw new Error("missing_sheet");
-  if (!h("getAccessToken")) {
+  const fixture = window.JBRoleWorkflowFixture;
+  const localPreview = fixture && fixture.enabled();
+  if (!localPreview && !h("getSHEET_ID")) throw new Error("missing_sheet");
+  if (!localPreview && !h("getAccessToken")) {
     h("showSheetAccessGate", "signin");
     throw new Error("signed_out");
   }

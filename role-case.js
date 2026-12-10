@@ -17,6 +17,13 @@
   function srcWords(kind) { return SRC_WORDS[kind] || kind; }
   function src(kind, extra) { return '<span class="case__src case__src--' + esc(kind) + '" aria-hidden="true">' + esc(extra || srcWords(kind)) + "</span>"; }
   function safeHref(h) { var s = String(h || "").trim(); return /^https?:|^mailto:/i.test(s) ? s : ""; }
+  function previewFixture() {
+    return root.JBRoleWorkflowFixture && root.JBRoleWorkflowFixture.enabled();
+  }
+
+  function postingHref(url) {
+    return previewFixture() ? root.JBRoleWorkflowFixture.displayLink(url) : safeHref(url);
+  }
   var GUARDS = ' autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"';
 
   function editInput(field, value, cls, label, extra) {
@@ -549,8 +556,8 @@
     var html = '<section class="case__section case__section--posting" aria-labelledby="case-posting-title">' +
       '<div class="case__section-head"><h3 class="case__section-title" id="case-posting-title">Posting</h3></div>';
     if (sourceName) {
-      var sourceUrl = /^https?:\/\//i.test(source.url || "") ? safeHref(source.url) : "";
-      html += '<p class="case__source-line">' + esc(sourceName) + (sourceUrl ? ' · <a href="' + attr(sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(sourceUrl) + "</a>" : "") +
+      var sourceUrl = /^https?:\/\//i.test(source.url || "") ? postingHref(source.url) : "";
+      html += '<p class="case__source-line">' + esc(sourceName) + (sourceUrl ? ' · <a href="' + attr(sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(previewFixture() && sourceUrl.startsWith("/") ? "Open sample posting" : "Open original posting") + "</a>" : "") +
         (source.capturedAt ? " · captured " + esc(source.capturedAt.slice(0, 10)) : "") +
         (source.verifiedAt && (m.health.state !== "verified" || source.verifiedAt !== m.health.checkedAt) ? " · last verified " + esc(source.verifiedAt.slice(0, 10)) : "") + "</p>";
     }
@@ -558,7 +565,7 @@
       var factLabels = [["employmentType", "Contract type"], ["remote", "Remote eligibility"], ["schedule", "Schedule"], ["pay", "Pay"]];
       if (facts.location) factLabels.push(["location", "Location"]);
       if (facts.postedAt) factLabels.push(["postedAt", "Posted"]);
-      if (facts.closesAt) factLabels.push(["closesAt", "Closes"]);
+      if (facts.closesAt && !(previewFixture() && facts.closesAt === "2099-12-31")) factLabels.push(["closesAt", "Closes"]);
       if (facts.requisition) factLabels.push(["requisition", "Requisition"]);
       html += '<dl class="case__source-facts">' + factLabels.map(function (field) {
         return "<div><dt>" + esc(field[1]) + "</dt><dd>" + esc(facts[field[0]] || "Not stated") + "</dd></div>";
@@ -591,9 +598,9 @@
       var recover = dossier.status === "blocked";
       var canCheck = !recover || dossier.retryable || research.status === "failed";
       html += '<div class="case__workflow-actions">' + (canCheck && (source.url || m.identity.link) ? workflowButton("research", recover ? "Retry source check" : source.text ? "Recheck posting" : "Check posting") : "") + "</div>";
-      html += '<details class="case__source-details" data-case-disclosure="paste"><summary>Paste description or use a direct URL</summary>' +
-        '<div class="case__paste"><label>Direct posting URL<input type="url" data-workflow-input="sourceUrl" placeholder="https://"' + GUARDS + '></label>' +
-        '<label>Posting description<textarea rows="6" data-workflow-input="description"' + GUARDS + "></textarea></label>" +
+      html += '<details class="case__source-details" data-case-disclosure="paste"><summary>Use a pasted description</summary>' +
+        '<div class="case__paste"><label>Direct posting URL<input type="url" data-workflow-input="sourceUrl" placeholder="https://"' + (m.identity.link && !/^https:\/\/example\.invalid/.test(m.identity.link) ? ' value="' + attr(m.identity.link) + '"' : "") + GUARDS + '></label>' +
+        '<label>Posting description<textarea rows="6" data-workflow-input="description"' + GUARDS + ">" + esc(m.workflow.intakeDescription || "") + "</textarea></label>" +
         workflowButton("paste", "Save source") + '<p class="case__hint" data-workflow-source-message role="status"></p></div></details>';
     } else if (m.workflow && m.stage.current === "new") {
       html += '<div class="case__workflow-actions">' + workflowButton("move-research", "Start research") + "</div>";
@@ -610,13 +617,13 @@
     var gaps = dossier.gaps || [];
     var html = '<section class="case__section case__section--evidence">' + sectionHead("Evidence and decision");
     if (evidence.revision) {
-      html += '<p class="case__source-line">Approved evidence ' + esc(evidence.filename || "revision") + " · " + esc(evidence.revision) + "</p>";
+      html += '<details class="case__source-details" data-case-disclosure="evidence-version"><summary>Evidence source</summary><p class="case__source-line">' + esc(evidence.filename || "revision") + " · " + esc(evidence.revision) + "</p></details>";
     } else if (dossier.version) html += '<p class="case__source-line">Approved evidence revision unavailable.</p>';
     if (matches.length) {
       html += '<ul class="case__evidence-list" aria-label="Evidence overlap">' + matches.map(function (match) {
         var refs = match.sourceRefs && match.sourceRefs.length ? '<details><summary>Evidence references</summary><ul>' + match.sourceRefs.map(function (ref) { return "<li>" + esc(ref) + "</li>"; }).join("") + "</ul></details>" : "";
         return '<li><p><strong>Posting requirement</strong> ' + esc(match.requirementText) + '</p><p><strong>Approved evidence</strong> ' + esc(match.evidenceText) + '</p>' +
-          '<p class="case__source-line">' + esc([match.claimId, match.scope, (match.sharedTerms || []).join(", ")].filter(Boolean).join(" · ")) + "</p>" + refs + "</li>";
+          refs + "</li>";
       }).join("") + "</ul>";
     }
     if (gaps.length) html += '<ul class="case__evidence-gaps" aria-label="Gaps or unknowns">' + gaps.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul>";
@@ -628,7 +635,7 @@
     return html + "</section>";
   }
 
-  function renderWorkflow(m) {
+  function renderWorkflow(m, applyingOnly) {
     if (!m.workflow) return "";
     var wf = m.workflow;
     var role = wf.role || {};
@@ -653,9 +660,8 @@
       draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready for review" :
         packet.version ? "An earlier packet is available" : (ready ? "Ready to draft" : "Waiting for the dossier")) + "</p>";
     if (draft.error) html += '<p class="case__hint">' + esc(draft.error.message || draft.error) + "</p>";
-    if (dossier.version) html += '<p class="case__source-line">Target revision ' + esc(dossier.version) + "</p>";
     if (packet.version) {
-      html += '<p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p>";
+      html += '<details class="case__source-details" data-case-disclosure="packet-versions"><summary>Draft details</summary><p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p></details>";
       html += renderPacketFiles(packet);
     }
     if (active && ready && !drafting && !transport.offline) {
@@ -665,24 +671,35 @@
     }
     if (active) {
       html += '<div class="case__workflow-actions">' + (ready && !drafting && !transport.offline ? workflowButton("draft", current ? "Draft a new version" : "Start drafting", ' data-dossier-version="' + attr(dossier.version) + '"') : "") +
-        (role.receipt ? "" : applying ? workflowButton("move-research", "Return to Researching") : workflowButton("move-applying", "Move to Applying")) + "</div>";
+        (role.receipt || applying ? "" : current ? workflowButton("move-applying", "Prepare application") : "") + "</div>";
     }
     html += '<p class="case__hint" data-workflow-message role="status"></p></section>';
+    if (!applyingOnly) return html;
     if ((applying || role.receipt) && root.JBRoleApplying && typeof root.JBRoleApplying.render === "function") {
       var api = root.JBRoleWorkflow;
       var controls = { retry: active && applying && !role.receipt, recordReceipt: Boolean(api && typeof api.recordReceipt === "function") };
       var applyingData = Object.assign({}, applyingModel, { receipt: role.receipt || (applyingModel && applyingModel.receipt) });
-      html += '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, jobs, controls) + "</div>";
+      return '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, jobs, controls) +
+        (active && applying && !role.receipt ? '<div class="case__workflow-actions">' + workflowButton("move-research", "Return to Researching") +
+        '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
     }
-    return html;
+    return '<section class="case__section"><h3>Prepare the application</h3><p>Review the résumé and letter in Drafts, then start application prep.</p>' +
+      '<button type="button" class="case__btn" data-case-tab="drafts">Go to Drafts</button></section>';
   }
 
   function renderPacketFiles(packet) {
     var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-    var links = files.filter(function (file) { return file && typeof file.url === "string" && (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url)); }).map(function (file) {
-      return '<li><a href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer">' + esc(file.label || file.name || file.filename || file.format || "Open file") + "</a></li>";
-    });
-    return links.length ? '<ul class="case__packet-files" aria-label="Review packet files">' + links.join("") + "</ul>" : "";
+    var labels = { html: "Open preview", pdf: "PDF", docx: "Word" };
+    return '<div class="case__file-grid">' + [["resume", "Résumé"], ["coverLetter", "Cover letter"]].map(function (document) {
+      var links = files.filter(function (file) {
+        return file && file.kind === document[0] && typeof file.url === "string" &&
+          (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url));
+      }).map(function (file) {
+        return '<a href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
+          attr(document[1] + ' · ' + labels[file.format]) + '">' + esc(labels[file.format]) + '</a>';
+      });
+      return links.length ? '<div><h4>' + document[1] + '</h4><div class="case__file-links">' + links.join("") + '</div></div>' : "";
+    }).join("") + '</div>';
   }
 
   function workflowRequest(jobKey, type, input) {
@@ -708,15 +725,17 @@
   }
 
   function handleWorkflowClick(region, button, action, jobKey) {
-    var message = action === "paste" ? region.querySelector("[data-workflow-source-message]") : region.querySelector("[data-workflow-message]");
+    var context = button.closest("[data-case-page], .case__work-head");
+    var message = action === "paste" ? region.querySelector("[data-workflow-source-message]") :
+      (context || region).querySelector("[data-workflow-message], [data-workflow-source-message]");
     var value = function (field) {
       var control = region.querySelector('[data-workflow-input="' + field + '"]');
       return control ? control.value : "";
     };
     var request;
     if (action === "move-applying" || action === "move-research") {
-      var now = region.querySelector(".case__step--now");
-      var stage = now && now.getAttribute("data-stage");
+      var now = region.querySelector("[data-workflow-stage], .case__step--now");
+      var stage = now && (now.dataset.workflowStage || now.getAttribute("data-stage"));
       var toStage = action === "move-applying" ? "applying" : "researching";
       var fromStage = action === "move-research" && stage !== "new" ? "applying" : stage;
       var adapter = root.JobBoredPipelineTransitionAdapter;
@@ -1048,8 +1067,87 @@
     "</section>";
   }
 
+  function workflowPage(model) {
+    var role = model.workflow.role || {};
+    var applying = Boolean(role.receipt ||
+      (model.workflow.transport && model.workflow.transport.preparing && model.stage.current === "researching"));
+    var currentStage = applying && !role.receipt ? "applying" : model.stage.current;
+    var phase = applying ? "application" : role.packet ? "drafts" : "posting";
+    var stage = { new: "Discovered", researching: "Researching", applying: "Applying" }[currentStage] ||
+      model.stage.label || currentStage;
+    var id = model.identity;
+    var facts = (role.dossier && role.dossier.facts) || {};
+    var terms = [facts.employmentType && String(facts.employmentType).replace(/^CONTRACTOR$/i, "Contract"), id.location, facts.pay || id.salary].filter(Boolean);
+    var rail = '<header class="case__work-head"><div><button type="button" class="case__back" data-action="close-role">← Back</button>' +
+      '<p class="case__work-company">' + esc(id.company) + '</p><h2>' + esc(id.title || "Opportunity") + '</h2>' +
+      '<p class="case__work-terms">' + terms.map(esc).join(" <span> / </span> ") + '</p></div>' +
+      '<div class="case__work-stage"><span>' + esc(stage) + '</span>' +
+      (model.stage.current === "new" ? workflowButton("move-research", "Start researching") :
+        applying ? '<button type="button" class="case__btn" data-case-tab="application" data-open-handoff>Review the handoff</button>' :
+        '<button type="button" class="case__btn" data-case-tab="drafts">' + (role.packet ? "Review drafts" : "Go to drafts") + '</button>') +
+      '<p class="case__hint" data-workflow-message role="status"></p></div></header>';
+    var sections = [
+      ["posting", "Posting", renderPosting(model)],
+      ["fit", "Fit & evidence", renderEvidence(model)],
+      ["drafts", "Drafts", renderWorkflow(model, false)],
+      ["application", "Application prep", renderWorkflow(model, true)],
+      ["notes", "Notes & history", renderNotes(model) + renderPeople(model) + renderRecord(model) +
+        '<details class="case__source-details" data-case-disclosure="identity"><summary>Edit role details</summary>' +
+        [["title", "Title"], ["company", "Company"], ["location", "Location"], ["salary", "Pay"]].map(function (field) {
+          return '<label class="case__edit-field">' + field[1] + editInput(field[0], id[field[0]], "case__fact-input", field[1]) + '</label>';
+        }).join("") + '</details>'],
+
+    ];
+    return '<div class="case case--workflow" data-workflow-stage="' + attr(currentStage) + '" data-case-phase="' + phase + '">' + rail +
+      '<nav class="case__work-nav" aria-label="Dossier sections">' + sections.map(function (entry) {
+        return '<button type="button" data-case-tab="' + entry[0] + '">' + entry[1] + '</button>';
+      }).join("") + '</nav><div class="case__work-content">' + sections.map(function (entry) {
+        return '<div data-case-page="' + entry[0] + '" hidden>' + entry[2] + '</div>';
+      }).join("") + '</div></div>';
+  }
+
+  function bindWorkflowPage(mount, jobKey) {
+    var page = mount.querySelector(".case--workflow");
+    var phase = page.dataset.casePhase;
+    var owner = mount.closest('[data-region="role"]') || mount;
+    var previous = owner.__workflowPage;
+    function select(target, focus) {
+      owner.__workflowPage = { jobKey: jobKey, phase: phase, target: target };
+      page.querySelectorAll("[data-case-page]").forEach(function (panel) {
+        panel.hidden = panel.dataset.casePage !== target;
+      });
+      page.querySelectorAll(".case__work-nav button").forEach(function (button) {
+        if (button.dataset.caseTab === target) button.setAttribute("aria-current", "page");
+        else button.removeAttribute("aria-current");
+      });
+      if (focus) {
+        var selected = page.querySelector('.case__work-nav [aria-current="page"]');
+        selected.focus({ preventScroll: true });
+        if (focus === "jump") selected.scrollIntoView({ block: "nearest" });
+      }
+    }
+    select(previous && previous.jobKey === jobKey && previous.phase === phase ? previous.target : phase);
+    page.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-case-tab]");
+      if (!button) return;
+      select(button.dataset.caseTab, button.closest(".case__work-nav") ? true : "jump");
+      var handoff = button.hasAttribute("data-open-handoff") && page.querySelector('[data-case-disclosure="handoff"]');
+      if (handoff) {
+        handoff.open = true;
+        handoff.querySelector("summary").focus({ preventScroll: true });
+        handoff.scrollIntoView({ block: "center" });
+      }
+    });
+  }
+
   function render(mount, model) {
     if (!mount || !model) return;
+    if (model.workflow) {
+      mount.innerHTML = workflowPage(model);
+      bindWorkflowPage(mount, model.jobKey);
+      bindApplying(mount, model.jobKey);
+      return;
+    }
     var stages = root.JobBoredStages;
     /* The canvas holds prose and the ledger holds bounded widgets (SPEC §2).
        Three rules decide what goes where, and they are the reason a 320px

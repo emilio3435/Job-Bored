@@ -736,6 +736,7 @@
     if (state.selectedStage && state.selectedStage === stageKey && state.selectedJobKey) return false;
     if (pref === "closed") return true;
     if (isClosedStage(stageKey)) return true;
+    if (stageKey === "applying" && roleWorkflow()) return false;
     var count = state.counts ? state.counts[stageKey] : undefined;
     return count === 0;
   }
@@ -1531,6 +1532,8 @@
 
   function buildShell(state) {
     return [
+      roleWorkflow() ? '<header class="pipe-work-head"><div><h1>Pipeline</h1><p>Move roles into Researching to build a dossier. Draft and prepare the application from the same card.</p></div>' +
+        '<img src="assets/chrome/jobbored-mascot-rocket.webp" alt=""></header>' : "",
       buildToolbar(state),
       '<p class="pipe-status" data-pipeline-status role="status" hidden></p>',
       '<div class="pipe-shell">',

@@ -823,6 +823,7 @@
     var workflow = root.JBRoleWorkflow;
     var workflowView = workflow && rawJob && workflow.enabled() ? {
       role: workflow.getRole(rawJob),
+      intakeDescription: /^User-provided job description:\s*([\s\S]+)$/.exec(rawJob.fitAssessment || "")?.[1] || "",
       transport: typeof workflow.statusFor === "function" ? workflow.statusFor(rawJob) : {},
     } : null;
     var cfg = null;

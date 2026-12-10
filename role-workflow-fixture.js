@@ -199,5 +199,15 @@
     }
   }
 
-  root.JBRoleWorkflowFixture = { enabled, sheetId, rows, fetch };
+  function displayLink(value) {
+    try {
+      const url = new URL(value);
+      if (url.origin !== "https://example.invalid") return url.href;
+      if (url.pathname === "/jobs/preview-growth-analyst") return "/assets/workflow-demo/posting.html";
+      if (url.pathname === "/jobs/preview-growth-analyst/applications/new") return "/assets/workflow-demo/application.html";
+    } catch (_) {}
+    return "";
+  }
+
+  root.JBRoleWorkflowFixture = { enabled, sheetId, rows, fetch, displayLink };
 })(window);

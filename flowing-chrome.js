@@ -268,7 +268,8 @@
       [plus, label]
     );
     btn.addEventListener("click", function () {
-      openAddJobUrl();
+      if (fixtureMode()) openAddJobManual({ direct: true, message: "Add a role to this local board. Paste the full posting to use it in the dossier." });
+      else openAddJobUrl();
     });
     return btn;
   }
@@ -278,6 +279,10 @@
       class: "page-top__actions",
       "aria-label": "Dashboard actions",
     });
+  }
+
+  function fixtureMode() {
+    return root.COMMAND_CENTER_CONFIG && root.COMMAND_CENTER_CONFIG.roleWorkflowFixture === true;
   }
 
   function buildTop() {
@@ -662,7 +667,7 @@
   function initialView() {
     var hash = String((root.location && root.location.hash) || "");
     if (/(^#|&)role=[^&]+/.test(hash)) return "role";
-    return "today";
+    return fixtureMode() ? "pipeline" : "today";
   }
 
   function handleDocClick(e) {
@@ -726,6 +731,13 @@
     }
     if (!state.top.querySelector(".page-top__more")) state.top.appendChild(buildMorePanel());
     adoptActions();
+    if (fixtureMode()) {
+      document.body.classList.add("jb-workflow-preview");
+      var actions = ensureActionsShell();
+      if (!actions.querySelector(".jb-preview-label")) {
+        actions.prepend(el("span", { class: "jb-preview-label", text: "Local preview" }));
+      }
+    }
     if (!state.skip) {
       state.skip = buildSkip();
       document.body.insertBefore(state.skip, document.body.firstChild);

@@ -77,10 +77,17 @@
     var status = ["queued", "running"].includes(progress) ? progress : (present ? form.status : progress);
     var output = '<h4>Application form</h4><p>' + esc(STATUS[status] || "Waiting for inspection") +
       (present ? " · Checked " + time(form.checkedAt) : "") + "</p>";
-    if (form && form.destination) output += "<p>" + link(form.destination, form.recipient ? form.recipient.channel + " · " + form.destination : "Open application destination") + "</p>";
-    if (form && form.requisition) output += "<p>Requisition " + esc(form.requisition) + "</p>";
+    if (form && form.destination) {
+      var fixture = root.JBRoleWorkflowFixture;
+      var preview = fixture && fixture.enabled();
+      var destination = preview ? fixture.displayLink(form.destination) : form.destination;
+      if (destination) output += "<p>" + link(destination, preview ? "Open sample application" : "Open application form", preview) + "</p>";
+    }
+    if (form && form.requisition && !(root.JBRoleWorkflowFixture && root.JBRoleWorkflowFixture.enabled())) {
+      output += "<p>Requisition " + esc(form.requisition) + "</p>";
+    }
     if (form && form.detail) output += "<p>" + esc(form.detail) + "</p>";
-    if (form && form.fields && form.fields.length) output += "<details><summary>Checked fields and uploads</summary>" + list(form.fields.map(fieldLine)) + "</details>";
+    if (form && form.fields && form.fields.length) output += "<details data-case-disclosure='form-fields'><summary>Checked fields and uploads</summary>" + list(form.fields.map(fieldLine)) + "</details>";
     if (form && form.lastSafeStep) output += "<p>" + esc(form.lastSafeStep) + "</p>";
     if (form && form.nextPageUnknown) output += "<p>Later pages remain uninspected.</p>";
     return output;
@@ -95,7 +102,7 @@
     if (files.length) output += "<p>" + files.length + (files.length === 1 ? " exact export checked." : " exact exports checked.") + "</p>";
     var issues = audit && Array.isArray(audit.issues) ? audit.issues : [];
     if (issues.length) {
-      output += "<details><summary>Audit findings</summary>" + list(issues.map(function (issue) {
+      output += "<details data-case-disclosure='audit-findings'><summary>Audit findings</summary>" + list(issues.map(function (issue) {
         return esc(typeof issue === "string" ? issue : issue && (issue.repair || issue.detail || issue.message || issue.label || issue.code)) || "Review this audit finding.";
       })) + "</details>";
     }
@@ -114,7 +121,7 @@
       })) + '</fieldset>';
     }
     if (interactive) output += button("approve", confirmed ? "Update permission" : "Approve preparation");
-    return output + '<details><summary>Computer-use handoff</summary><label>Version-bound prompt<textarea class="case__fact-input" aria-label="Version-bound computer-use prompt" rows="9" readonly data-applying-prompt>' + esc(handoff.prompt) + '</textarea></label>' + button("copy", "Copy handoff") + '</details>';
+    return output + '<details data-case-disclosure="handoff"><summary>Computer-use handoff</summary><label>Version-bound prompt<textarea class="case__fact-input" aria-label="Version-bound computer-use prompt" rows="9" readonly data-applying-prompt>' + esc(handoff.prompt) + '</textarea></label>' + button("copy", "Copy handoff") + '</details>';
   }
 
   function receiptDetails(handoff, approval, receipt, options) {
@@ -153,10 +160,10 @@
       '" data-applying-destination="' + esc(handoff.destination) + '" data-applying-receipt-id="' + esc(applying.receipt && applying.receipt.id) + '">' +
       '<div class="case__section-head"><h3 class="case__section-title">Applying</h3></div>' +
       '<p>' + esc(STATUS[preparing ? "preparing" : handoff.status] || "Preparing application") + '</p>' +
-      formDetails(form, jobs.form) +
+      '<div class="case__application-checks"><section>' + formDetails(form, jobs.form) +
       (options.retry === false ? "" : button("form", "Recheck form")) +
-      auditDetails(applying.audit, jobs.audit) +
-      (options.retry === false ? "" : button("audit", "Recheck factual audit"));
+      '</section><section>' + auditDetails(applying.audit, jobs.audit) +
+      (options.retry === false ? "" : button("audit", "Recheck factual audit")) + '</section></div>';
     if (handoff.detail && (!form || handoff.detail !== form.detail)) output += '<p>' + esc(handoff.detail) + '</p>';
     if (files.length) output += '<h4>Files for this destination</h4>' + list(files.map(function (file) {
       var field = form && (form.files || []).find(function (row) { return row.id === file.fieldId; });
