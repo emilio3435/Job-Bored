@@ -12,7 +12,6 @@
 
 import { app, dialog, Menu, nativeImage, shell, Tray } from "electron";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -317,37 +316,23 @@ async function runApp() {
   }
 }
 
-const LEGACY_REFRESH_LABEL = "com.jobbored.refresh";
-
 /**
- * True while the old launchd refresh job is installed and not disabled, so
- * the desktop timer never adds a second run on the same day. If launchctl
- * cannot answer, an installed plist counts as active (no double runs).
- * @param {string} home
+ * Starts the one daily discovery timer. The runner it spawns claims each
+ * local day itself, so an old launchd refresh job that is still loaded can
+ * never add a second run on the same day.
+ * @param {{ appRoot: string, home: string, runtimeEnv: any, baseEnv: Record<string, string> }} options
  */
-function legacyRefreshActive(home) {
-  if (process.platform !== "darwin") return false;
-  if (!existsSync(join(home, "Library", "LaunchAgents", `${LEGACY_REFRESH_LABEL}.plist`))) return false;
-  try {
-    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-    const out = execFileSync("launchctl", ["print-disabled", `gui/${uid}`], { encoding: "utf8", timeout: 5_000 });
-    return !new RegExp(`"${LEGACY_REFRESH_LABEL.replace(/\./g, "\\.")}"\\s*=>\\s*(disabled|true)`).test(out);
-  } catch {
-    return true;
-  }
-}
-
-/** @param {{ appRoot: string, home: string, runtimeEnv: any, baseEnv: Record<string, string> }} options */
 async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
   try {
     const sup = supervisor;
     if (!sup) return;
-    const { pickWorkerConfigPayload } = await import(
+    const configShape = await import(
       pathToFileURL(join(appRoot, "scripts", "lib", "worker-config-shape.mjs")).href
     );
     if (quitting) return;
     dailyDiscovery = createDailyDiscovery({
       appRoot,
+      home,
       statePath: join(home, ".jobbored", "desktop", "daily-discovery.json"),
       workerSpec: runtimeEnv.resolveWorkerEnv({
         appRoot,
@@ -358,12 +343,11 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
         ports: DEFAULT_PORTS,
         baseEnv,
       }),
-      pickConfig: pickWorkerConfigPayload,
+      configShape,
       isWorkerReady: () => {
         const state = sup.snapshot().worker?.state;
         return state === "running" || state === "attached";
       },
-      legacyRefreshActive: () => legacyRefreshActive(home),
       onOutput: (chunk) => logs?.child("discovery", chunk),
       log,
     });

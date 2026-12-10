@@ -85,3 +85,43 @@ test("R6-DISC-REQ-03 explicit unrestricted fallback preserves stored company poo
     ["ashby"],
   );
 });
+
+test("STREAMLINE-B10/B11: intentFromProfile keeps an explicit empty remotePolicy and seniority", () => {
+  const stored = makeStoredConfig({ remotePolicy: "onsite", seniority: "manager" });
+  const explicit = mergeDiscoveryConfig(
+    stored,
+    makeRequest({
+      discoveryProfile: {
+        targetRoles: "Director of Performance Marketing",
+        remotePolicy: "",
+        seniority: "",
+        intentFromProfile: true,
+      },
+    }),
+  );
+  assert.equal(explicit.remotePolicy, "");
+  assert.equal(explicit.seniority, "");
+
+  const remote = mergeDiscoveryConfig(
+    stored,
+    makeRequest({
+      discoveryProfile: {
+        targetRoles: "Director of Performance Marketing",
+        remotePolicy: "remote",
+        seniority: "director",
+        intentFromProfile: true,
+      },
+    }),
+  );
+  assert.equal(remote.remotePolicy, "remote");
+  assert.equal(remote.seniority, "director");
+
+  const legacy = mergeDiscoveryConfig(
+    stored,
+    makeRequest({
+      discoveryProfile: { targetRoles: "Director of Performance Marketing", remotePolicy: "", seniority: "" },
+    }),
+  );
+  assert.equal(legacy.remotePolicy, "onsite", "without the flag the stored fallback is unchanged");
+  assert.equal(legacy.seniority, "manager");
+});

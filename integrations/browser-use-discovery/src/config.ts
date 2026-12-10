@@ -1081,8 +1081,16 @@ export function mergeDiscoveryConfig(
     locations: effectiveIntent.locations.length
       ? effectiveIntent.locations
       : stored.locations,
-    remotePolicy: effectiveIntent.remotePolicy || stored.remotePolicy,
-    seniority: effectiveIntent.seniority || stored.seniority,
+    // intentFromProfile: the request's values came from the user's current
+    // profile, so an empty one means "no restriction", not "use stored".
+    remotePolicy:
+      profile.intentFromProfile === true
+        ? effectiveIntent.remotePolicy
+        : effectiveIntent.remotePolicy || stored.remotePolicy,
+    seniority:
+      profile.intentFromProfile === true
+        ? effectiveIntent.seniority
+        : effectiveIntent.seniority || stored.seniority,
     includeKeywords: effectiveIntent.includeKeywords.length
       ? effectiveIntent.includeKeywords
       : stored.includeKeywords,

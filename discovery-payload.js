@@ -149,6 +149,7 @@
     if (source.groundedWebEnabled === false || source.groundedWebEnabled === true) {
       out.groundedWebEnabled = source.groundedWebEnabled;
     }
+    if (source.intentFromProfile === true) out.intentFromProfile = true;
     var allow = sanitizeCompanies(source.companyAllowlist);
     var block = sanitizeCompanies(source.companyBlocklist);
     if (allow.length) out.companyAllowlist = allow;

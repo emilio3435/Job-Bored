@@ -251,6 +251,13 @@ export type DiscoveryProfile = {
    * otherwise include it.
    */
   groundedWebEnabled?: boolean;
+  /**
+   * True when `remotePolicy` and `seniority` come from the user's current
+   * profile (scheduled runs). They are then final for this run: an empty
+   * value means "no restriction" and the worker does not refill it from its
+   * stored worker config.
+   */
+  intentFromProfile?: boolean;
   /** UltraPlan agentic behavior tuning flags. */
   ultraPlanTuning?: UltraPlanTuning;
   /** Grounded search tunable parameters. */

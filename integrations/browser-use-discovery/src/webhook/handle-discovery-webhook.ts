@@ -1296,6 +1296,9 @@ function normalizeDiscoveryProfile(
     out.keywordsExclude = raw.keywordsExclude;
   if (typeof raw.maxLeadsPerRun === "string")
     out.maxLeadsPerRun = raw.maxLeadsPerRun;
+  if (raw.intentFromProfile === true || raw.intentFromProfile === false) {
+    out.intentFromProfile = raw.intentFromProfile;
+  }
   if (raw.groundedWebEnabled === true || raw.groundedWebEnabled === false) {
     out.groundedWebEnabled = raw.groundedWebEnabled;
   }

@@ -5,8 +5,17 @@
  * Scheduler so scheduled runs use the same payload builder as #discoveryBtn.
  */
 import { createRequire } from "node:module";
-import { existsSync, openSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeSync,
+} from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parseDotEnv } from "./lib/env.mjs";
@@ -15,6 +24,7 @@ import {
   normalizeSheetIdCandidate,
   readScheduleBreadcrumb,
   readWorkerConfigSheetId,
+  stateDir,
   workerConfigPath,
 } from "./lib/schedule.mjs";
 import { spawnNpm } from "./lib/spawn-npm.mjs";
@@ -230,6 +240,12 @@ export function buildDiscoveryProfile(workerConfig, env, userProfile = null) {
       typeof storedProfile.sourcePreset === "string"
         ? storedProfile.sourcePreset
         : "",
+    // The profile spoke, so remotePolicy and seniority above are final: an
+    // empty value means "no restriction" and the worker must not refill it
+    // from its stored config (AGENT_CONTRACT.md, discoveryProfile).
+    ...(fromProfile.remotePolicy !== null || fromProfile.seniority !== null
+      ? { intentFromProfile: true }
+      : {}),
   };
 }
 
@@ -286,17 +302,28 @@ function buildPreferencesContext(env) {
  * One sheet for this Mac: on a local scheduled run, the sheet the dashboard
  * saved into worker-config.json wins over a --sheet-id baked into an old
  * scheduler job, and a disagreement is logged. Other triggers (GitHub
- * Actions, Apps Script, cli) pass the sheet they target on purpose, so their
- * --sheet-id keeps priority.
+ * Actions, Apps Script, cli) keep the original order unchanged: --sheet-id,
+ * then the sheet env vars, then the config.
  * @param {Record<string, any>} rawWorkerConfig the file as read (any wrapper)
  */
 export function resolveSheetId(args, env, rawWorkerConfig, warn = () => {}) {
+  const passed = normalizeSheetIdCandidate(args.sheetId);
+  const fromEnv =
+    normalizeSheetIdCandidate(env.BROWSER_USE_DISCOVERY_SHEET_ID) ||
+    normalizeSheetIdCandidate(env.JOBBORED_SHEET_ID) ||
+    normalizeSheetIdCandidate(env.SHEET_ID);
+  const localSchedule = (args.trigger || "scheduled-local") === "scheduled-local";
+  if (!localSchedule) {
+    return (
+      passed ||
+      fromEnv ||
+      normalizeSheetIdCandidate(rawWorkerConfig && rawWorkerConfig.sheetId) ||
+      readWorkerConfigSheetId()
+    );
+  }
   const configured = normalizeSheetIdCandidate(
     configuredSheetIdCandidate(rawWorkerConfig),
   );
-  const passed = normalizeSheetIdCandidate(args.sheetId);
-  const localSchedule = (args.trigger || "scheduled-local") === "scheduled-local";
-  if (passed && !localSchedule) return passed;
   if (configured) {
     if (passed && passed !== configured) {
       warn(
@@ -305,13 +332,7 @@ export function resolveSheetId(args, env, rawWorkerConfig, warn = () => {}) {
     }
     return configured;
   }
-  return (
-    passed ||
-    normalizeSheetIdCandidate(env.BROWSER_USE_DISCOVERY_SHEET_ID) ||
-    normalizeSheetIdCandidate(env.JOBBORED_SHEET_ID) ||
-    normalizeSheetIdCandidate(env.SHEET_ID) ||
-    readWorkerConfigSheetId()
-  );
+  return passed || fromEnv || readWorkerConfigSheetId();
 }
 
 function resolvePort(args, env) {
@@ -445,6 +466,58 @@ function hasPayloadIntent(payload) {
   );
 }
 
+/** @param {Date} date */
+function localDay(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Claim today's local scheduled dispatch with an exclusive create, so two
+ * schedulers firing the same day (or at the same minute) send one run.
+ * Returns null when today is already claimed; otherwise a handle whose
+ * release() gives the day back. Claims for other days are pruned.
+ * @param {string} dir
+ * @param {Date} now
+ */
+export function claimScheduledDay(dir, now) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const day = localDay(now);
+  const pathname = join(dir, `${day}.claim`);
+  try {
+    const fd = openSync(pathname, "wx", 0o600);
+    writeSync(fd, `${JSON.stringify({ day, claimedAt: now.toISOString(), pid: process.pid })}\n`);
+    closeSync(fd);
+  } catch (error) {
+    if (error && error.code === "EEXIST") return null;
+    throw error;
+  }
+  for (const name of readdirSync(dir)) {
+    if (name.endsWith(".claim") && name !== `${day}.claim`) {
+      rmSync(join(dir, name), { force: true });
+    }
+  }
+  return {
+    day,
+    mayHaveSent: false,
+    release() {
+      rmSync(pathname, { force: true });
+    },
+  };
+}
+
+/** @param {unknown} error */
+function isConnectionRefused(error) {
+  const err = /** @type {any} */ (error);
+  return Boolean(
+    err &&
+      (err.code === "ECONNREFUSED" ||
+        (err.cause && err.cause.code === "ECONNREFUSED")),
+  );
+}
+
 /**
  * Hosted workers answer with a run status bearer token (statusToken, or a
  * token query parameter on statusPath). AGENT_CONTRACT.md forbids logging it
@@ -499,6 +572,29 @@ async function main() {
     fail(`BROWSER_USE_DISCOVERY_WEBHOOK_SECRET is not set in ${envPath}.`);
   }
   const port = resolvePort(args, env);
+  // One local scheduled dispatch per day, whoever fires it (the desktop timer
+  // or an old launchd job). The claim is released on every exit that
+  // provably sent nothing, so a later attempt the same day can still run.
+  let claim = null;
+  if (args.trigger === "scheduled-local") {
+    claim = claimScheduledDay(join(stateDir, "scheduled-dispatch"), new Date());
+    if (!claim) {
+      console.log(
+        `${FAIL_PREFIX}: today's scheduled run was already sent; nothing to do.`,
+      );
+      return;
+    }
+    process.on("exit", () => {
+      if (claim && !claim.mayHaveSent) claim.release();
+    });
+    // The desktop app stops a runner with SIGTERM on quit; exit normally so
+    // the hook above gives back a day that was claimed but never sent.
+    for (const signal of ["SIGTERM", "SIGINT"]) {
+      process.on(signal, () =>
+        process.exit(claim && claim.mayHaveSent ? 143 : EXIT_WORKER_UNAVAILABLE),
+      );
+    }
+  }
   if (!args.startWorker) {
     if (!(await isWorkerHealthy(port))) {
       console.error(
@@ -514,6 +610,7 @@ async function main() {
   const url = `http://127.0.0.1:${port}/webhook`;
   let response;
   let text;
+  if (claim) claim.mayHaveSent = true;
   try {
     response = await fetch(url, {
       method: "POST",
@@ -526,6 +623,15 @@ async function main() {
     });
     text = await response.text();
   } catch (error) {
+    // A refused connection means the request never left: the worker went
+    // away between the health probe and the POST. Nothing was sent.
+    if (isConnectionRefused(error)) {
+      if (claim) claim.mayHaveSent = false;
+      console.error(
+        `${FAIL_PREFIX}: worker on 127.0.0.1:${port} refused the connection; nothing sent.`,
+      );
+      process.exit(EXIT_WORKER_UNAVAILABLE);
+    }
     // The worker may have taken the run before going quiet, so a blind
     // retry could start it twice.
     if (error && error.name === "TimeoutError") {

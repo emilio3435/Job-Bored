@@ -91,33 +91,40 @@ Each item is a surfaced deletion; Emilio approves the list before it runs.
 
 ## Stage 1 review ledger (Sol, scope `discovery-stage1`)
 
-Round 1 reviewed f8b54bba: BLOCK, 14 blocking. Repairs are in the next
-commit; each id has a test in `tests/discovery-streamline-stage1.test.mjs`
-(B14 also in the worker's schedule-status tests). Status stays `open` until a
-later Sol round confirms `fixed`.
+Round 1 reviewed f8b54bba: BLOCK, 14 blocking. Round 2 reviewed 0788661b:
+BLOCK; B1, B2, B3, B6, B8, B9, B12, B13 fixed; B4, B5, B7, B10, B11, B14
+open; new B15-B18. Round-2 repairs are in the next commit; every id has a
+test in `tests/discovery-streamline-stage1.test.mjs` (B10/B11/B14 also in
+the worker's tests). Round 3 is the last; a failure there goes to Emilio as
+a decision card.
 
 | Id | Claim | Repair | Status |
 |---|---|---|---|
-| B1 | Packaged app does not ship the runner | Staging closure seeds `desktop/*.mjs` | open (repaired) |
-| B2 | Config sheet overrides GitHub/Apps Script `--sheet-id` | Config wins only for `scheduled-local` | open (repaired) |
-| B3 | Hosted run status token logged raw | `redactRunTokens` on all printed worker text | open (repaired) |
-| B4 | Kept launchd refresh + desktop timer = two runs a day | Timer stands by while `com.jobbored.refresh` is installed and enabled | open (repaired) |
-| B5 | Wrapped configs ignored | `scripts/lib/worker-config-shape.mjs` mirrors the worker's read rule | open (repaired) |
-| B6 | Failed spawn or down worker spends the day | `--no-start-worker` exit 75 and spawn errors give the day back; 10 min retry | open (repaired) |
-| B7 | State-write failure wedges timer or throws | Atomic writes, in-memory state, guarded `finish` | open (repaired) |
-| B8 | Quit/update/timeout leave the child running | `stop()` and the timeout send SIGTERM; no start after quit begins | open (repaired) |
-| B9 | Clock moved back repeats a day | Due only when today is later than the last run day | open (repaired) |
-| B10 | Explicit "Any" falls back to stale config | Silent = null (fall back), explicit = "" (no fall back) | open (repaired) |
-| B11 | hybrid_ok/onsite_ok penalize remote jobs | Both map to no restriction | open (repaired) |
-| B12 | Commas split one role into several | `protectRoleDelimiters` keeps one role | open (repaired) |
-| B13 | Relative profile path silently ignored | Same error as the server; run stops | open (repaired) |
-| B14 | Card shows "Not installed yet" while timer is active | Worker counts the desktop timer as installed; breadcrumb restored each tick | open (repaired) |
+| B1 | Packaged app does not ship the runner | Staging closure seeds `desktop/*.mjs` | fixed (round 2) |
+| B2 | Config sheet overrides GitHub/Apps Script `--sheet-id` | Config wins only for `scheduled-local` | fixed (round 2) |
+| B3 | Hosted run status token logged raw | `redactRunTokens` on all printed worker text | fixed (round 2) |
+| B4 | Kept launchd refresh + desktop timer = two runs a day | The runner claims each local day (`scheduled-dispatch/<day>.claim`, exclusive create); whoever fires second sends nothing. The launchctl guess is removed | open (repaired r2) |
+| B5 | Wrapped configs ignored; first group sheet used | Shared `worker-config-shape.mjs` with all 5 group keys; group sheets named only when single; the timer picks the enabled local sheet and passes `--sheet-id` | open (repaired r2) |
+| B6 | Failed spawn or down worker spends the day | `--no-start-worker` exit 75 and spawn errors give the day back; 10 min retry | fixed (round 2) |
+| B7 | State-write failure loses or resurrects a day | In-process state is the authority after load; every write persists all of it; the runner's day claim is the cross-process guard | open (repaired r2) |
+| B8 | Quit/update/timeout leave the child running | `stop()` and the timeout send SIGTERM; no start after quit begins | fixed (round 2) |
+| B9 | Clock moved back repeats a day | Due only when today is later than the last run day | fixed (round 2) |
+| B10 | Explicit "Any" falls back to stale config (worker `\|\|` merge) | New optional `discoveryProfile.intentFromProfile`; the worker then keeps empty values; contract, schema, changelog updated | open (repaired r2) |
+| B11 | hybrid_ok/onsite_ok restricted or refilled | Both send "" with `intentFromProfile`; the worker's profile pre-filter keeps their work-mode meaning | open (repaired r2) |
+| B12 | Commas split one role into several | `protectRoleDelimiters` keeps one role | fixed (round 2) |
+| B13 | Relative profile path silently ignored | Same error as the server; run stops | fixed (round 2) |
+| B14 | Card says "Not installed yet" while the timer runs | Timer and worker use the same schedule rules (mode must be `local`); the worker reports installed under the desktop app | open (repaired r2) |
+| B15 | Env-only sheet ids lost for non-local triggers | Non-local triggers keep the original order: `--sheet-id`, env, config | open (repaired r2) |
+| B16 | Worker vanishing after health check spends the day | Refused connection = nothing sent: claim released, exit 75 | open (repaired r2) |
+| B17 | Timer reads a different config path than the worker | Same `~`/relative expansion as the worker's `resolvePath` | open (repaired r2) |
+| B18 | Card says "Installed" when no timer will fire | Timer uses the worker's boolean/int parsing; the timer writes no marker (no stale desktop marker for a later source-mode worker) | open (repaired r2) |
 
 ## Progress log
 
 - 2026-12-10: plan written; Stage 1 code for 1a, 1b, 1c landed on
   `fix/discovery-streamline` (f8b54bba). Sol round 1: BLOCK, 14 findings,
-  all repaired with tests; round 2 pending.
+  all repaired with tests (0788661b). Sol round 2: BLOCK, 6 carried + 4 new
+  open, all repaired with tests; round 3 (final) pending.
 
 ## Later ideas (out of scope for this plan)
 

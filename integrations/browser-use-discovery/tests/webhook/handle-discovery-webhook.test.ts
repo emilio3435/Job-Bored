@@ -4280,3 +4280,48 @@ test("F1B-RUN05-FINAL: watchdog timeout writes one durable history row and stays
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "partial");
 });
+
+test("STREAMLINE-B10: intentFromProfile survives parser normalize", async () => {
+  let received: any = null;
+  const dependencies = makeDependencies({
+    runSynchronously: true,
+    runDiscovery: async (req) => {
+      received = req;
+      return makeDependencies().runDiscovery({} as any, "manual" as any, {} as any);
+    },
+    runDependencies: {
+      ...makeDependencies().runDependencies,
+      runtimeConfig: {
+        ...makeDependencies().runDependencies.runtimeConfig,
+        webhookSecret: SHARED_HEADER_VALUE,
+      },
+    },
+  });
+
+  const response = await handleDiscoveryWebhook(
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-discovery-secret": SHARED_HEADER_VALUE,
+      },
+      bodyText: JSON.stringify({
+        event: DISCOVERY_WEBHOOK_EVENT,
+        schemaVersion: DISCOVERY_WEBHOOK_SCHEMA_VERSION,
+        sheetId: "sheet_123",
+        variationKey: "var_streamline",
+        requestedAt: "2026-12-10T12:00:00.000Z",
+        discoveryProfile: {
+          targetRoles: "Director of Performance Marketing",
+          remotePolicy: "",
+          seniority: "",
+          intentFromProfile: true,
+        },
+      }),
+    },
+    dependencies,
+  );
+
+  assert.ok([200, 202].includes(response.status), response.body);
+  assert.equal(received?.discoveryProfile?.intentFromProfile, true);
+});
