@@ -11,7 +11,7 @@ import { safeFetch, validateScrapeTarget } from "./security-boundaries.mjs";
 /** @typedef {Target & {snapshot?:Target,source?:{url?:string}}} Role */
 /** @typedef {Target & {version?:string|number,canonicalUrl?:string,source?:{url?:string,status?:string,kind?:string},recipient?:{address:string,channel:string,verified:boolean},target?:Target}} Dossier */
 /** @typedef {{version:string|number,evidenceVersion?:string|number,dossierVersion?:string|number,audience?:string,files?:Artifact[],answers?:Answer[]}} Packet */
-/** @typedef {{status:string,packetVersion?:string|number,dossierVersion?:string|number,evidenceRevision?:string|number,files?:{id:string,sha256:string}[],answers?:Answer[],issues?:unknown[]}} Audit */
+/** @typedef {{status:string,packetVersion?:string|number,dossierVersion?:string|number,evidenceRevision?:string|number,files?:{id:string,sha256:string}[],answers?:Answer[],issues?:unknown[],ownerWording?:number}} Audit */
 /** @typedef {{status:string,code?:string,detail?:string,signature?:string,checkedAt:string,postingUrl?:string,destination?:string,requisition?:string,recipient?:{address:string,channel:string},formAction?:string,fields:Field[],files:Field[],decisions:string[],lastSafeStep?:string,nextPageUnknown?:boolean}} Form */
 /** @typedef {{fieldId:string,id:string,sha256:string,filename:string,kind:string,format:string,required:boolean,url?:string}} Attachment */
 /** @typedef {{status:string,version?:string,roleId?:string,formSignature?:string,destination?:string,approvalRequired:boolean,allowedGrants:string[],requiredGrants:string[],files:Attachment[],answers?:Answer[],ownerDecisions:string[],detail?:string,prompt?:string}} Handoff */
@@ -483,8 +483,10 @@ export function composeWorkflowHandoff({ role, dossier, packet, form, audit, ans
       detail: "At least one required upload lacks a matching, audited export.",
     };
   }
+  const ownerWording = Number.isInteger(audit.ownerWording) ? Number(audit.ownerWording) : 0;
   const ownerDecisions = [...base.ownerDecisions, ...form.fields.filter((field) => field.required && field.kind === "answer" &&
-    !checkedAnswers.some((answer) => answer.fieldId === field.id)).map((field) => `Review the required answer for ${field.label}.`)];
+    !checkedAnswers.some((answer) => answer.fieldId === field.id)).map((field) => `Review the required answer for ${field.label}.`),
+  ...(ownerWording ? [`The cover letter has ${ownerWording === 1 ? "a paragraph" : `${ownerWording} paragraphs`} in your own words that JobBored didn’t check against your evidence. Confirm ${ownerWording === 1 ? "it is" : "they are"} accurate.`] : [])];
   const allowedGrants = GRANTS.filter((grant) => (
     (grant === "profile" && form.fields.some((field) => field.kind === "profile")) ||
     (grant === "answers" && checkedAnswers.length > 0) || (grant === "attachments" && files.length > 0)

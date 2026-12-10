@@ -14,8 +14,8 @@ export { loadWorkflowEvidence, buildWorkflowResume };
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowBrief} WorkflowBrief */
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
 /** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
-/** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string}} WorkflowPacket */
-/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[]}>}} DraftOptions */
+/** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
+/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}}>}} DraftOptions */
 
 const REVIEW = "Review.json";
 const REVIEW_CONTRACT = "jobbored.workflow-review.v1";
@@ -27,8 +27,12 @@ function recordSpan(text, claimId, kind, sourceRefs) {
   return { text, claimId, supportClaimIds: [], sourceRefs, kind };
 }
 
-/** @param {Prepared} prepared @param {WorkflowBrief} brief @param {WorkflowEvidence} evidence */
-function buildClaimMap(prepared, brief, evidence) {
+/**
+ * @param {Prepared} prepared @param {WorkflowBrief} brief @param {WorkflowEvidence} evidence
+ * @param {{page: string[], word: string[]}} [continuation] text a two-page résumé
+ *   repeats on page two (the name header, a continued employer's heading)
+ */
+function buildClaimMap(prepared, brief, evidence, continuation = { page: [], word: [] }) {
   const { candidate, resume, letter } = prepared;
   const identity = recordSpan(candidate.name, "candidate:identity", "candidate", [evidence.identityRef]);
   const contacts = Object.entries(candidate.contact).map(([key, value]) => recordSpan(value, `candidate:contact:${key}`, "candidate", evidence.contactRefs));
@@ -50,7 +54,7 @@ function buildClaimMap(prepared, brief, evidence) {
   const marginProof = letter.paragraphs[1]?.text.match(/^.{1,138}?[.!?](?=\s|$)/u)?.[0];
   const signatureContacts = contacts.filter((entry) => /:(?:email|phone|portfolio)$/.test(entry.claimId)).map((entry) => entry.text);
   const presentation = {
-    resume: { html: [], pdf: [], docx: [] },
+    resume: { html: [...continuation.page], pdf: [...continuation.page], docx: [...continuation.word] },
     coverLetter: { html: [resume.headline, ...signatureContacts, marginProof].filter(Boolean), pdf: [resume.headline, ...signatureContacts].filter(Boolean), docx: [] },
   };
   return { delivery, links, presentation };
@@ -64,8 +68,9 @@ function buildClaimMap(prepared, brief, evidence) {
 function normalizeRevision(raw) {
   if (!raw || typeof raw !== "object") return null;
   const value = /** @type {Record<string, any>} */ (raw);
-  const claimIds = Array.isArray(value.resume?.claimIds) ? [...new Set(value.resume.claimIds.filter((id) => typeof id === "string" && id.length <= 160))].slice(0, 80) : null;
-  const paragraphs = Array.isArray(value.letter?.paragraphs) ? value.letter.paragraphs.slice(0, 12).map((text) => typeof text === "string" ? text.slice(0, 1500) : null) : null;
+  const claimIds = Array.isArray(value.resume?.claimIds) ? [...new Set(value.resume.claimIds.filter((/** @type {unknown} */ id) => typeof id === "string" && id.length <= 160))].slice(0, 80) : null;
+  /* Limits are checked when the request arrives; here a paragraph is kept whole or not at all. */
+  const paragraphs = Array.isArray(value.letter?.paragraphs) ? value.letter.paragraphs.filter((/** @type {unknown} */ text) => typeof text === "string" && text.trim() && text.length <= 1500).slice(0, 4) : null;
   if (!claimIds?.length && !paragraphs?.length) return null;
   return { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) };
 }
@@ -81,7 +86,8 @@ function packetPreview(prepared, evidence) {
   const line = (/** @type {EditorialSpan} */ item) => ({ id: item.claimId, text: item.text });
   const entries = (/** @type {typeof resume.experience} */ list) => list.map((entry) => ({ organization: entry.organization, title: entry.title, dates: entry.dates, lines: entry.bullets.map(line) }));
   const included = new Set([...resume.experience, ...resume.projects].flatMap((entry) => entry.bullets.map((item) => item.claimId))
-    .concat([...resume.skills, ...resume.recognition, ...resume.education, ...resume.languages].map((item) => item.claimId)));
+    .concat([...resume.skills, ...resume.recognition, ...resume.education, ...resume.languages].map((item) => item.claimId))
+    .concat(resume.summary?.claimId ? [resume.summary.claimId] : []));
   const groups = evidence.employers.map((employer) => ({
     organization: employer.name, title: evidenceText(employer.title), scope: employer.scope || "employment",
     claims: evidence.claims.filter((claim) => claim.employerId === employer.id).map((claim) => ({ id: claim.id, text: claim.text, included: included.has(claim.id) })),
@@ -135,7 +141,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   signal?.throwIfAborted();
   requirePacketFiles(rendered.files);
   const files = await Promise.all(rendered.files.map(async ({ id, name, format, kind }) => ({ id, name, format, kind, sha256: workflowSha256(await readWorkflowFile(workDir, name)) })));
-  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence);
+  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence, rendered.continuation);
   const selectedProof = prepared.review.selectedProof.map(({ id, refs }) => ({ id, sourceRefs: refs }));
   const review = {
     contract: REVIEW_CONTRACT, packetId, packetVersion: version, mode: brief.mode, audience: brief.audience,
@@ -229,7 +235,11 @@ export async function auditWorkflowPacket({ dossier, packet, answers = [], signa
     const answerResult = auditWorkflowAnswers(answers, proof.approved);
     issues.push(...fileResults.flatMap((result) => result.issues), ...answerResult.issues);
     const status = issues.some((issue) => issue.status === "conflicts-with-source") ? "conflicts-with-source" : issues.length ? "needs-evidence" : "verified";
-    return { ...binding, status, files: fileResults.map(({ file }) => file), answers: answerResult.answers, issues };
+    /* The owner's own paragraphs are confirmed present but never verified
+       against evidence; the count travels with the audit so the handoff asks
+       the owner to stand behind that wording. */
+    const ownerWording = new Set(Object.values(review.claim_map || {}).flat().filter((span) => span?.kind === "owner").map((span) => span.claimId)).size;
+    return { ...binding, status, ownerWording, files: fileResults.map(({ file }) => file), answers: answerResult.answers, issues };
   } catch {
     signal?.throwIfAborted();
     issues.push({ status: "needs-evidence", code: "packet_review_stale", message: "The pinned review could not be matched to this packet. Refresh the dossier or regenerate the materials." });

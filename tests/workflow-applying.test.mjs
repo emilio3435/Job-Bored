@@ -206,3 +206,12 @@ test("the Applying panel renders track decisions and escapes portal-controlled l
   assert.match(pending, /Preparing application/);
   assert.doesNotMatch(pending, /Approve preparation|Ready for review/);
 });
+
+test("letter paragraphs in the owner's words become a decision the owner confirms", async () => {
+  const { form } = await inspect();
+  const owned = composeWorkflowHandoff({ role, dossier, form, packet, audit: { ...audit, ownerWording: 2 } });
+  assert.equal(owned.status, "ready-for-review");
+  assert.ok(owned.ownerDecisions.some((item) => /2 paragraphs in your own words that JobBored didn’t check/.test(item)));
+  const plain = composeWorkflowHandoff({ role, dossier, form, packet, audit });
+  assert.ok(!plain.ownerDecisions.some((item) => /own words/.test(item)));
+});

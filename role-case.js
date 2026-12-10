@@ -664,7 +664,7 @@
   }
   function refWords(ref) {
     var base = String(ref || "").split(/[#:]/)[0].trim().toLowerCase();
-    return REF_WORDS[base] || "";
+    return Object.prototype.hasOwnProperty.call(REF_WORDS, base) ? REF_WORDS[base] : "";
   }
   function bytesWords(n) {
     var value = Number(n);
@@ -1037,7 +1037,7 @@
     if (rows.unassessed.length) {
       html += '<section class="case__unassessed" aria-labelledby="case-unassessed-h"><h4 id="case-unassessed-h">Not listed by the comparison</h4>' +
         "<p>The comparison lists at most three matches and three gaps, and skips preferred items. Check these against your evidence yourself.</p>" +
-        '<ul aria-label="Requirements not compared">' + rows.unassessed.map(function (row) {
+        '<ul aria-label="Requirements not listed by the comparison">' + rows.unassessed.map(function (row) {
           return "<li>" + esc(row.text) + (row.kind === "preferred" ? ' <span class="case__soft">preferred</span>' : "") + "</li>";
         }).join("") + "</ul></section>";
     }
@@ -1146,10 +1146,10 @@
 
   function letterEditor(preview) {
     var paragraphs = (preview.letter && preview.letter.paragraphs) || [];
-    return '<p class="case__edit-note">Rewrite any paragraph in your own words. Your wording is kept exactly as written and marked as your edit; JobBored doesn’t check it against your evidence. Clear a paragraph to remove it.</p>' +
+    return '<p class="case__edit-note">Rewrite any paragraph in your own words, up to 1,500 characters each. Your wording is kept exactly as written and marked as your edit. JobBored doesn’t check it against your evidence, and the application handoff asks you to confirm it. Clear a paragraph to remove it.</p>' +
       paragraphs.map(function (p, index) {
         var id = "case-rev-p-" + index;
-        return '<label class="case__edit-para" for="' + id + '"><span>Paragraph ' + (index + 1) + (p.owner ? " · your edit" : "") + '</span><textarea id="' + id + '" rows="' + Math.min(9, Math.max(3, Math.ceil(p.text.length / 80))) + '" data-revise-paragraph autocomplete="off" spellcheck="true">' + esc(p.text) + "</textarea></label>";
+        return '<label class="case__edit-para" for="' + id + '"><span>Paragraph ' + (index + 1) + (p.owner ? " · your edit" : "") + '</span><textarea id="' + id + '" rows="' + Math.min(9, Math.max(3, Math.ceil(p.text.length / 80))) + '" data-revise-paragraph maxlength="1500" autocomplete="off" spellcheck="true">' + esc(p.text) + "</textarea></label>";
       }).join("");
   }
 
@@ -1175,9 +1175,9 @@
         '<div class="case__doc-actions">' + docToolbar(kind, label, files) + "</div></header>" +
       (canEdit ? '<div class="case__review-edit"><button type="button" class="case__btn" data-doc-edit aria-expanded="false">' + (resume ? "Choose résumé lines" : "Edit the letter") + "</button>" +
         '<div class="case__editor" data-doc-editor hidden>' + (resume ? resumeEditor(preview) : letterEditor(preview)) +
-        '<div class="case__workflow-actions">' + workflowButton("revise", "Create revised version", ' data-tone="primary" data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '"') +
+        '<div class="case__workflow-actions">' + workflowButton("revise", "Create revised version", ' data-tone="primary" data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '" data-packet-version="' + attr(s.packet.version) + '"') +
         '<button type="button" class="case__btn" data-doc-cancel>Cancel</button></div></div>' +
-        (edited ? workflowButton("revise-reset", resume ? "Use the suggested lines" : "Use the suggested letter", ' data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '"') : "") +
+        (edited ? workflowButton("revise-reset", resume ? "Use the suggested lines" : "Use the suggested letter", ' data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '" data-packet-version="' + attr(s.packet.version) + '"') : "") +
         "</div>" : "") +
       (checks.length ? '<ul class="case__doc-checks" aria-label="Letter checks">' + checks.map(function (key) {
         return '<li data-ok="' + (review.checks[key] ? "true" : "false") + '">' + esc(checkWords[key]) + (review.checks[key] ? "" : " · needs review") + "</li>";
@@ -1222,10 +1222,12 @@
     }
     if (s.ready && !packet.version && !s.drafting) html += '<p class="case__materials-copy">One action creates both documents from the job description and the résumé evidence on file, in the job-application format. The cover letter uses your Office V3 voice.</p>';
     if (s.active) {
-      var prepare = s.current && !s.receipt && !s.applying ? workflowButton("move-applying", "Prepare application", ' data-tone="primary"') : "";
+      var prepare = s.current && !s.drafting && !s.receipt && !s.applying ? workflowButton("move-applying", "Prepare application", ' data-tone="primary"') : "";
       /* Drafting is deterministic, so a current packet is changed through the
          review editors rather than regenerated to the same result. */
-      var create = s.ready && !s.current && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"') : "";
+      var reviewable = Boolean(packet.preview && packet.preview.resume && packet.preview.letter);
+      var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"') : "";
+      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before in-dossier review. Create updated documents to read and edit them here.</p>';
       if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
     }
     return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
@@ -1347,12 +1349,17 @@
         if (!ids.length) { if (message) message.textContent = "Keep at least one approved line on the résumé."; return; }
         revision.resume = { claimIds: ids };
       } else {
-        var paragraphs = Array.prototype.map.call(review.querySelectorAll("[data-revise-paragraph]"), function (area) { return area.value; });
-        if (!paragraphs.some(function (text) { return text.trim(); })) { if (message) message.textContent = "Keep at least one paragraph in the letter."; return; }
+        /* The letter is sent whole, in order, without the cleared paragraphs. */
+        var paragraphs = Array.prototype.map.call(review.querySelectorAll("[data-revise-paragraph]"), function (area) { return area.value.trim(); }).filter(Boolean);
+        if (!paragraphs.length) { if (message) message.textContent = "Keep at least one paragraph in the letter."; return; }
+        if (paragraphs.some(function (text) { return text.length > 1500; })) { if (message) message.textContent = "Keep each paragraph to 1,500 characters or fewer."; return; }
         revision.letter = { paragraphs: paragraphs };
       }
       var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") };
-      if (revision.resume || revision.letter) payload.revision = revision;
+      if (revision.resume || revision.letter) {
+        payload.revision = revision;
+        payload.basePacketVersion = button.getAttribute("data-packet-version");
+      }
       request = workflowRequest(jobKey, "draft", payload);
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });

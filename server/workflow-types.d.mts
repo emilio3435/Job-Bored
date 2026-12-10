@@ -17,6 +17,7 @@ export type ActionInput = {
   style?: string; template?: string; dossierVersion?: string; job?: JobKind; decision?: string; answers?: WorkflowAnswer[];
   grants?: string[]; version?: string; confirmationId?: string; confirmedAt?: string;
   destination?: string; files?: ReceiptFile[]; ownerConfirmed?: boolean; receiptId?: string;
+  basePacketVersion?: string; revision?: { resume?: { claimIds: string[] }; letter?: { paragraphs: string[] } };
 };
 export type WorkflowAction = RoleScope & {
   actionId: string; type: ActionType; snapshot: RoleSnapshot; from: string; to: string; input: ActionInput;
@@ -29,6 +30,7 @@ export type WorkflowPacket = Omit<import("./workflow-office.mjs").WorkflowPacket
 };
 export type WorkflowAudit = {
   status: string; reason?: string; packetVersion?: string; dossierVersion?: string; evidenceRevision?: string;
+  ownerWording?: number;
   files?: { id: string; sha256: string }[];
   answers?: { fieldId: string; version: string; sha256: string; status?: string; evidenceRefs?: string[] }[];
 };

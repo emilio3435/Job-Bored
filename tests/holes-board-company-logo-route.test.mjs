@@ -214,6 +214,8 @@ describe("B14 · GET /api/brand-logos/company", () => {
   it("should be mounted by server/index.mjs (integrator wires it)", () => {
     const index = readFileSync(join(repoRoot, "server/index.mjs"), "utf8");
     assert.match(index, /^import \{ registerCompanyLogoRoute \} from "\.\/company-logo-route\.mjs";$/m);
-    assert.match(index, /^registerCompanyLogoRoute\(app\);$/m);
+    /* The fixture preview passes its synthetic marks; the real app passes none. */
+    assert.match(index, /^registerCompanyLogoRoute\(app(?:, companyLogoOptions)?\);$/m);
+    assert.match(index, /^const companyLogoOptions = WORKFLOW_PREVIEW \? \{$/m);
   });
 });

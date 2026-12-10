@@ -135,8 +135,9 @@ function matchSpans(lines, expected, presentation, fileId) {
     const count = counts.get(key) || 0;
     counts.set(key, Math.max(0, count - 1));
     const present = count > 0;
-    const status = present ? /** @type {const} */ ("verified") : /** @type {const} */ ("conflicts-with-source");
-    if (!present) issues.push({ status, code: "missing_claim_span", message: "Restore the approved wording for this claim or export the reviewed version again.", fileId, claimId: claim.claimId });
+    /* Present owner wording is reported as the owner's, never as verified. */
+    const status = !present ? /** @type {const} */ ("conflicts-with-source") : claim.kind === "owner" ? /** @type {const} */ ("owner-wording") : /** @type {const} */ ("verified");
+    if (!present) issues.push({ status: "conflicts-with-source", code: "missing_claim_span", message: "Restore the approved wording for this claim or export the reviewed version again.", fileId, claimId: claim.claimId });
     return { id: claim.claimId, text: claim.text, kind: claim.kind, evidenceRefs: claim.sourceRefs, status };
   });
   for (const text of presentation) {

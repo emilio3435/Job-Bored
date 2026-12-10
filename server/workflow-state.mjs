@@ -97,11 +97,21 @@ function normalizeInput(type, raw) {
       if (revision && JSON.stringify(revision).length > 30_000) throw workflowError("workflow_revision_too_long", "Keep the requested changes under 30,000 characters.", 400);
       const claimIds = revision && isRecord(revision.resume) && Array.isArray(revision.resume.claimIds)
         ? revision.resume.claimIds.slice(0, 80).map((id) => text(id, 160)).filter(Boolean) : null;
+      /* The owner's letter is kept exactly as written: an over-long or
+         over-full letter is refused, never trimmed. */
       const paragraphs = revision && isRecord(revision.letter) && Array.isArray(revision.letter.paragraphs)
-        ? revision.letter.paragraphs.slice(0, 12).map((value) => typeof value === "string" ? value.slice(0, 1500) : "") : null;
+        ? revision.letter.paragraphs.map((value) => typeof value === "string" ? value.trim() : "").filter(Boolean) : null;
+      if (paragraphs && paragraphs.some((value) => value.length > 1500)) throw workflowError("workflow_paragraph_too_long", "Keep each letter paragraph to 1,500 characters or fewer.", 400);
+      if (paragraphs && paragraphs.length > 4) throw workflowError("workflow_letter_too_long", "The letter holds at most four paragraphs.", 400);
+      const changes = claimIds?.length || paragraphs?.length;
+      const dossierVersion = text(input.dossierVersion, 180);
+      const basePacketVersion = text(input.basePacketVersion, 180);
+      /* A revision changes one exact packet: it names the dossier and the
+         packet it was made from, so concurrent edits can't overwrite each other. */
+      if (changes && (!dossierVersion || !basePacketVersion)) throw workflowError("workflow_revision_unbound", "Reload the dossier, then make the change again.", 400);
       return {
-        audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion: text(input.dossierVersion, 180),
-        ...(claimIds?.length || paragraphs?.length ? { revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
+        audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion,
+        ...(changes ? { basePacketVersion, revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
       };
     }
     case "retry":
@@ -246,10 +256,15 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
         throw workflowError("workflow_dossier_changed", "Reload the current dossier before drafting.");
       }
       if (!canDraft(role)) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
+      if (input.revision && (role.packet?.version !== input.basePacketVersion || (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)))) {
+        throw workflowError("workflow_packet_changed", "These documents changed since you opened them. Reload, then make the change again.");
+      }
       beginJob(role, "draft", action, now, { pinned });
       break;
     case "applying":
       requireResearching(role);
+      /* Preparation checks one finished packet; it waits for a draft in progress. */
+      if (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)) throw workflowError("workflow_draft_running", "Wait for the new documents before preparing the application.");
       if (role.applying && role.applying.status !== "superseded") break;
       role.applying = { attemptId: action.actionId, status: "preparing", form: null, audit: null, handoff: null, approval: null, answers: [], startedAt: now };
       beginJob(role, "form", action, now);

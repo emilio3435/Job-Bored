@@ -765,6 +765,8 @@ body.jb-v2 [data-region="role"] .case--workflow .case__doc-tab { border: 0; bord
 body.jb-v2 [data-region="role"] .case--workflow .case__doc-tab[aria-pressed="true"] { background: var(--wf-paper); color: var(--wf-ink); box-shadow: 0 1px 2px color-mix(in srgb, var(--jb-ink) 14%, transparent); }
 body.jb-v2 [data-region="role"] .case--workflow .case__doc-tab:focus-visible { outline: 2px solid var(--jb-navy); outline-offset: 2px; }
 body.jb-v2 [data-region="role"] .case--workflow .case__review-bar { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--jb-space-3); margin-bottom: var(--jb-space-3); }
+body.jb-v2 [data-region="role"] .case--workflow .case__review-bar > div:first-child { flex: 1 1 14rem; min-width: 0; }
+body.jb-v2 [data-region="role"] .case--workflow .case__review-bar .case__doc-for, body.jb-v2 [data-region="role"] .case--workflow .case__review-bar h4 { overflow-wrap: anywhere; }
 body.jb-v2 [data-region="role"] .case--workflow .case__review-bar h4 { margin: 0; font: 650 var(--jb-type-heading)/1.3 var(--jb-font-body); color: var(--wf-ink); }
 body.jb-v2 [data-region="role"] .case--workflow .case__review-bar .case__doc-for { margin: 2px 0 0; color: var(--wf-ink-2); font-size: var(--jb-type-small); }
 body.jb-v2 [data-region="role"] .case--workflow .case__edited-tag { display: inline-block; margin: 6px 0 0; padding: 2px 8px; border-radius: 999px; background: var(--jb-violet-soft); color: var(--jb-violet-ink); font: 600 0.75rem/1.5 var(--jb-font-body); }

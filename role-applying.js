@@ -111,7 +111,9 @@
     var body = "";
     var files = audit && Array.isArray(audit.files) ? audit.files : [];
     var count = files.length || (audit && Number.isInteger(audit.files) ? audit.files : 0);
-    if (count) body += "<p>" + count + (count === 1 ? " exact export checked against your evidence." : " exact exports checked against your evidence.") + "</p>";
+    var own = audit && Number.isInteger(audit.ownerWording) ? audit.ownerWording : 0;
+    if (count) body += "<p>" + count + (count === 1 ? " exact export checked against your evidence" : " exact exports checked against your evidence") +
+      (own ? ", except " + (own === 1 ? "one letter paragraph" : own + " letter paragraphs") + " in your own words, which JobBored didn’t check." : ".") + "</p>";
     var issues = audit && Array.isArray(audit.issues) ? audit.issues : [];
     if (issues.length) {
       body += "<details class='case__disclosure' data-case-disclosure='audit-findings'><summary>Audit findings · " + issues.length + "</summary>" + list(issues.map(function (issue) {

@@ -810,14 +810,16 @@ app.post("/api/brand-logos/:slug", async (req, res) => {
 });
 /* The fixture preview answers its fictional employers from bundled synthetic
    marks and never runs the network resolver; the real app resolves live. */
-registerCompanyLogoRoute(app, WORKFLOW_PREVIEW ? {
+const companyLogoOptions = WORKFLOW_PREVIEW ? {
+  /** @param {string} company */
   loadMark: async (company) => {
-    const { PREVIEW_COMPANY_MARKS } = await import("./workflow-preview-logos.mjs");
+    const marks = /** @type {Record<string, string>} */ ((await import("./workflow-preview-logos.mjs")).PREVIEW_COMPANY_MARKS);
     const slug = String(company).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-    const src = Object.hasOwn(PREVIEW_COMPANY_MARKS, slug) ? PREVIEW_COMPANY_MARKS[slug] : "";
+    const src = Object.hasOwn(marks, slug) ? marks[slug] : "";
     return src ? { src, alt: `${company} logo`, shape: "mark" } : null;
   },
-} : undefined);
+} : undefined;
+registerCompanyLogoRoute(app, companyLogoOptions);
 
 /* F21: the claim ledger, built from resume.txt + profile.json on each
  * profile save (see POST /profile) and read by the materials pipeline.

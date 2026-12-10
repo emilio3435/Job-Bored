@@ -21,7 +21,7 @@ import { applyWorkflowEditorialMarks } from "./workflow-editorial-marks.mjs";
 /** @typedef {{ headline: string, summary: Span | null, experience?: PreparedEntry[], projects?: PreparedEntry[], skills?: Span[], recognition?: Span[], education?: Span[], languages?: Span[] }} PreparedResume */
 /** @typedef {{ candidate: Candidate, resume: PreparedResume, letter?: PreparedLetter, provenance?: Record<string, string> }} PreparedPacket */
 /** @typedef {{ document: "resume" | "coverLetter", name: string, format: "html" | "pdf" | "docx" }} Output */
-/** @typedef {{ html: string, pages: number, pageBreakBeforeSection?: number, cut?: number }} ResumeLayout */
+/** @typedef {{ html: string, pages: number, pageBreakBeforeSection?: number, cut?: number, repeated?: string[] }} ResumeLayout */
 
 const OUTPUTS = /** @type {const} */ ([
   { document: "resume", name: "Resume.html", format: "html" },
@@ -264,23 +264,40 @@ async function rasterizeMarks(model, session) {
 
 /**
  * Every place a two-page résumé may continue, in reading order: between
- * sections, and between entries inside a career section (the continued
- * section repeats its heading). Each cut is the [first page, second page]
- * section lists.
- * @param {Section[]} sections @returns {Section[][][]}
+ * bullets inside one employer (the continued employer repeats its name,
+ * role and dates), between entries inside a career section (the continued
+ * section repeats its heading), and between sections. Each cut holds the
+ * first and second page section lists and the employer heading text page
+ * two repeats.
+ * @param {Section[]} sections @returns {{pages: [Section[], Section[]], repeated: string[]}[]}
  */
 function resumeCuts(sections) {
-  /** @type {Section[][][]} */
+  /** @type {{pages: [Section[], Section[]], repeated: string[]}[]} */
   const cuts = [];
   sections.forEach((section, index) => {
     const entries = section.entries || [];
-    for (let at = 1; at < entries.length; at++) {
-      cuts.push([
-        [...sections.slice(0, index), { ...section, entries: entries.slice(0, at) }],
-        [{ ...section, entries: entries.slice(at) }, ...sections.slice(index + 1)],
-      ]);
-    }
-    if (index + 1 < sections.length) cuts.push([sections.slice(0, index + 1), sections.slice(index + 1)]);
+    entries.forEach((entry, at) => {
+      const bullets = entry.bullets || [];
+      for (let line = 1; line < bullets.length; line++) {
+        cuts.push({
+          pages: [
+            [...sections.slice(0, index), { ...section, entries: [...entries.slice(0, at), { ...entry, bullets: bullets.slice(0, line) }] }],
+            [{ ...section, entries: [{ ...entry, bullets: bullets.slice(line) }, ...entries.slice(at + 1)] }, ...sections.slice(index + 1)],
+          ],
+          repeated: [entry.org, typeof entry.seat === "string" ? entry.seat : "", ...(entry.meta || [])].filter(Boolean),
+        });
+      }
+      if (at + 1 < entries.length) {
+        cuts.push({
+          pages: [
+            [...sections.slice(0, index), { ...section, entries: entries.slice(0, at + 1) }],
+            [{ ...section, entries: entries.slice(at + 1) }, ...sections.slice(index + 1)],
+          ],
+          repeated: [],
+        });
+      }
+    });
+    if (index + 1 < sections.length) cuts.push({ pages: [sections.slice(0, index + 1), sections.slice(index + 1)], repeated: [] });
   });
   return cuts;
 }
@@ -312,16 +329,16 @@ async function resumeLayout(model, session, master) {
   let best = -1;
   while (low <= high) {
     const mid = (low + high) >> 1;
-    if (await firstFits(cuts[mid][0])) { best = mid; low = mid + 1; } else high = mid - 1;
+    if (await firstFits(cuts[mid].pages[0])) { best = mid; low = mid + 1; } else high = mid - 1;
   }
   for (let index = best; index >= 0; index--) {
-    const [first, rest] = cuts[index];
+    const [first, rest] = cuts[index].pages;
     const continuation = {
       ...model,
       documents: { ...model.documents, resume: { .../** @type {NonNullable<RenderModel["documents"]["resume"]>} */ (model.documents.resume), sections: rest } },
     };
     if (!(await session.measure(renderDocument(continuation, "resume", { ...fit, resumePageNumber: 2 }), measurement)).fits) break;
-    return { html: renderDocument(model, "resume", { ...fit, resumePages: [first, rest] }), pages: 2, pageBreakBeforeSection: first.length, cut: index };
+    return { html: renderDocument(model, "resume", { ...fit, resumePages: [first, rest] }), pages: 2, pageBreakBeforeSection: first.length, cut: index, repeated: cuts[index].repeated };
   }
   throw renderError("The approved résumé exceeds its print layout. Review the selected evidence and retry.", "editorial_resume_overflow");
 }
@@ -367,7 +384,7 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
       } else if (file.format === "docx") {
         /* Word follows the print pages: a section continued on page two
            appears there under its repeated heading. */
-        const paged = isResume && resume.cut !== undefined ? resumeCuts(model.documents.resume?.sections || [])[resume.cut] : null;
+        const paged = isResume && resume.cut !== undefined ? resumeCuts(model.documents.resume?.sections || [])[resume.cut].pages : null;
         const wordModel = paged
           ? { ...model, documents: { ...model.documents, resume: { .../** @type {NonNullable<RenderModel["documents"]["resume"]>} */ (model.documents.resume), sections: [...paged[0], ...paged[1]] } } }
           : model;
@@ -388,6 +405,11 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
       family: model.template.family,
       templateVersion: model.template.version,
       files: outputs.map(file => ({ id: `${file.document}-${file.format}`, name: file.name, format: file.format, kind: file.document })),
+      /* What page two repeats, so the factual audit can tell a continuation
+         heading from unmapped text: the printed copies repeat the name. */
+      continuation: resume.pages > 1
+        ? { page: [prepared.candidate?.name || "", ...(resume.repeated || [])].filter(Boolean), word: [...(resume.repeated || [])] }
+        : { page: [], word: [] },
     };
   } finally {
     await session?.close();

@@ -203,4 +203,32 @@ describe("workflow dossier says only what its data establishes", () => {
     assert.doesNotMatch(html, /data-workflow-input="audience"|data-workflow-input="style"/, "no audience or voice dropdowns");
     assert.doesNotMatch(html, /Regenerate documents/, "a current packet changes through the editors");
   });
+
+  it("B1/B3 (r3): accessible names match the visible copy, and inherited keys never become labels", () => {
+    const dossier = ready({ matches: [{ requirementId: "req-1", requirementText: "Requirement number 1", evidenceText: "Built growth reporting", sharedTerms: ["growth"], scope: "", sourceRefs: ["constructor#page", "toString"] }] });
+    const html = render(model({ role: { dossier, jobs: {} }, transport: {} }));
+    assert.match(html, /aria-label="Requirements not listed by the comparison"/);
+    assert.doesNotMatch(html, /not compared/i);
+    assert.match(html, /<footer>From Approved evidence<\/footer>/);
+    assert.doesNotMatch(html, /native code|function Object/);
+  });
+
+  it("B14/B17 (r3): an older packet gets a way forward, revisions name their packet, and prep waits for a draft", () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const legacy = render(model({ role: { dossier: ready(), packet: { version: "packet-old", dossierVersion: "dossier-1", audience: "job", files }, jobs: {} }, transport: {} }));
+    assert.match(legacy, /data-action="workflow-draft"[^>]*>Create updated documents/);
+    assert.match(legacy, /made before in-dossier review/);
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
+      letter: { salutation: "Hi,", paragraphs: [{ text: "Opening.", owner: false }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [],
+    };
+    const packet = { version: "packet-2", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {} };
+    const current = render(model({ role: { dossier: ready(), packet, jobs: {} }, transport: {} }));
+    assert.match(current, /data-action="workflow-revise"[^>]*data-packet-version="packet-2"/);
+    assert.match(current, /data-revise-paragraph maxlength="1500"/);
+    assert.match(current, /data-action="workflow-move-applying"/);
+    const drafting = render(model({ role: { dossier: ready(), packet, jobs: { draft: { status: "running" } } }, transport: {} }));
+    assert.doesNotMatch(drafting, /data-action="workflow-move-applying"/, "no preparation while new documents are being made");
+  });
 });
