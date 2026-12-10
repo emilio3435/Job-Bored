@@ -16,11 +16,13 @@ import {
   resolveProfilePath,
 } from "../scripts/lib/profile-intent.mjs";
 import * as configShape from "../scripts/lib/worker-config-shape.mjs";
+import * as claims from "../scripts/lib/scheduled-claim.mjs";
 import {
   EXIT_WORKER_UNAVAILABLE,
   buildDiscoveryProfile,
-  claimScheduledDay,
+  isRunActiveRefusal,
   redactRunTokens,
+  refusesLocalSchedule,
   resolveSheetId,
 } from "../scripts/run-scheduled-discovery.mjs";
 import {
@@ -28,7 +30,6 @@ import {
   RETRY_AFTER_MS,
   createDailyDiscovery,
   isRunDue,
-  localDay,
 } from "../desktop/daily-discovery.mjs";
 import { findScriptClosure } from "../desktop/scripts/stage.mjs";
 import { mergeDiscoveryConfig } from "../integrations/browser-use-discovery/src/config.ts";
@@ -40,8 +41,8 @@ const payloadBuilder = require("../discovery-payload.js");
 /* Discovery streamline, Stage 1 (docs/DISCOVERY-STREAMLINE-PLAN.md):
    1a daily runs search with the resume/wizard profile,
    1b one sheet wins over a stale scheduler --sheet-id,
-   1c the desktop app owns the one daily timer.
-   Ids like B4 refer to the Stage 1 review ledger in that plan. */
+   1c on macOS the desktop app's timer is the only local scheduler.
+   Ids like B4 refer to the Stage 1 review checklist in that plan. */
 
 const PROFILE = {
   version: 1,
@@ -264,7 +265,7 @@ describe("1b: one sheet", () => {
   });
 });
 
-/** A temp worker home with config, env and profile for the runner. */
+/** A temp JobBored home (worker home inside) with config, env and profile. */
 function runnerHome({ secret = "test-secret" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "jb-streamline-"));
   writeFileSync(join(dir, "worker-config.json"), JSON.stringify(STALE_WORKER_CONFIG));
@@ -273,29 +274,30 @@ function runnerHome({ secret = "test-secret" } = {}) {
   return dir;
 }
 
+function runnerEnv(dir, extraEnv = {}) {
+  return {
+    ...process.env,
+    BROWSER_USE_DISCOVERY_WORKER_HOME: dir,
+    BROWSER_USE_DISCOVERY_WORKER_CONFIG: join(dir, "worker-config.json"),
+    BROWSER_USE_DISCOVERY_CONFIG_PATH: join(dir, "worker-config.json"),
+    BROWSER_USE_DISCOVERY_WORKER_ENV: join(dir, ".env"),
+    BROWSER_USE_DISCOVERY_ENV_FILE: join(dir, ".env"),
+    JOBBORED_PROFILE_PATH: join(dir, "profile.json"),
+    BROWSER_USE_DISCOVERY_SHEET_ID: "",
+    JOBBORED_SHEET_ID: "",
+    SHEET_ID: "",
+    COMMAND_CENTER_DISCOVERY_PROFILE_JSON: "",
+    BROWSER_USE_DISCOVERY_PORT: "",
+    ...extraEnv,
+  };
+}
+
 async function runRunner(dir, args, extraEnv = {}) {
   try {
     const { stdout, stderr } = await execFileAsync(
       process.execPath,
       [join(repoRoot, "scripts", "run-scheduled-discovery.mjs"), ...args],
-      {
-        encoding: "utf8",
-        env: {
-          ...process.env,
-          BROWSER_USE_DISCOVERY_WORKER_HOME: dir,
-          BROWSER_USE_DISCOVERY_WORKER_CONFIG: join(dir, "worker-config.json"),
-          BROWSER_USE_DISCOVERY_CONFIG_PATH: join(dir, "worker-config.json"),
-          BROWSER_USE_DISCOVERY_WORKER_ENV: join(dir, ".env"),
-          BROWSER_USE_DISCOVERY_ENV_FILE: join(dir, ".env"),
-          JOBBORED_PROFILE_PATH: join(dir, "profile.json"),
-          BROWSER_USE_DISCOVERY_SHEET_ID: "",
-          JOBBORED_SHEET_ID: "",
-          SHEET_ID: "",
-          COMMAND_CENTER_DISCOVERY_PROFILE_JSON: "",
-          BROWSER_USE_DISCOVERY_PORT: "",
-          ...extraEnv,
-        },
-      },
+      { encoding: "utf8", env: runnerEnv(dir, extraEnv) },
     );
     return { code: 0, stdout, stderr };
   } catch (error) {
@@ -303,7 +305,12 @@ async function runRunner(dir, args, extraEnv = {}) {
   }
 }
 
-/** A local worker stand-in. mode "accept": health OK, POST 202. mode "vanish": health OK, then it stops listening. */
+/**
+ * A local worker stand-in.
+ *   accept: health OK, POST 202
+ *   vanish: health OK, then it stops listening before the POST
+ *   busy:   health OK, POST 409 run_active
+ */
 async function fakeWorker(mode) {
   const posts = [];
   const server = createServer((req, res) => {
@@ -317,6 +324,11 @@ async function fakeWorker(mode) {
     req.on("data", (chunk) => (body += chunk));
     req.on("end", () => {
       posts.push(JSON.parse(body));
+      if (mode === "busy") {
+        res.writeHead(409, { "content-type": "application/json", connection: "close" });
+        res.end(JSON.stringify({ ok: false, reason: "run_active", code: "run_active", message: "busy" }));
+        return;
+      }
       res.writeHead(202, { "content-type": "application/json", connection: "close" });
       res.end(JSON.stringify({ ok: true, kind: "accepted_async", runId: "run_1", statusPath: "/runs/run_1?statusToken=tok-secret" }));
     });
@@ -324,6 +336,8 @@ async function fakeWorker(mode) {
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   return { port: server.address().port, posts, close: () => server.close() };
 }
+
+const TIMER_ARGS = ["--trigger", "scheduled-local", "--desktop-timer", "--no-start-worker"];
 
 describe("1b/1c: the runner end to end", () => {
   it("a dry run uses the profile and the dashboard's sheet", async () => {
@@ -353,17 +367,37 @@ describe("1b/1c: the runner end to end", () => {
     }
   });
 
-  it("B4 + B3: one scheduled dispatch per day, whoever fires it; tokens masked in output", async () => {
+  it("B4/B5/B22: on macOS a scheduled-local run the desktop timer did not start is refused", async () => {
+    assert.equal(refusesLocalSchedule({ trigger: "scheduled-local", desktopTimer: false }, "darwin"), true);
+    assert.equal(refusesLocalSchedule({ trigger: "scheduled-local", desktopTimer: true }, "darwin"), false);
+    assert.equal(refusesLocalSchedule({ trigger: "scheduled-local", desktopTimer: false }, "linux"), false, "cron keeps working");
+    assert.equal(refusesLocalSchedule({ trigger: "cli", desktopTimer: false }, "darwin"), false);
+    if (process.platform !== "darwin") return;
     const dir = runnerHome();
     const worker = await fakeWorker("accept");
     try {
-      const first = await runRunner(dir, ["--no-start-worker", "--port", String(worker.port)]);
+      const result = await runRunner(dir, ["--trigger", "scheduled-local", "--sheet-id", SHEET_B, "--port", String(worker.port)]);
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stderr, /desktop app runs the daily schedule/);
+      assert.equal(worker.posts.length, 0, "an old launchd-style call sends nothing");
+    } finally {
+      worker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("B4 + B3: one scheduled dispatch per day; tokens masked in output", async () => {
+    const dir = runnerHome();
+    const worker = await fakeWorker("accept");
+    try {
+      const first = await runRunner(dir, [...TIMER_ARGS, "--port", String(worker.port)]);
       assert.equal(first.code, 0, first.stderr);
       assert.doesNotMatch(first.stdout, /tok-secret/);
-      const second = await runRunner(dir, ["--no-start-worker", "--port", String(worker.port)]);
+      const second = await runRunner(dir, [...TIMER_ARGS, "--port", String(worker.port)]);
       assert.equal(second.code, 0, second.stderr);
       assert.match(second.stdout, /already sent/);
-      assert.equal(worker.posts.length, 1, "the second scheduler sent nothing");
+      assert.equal(worker.posts.length, 1, "the second attempt sent nothing");
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "sent");
       const manual = await runRunner(dir, ["--trigger", "cli", "--no-start-worker", "--port", String(worker.port)]);
       assert.equal(manual.code, 0, manual.stderr);
       assert.equal(worker.posts.length, 2, "non-scheduled triggers are not limited");
@@ -373,43 +407,114 @@ describe("1b/1c: the runner end to end", () => {
     }
   });
 
-  it("B6: no worker means nothing sent, exit 75, and the day stays available", async () => {
+  it("B6: no worker means nothing sent, exit 75, and the day stays open", async () => {
     const dir = runnerHome();
     try {
-      const result = await runRunner(dir, ["--no-start-worker", "--port", "1"]);
+      const result = await runRunner(dir, [...TIMER_ARGS, "--port", "1"]);
       assert.equal(result.code, EXIT_WORKER_UNAVAILABLE, result.stderr);
       assert.equal(TIMER_EXIT_WORKER_UNAVAILABLE, EXIT_WORKER_UNAVAILABLE);
-      assert.deepEqual(readdirSync(join(dir, "scheduled-dispatch")), [], "claim released");
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "open");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("B16: a worker that vanishes after its health check means nothing sent, exit 75, day released", async () => {
+  it("B16: a worker that vanishes after its health check means nothing sent, exit 75, day open", async () => {
     const dir = runnerHome();
     const worker = await fakeWorker("vanish");
     try {
-      const result = await runRunner(dir, ["--no-start-worker", "--port", String(worker.port)]);
+      const result = await runRunner(dir, [...TIMER_ARGS, "--port", String(worker.port)]);
       assert.equal(result.code, EXIT_WORKER_UNAVAILABLE, result.stderr);
       assert.match(result.stderr, /refused the connection; nothing sent/);
-      assert.deepEqual(readdirSync(join(dir, "scheduled-dispatch")), [], "claim released");
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "open");
     } finally {
       worker.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("claims are per local day and old claims are pruned", () => {
+  it("B21: a worker busy with a manual run (409 run_active) leaves the day open, exit 75", async () => {
+    assert.equal(isRunActiveRefusal(409, '{"reason":"run_active"}'), true);
+    assert.equal(isRunActiveRefusal(409, '{"code":"other"}'), false);
+    assert.equal(isRunActiveRefusal(400, '{"reason":"run_active"}'), false);
+    const dir = runnerHome();
+    const worker = await fakeWorker("busy");
+    try {
+      const result = await runRunner(dir, [...TIMER_ARGS, "--port", String(worker.port)]);
+      assert.equal(result.code, EXIT_WORKER_UNAVAILABLE, result.stderr);
+      assert.match(result.stderr, /busy with another run; nothing sent/);
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "open");
+    } finally {
+      worker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
+  const dead = () => false;
+  const alive = () => true;
+
+  it("claims once per local day; markSent makes the day done; release reopens it", () => {
     const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
     try {
-      const a = claimScheduledDay(dir, new Date(2026, 11, 10, 8, 15));
-      assert.ok(a);
-      assert.equal(claimScheduledDay(dir, new Date(2026, 11, 10, 20, 0)), null);
-      const b = claimScheduledDay(dir, new Date(2026, 11, 11, 8, 15));
-      assert.ok(b);
-      assert.deepEqual(readdirSync(dir), ["2026-12-11.claim"]);
-      b.release();
-      assert.ok(claimScheduledDay(dir, new Date(2026, 11, 11, 9, 0)), "a released day can be claimed again");
+      const now = new Date(2026, 11, 10, 8, 15);
+      const a = claims.claimScheduledDay(dir, now, { isAlive: alive });
+      assert.equal(a.status, "claimed");
+      assert.equal(claims.claimScheduledDay(dir, now, { isAlive: alive }).status, "busy", "B19: pending + alive is busy, not sent");
+      a.handle.markSent();
+      assert.equal(claims.claimScheduledDay(dir, now).status, "sent");
+      assert.equal(claims.scheduledDayState(dir, now), "sent");
+      const dir2 = mkdtempSync(join(tmpdir(), "jb-claim-"));
+      const b = claims.claimScheduledDay(dir2, now);
+      b.handle.release();
+      assert.equal(claims.scheduledDayState(dir2, now), "open");
+      rmSync(dir2, { recursive: true, force: true });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("B19: a pending claim whose process is gone is taken over", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const now = new Date(2026, 11, 10, 8, 15);
+      claims.claimScheduledDay(dir, now, { pid: 999999 });
+      assert.equal(claims.scheduledDayState(dir, now, { isAlive: dead }), "open");
+      assert.equal(claims.claimScheduledDay(dir, now, { isAlive: dead }).status, "claimed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("B20: a failed claim write leaves no claim behind", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const now = new Date(2026, 11, 10, 8, 15);
+      const failing = (pathname, text, flag) => {
+        writeFileSync(pathname, text.slice(0, 5), { flag });
+        const error = new Error("no space left on device");
+        error.code = "ENOSPC";
+        throw error;
+      };
+      assert.throws(() => claims.claimScheduledDay(dir, now, { write: failing }), /no space/);
+      assert.deepEqual(readdirSync(dir), []);
+      assert.equal(claims.claimScheduledDay(dir, now).status, "claimed", "storage recovered: the day is still available");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("B9: a sent later day (clock moved back) keeps today done; only old days are pruned", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const dec11 = claims.claimScheduledDay(dir, new Date(2026, 11, 11, 8, 15));
+      dec11.handle.markSent();
+      assert.equal(claims.scheduledDayState(dir, new Date(2026, 11, 10, 9, 0)), "sent");
+      assert.equal(claims.claimScheduledDay(dir, new Date(2026, 11, 10, 9, 0)).status, "sent");
+      const later = claims.claimScheduledDay(dir, new Date(2026, 11, 30, 8, 15));
+      assert.equal(later.status, "claimed");
+      assert.deepEqual(readdirSync(dir).sort(), ["2026-12-30.claim"], "days older than the keep window are pruned");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -417,30 +522,19 @@ describe("1b/1c: the runner end to end", () => {
 });
 
 describe("1c: the desktop daily timer", () => {
-  it("is due once per local day after the chosen time; B9: a clock moved back never repeats a day", () => {
+  it("is due after the chosen time while today is open and no back-off is pending", () => {
     const on = { enabled: true, hour: 8, minute: 15 };
-    assert.equal(isRunDue(on, {}, new Date(2026, 11, 10, 8, 14)), false);
-    assert.equal(isRunDue(on, {}, new Date(2026, 11, 10, 8, 15)), true);
-    assert.equal(isRunDue(on, { lastRunDay: "2026-12-10" }, new Date(2026, 11, 10, 23, 0)), false);
-    assert.equal(isRunDue(on, { lastRunDay: "2026-12-09" }, new Date(2026, 11, 10, 13, 0)), true, "catches up after sleep");
-    assert.equal(isRunDue(on, { lastRunDay: "2026-12-11" }, new Date(2026, 11, 10, 13, 0)), false, "clock moved back");
-    assert.equal(
-      isRunDue(on, { lastRunDay: "2026-12-09", retryAfter: new Date(2026, 11, 10, 13, 5).toISOString() }, new Date(2026, 11, 10, 13, 0)),
-      false,
-      "retry back-off",
-    );
-    assert.equal(isRunDue({ ...on, enabled: false }, {}, new Date(2026, 11, 10, 9, 0)), false);
+    assert.equal(isRunDue(on, "open", 0, new Date(2026, 11, 10, 8, 14)), false);
+    assert.equal(isRunDue(on, "open", 0, new Date(2026, 11, 10, 8, 15)), true);
+    assert.equal(isRunDue(on, "open", 0, new Date(2026, 11, 10, 23, 0)), true, "catches up after sleep");
+    assert.equal(isRunDue(on, "sent", 0, new Date(2026, 11, 10, 23, 0)), false);
+    assert.equal(isRunDue(on, "busy", 0, new Date(2026, 11, 10, 23, 0)), false);
+    assert.equal(isRunDue(on, "open", new Date(2026, 11, 10, 13, 5).getTime(), new Date(2026, 11, 10, 13, 0)), false, "back-off");
+    assert.equal(isRunDue({ ...on, enabled: false }, "open", 0, new Date(2026, 11, 10, 9, 0)), false);
   });
 
-  function harness({
-    schedule,
-    ready = true,
-    start = new Date(2026, 11, 10, 9, 0),
-    wrap = (c) => c,
-    writeFile,
-    configEnv,
-    home,
-  }) {
+  /** The timer with a fake spawn whose "runner" records today's run like the real one. */
+  function harness({ schedule, ready = true, start = new Date(2026, 11, 10, 9, 0), wrap = (c) => c, configEnv }) {
     const dir = mkdtempSync(join(tmpdir(), "jb-daily-"));
     const configPath = join(dir, "worker-config.json");
     writeFileSync(configPath, JSON.stringify(wrap({ sheetId: SHEET_A, schedule })));
@@ -448,16 +542,17 @@ describe("1c: the desktop daily timer", () => {
     const spawned = [];
     const timeouts = [];
     const state = { ready };
+    const env = {
+      BROWSER_USE_DISCOVERY_WORKER_HOME: dir,
+      BROWSER_USE_DISCOVERY_WORKER_CONFIG: configEnv || configPath,
+      ELECTRON_RUN_AS_NODE: "1",
+    };
     const options = {
       appRoot: "/app",
-      home: home || dir,
-      statePath: join(dir, "daily.json"),
-      workerSpec: {
-        cmd: "/electron/node",
-        cwd: dir,
-        env: { BROWSER_USE_DISCOVERY_WORKER_CONFIG: configEnv || configPath, ELECTRON_RUN_AS_NODE: "1" },
-      },
+      home: dir,
+      workerSpec: { cmd: "/electron/node", cwd: dir, env },
       configShape,
+      claims,
       isWorkerReady: () => state.ready,
       now: () => clock.now,
       setInterval: () => 1,
@@ -467,7 +562,6 @@ describe("1c: the desktop daily timer", () => {
         return timeouts.length;
       },
       clearTimeout: () => {},
-      ...(writeFile ? { writeFile } : {}),
       spawn: (cmd, args, opts) => {
         const child = new EventEmitter();
         child.stdout = new EventEmitter();
@@ -478,15 +572,20 @@ describe("1c: the desktop daily timer", () => {
         return child;
       },
     };
+    const dispatchDir = join(dir, "scheduled-dispatch");
+    /** What the real runner does on success: record the day as sent. */
+    const runnerSends = () => {
+      const claimed = claims.claimScheduledDay(dispatchDir, clock.now);
+      if (claimed.status === "claimed") claimed.handle.markSent();
+    };
     const make = () => createDailyDiscovery(options);
     const timer = make();
-    const saved = () => JSON.parse(readFileSync(join(dir, "daily.json"), "utf8"));
-    return { dir, clock, spawned, timeouts, state, timer, make, saved, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+    return { dir, clock, spawned, timeouts, state, timer, make, runnerSends, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
   }
 
   const ON = { enabled: true, mode: "local", hour: 8, minute: 15 };
 
-  it("runs the scheduled runner on the app's Node with the worker's env, once a day", () => {
+  it("runs the runner as the desktop timer on the app's Node, once a day", () => {
     const h = harness({ schedule: ON });
     try {
       h.timer.start();
@@ -497,6 +596,7 @@ describe("1c: the desktop daily timer", () => {
         "/app/scripts/run-scheduled-discovery.mjs",
         "--trigger",
         "scheduled-local",
+        "--desktop-timer",
         "--no-start-worker",
         "--sheet-id",
         SHEET_A,
@@ -504,11 +604,11 @@ describe("1c: the desktop daily timer", () => {
       assert.equal(opts.env.ELECTRON_RUN_AS_NODE, "1");
       h.timer.tick();
       assert.equal(h.spawned.length, 1, "no second run while the first is in flight");
+      h.runnerSends();
       h.spawned[0].child.emit("exit", 0);
+      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
       h.timer.tick();
-      assert.equal(h.spawned.length, 1, "no second run the same day");
-      assert.equal(h.saved().lastRunDay, localDay(h.clock.now));
-      assert.equal(h.saved().lastExitCode, 0);
+      assert.equal(h.spawned.length, 1, "a sent day is never retried");
       h.clock.now = new Date(2026, 11, 11, 10, 0);
       h.timer.tick();
       assert.equal(h.spawned.length, 2, "next day runs again");
@@ -517,34 +617,75 @@ describe("1c: the desktop daily timer", () => {
     }
   });
 
-  it("B5: follows a schedule saved in any wrapper, and names that wrapper's sheet", () => {
-    for (const wrap of [
-      (c) => ({ config: c }),
-      (c) => ({ bySheetId: { [SHEET_A]: { schedule: { enabled: false, mode: "local" } }, [SHEET_B]: { schedule: c.schedule } } }),
-    ]) {
-      const h = harness({ schedule: ON, wrap });
+  it("B7: a relaunch reads today's record, so it neither repeats a sent day nor skips an open one", () => {
+    const h = harness({ schedule: ON });
+    try {
+      h.timer.start();
+      h.runnerSends();
+      h.spawned[0].child.emit("exit", 0);
+      h.make().tick();
+      assert.equal(h.spawned.length, 1, "relaunch after a sent run: no repeat");
+
+      h.clock.now = new Date(2026, 11, 11, 9, 0);
+      const relaunched = h.make();
+      relaunched.tick();
+      assert.equal(h.spawned.length, 2);
+      h.spawned[1].child.emit("exit", EXIT_WORKER_UNAVAILABLE);
+      h.make().tick();
+      assert.equal(h.spawned.length, 3, "relaunch after a run that sent nothing: tries again");
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("B6/B21: a run that sent nothing retries after the back-off; a spawn error too", () => {
+    const h = harness({ schedule: ON });
+    try {
+      h.timer.start();
+      h.spawned[0].child.emit("exit", EXIT_WORKER_UNAVAILABLE);
+      h.timer.tick();
+      assert.equal(h.spawned.length, 1, "waits for the back-off");
+      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
+      h.timer.tick();
+      assert.equal(h.spawned.length, 2, "retries the same day");
+      h.spawned[1].child.emit("error", new Error("spawn ENOENT"));
+      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
+      h.timer.tick();
+      assert.equal(h.spawned.length, 3);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("B5: follows a schedule saved in any wrapper and names that wrapper's sheet", () => {
+    const direct = harness({ schedule: ON, wrap: (c) => ({ config: c }) });
+    try {
+      direct.timer.start();
+      assert.equal(direct.spawned.length, 1);
+    } finally {
+      direct.cleanup();
+    }
+    for (const group of configShape.GROUP_KEYS) {
+      const h = harness({
+        schedule: ON,
+        wrap: (c) => ({ [group]: { [SHEET_A]: { schedule: { enabled: false, mode: "local" } }, [SHEET_B]: { schedule: c.schedule } } }),
+      });
       try {
         h.timer.start();
-        assert.equal(h.spawned.length, 1);
+        assert.deepEqual(h.spawned[0].args.slice(-2), ["--sheet-id", SHEET_B], group);
       } finally {
         h.cleanup();
       }
     }
-    const grouped = harness({ schedule: ON, wrap: (c) => ({ configs: { [SHEET_A]: { schedule: { enabled: false, mode: "local" } }, [SHEET_B]: { schedule: c.schedule } } }) });
-    try {
-      grouped.timer.start();
-      assert.deepEqual(grouped.spawned[0].args.slice(-2), ["--sheet-id", SHEET_B]);
-    } finally {
-      grouped.cleanup();
-    }
   });
 
-  it("B18: a schedule the worker would not call an enabled local one never runs", () => {
+  it("B14/B18: a schedule the worker would not call enabled+local never runs; loose values count", () => {
     for (const schedule of [{ enabled: true }, { enabled: true, mode: "github" }, { enabled: false, mode: "local" }]) {
       const h = harness({ schedule });
       try {
         h.timer.start();
         assert.equal(h.spawned.length, 0, JSON.stringify(schedule));
+        assert.equal(existsSync(h.timer.heartbeatPath()), false, "no heartbeat when not serving");
       } finally {
         h.cleanup();
       }
@@ -552,9 +693,26 @@ describe("1c: the desktop daily timer", () => {
     const loose = harness({ schedule: { enabled: "true", mode: "local", hour: "7" } });
     try {
       loose.timer.start();
-      assert.equal(loose.spawned.length, 1, "string values count, as in the worker");
+      assert.equal(loose.spawned.length, 1);
     } finally {
       loose.cleanup();
+    }
+  });
+
+  it("B14/B18: the heartbeat names the served sheet, and stop() removes it", () => {
+    const h = harness({
+      schedule: ON,
+      wrap: (c) => ({ bySheetId: { [SHEET_A]: { schedule: c.schedule }, [SHEET_B]: { schedule: c.schedule } } }),
+    });
+    try {
+      h.timer.start();
+      const beat = JSON.parse(readFileSync(h.timer.heartbeatPath(), "utf8"));
+      assert.equal(beat.sheetId, SHEET_A, "two enabled sheets: the timer serves the first, and says so");
+      assert.equal(h.timer.heartbeatPath(), join(h.dir, "desktop-timer.json"), "beside the worker config");
+      h.timer.stop();
+      assert.equal(existsSync(h.timer.heartbeatPath()), false);
+    } finally {
+      h.cleanup();
     }
   });
 
@@ -564,59 +722,6 @@ describe("1c: the desktop daily timer", () => {
       assert.equal(h.timer.workerConfigPath(), join(h.dir, "worker-config.json"));
       h.timer.start();
       assert.equal(h.spawned.length, 1);
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it("B6: a run that sent nothing gives the day back and retries after the back-off", () => {
-    const h = harness({ schedule: ON });
-    try {
-      h.timer.start();
-      h.spawned[0].child.emit("exit", EXIT_WORKER_UNAVAILABLE);
-      assert.equal(h.saved().lastRunDay, "");
-      h.timer.tick();
-      assert.equal(h.spawned.length, 1, "waits for the back-off");
-      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
-      h.timer.tick();
-      assert.equal(h.spawned.length, 2, "retries the same day");
-      h.spawned[1].child.emit("error", new Error("spawn ENOENT"));
-      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
-      h.timer.tick();
-      assert.equal(h.spawned.length, 3, "a spawn error also gives the day back");
-    } finally {
-      h.cleanup();
-    }
-  });
-
-  it("B7: a failed write never loses the day, never blocks a retry, and later writes repair it", () => {
-    let failNext = 0;
-    const writeFile = (pathname, text) => {
-      if (failNext > 0) {
-        failNext -= 1;
-        throw new Error("disk full");
-      }
-      writeFileSync(pathname, text);
-    };
-    const h = harness({ schedule: ON, writeFile });
-    try {
-      failNext = 1; // the start-state write fails
-      h.timer.start();
-      assert.equal(h.spawned.length, 1);
-      assert.doesNotThrow(() => h.spawned[0].child.emit("exit", 0));
-      assert.equal(h.saved().lastRunDay, localDay(h.clock.now), "the finish write persisted the day too");
-      const relaunched = h.make();
-      relaunched.tick();
-      assert.equal(h.spawned.length, 1, "a relaunch the same day does not run again");
-
-      h.clock.now = new Date(2026, 11, 11, 9, 0);
-      relaunched.tick();
-      assert.equal(h.spawned.length, 2);
-      failNext = 1; // the rollback write after exit 75 fails
-      h.spawned[1].child.emit("exit", EXIT_WORKER_UNAVAILABLE);
-      h.clock.now = new Date(h.clock.now.getTime() + RETRY_AFTER_MS);
-      relaunched.tick();
-      assert.equal(h.spawned.length, 3, "the retry still happens in this process");
     } finally {
       h.cleanup();
     }
@@ -642,7 +747,7 @@ describe("1c: the desktop daily timer", () => {
     }
   });
 
-  it("waits for the worker, and writes no schedule marker of its own (B14/B18)", () => {
+  it("waits for the worker before starting", () => {
     const h = harness({ schedule: ON, ready: false });
     try {
       h.timer.start();
@@ -650,7 +755,6 @@ describe("1c: the desktop daily timer", () => {
       h.state.ready = true;
       h.timer.tick();
       assert.equal(h.spawned.length, 1);
-      assert.equal(existsSync(join(h.dir, "schedule-installed.json")), false);
     } finally {
       h.cleanup();
     }
@@ -664,6 +768,7 @@ describe("B1: the packaged app ships the runner", () => {
       "scripts/run-scheduled-discovery.mjs",
       "scripts/lib/profile-intent.mjs",
       "scripts/lib/worker-config-shape.mjs",
+      "scripts/lib/scheduled-claim.mjs",
     ]) {
       assert.ok(closure.has(rel), rel);
     }

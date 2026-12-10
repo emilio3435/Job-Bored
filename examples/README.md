@@ -9,6 +9,7 @@ These JSON files are **sample POST bodies** for **Run discovery**: when a user c
 | `discovery-webhook-request.v1.json`              | Minimal body; empty `discoveryProfile`.             |
 | `discovery-webhook-request.v1-with-profile.json` | Same shape with example `discoveryProfile` strings. |
 | `discovery-webhook-request.v1.1-idempotency.json` | Contract v1.1: the minimal body plus an optional `idempotencyKey`. |
+| `discovery-webhook-request.v1-scheduled-profile.json` | A local scheduled run whose intent comes from the user's profile: `intentFromProfile: true`, so the empty `remotePolicy` and `seniority` mean "no restriction". |
 
 Worker route fixtures (each validated against its schema by `integrations/browser-use-discovery/tests/webhook/worker-contract-schemas.test.ts`):
 

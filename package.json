@@ -54,7 +54,6 @@
     "schedule:install": "node scripts/install-schedule.mjs",
     "schedule:uninstall": "node scripts/uninstall-schedule.mjs",
     "schedule:status": "node scripts/install-schedule.mjs --status",
-    "schedule:install-local": "node scripts/install-launchd-refresh.mjs",
     "schedule:uninstall-local": "node scripts/uninstall-launchd-refresh.mjs",
     "assemble:index": "node scripts/assemble-index.mjs",
     "test": "node scripts/run-tests.mjs",

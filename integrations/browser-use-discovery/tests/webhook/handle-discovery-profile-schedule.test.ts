@@ -233,31 +233,41 @@ test("POST /discovery-profile mode:schedule-status returns installed:false when 
   }
 });
 
-test("POST /discovery-profile mode:schedule-status counts the desktop app's timer as installed", async () => {
+test("POST /discovery-profile mode:schedule-status counts a live desktop timer serving this sheet as installed", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
+  const heartbeatPath = join(dir, "desktop-timer.json");
+  const now = Date.parse("2026-12-10T15:00:00.000Z");
   try {
-    const statusFor = async (schedule: Record<string, unknown>, desktopScheduleTimer: boolean) => {
+    const statusFor = async (schedule: Record<string, unknown>, sheetId = "sheet_abc123") => {
       const response = await handleDiscoveryProfileWebhook(
         {
           method: "POST",
           headers: { "x-discovery-secret": "secret-xyz" },
-          bodyText: requestBody({ mode: "schedule-status", sheetId: "sheet_abc123" }),
+          bodyText: requestBody({ mode: "schedule-status", sheetId }),
         },
         {
           runtimeConfig: makeRuntimeConfig(),
           scheduleInstalledPath: join(dir, "schedule-installed.json"),
-          desktopScheduleTimer,
+          desktopTimerHeartbeatPath: heartbeatPath,
+          nowMs: () => now,
           loadStoredWorkerConfig: async () => makeStoredConfig({ schedule } as never),
         },
       );
       assert.equal(response.status, 200);
       return JSON.parse(response.body);
     };
+    const beat = (ageMs: number, sheetId: string) =>
+      writeFile(heartbeatPath, JSON.stringify({ pid: 1, updatedAt: new Date(now - ageMs).toISOString(), sheetId }));
     const local = { enabled: true, hour: 8, minute: 15, mode: "local" };
-    assert.equal((await statusFor(local, true)).installed, true);
-    assert.equal((await statusFor(local, false)).installed, false);
-    assert.equal((await statusFor({ ...local, enabled: false }, true)).installed, false);
-    assert.equal((await statusFor({ ...local, mode: "github" }, true)).installed, false);
+
+    assert.equal((await statusFor(local)).installed, false, "no heartbeat");
+    await beat(30_000, "sheet_abc123");
+    assert.equal((await statusFor(local)).installed, true, "fresh heartbeat for this sheet");
+    assert.equal((await statusFor({ ...local, enabled: false })).installed, false);
+    assert.equal((await statusFor({ ...local, mode: "github" })).installed, false);
+    assert.equal((await statusFor(local, "sheet_other456")).installed, false, "timer serves another sheet");
+    await beat(10 * 60_000, "sheet_abc123");
+    assert.equal((await statusFor(local)).installed, false, "stale heartbeat: the app is not running");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

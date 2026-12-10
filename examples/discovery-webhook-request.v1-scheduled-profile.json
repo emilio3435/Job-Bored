@@ -1,0 +1,18 @@
+{
+  "event": "command-center.discovery",
+  "schemaVersion": 1,
+  "sheetId": "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2up",
+  "variationKey": "daily-20261210-5bd82d6b",
+  "requestedAt": "2026-12-10T14:15:00.000Z",
+  "trigger": "scheduled-local",
+  "discoveryProfile": {
+    "targetRoles": "Director of Growth Marketing, Head of Growth",
+    "locations": "",
+    "remotePolicy": "",
+    "seniority": "",
+    "keywordsInclude": "",
+    "keywordsExclude": "",
+    "maxLeadsPerRun": "15",
+    "intentFromProfile": true
+  }
+}

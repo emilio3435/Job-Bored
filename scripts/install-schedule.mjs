@@ -5,6 +5,7 @@
 import { spawnSync } from "child_process";
 import { platform } from "os";
 import { join } from "path";
+import { pathToFileURL } from "url";
 import { readScheduleBreadcrumb, repoRoot } from "./lib/schedule.mjs";
 
 const FAIL_PREFIX = "schedule:install";
@@ -103,8 +104,16 @@ function printStatus() {
   console.log(`installedAt: ${String(breadcrumb.installedAt || "")}`);
 }
 
-function scriptForPlatform(osPlatform) {
-  if (osPlatform === "darwin") return join(repoRoot, "scripts", "install-launchd-refresh.mjs");
+/**
+ * On macOS the JobBored desktop app's daily timer is the only local
+ * scheduler (the launchd refresh job is retired), so there is nothing to
+ * install: the dashboard's schedule setting turns it on.
+ */
+export const MACOS_DESKTOP_SCHEDULE_MESSAGE =
+  "On macOS the JobBored desktop app runs the daily schedule while it is open. Turn the schedule on in the dashboard (Settings → Schedule); nothing to install. To remove an old launchd job, run: npm run schedule:uninstall";
+
+export function scriptForPlatform(osPlatform) {
+  if (osPlatform === "darwin") return null;
   if (osPlatform === "linux") return join(repoRoot, "scripts", "install-cron-refresh.mjs");
   if (osPlatform === "win32") {
     return join(repoRoot, "scripts", "install-taskscheduler-refresh.mjs");
@@ -131,7 +140,12 @@ function main() {
     printStatus();
     return;
   }
-  const script = scriptForPlatform(platform());
+  const osPlatform = platform();
+  if (osPlatform === "darwin") {
+    console.log(`${FAIL_PREFIX}: ${MACOS_DESKTOP_SCHEDULE_MESSAGE}`);
+    return;
+  }
+  const script = scriptForPlatform(osPlatform);
   if (!script) {
     fail(
       "unsupported OS for local scheduling. Use the Tier 3 GitHub Actions wizard instead.",
@@ -143,4 +157,6 @@ function main() {
   process.exit(result.status === null ? 1 : result.status);
 }
 
-main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main();
+}

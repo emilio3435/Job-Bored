@@ -8,7 +8,7 @@ Discovery drawer → Automation → Schedule. Implemented in the settings discov
 
 ## Scripts
 
-- `scripts/install-schedule.mjs`, `scripts/uninstall-schedule.mjs` — local scheduler install/remove (`npm run schedule:install-local` / `npm run schedule:uninstall-local`)
+- `scripts/install-schedule.mjs`, `scripts/uninstall-schedule.mjs` — local scheduler install/remove on Linux and Windows; on macOS the desktop app's timer (`desktop/daily-discovery.mjs`) is the only scheduler and `npm run schedule:uninstall-local` removes an old launchd job
 - `scripts/install-discovery-tunnel-autostart.mjs`, `scripts/uninstall-discovery-tunnel-autostart.mjs` — local tunnel autostart
 - `scripts/discovery-keep-alive.mjs` — watches ngrok tunnel rotation and updates the relay target
 - `scripts/install-cloudflare-relay.mjs` — Cloudflare Worker deploy helper

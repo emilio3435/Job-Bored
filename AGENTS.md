@@ -49,7 +49,7 @@ Integration helpers:
 
 - `npm run apps-script:create`, `npm run apps-script:push`, `npm run apps-script:open`, `npm run apps-script:login` — manage the Apps Script webhook stub.
 - `npm run cloudflare-relay:deploy` — deploys the Cloudflare Worker relay template.
-- `npm run schedule:install-local` / `npm run schedule:uninstall-local` — install or remove the local daily refresh launcher.
+- `npm run schedule:uninstall-local` — remove an old macOS launchd daily refresh job. On macOS the desktop app's timer (`desktop/daily-discovery.mjs`) is the only local scheduler; `npm run schedule:install` installs cron/systemd (Linux) or Task Scheduler (Windows).
 - `npm run discovery:keep-alive` — watches ngrok tunnel rotation and updates the Cloudflare relay target.
 
 ## Architecture notes

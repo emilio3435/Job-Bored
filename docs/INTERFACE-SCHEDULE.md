@@ -160,7 +160,7 @@ When no schedule is saved yet: `{ok:true, schedule:{enabled:false}, installed:fa
 
 **OS dispatch** (inside `scripts/install-schedule.mjs`):
 
-- `darwin` → delegate to existing `scripts/install-launchd-refresh.mjs`.
+- `darwin` → nothing to install: the JobBored desktop app's daily timer (`desktop/daily-discovery.mjs`) runs local schedules and the runner refuses `scheduled-local` runs it did not start (`--desktop-timer`). The launchd refresh installer was retired on 2026-12-10 (docs/DISCOVERY-STREAMLINE-PLAN.md); the worker reports the schedule installed while the timer's heartbeat (`desktop-timer.json` beside the worker config) is fresh and names the sheet.
 - `linux` → `scripts/install-cron-refresh.mjs` (systemd user timer first, `crontab` fallback).
 - `win32` → `scripts/install-taskscheduler-refresh.mjs`.
 - Anything else → exit 1 with message pointing to the Tier 3 GitHub Actions wizard.

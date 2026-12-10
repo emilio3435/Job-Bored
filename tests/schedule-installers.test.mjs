@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { renderTemplate } from "../scripts/install-launchd-refresh.mjs";
+import {
+  MACOS_DESKTOP_SCHEDULE_MESSAGE,
+  scriptForPlatform,
+} from "../scripts/install-schedule.mjs";
 import {
   renderCronBlock,
   renderSystemdFiles,
@@ -22,27 +25,13 @@ import {
 import { parseScheduledExpiredCleanupArgs } from "../scripts/run-scheduled-expired-cleanup.mjs";
 import { repoRoot } from "../scripts/lib/schedule.mjs";
 
-test("macOS launchd template renders the scheduled refresh request", () => {
-  const template = readFileSync(
-    join(repoRoot, "templates", "launchd", "com.jobbored.refresh.plist"),
-    "utf8",
-  );
-  const rendered = renderTemplate(template, {
-    NODE_PATH: process.execPath,
-    SCRIPT_PATH: join(repoRoot, "scripts", "run-scheduled-discovery.mjs"),
-    PORT: 8644,
-    SHEET_ID: "sheet_1234567890",
-    LOG_PATH: join(repoRoot, "integrations", "browser-use-discovery", "state", "launchd-refresh.log"),
-    HOUR: 8,
-    MINUTE: 5,
-  });
-
-  assert.match(rendered, /run-scheduled-discovery\.mjs/);
-  assert.match(rendered, /<string>scheduled-local<\/string>/);
-  assert.match(rendered, /<string>8644<\/string>/);
-  assert.match(rendered, /<string>sheet_1234567890<\/string>/);
-  assert.match(rendered, /<integer>8<\/integer>/);
-  assert.match(rendered, /<integer>5<\/integer>/);
+test("macOS installs no launchd refresh job: the desktop app runs the schedule", () => {
+  assert.equal(scriptForPlatform("darwin"), null);
+  assert.match(MACOS_DESKTOP_SCHEDULE_MESSAGE, /desktop app runs the daily schedule/);
+  assert.equal(existsSync(join(repoRoot, "scripts", "install-launchd-refresh.mjs")), false);
+  assert.equal(existsSync(join(repoRoot, "templates", "launchd", "com.jobbored.refresh.plist")), false);
+  assert.match(scriptForPlatform("linux"), /install-cron-refresh\.mjs$/);
+  assert.match(scriptForPlatform("win32"), /install-taskscheduler-refresh\.mjs$/);
 });
 
 test("Linux systemd templates render a persistent daily timer", () => {

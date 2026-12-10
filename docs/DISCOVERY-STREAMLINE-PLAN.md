@@ -119,6 +119,46 @@ a decision card.
 | B17 | Timer reads a different config path than the worker | Same `~`/relative expansion as the worker's `resolvePath` | open (repaired r2) |
 | B18 | Card says "Installed" when no timer will fire | Timer uses the worker's boolean/int parsing; the timer writes no marker (no stale desktop marker for a later source-mode worker) | open (repaired r2) |
 
+## Stage 1 rebuild (scope `discovery-stage1-v2`)
+
+Emilio chose option 1 on 2026-12-10: retire the launchd daily refresh and make
+the desktop app's timer the only local scheduler on macOS. This is a rebuild,
+so it gets a fresh ledger and three fresh Sol rounds; the round-1..3 ids
+become the checklist below. Design:
+
+- Removed `scripts/install-launchd-refresh.mjs`, `templates/launchd/com.jobbored.refresh.plist`
+  and `npm run schedule:install-local`. On macOS `npm run schedule:install`
+  explains the desktop timer; `schedule:uninstall-local` stays to remove old
+  jobs. Emilio's installed `com.jobbored.refresh` job was removed with it.
+- The runner refuses `scheduled-local` on macOS unless `--desktop-timer`.
+- `scripts/lib/scheduled-claim.mjs` is the record of today's run: claimed
+  before anything is sent, marked `sent` before the request leaves, released
+  on every path that provably sent nothing (worker down, refused, 409
+  `run_active`). The timer reads it instead of keeping its own state.
+- The timer writes a heartbeat (`desktop-timer.json` beside the worker
+  config) naming the sheet it serves; schedule-status reports installed only
+  while it is fresh and names that sheet.
+
+| Old id | Status in v2 | Evidence |
+|---|---|---|
+| B1 | addressed | staging seeds `desktop/*.mjs`; packaging test includes `scheduled-claim.mjs` |
+| B2, B15 | addressed | non-local triggers keep the original sheet order; tests per trigger and env var |
+| B3 | addressed | `redactRunTokens`; end-to-end test asserts no token in output |
+| B4, B22 | addressed | no launchd installer; runner refuses non-timer `scheduled-local` on macOS (end-to-end test sends nothing); Emilio's old job removed |
+| B5 | addressed | shared wrapper rules (5 group keys); timer passes `--sheet-id`; no legacy caller on macOS |
+| B6, B16, B21 | addressed | worker down, refused, or 409 `run_active`: exit 75, day open, timer retries after back-off (end-to-end tests) |
+| B7 | addressed | timer keeps no day state; relaunch reads the runner's record (test) |
+| B8 | addressed | stop/timeout SIGTERM; no start after quit |
+| B9 | addressed | a sent later-day record keeps today done; only days older than 14 are pruned |
+| B10 | addressed | `intentFromProfile` (contract, schema, example fixture) |
+| B11 | disproved | remaining claim is the documented scoring contract: `docs/SCORING-CONTRACT.md:77` ("hybrid_ok: onsite uses the conservative location check"), enforced by `tests/leads-core.test.mjs:155`. Emilio's profile is remote_only. Label wording "Remote or hybrid" vs that contract is a product follow-up |
+| B12, B13 | addressed | role delimiters; server path rule |
+| B14, B18 | addressed | heartbeat with sheet id and 3-minute freshness; worker test covers live, stale, other sheet, off, github |
+| B17 | addressed | `resolveConfigPath` mirrors the worker |
+| B19 | addressed | `pending` + live owner is `busy` (exit 75, retry), never "sent"; a dead owner's claim is taken over |
+| B20 | addressed | a failed claim write removes the partial file (test) |
+| ship-later | addressed | `examples/discovery-webhook-request.v1-scheduled-profile.json`, checked by `scripts/test-contract.mjs` |
+
 ## Progress log
 
 - 2026-12-10: plan written; Stage 1 code for 1a, 1b, 1c landed on

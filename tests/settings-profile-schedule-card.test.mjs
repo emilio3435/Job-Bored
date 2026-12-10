@@ -799,7 +799,7 @@ describe("Schedule card — OS detection emits correct install command", () => {
       const hint = schedule.describeOsArtifact(c.expected);
       assert.ok(hint.length > 0);
       const wantToken = {
-        darwin: "launchd",
+        darwin: "desktop app",
         linux: "systemd",
         win32: "Task Scheduler",
       }[c.expected];

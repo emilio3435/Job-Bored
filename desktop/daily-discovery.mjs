@@ -1,55 +1,51 @@
 /**
- * The desktop app's one daily discovery timer. Replaces the launchd refresh
- * job (com.jobbored.refresh): while the app runs, it reads the dashboard's
- * schedule setting from worker-config.json once a minute and, once per local
- * day after the chosen time, runs scripts/run-scheduled-discovery.mjs on the
- * app's own Node. A Mac that slept through the time catches up on wake.
+ * The desktop app's daily discovery timer: on macOS, the only local
+ * scheduler (the launchd refresh job is retired, and the runner refuses a
+ * scheduled-local run that this timer did not start).
  *
- * The runner claims each local day itself (one scheduled dispatch per day,
- * whoever fires it), so an old launchd job left loaded can never add a second
- * run; this timer only decides when to try.
+ * Once a minute it reads the dashboard's schedule from worker-config.json
+ * and, once per local day after the chosen time, runs
+ * scripts/run-scheduled-discovery.mjs --desktop-timer on the app's own Node.
+ * A Mac that slept through the time catches up on wake.
  *
- * Electron-free: spawn, clock, timers, file IO and the config rules are
- * injected so the tests drive it without the app (same pattern as
- * supervisor.mjs). The config rules come from the bundle's
- * scripts/lib/worker-config-shape.mjs, the same module the runner uses.
+ * "Is today done?" is answered by the runner's own record of today's run
+ * (scripts/lib/scheduled-claim.mjs), not by state kept here, so a failed
+ * write or a relaunch can neither lose nor repeat a day. A run that sent
+ * nothing (worker down or busy) leaves the day open and is retried after a
+ * short back-off.
+ *
+ * Each tick also writes a heartbeat (desktop-timer.json, beside the worker
+ * config) naming the sheet it serves. The worker's schedule-status reads it
+ * to say "installed" only while this timer is alive and serving that sheet.
+ *
+ * Electron-free: spawn, clock, timers, file IO and the shared modules are
+ * injected so the tests drive it without the app.
  */
 import { spawn as nodeSpawn } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const TICK_MS = 60_000;
 /** A run still going after this long is stopped and treated as finished. */
 export const RUN_TIMEOUT_MS = 45 * 60_000;
-/** After a run that sent nothing (worker down, spawn failed), retry after. */
+/** After a run that sent nothing (worker down or busy), retry after. */
 export const RETRY_AFTER_MS = 10 * 60_000;
 /** scripts/run-scheduled-discovery.mjs EXIT_WORKER_UNAVAILABLE: nothing was sent. */
 export const EXIT_WORKER_UNAVAILABLE = 75;
-
-/** @param {Date} date */
-export function localDay(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
+export const HEARTBEAT_FILE = "desktop-timer.json";
 
 /**
- * True when today's run is owed: the schedule is on, today's time has
- * passed, no run started on this day or a later one (a clock moved back
- * never repeats a day), and no retry back-off is pending.
+ * True when it is time to try today's run.
  * @param {{ enabled: boolean, hour: number, minute: number }} setting
- * @param {{ lastRunDay?: string, retryAfter?: string }} state
+ * @param {"sent" | "busy" | "open"} dayState from scheduledDayState
+ * @param {number} retryAfterMs epoch ms before which no retry happens (0 = none)
  * @param {Date} now
  */
-export function isRunDue(setting, state, now) {
+export function isRunDue(setting, dayState, retryAfterMs, now) {
   if (!setting.enabled) return false;
-  const today = localDay(now);
-  const last = String(state.lastRunDay || "");
-  if (last && last >= today) return false;
-  const retryAt = Date.parse(String(state.retryAfter || ""));
-  if (Number.isFinite(retryAt) && now.getTime() < retryAt) return false;
+  if (dayState !== "open") return false;
+  if (retryAfterMs && now.getTime() < retryAfterMs) return false;
   const minutesNow = now.getHours() * 60 + now.getMinutes();
   return minutesNow >= setting.hour * 60 + setting.minute;
 }
@@ -76,15 +72,20 @@ function atomicWrite(pathname, text) {
  * @property {(raw: unknown) => { sheetId: string, enabled: boolean, hour: number, minute: number }} scheduledTarget
  * @property {(raw: string, options: { home: string, cwd: string }) => string} resolveConfigPath
  */
+/**
+ * @typedef {object} Claims scripts/lib/scheduled-claim.mjs
+ * @property {(options: { env: Record<string, string | undefined>, cwd: string }) => string} scheduledDispatchDir
+ * @property {(dir: string, now: Date) => "sent" | "busy" | "open"} scheduledDayState
+ */
 
 /**
  * @param {object} options
  * @param {string} options.appRoot
- * @param {string} options.statePath where the last run day is remembered
  * @param {{ cmd: string, env: Record<string, string | undefined>, cwd?: string }} options.workerSpec
  *   the worker's resolved spawn spec; its Node binary and env (config paths,
  *   ELECTRON_RUN_AS_NODE) are reused so the runner sees what the worker sees
  * @param {ConfigShape} options.configShape
+ * @param {Claims} options.claims
  * @param {() => boolean} options.isWorkerReady true once the supervisor's worker is serving
  * @param {string} [options.home]
  * @param {typeof nodeSpawn} [options.spawn]
@@ -95,14 +96,15 @@ function atomicWrite(pathname, text) {
  * @param {(handle: any) => void} [options.clearTimeout]
  * @param {(pathname: string) => string} [options.readFile]
  * @param {(pathname: string, text: string) => void} [options.writeFile]
+ * @param {(pathname: string) => void} [options.removeFile]
  * @param {(line: string) => void} [options.log]
  * @param {(chunk: string) => void} [options.onOutput]
  */
 export function createDailyDiscovery({
   appRoot,
-  statePath,
   workerSpec,
   configShape,
+  claims,
   isWorkerReady,
   home = homedir(),
   spawn = nodeSpawn,
@@ -113,11 +115,15 @@ export function createDailyDiscovery({
   clearTimeout: stopTimeout = clearTimeout,
   readFile = (pathname) => readFileSync(pathname, "utf8"),
   writeFile = atomicWrite,
+  removeFile = (pathname) => rmSync(pathname, { force: true }),
   log = () => {},
   onOutput = () => {},
 }) {
   if (!configShape || typeof configShape.scheduledTarget !== "function" || typeof configShape.resolveConfigPath !== "function") {
     throw new TypeError("daily-discovery: configShape (scripts/lib/worker-config-shape.mjs) is required");
+  }
+  if (!claims || typeof claims.scheduledDayState !== "function" || typeof claims.scheduledDispatchDir !== "function") {
+    throw new TypeError("daily-discovery: claims (scripts/lib/scheduled-claim.mjs) is required");
   }
   const cwd = workerSpec.cwd || appRoot;
   // The worker expands `~` and resolves relative paths against its cwd; do the same.
@@ -126,54 +132,53 @@ export function createDailyDiscovery({
     { home, cwd },
   );
   if (!workerConfigPath) throw new TypeError("daily-discovery: worker spec has no worker config path");
+  const heartbeatPath = join(dirname(workerConfigPath), HEARTBEAT_FILE);
+  const dispatchDir = claims.scheduledDispatchDir({ env: workerSpec.env, cwd });
   const script = join(appRoot, "scripts", "run-scheduled-discovery.mjs");
 
   let interval = null;
   /** @type {any} */
   let child = null;
   let stopped = false;
-  /**
-   * This process's view of the timer state. Once loaded it is the authority
-   * (a failed write never loses or resurrects a day); every write persists
-   * all of it, so a later successful write repairs an earlier failed one.
-   * @type {Record<string, any> | null}
-   */
-  let memory = null;
-
-  function read(pathname) {
-    try {
-      return parseObject(readFile(pathname));
-    } catch {
-      return {};
-    }
-  }
-
-  function state() {
-    if (!memory) memory = read(statePath);
-    return memory;
-  }
-
-  function record(patch) {
-    memory = { ...state(), ...patch };
-    try {
-      writeFile(statePath, `${JSON.stringify(memory, null, 2)}\n`);
-    } catch (error) {
-      log(`daily discovery: could not save state (${error instanceof Error ? error.message : String(error)})`);
-    }
-  }
+  /** In memory only: a relaunch simply retries, and the runner's record prevents a repeat. */
+  let retryAfterMs = 0;
+  let lastResult = null;
 
   function target() {
-    return configShape.scheduledTarget(read(workerConfigPath));
+    let raw = {};
+    try {
+      raw = parseObject(readFile(workerConfigPath));
+    } catch {
+      raw = {};
+    }
+    return configShape.scheduledTarget(raw);
   }
 
-  function runNow(trigger = "scheduled-local") {
+  function beat(current) {
+    try {
+      if (!current.enabled) {
+        removeFile(heartbeatPath);
+        return;
+      }
+      writeFile(
+        heartbeatPath,
+        `${JSON.stringify(
+          { pid: process.pid, updatedAt: now().toISOString(), sheetId: current.sheetId, hour: current.hour, minute: current.minute },
+          null,
+          2,
+        )}\n`,
+      );
+    } catch (error) {
+      log(`daily discovery: heartbeat not written (${error instanceof Error ? error.message : String(error)})`);
+    }
+  }
+
+  function runNow(current = target()) {
     if (child || stopped) return false;
-    const current = target();
-    const before = state();
     const startedAt = now();
-    const args = [script, "--trigger", trigger, "--no-start-worker"];
+    const args = [script, "--trigger", "scheduled-local", "--desktop-timer", "--no-start-worker"];
     if (current.sheetId) args.push("--sheet-id", current.sheetId);
-    log(`daily discovery: starting (${trigger})`);
+    log("daily discovery: starting");
     /** @type {any} */
     let proc;
     try {
@@ -183,13 +188,11 @@ export function createDailyDiscovery({
         stdio: ["ignore", "pipe", "pipe"],
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      record({ lastError: message, lastFinishedAt: now().toISOString(), retryAfter: new Date(startedAt.getTime() + RETRY_AFTER_MS).toISOString() });
-      log(`daily discovery: could not start (${message}); retrying later`);
+      retryAfterMs = startedAt.getTime() + RETRY_AFTER_MS;
+      log(`daily discovery: could not start (${error instanceof Error ? error.message : String(error)}); retrying later`);
       return false;
     }
     child = proc;
-    record({ lastRunDay: localDay(startedAt), lastStartedAt: startedAt.toISOString(), lastTrigger: trigger, retryAfter: "" });
     proc.stdout?.on("data", (chunk) => onOutput(String(chunk)));
     proc.stderr?.on("data", (chunk) => onOutput(String(chunk)));
     let settled = false;
@@ -200,16 +203,11 @@ export function createDailyDiscovery({
       try {
         if (guard) stopTimeout(guard);
         child = null;
+        lastResult = { code, error, finishedAt: now().toISOString() };
         const sentNothing = error === "spawn" || code === EXIT_WORKER_UNAVAILABLE;
-        const patch = { lastExitCode: code, lastError: error && error !== "spawn" ? error : "", lastFinishedAt: now().toISOString() };
-        if (sentNothing) {
-          // Nothing reached the worker: give the day back and retry later.
-          Object.assign(patch, {
-            lastRunDay: before.lastRunDay || "",
-            retryAfter: new Date(now().getTime() + RETRY_AFTER_MS).toISOString(),
-          });
-        }
-        record(patch);
+        // Anything else that left today's record open (a crash before sending)
+        // is retried after the same back-off; a sent day is never retried.
+        retryAfterMs = now().getTime() + RETRY_AFTER_MS;
         log(`daily discovery: finished (${sentNothing ? "nothing sent; retrying later" : error ? error : `exit ${code}`})`);
       } catch (err) {
         log(`daily discovery: finish failed (${err instanceof Error ? err.message : String(err)})`);
@@ -234,11 +232,14 @@ export function createDailyDiscovery({
   function tick() {
     if (stopped) return;
     try {
-      if (!isRunDue(target(), state(), now())) return;
+      const current = target();
+      beat(current);
+      if (child) return;
+      if (!isRunDue(current, claims.scheduledDayState(dispatchDir, now()), retryAfterMs, now())) return;
       // The runner would fall back to `npm` when no worker answers, and a
       // packaged app has no npm; wait for the supervisor's worker instead.
       if (!isWorkerReady()) return;
-      runNow();
+      runNow(current);
     } catch (error) {
       log(`daily discovery: tick failed (${error instanceof Error ? error.message : String(error)})`);
     }
@@ -255,6 +256,11 @@ export function createDailyDiscovery({
       stopped = true;
       if (interval) stopInterval(interval);
       interval = null;
+      try {
+        removeFile(heartbeatPath);
+      } catch {
+        // best effort; a stale heartbeat ages out
+      }
       if (child) {
         try {
           child.kill?.("SIGTERM");
@@ -267,8 +273,10 @@ export function createDailyDiscovery({
     runNow,
     isRunning: () => Boolean(child),
     workerConfigPath: () => workerConfigPath,
+    heartbeatPath: () => heartbeatPath,
+    dispatchDir: () => dispatchDir,
     status() {
-      return { target: target(), ...state(), running: Boolean(child) };
+      return { target: target(), day: claims.scheduledDayState(dispatchDir, now()), running: Boolean(child), retryAfterMs, lastResult };
     },
   };
 }

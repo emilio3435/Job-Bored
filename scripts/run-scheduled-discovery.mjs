@@ -5,17 +5,9 @@
  * Scheduler so scheduled runs use the same payload builder as #discoveryBtn.
  */
 import { createRequire } from "node:module";
-import {
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeSync,
-} from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, openSync, readFileSync } from "node:fs";
+import { platform } from "node:os";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parseDotEnv } from "./lib/env.mjs";
@@ -24,10 +16,13 @@ import {
   normalizeSheetIdCandidate,
   readScheduleBreadcrumb,
   readWorkerConfigSheetId,
-  stateDir,
   workerConfigPath,
 } from "./lib/schedule.mjs";
 import { spawnNpm } from "./lib/spawn-npm.mjs";
+import {
+  claimScheduledDay,
+  scheduledDispatchDir,
+} from "./lib/scheduled-claim.mjs";
 import {
   configuredSheetIdCandidate,
   pickWorkerConfigPayload,
@@ -76,6 +71,9 @@ Options:
   --no-start-worker
                   Do not start a worker when none answers; exit ${EXIT_WORKER_UNAVAILABLE}
                   instead (the desktop app supervises its own worker).
+  --desktop-timer Set by the JobBored desktop app's daily timer. On macOS a
+                  scheduled-local run without it is refused: the desktop
+                  app is the only local scheduler there.
   --help, -h      Show this message.
 `);
   process.exit(code);
@@ -89,6 +87,7 @@ export function parseArgs(argv) {
     dispatchTimeoutMs: DEFAULT_DISPATCH_TIMEOUT_MS,
     dryRun: false,
     startWorker: true,
+    desktopTimer: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -99,6 +98,10 @@ export function parseArgs(argv) {
     }
     if (arg === "--no-start-worker") {
       out.startWorker = false;
+      continue;
+    }
+    if (arg === "--desktop-timer") {
+      out.desktopTimer = true;
       continue;
     }
     const next = argv[i + 1];
@@ -466,46 +469,36 @@ function hasPayloadIntent(payload) {
   );
 }
 
-/** @param {Date} date */
-function localDay(date) {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+/**
+ * On macOS the desktop app's timer is the only local scheduler: a
+ * scheduled-local run started any other way (an old launchd job left on
+ * disk, a manual command) is refused, so it can neither double a day nor
+ * ignore the dashboard's off switch.
+ * @param {{ trigger: string, desktopTimer: boolean }} args
+ * @param {string} osPlatform
+ */
+export function refusesLocalSchedule(args, osPlatform) {
+  return (
+    args.trigger === "scheduled-local" &&
+    osPlatform === "darwin" &&
+    !args.desktopTimer
+  );
 }
 
 /**
- * Claim today's local scheduled dispatch with an exclusive create, so two
- * schedulers firing the same day (or at the same minute) send one run.
- * Returns null when today is already claimed; otherwise a handle whose
- * release() gives the day back. Claims for other days are pruned.
- * @param {string} dir
- * @param {Date} now
+ * True when the worker answered "a run is already active" (409 run_active):
+ * it accepted nothing, so the day is still open.
+ * @param {number} status
+ * @param {string} text
  */
-export function claimScheduledDay(dir, now) {
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const day = localDay(now);
-  const pathname = join(dir, `${day}.claim`);
+export function isRunActiveRefusal(status, text) {
+  if (status !== 409) return false;
   try {
-    const fd = openSync(pathname, "wx", 0o600);
-    writeSync(fd, `${JSON.stringify({ day, claimedAt: now.toISOString(), pid: process.pid })}\n`);
-    closeSync(fd);
-  } catch (error) {
-    if (error && error.code === "EEXIST") return null;
-    throw error;
+    const body = JSON.parse(String(text || ""));
+    return body && (body.reason === "run_active" || body.code === "run_active");
+  } catch {
+    return false;
   }
-  for (const name of readdirSync(dir)) {
-    if (name.endsWith(".claim") && name !== `${day}.claim`) {
-      rmSync(join(dir, name), { force: true });
-    }
-  }
-  return {
-    day,
-    mayHaveSent: false,
-    release() {
-      rmSync(pathname, { force: true });
-    },
-  };
 }
 
 /** @param {unknown} error */
@@ -567,32 +560,48 @@ async function main() {
     return;
   }
 
+  if (refusesLocalSchedule(args, platform())) {
+    console.error(
+      `${FAIL_PREFIX}: on macOS the JobBored desktop app runs the daily schedule; nothing sent. Remove an old launchd job with: npm run schedule:uninstall-local`,
+    );
+    return;
+  }
+
   const secret = String(env.BROWSER_USE_DISCOVERY_WEBHOOK_SECRET || "").trim();
   if (!secret) {
     fail(`BROWSER_USE_DISCOVERY_WEBHOOK_SECRET is not set in ${envPath}.`);
   }
   const port = resolvePort(args, env);
-  // One local scheduled dispatch per day, whoever fires it (the desktop timer
-  // or an old launchd job). The claim is released on every exit that
-  // provably sent nothing, so a later attempt the same day can still run.
+  // Today's scheduled run is recorded in scripts/lib/scheduled-claim.mjs:
+  // claimed before anything is sent, marked "sent" before the request
+  // leaves, and released on every path that provably sent nothing.
   let claim = null;
+  let sent = false;
   if (args.trigger === "scheduled-local") {
-    claim = claimScheduledDay(join(stateDir, "scheduled-dispatch"), new Date());
-    if (!claim) {
+    const result = claimScheduledDay(
+      scheduledDispatchDir({ env }),
+      new Date(),
+    );
+    if (result.status === "sent") {
       console.log(
         `${FAIL_PREFIX}: today's scheduled run was already sent; nothing to do.`,
       );
       return;
     }
+    if (result.status === "busy") {
+      console.error(
+        `${FAIL_PREFIX}: another scheduled run is starting right now; nothing sent.`,
+      );
+      process.exit(EXIT_WORKER_UNAVAILABLE);
+    }
+    claim = result.handle;
     process.on("exit", () => {
-      if (claim && !claim.mayHaveSent) claim.release();
+      if (claim && !sent) claim.release();
     });
     // The desktop app stops a runner with SIGTERM on quit; exit normally so
     // the hook above gives back a day that was claimed but never sent.
     for (const signal of ["SIGTERM", "SIGINT"]) {
-      process.on(signal, () =>
-        process.exit(claim && claim.mayHaveSent ? 143 : EXIT_WORKER_UNAVAILABLE),
-      );
+      process.on(signal, () => process.exit(sent ? 143 : EXIT_WORKER_UNAVAILABLE));
     }
   }
   if (!args.startWorker) {
@@ -610,7 +619,19 @@ async function main() {
   const url = `http://127.0.0.1:${port}/webhook`;
   let response;
   let text;
-  if (claim) claim.mayHaveSent = true;
+  if (claim) {
+    try {
+      claim.markSent();
+    } catch (error) {
+      console.error(
+        `${FAIL_PREFIX}: could not record today's run (${
+          error instanceof Error ? error.message : String(error)
+        }); nothing sent.`,
+      );
+      process.exit(EXIT_WORKER_UNAVAILABLE);
+    }
+    sent = true;
+  }
   try {
     response = await fetch(url, {
       method: "POST",
@@ -626,7 +647,10 @@ async function main() {
     // A refused connection means the request never left: the worker went
     // away between the health probe and the POST. Nothing was sent.
     if (isConnectionRefused(error)) {
-      if (claim) claim.mayHaveSent = false;
+      if (claim) {
+        sent = false;
+        claim.release();
+      }
       console.error(
         `${FAIL_PREFIX}: worker on 127.0.0.1:${port} refused the connection; nothing sent.`,
       );
@@ -640,6 +664,18 @@ async function main() {
       );
     }
     throw error;
+  }
+  if (isRunActiveRefusal(response.status, text)) {
+    // The worker is busy with another run and accepted nothing; the day
+    // stays open so the scheduler retries once the worker is idle.
+    if (claim) {
+      sent = false;
+      claim.release();
+    }
+    console.error(
+      `${FAIL_PREFIX}: the worker is busy with another run; nothing sent.`,
+    );
+    process.exit(EXIT_WORKER_UNAVAILABLE);
   }
   if (!response.ok) {
     fail(`POST ${url} failed with HTTP ${response.status}: ${redactRunTokens(text)}`);

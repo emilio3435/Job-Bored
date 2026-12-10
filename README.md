@@ -79,7 +79,7 @@ reading below.
 | --- | --- | --- | --- |
 | Dashboard + scraper (`npm start`) | ✅ | ✅ | ✅ via the cross-OS npm spawn shim (`scripts/lib/spawn-npm.mjs`) — code-reviewed on win32; WSL remains the most battle-tested path |
 | Local discovery worker | ✅ | ✅ | ✅ |
-| Scheduled daily refresh | ✅ launchd | ✅ systemd user timer (crontab fallback) | ✅ Task Scheduler — [walkthrough](docs/SETTINGS-SCHEDULE.md#windows-walkthrough) |
+| Scheduled daily refresh | ✅ desktop app timer | ✅ systemd user timer (crontab fallback) | ✅ Task Scheduler — [walkthrough](docs/SETTINGS-SCHEDULE.md#windows-walkthrough) |
 | Worker/tunnel autostart at boot | ✅ launchd | ✅ systemd-user units | ❌ not supported |
 | Restart dev stack (`npm run restart`) | ✅ stops only JobBored-owned listeners | ✅ via lsof (stops nothing, honestly, without it) | ✅ via netstat |
 | Tailscale transport | ✅ | ✅ | ✅ |
@@ -494,21 +494,16 @@ enable **Auto-refresh while this tab is open** and pick
 tab resumes the schedule at the right offset. Closing the tab pauses
 the schedule. No Cloudflare account, no cron, nothing to install.
 
-**B — Local daily fire via macOS launchd (laptop on, dashboard closed).**
+**B — Daily run on macOS via the JobBored desktop app (dashboard closed).**
 
-```bash
-npm run schedule:install-local
-# or customise/pin the sheet:
-npm run schedule:install-local -- --hour 7 --minute 30 --sheet-id YOUR_SHEET_ID
-```
-
-Writes `~/Library/LaunchAgents/com.jobbored.refresh.plist` and loads it.
-At the configured local time, launchd runs
-`scripts/run-scheduled-discovery.mjs`, which posts to the local worker on
-`http://127.0.0.1:8644/webhook`. The worker
-(`npm run discovery:worker:start-local`) must be running when the agent
-fires. If `--sheet-id` is omitted, the installer falls back to `.env` and
-the local worker config. Remove later with `npm run schedule:uninstall-local`.
+Turn the schedule on in the dashboard (Settings → Schedule) and keep the
+desktop app running. Its daily timer runs
+`scripts/run-scheduled-discovery.mjs` once per local day after the chosen
+time (catching up after sleep), searching with your current profile from
+the resume and wizard and writing to the dashboard's sheet. There is
+nothing to install; the launchd refresh job is retired, and the runner
+refuses scheduled runs on macOS that the desktop app did not start. Remove
+an old launchd job with `npm run schedule:uninstall-local`.
 
 Linux equivalent — add this line to your crontab (`crontab -e`):
 

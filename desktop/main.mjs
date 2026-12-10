@@ -317,23 +317,20 @@ async function runApp() {
 }
 
 /**
- * Starts the one daily discovery timer. The runner it spawns claims each
- * local day itself, so an old launchd refresh job that is still loaded can
- * never add a second run on the same day.
+ * Starts the daily discovery timer, the only local scheduler on macOS (the
+ * runner refuses scheduled-local runs it did not start).
  * @param {{ appRoot: string, home: string, runtimeEnv: any, baseEnv: Record<string, string> }} options
  */
 async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
   try {
     const sup = supervisor;
     if (!sup) return;
-    const configShape = await import(
-      pathToFileURL(join(appRoot, "scripts", "lib", "worker-config-shape.mjs")).href
-    );
+    const lib = (name) => import(pathToFileURL(join(appRoot, "scripts", "lib", name)).href);
+    const [configShape, claims] = await Promise.all([lib("worker-config-shape.mjs"), lib("scheduled-claim.mjs")]);
     if (quitting) return;
     dailyDiscovery = createDailyDiscovery({
       appRoot,
       home,
-      statePath: join(home, ".jobbored", "desktop", "daily-discovery.json"),
       workerSpec: runtimeEnv.resolveWorkerEnv({
         appRoot,
         home,
@@ -344,6 +341,7 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
         baseEnv,
       }),
       configShape,
+      claims,
       isWorkerReady: () => {
         const state = sup.snapshot().worker?.state;
         return state === "running" || state === "attached";

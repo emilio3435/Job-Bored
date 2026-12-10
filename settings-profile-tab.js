@@ -1917,7 +1917,7 @@
   function describeOsArtifact(platform) {
     switch (platform) {
       case "darwin":
-        return "macOS detected — the install command will register a launchd agent in ~/Library/LaunchAgents.";
+        return "macOS detected — the JobBored desktop app runs this schedule while it is open; no install command is needed. (Old launchd jobs: npm run schedule:uninstall.)";
       case "linux":
         return "Linux detected — the install command will register a systemd user timer (or crontab as fallback).";
       case "win32":
