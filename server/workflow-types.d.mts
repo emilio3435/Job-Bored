@@ -71,7 +71,7 @@ export type WorkflowOperations = ApprovalOps & {
   draft: (args: OperationArgs & { workDir: string; version: string; packetId: string }) => Promise<WorkflowPacket>;
   form: (args: OperationArgs) => Promise<Form>;
   audit: (args: OperationArgs & { workDir: string | null }) => Promise<WorkflowAudit>;
-  activeEvidenceVersion?: () => Promise<string | null>;
+  activeEvidenceVersion?: (scope: RoleScope) => Promise<string | null>;
   composeHandoff?: (args: HandoffArgs) => WorkflowHandoff;
   pinDraft?: (args: { action: WorkflowAction; role: StoredRole; directory: string }) => Promise<ApprovedPaths>;
 };

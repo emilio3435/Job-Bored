@@ -104,6 +104,27 @@ function harness(storage = makeStorage(), store = { actions: new Map(), roles: n
   return { browser, storage, store, fixture, window, writer, runtime, events, load, patchCell, move };
 }
 
+test("a configured preview role opens from a fresh board and preserves existing browser edits", async () => {
+  const role = {
+    title: "Growth Engineer", company: "Preview Company", url: "https://example.invalid/jobs/custom-preview",
+    stage: "Researching", location: "Remote", workMode: "remote",
+  };
+  const first = harness();
+  await first.patchCell("Pipeline!O2", "Existing browser note");
+  const fresh = harness();
+  for (const board of [first, fresh]) {
+    board.window.COMMAND_CENTER_CONFIG.roleWorkflowPreviewRoles = [role, role];
+    const matches = (await board.load()).filter((job) => job.link === role.url);
+    assert.equal(matches.length, 1);
+    assert.equal(board.runtime.roleIdFor(matches[0]), "posting:" + role.url);
+    assert.equal(matches[0].status, "Researching");
+  }
+  assert.equal(first.fixture.rows("Pipeline")[1][14], "Existing browser note");
+  await first.patchCell("Pipeline!M6", "Applied");
+  assert.equal(first.fixture.rows("Pipeline").filter((row) => row[4] === role.url).length, 1);
+  assert.equal(first.fixture.rows("Pipeline")[5][12], "Applied");
+});
+
 test("a committed Discovery move records one action and leaves loaded Researching rows idle", async () => {
   const h = harness();
   const jobs = await h.load();

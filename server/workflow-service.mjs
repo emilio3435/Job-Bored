@@ -319,7 +319,7 @@ export function createWorkflowService({ directory, operations, apiBase = "", clo
         throw workflowError("workflow_file_changed", "Recheck the exact export files before continuing.");
       }
       if (action.type === "approval" && operations.activeEvidenceVersion &&
-          await operations.activeEvidenceVersion() !== initial?.packet?.evidenceVersion) {
+          await operations.activeEvidenceVersion(action) !== initial?.packet?.evidenceVersion) {
         throw workflowError("workflow_evidence_changed", "The active résumé or claim ledger changed. Refresh the dossier and draft a current packet.");
       }
       const result = store.transaction(() => {

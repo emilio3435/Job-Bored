@@ -1158,7 +1158,7 @@
     if (!label && !draftable) return "";
     return '<div class="pipe-sticker__workflow">' +
       (label ? '<span>' + escapeHtml(label) + '</span>' : '') +
-      (draftable ? '<button type="button" data-card-action="start-draft" data-key="' + escapeHtml(key) + '">Start drafting</button>' : '') +
+      (draftable ? '<button type="button" data-card-action="start-draft" data-key="' + escapeHtml(key) + '">Create résumé and cover letter</button>' : '') +
       '</div>';
   }
 
@@ -2037,7 +2037,7 @@
         if (!role || !role.dossier) return;
         draftBtn.disabled = true;
         void workflow.request(job, "draft", {
-          audience: role.dossier.audience || "job",
+          audience: "job",
           style: "office-v3",
           dossierVersion: role.dossier.version,
         }).then(function (result) {

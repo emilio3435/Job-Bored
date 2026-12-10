@@ -654,22 +654,22 @@
     var dossier = role.dossier || {};
     var jobs = role.jobs || {};
     var draft = jobs.draft || {};
-    var packet = role.packet || {};
+    var savedPacket = role.packet || {};
+    var packet = savedPacket.audience && savedPacket.audience !== "job" ? {} : savedPacket;
     var drafting = draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft";
     var ready = dossier.status === "ready";
-    var current = packet.version && packet.dossierVersion === dossier.version;
+    var current = packet.version && packet.dossierVersion === dossier.version &&
+      (!dossier.evidence?.revision || !packet.evidenceVersion || packet.evidenceVersion === dossier.evidence.revision);
     var active = m.stage.current === "researching" || m.stage.current === "applying";
     var applyingModel = role.applying || null;
     var applying = Boolean(transport.preparing || applyingModel && applyingModel.active !== false && applyingModel.status !== "superseded" && applyingModel.status !== "canceled");
-    var audience = packet.audience || (dossier.role && dossier.role.audience);
-    var audienceOptions = [["job", "Job application"], ["consulting", "Consulting client"], ["prospect", "Prospect introduction"]];
-    var html = '<section class="case__section case__section--workflow">' + sectionHead("Application materials");
+    var html = '<section class="case__section case__section--workflow"><h3>Résumé and cover letter</h3>';
     if (transport.offline) html += '<p class="case__workflow-state" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
     else if (transport.uncertain) html += '<p class="case__workflow-state" role="status">Checking that the stage move was saved.</p>';
     else if (transport.error) html += '<p class="case__workflow-state" role="status">' + esc(transport.error) + "</p>";
     html += '<p class="case__workflow-state" role="status">' + (drafting ? "Drafting résumé and letter" :
-      draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready for review" :
-        packet.version ? "An earlier packet is available" : (ready ? "Ready to draft" : "Waiting for the dossier")) + "</p>";
+      draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready to review" :
+        packet.version ? "Earlier version available" : (ready ? "Ready to create both documents" : "Waiting for the job description")) + "</p>";
     if (!ready && !drafting && !m.stage.terminal) {
       html += '<p>Drafting starts when the dossier has a posting description.</p>' +
         '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button>';
@@ -679,14 +679,11 @@
       html += '<details class="case__source-details" data-case-disclosure="packet-versions"><summary>Draft details</summary><p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p></details>";
       html += renderPacketFiles(packet);
     }
-    if (active && ready && !drafting && !transport.offline) {
-      html += '<div class="case__workflow-options"><label>Audience<select data-workflow-input="audience">' + audienceOptions.map(function (option) {
-        return '<option value="' + option[0] + '"' + (audience === option[0] ? " selected" : "") + '>' + option[1] + "</option>";
-      }).join("") + '</select></label><label>Voice<select data-workflow-input="style"><option value="office-v3">Emilio · Office V3</option><option value="legacy">Existing voice</option></select></label></div>';
-    }
+    if (ready && !packet.version) html += '<p class="case__materials-copy">Creates both documents from the job description and the résumé evidence on file. The cover letter uses your Office V3 voice.</p>';
     if (active) {
-      html += '<div class="case__workflow-actions">' + (ready && !drafting && !transport.offline ? workflowButton("draft", current ? "Draft a new version" : "Start drafting", ' data-dossier-version="' + attr(dossier.version) + '"') : "") +
-        (role.receipt || applying ? "" : current ? workflowButton("move-applying", "Prepare application") : "") + "</div>";
+      html += '<div class="case__workflow-actions">' +
+        (current && !role.receipt && !applying ? workflowButton("move-applying", "Prepare application") : "") +
+        (ready && !drafting && !transport.offline ? workflowButton("draft", current ? "Regenerate documents" : "Create résumé and cover letter", ' data-dossier-version="' + attr(dossier.version) + '"') : "") + "</div>";
     }
     html += '<p class="case__hint" data-workflow-message role="status"></p></section>';
     if (!applyingOnly) return html;
@@ -698,22 +695,24 @@
         (active && applying && !role.receipt ? '<div class="case__workflow-actions">' + workflowButton("move-research", "Return to Researching") +
         '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
     }
-    return '<section class="case__section"><h3>Prepare the application</h3><p>Review the résumé and letter in Drafts, then start application prep.</p>' +
-      '<button type="button" class="case__btn" data-case-tab="drafts">Go to Drafts</button></section>';
+    return '<section class="case__section"><h3>Prepare the application</h3><p>Review the résumé and cover letter before preparing the application.</p>' +
+      '<button type="button" class="case__btn" data-case-tab="drafts">Open résumé and cover letter</button></section>';
   }
 
   function renderPacketFiles(packet) {
     var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-    var labels = { html: "Open preview", pdf: "PDF", docx: "Word" };
+    var labels = { html: "Open document", pdf: "PDF", docx: "Word" };
     return '<div class="case__file-grid">' + [["resume", "Résumé"], ["coverLetter", "Cover letter"]].map(function (document) {
-      var links = files.filter(function (file) {
+      var exports = files.filter(function (file) {
         return file && file.kind === document[0] && typeof file.url === "string" &&
           (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url));
-      }).map(function (file) {
+      });
+      var links = exports.map(function (file) {
         return '<a href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
           attr(document[1] + ' · ' + labels[file.format]) + '">' + esc(labels[file.format]) + '</a>';
       });
-      return links.length ? '<div><h4>' + document[1] + '</h4><div class="case__file-links">' + links.join("") + '</div></div>' : "";
+      return links.length ? '<article class="case__file-card"><div class="case__file-heading"><span class="case__paper-icon" aria-hidden="true"></span><h4>' + document[1] + '</h4></div>' +
+        '<div class="case__file-links">' + links.join("") + '</div></article>' : "";
     }).join("") + '</div>';
   }
 
@@ -781,7 +780,7 @@
     } else if (action === "research") {
       request = workflowRequest(jobKey, "research", {});
     } else if (action === "draft") {
-      request = workflowRequest(jobKey, "draft", { audience: value("audience"), style: value("style"), dossierVersion: button.getAttribute("data-dossier-version") });
+      request = workflowRequest(jobKey, "draft", { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") });
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
     }
@@ -1106,12 +1105,12 @@
       '<div class="case__work-stage"><span>' + esc(stage) + '</span>' +
       (model.stage.current === "new" ? workflowButton("move-research", "Start researching") :
         applying ? '<button type="button" class="case__btn" data-case-tab="application" data-open-handoff>Review the handoff</button>' :
-        '<button type="button" class="case__btn" data-case-tab="drafts">' + (role.packet ? "Review drafts" : "Go to drafts") + '</button>') +
+        '<button type="button" class="case__btn" data-case-tab="drafts">Résumé and cover letter</button>') +
       '<p class="case__hint" data-workflow-message role="status"></p></div></header>';
     var sections = [
       ["posting", "Posting", renderPosting(model)],
       ["fit", "Fit & evidence", renderEvidence(model)],
-      ["drafts", "Drafts", renderWorkflow(model, false)],
+      ["drafts", "Résumé & letter", renderWorkflow(model, false)],
       ["application", "Application prep", renderWorkflow(model, true)],
       ["notes", "Notes & history", renderNotes(model) + renderPeople(model) + renderRecord(model) +
         '<details class="case__source-details" data-case-disclosure="identity"><summary>Edit role details</summary>' +

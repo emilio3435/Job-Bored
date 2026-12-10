@@ -78,19 +78,30 @@ function normalizeKnownError(error) {
   return error;
 }
 
-/** @param {{env:NodeJS.ProcessEnv,preview:boolean}} options @returns {WorkflowOperations} */
-function createOperations({ env, preview }) {
+/** @param {{env:NodeJS.ProcessEnv,preview:boolean}} options @returns {Promise<WorkflowOperations>} */
+async function createOperations({ env, preview }) {
   const sources = approvedSourcePaths(env);
+  const profilePath = preview ? env.JOBBORED_PREVIEW_ROLE_PROFILES_PATH : undefined;
+  const roleProfiles = profilePath ? JSON.parse(await readFile(profilePath, "utf8")) : {};
+  const personalSources = new Map(Object.entries(roleProfiles).map(([roleId, profile]) => {
+    const { contentPath, ledgerPath, stylePath } = /** @type {ReturnType<typeof approvedSourcePaths>} */ (profile);
+    if (!roleId.startsWith("posting:") || ![contentPath, ledgerPath, stylePath].every((path) => typeof path === "string" && isAbsolute(path))) {
+      throw workflowError("workflow_configuration", "Each local role profile needs an opportunity ID and absolute paths for the résumé, ledger, and style guide.", 503);
+    }
+    return [roleId, { ...sources, contentPath, ledgerPath, stylePath }];
+  }));
+  /** @param {string} roleId */
+  const sourcesFor = (roleId) => personalSources.get(roleId) ?? sources;
   const fetchImpl = preview ? fetchWorkflowPreview : undefined;
   return {
     async research(args) {
-      const approved = await loadWorkflowEvidence(sources).catch(() => null);
+      const approved = await loadWorkflowEvidence(sourcesFor(args.role.id)).catch(() => null);
       const evidence = approved ? { revision: approved.version, filename: approved.filename, claims: approved.claims } : {};
       const { title, company, url, requisition, audience } = args.role;
       return buildRoleDossier({ ...args, role: { title, company, url, requisition, audience }, evidence, fetchImpl });
     },
     pinDraft({ action, directory }) {
-      return pinDraftSources(directory, action, sources);
+      return pinDraftSources(directory, action, sourcesFor(action.roleId));
     },
     async draft({ workDir, version, pinned, ...args }) {
       const manifest = join(workDir, "Packet.json");
@@ -106,7 +117,7 @@ function createOperations({ env, preview }) {
           import("./workflow-office.mjs"), import("./workflow-editorial-packet.mjs"),
         ]);
         if (!args.dossier) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
-        const input = { ...args.input, office: pinned ?? sources, packetVersion: version };
+        const input = { ...args.input, office: pinned ?? sourcesFor(args.role.id), packetVersion: version };
         const packet = await prepareWorkflowDraft({ ...args, dossier: args.dossier, input, workDir, version, renderPacket: renderWorkflowPacket });
         args.signal.throwIfAborted();
         const output = { ...packet, version, _sources: input.office, files: packet.files.map((file) => ({ ...file, sha256: file.sha256 ?? "" })) };
@@ -122,13 +133,14 @@ function createOperations({ env, preview }) {
       try {
         const { auditWorkflowPacket } = await import("./workflow-office.mjs");
         if (!args.workDir || !args.dossier) return { status: "waiting-for-draft" };
-        return await auditWorkflowPacket({ ...args, dossier: args.dossier, workDir: args.workDir, office: args.packet?._sources ?? sources, activeOffice: sources });
+        const office = sourcesFor(args.role.id);
+        return await auditWorkflowPacket({ ...args, dossier: args.dossier, workDir: args.workDir, office: args.packet?._sources ?? office, activeOffice: office });
       } catch (error) {
         throw normalizeKnownError(error);
       }
     },
-    async activeEvidenceVersion() {
-      return (await loadWorkflowEvidence(sources).catch(() => null))?.version ?? null;
+    async activeEvidenceVersion(scope) {
+      return (await loadWorkflowEvidence(sourcesFor(scope.roleId)).catch(() => null))?.version ?? null;
     },
     composeHandoff: ({ dossier, packet, form, audit, ...args }) => composeWorkflowHandoff({
       ...args, dossier: dossier ?? undefined, packet: packet ?? undefined,
@@ -159,7 +171,7 @@ export async function registerWorkflowApi(app, { env = process.env, host, port, 
   const instance = preview ? env.JOBBORED_PREVIEW_INSTANCE : undefined;
   const apiHost = host === "::1" ? "[::1]" : host;
   const service = createWorkflowService({
-    directory: await ensureWorkflowDirectory(directory), operations: operations ?? createOperations({ env, preview }),
+    directory: await ensureWorkflowDirectory(directory), operations: operations ?? await createOperations({ env, preview }),
     apiBase: `http://${apiHost}:${port}`,
   });
 

@@ -45,7 +45,27 @@
 
   function read() {
     const raw = root.localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : initial();
+    const state = raw ? JSON.parse(raw) : initial();
+    const roles = root.COMMAND_CENTER_CONFIG?.roleWorkflowPreviewRoles;
+    if (!enabled() || !Array.isArray(roles) || !roles.length) return state;
+
+    const pipeline = state.tabs.Pipeline;
+    const identity = (link) => root.JBRoleWorkflow.roleIdFor({ link });
+    const existing = new Set(pipeline.slice(1).map((row) => identity(row[4])));
+    for (const role of roles) {
+      if (typeof role?.url !== "string" || typeof role.title !== "string" || !role.title.trim() ||
+          typeof role.company !== "string" || !role.company.trim()) continue;
+      const roleId = identity(role.url);
+      if (!roleId || existing.has(roleId)) continue;
+      const row = Array(pipeline[0].length).fill("");
+      Object.assign(row, {
+        0: new Date().toISOString().slice(0, 10), 1: role.title, 2: role.company, 3: role.location || "",
+        4: role.url, 5: "Local preview", 12: role.stage || "New", 25: role.workMode || "",
+      });
+      pipeline.push(row);
+      existing.add(roleId);
+    }
+    return state;
   }
 
   function save(state) {

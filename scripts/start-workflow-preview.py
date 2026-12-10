@@ -95,8 +95,13 @@ def main():
     node = find_node()
     runtime = preview_directory()
     runtime.mkdir(parents=True, exist_ok=True, mode=0o700)
+    settings_path = runtime / "settings.json"
+    settings = json.loads(settings_path.read_text()) if settings_path.is_file() else {}
     web = int(os.environ.get("JOBBORED_PREVIEW_WEB_PORT", "8107"))
-    api = int(os.environ.get("JOBBORED_PREVIEW_API_PORT", "3867"))
+    api = int(os.environ.get("JOBBORED_PREVIEW_API_PORT", settings.get("apiPort", "3867")))
+    workflow_name = settings.get("workflowDirectory", "workflow")
+    if not isinstance(workflow_name, str) or not workflow_name.startswith("workflow") or Path(workflow_name).name != workflow_name:
+        raise ValueError("The workflow directory must be inside the local preview runtime.")
     if web == api or not all(0 < port <= 65535 for port in (web, api)):
         raise RuntimeError("The dashboard and API need two distinct TCP ports.")
     url = f"http://{LOCAL}:{web}"
@@ -107,6 +112,12 @@ def main():
         config = {"jobBoredApiUrl": api_url, "jobPostingScrapeUrl": api_url,
                   "atsScoringServerUrl": api_url + "/api/ats-scorecard",
                   "roleWorkflowApiBaseUrl": api_url, "roleWorkflowEnabled": True, "roleWorkflowFixture": True}
+        preview_roles = runtime / "roles.json"
+        if preview_roles.is_file():
+            roles = json.loads(preview_roles.read_text())
+            if not isinstance(roles, list):
+                raise ValueError(f"Expected a list of preview roles in {preview_roles}.")
+            config["roleWorkflowPreviewRoles"] = roles
         config_path.write_text("window.COMMAND_CENTER_CONFIG = " + json.dumps(config) + ";\n")
         # Build a local environment so existing live service or credential settings cannot leak into the preview.
         env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LANG") if key in os.environ}
@@ -116,10 +127,13 @@ def main():
                     "JOBBORED_EDITORIAL_CONTENT_PATH": str(fixture / "content.json"),
                     "JOBBORED_EDITORIAL_LEDGER_PATH": str(fixture / "ledger.json"),
                     "JOBBORED_EDITORIAL_STYLE_PATH": str(fixture / "style.md"),
-                    "JOBBORED_WORKFLOW_DIR": str(runtime / "workflow"),
+                    "JOBBORED_WORKFLOW_DIR": str(runtime / workflow_name),
                     "JOBBORED_DASHBOARD_CONFIG_PATH": str(config_path), "JOBBORED_API_PORT": str(api),
                     "COMMAND_CENTER_TLS": "false", "HTTPS": "false", "LISTEN_HOST": LOCAL,
                     "COMMAND_CENTER_LISTEN_HOST": LOCAL, "COMMAND_CENTER_ALLOWED_ORIGINS": url})
+        role_profiles = runtime / "role-profiles.json"
+        if role_profiles.is_file():
+            env["JOBBORED_PREVIEW_ROLE_PROFILES_PATH"] = str(role_profiles)
         chromium = os.environ.get("JOBBORED_CHROMIUM_PATH")
         if not chromium:
             installed = list((Path.home() / "Library/Caches/ms-playwright").glob(

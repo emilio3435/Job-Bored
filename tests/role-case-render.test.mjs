@@ -96,7 +96,8 @@ function model(over = {}) {
 }
 
 function renderHtml(m) {
-  const mount = { innerHTML: "" };
+  const page = { dataset: { casePhase: "posting" }, querySelectorAll: () => [], addEventListener() {} };
+  const mount = { innerHTML: "", closest: () => null, querySelector: () => page };
   Case.render(mount, m);
   return mount.innerHTML;
 }
@@ -120,32 +121,32 @@ describe("The Case renders every block from the model", () => {
       gaps: [{ text: "Schedule still unknown." }],
     };
     const html = renderHtml(model({ workflow: { role: { dossier, decision: "hold", jobs: {} }, transport: {} } }));
-    assert.match(html, /Posting verified · checked 2026-09-01/);
+    assert.match(html, /Employer posting/);
     assert.match(html, /First employer paragraph\.\n\nUse &lt;example&gt; exactly/);
     assert.match(html, /<dt>Schedule<\/dt><dd>Not stated/);
-    assert.match(html, /claim-a · Team lead/);
+    assert.match(html, /Led accessible forms work for a small team\./);
     assert.match(html, /approved:forms/);
     assert.match(html, /Schedule still unknown/);
     assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">Hold/);
-    assert.match(html, /data-action="workflow-draft" data-dossier-version="dossier-fixture-1">Start drafting/);
-    assert.match(html, /Emilio · Office V3/);
+    assert.match(html, /data-action="workflow-draft" data-dossier-version="dossier-fixture-1">Create résumé and cover letter/);
+    assert.match(html, /Office V3 voice/);
+    assert.doesNotMatch(html, /Consulting client|Prospect introduction|data-workflow-input="audience"/);
     assert.match(html, /approved-fixture-11/);
-    assert.ok(html.indexOf("Read posting text") < html.indexOf("AI summary"));
-    assert.doesNotMatch(html, /In their words|data-action="resume-cover"/);
+    assert.match(html, /Read posting text/);
+    assert.doesNotMatch(html, /AI summary|In their words|data-action="resume-cover"/);
   });
 
   it("keeps a prior packet openable when a URL is blocked and the drafting API is offline", () => {
     const role = {
       dossier: { status: "blocked", reason: "Paste the description to proceed.", retryable: false, source: { url: "https://jobs.example.test/1", kind: "none", status: "unavailable", checkedAt: new Date(NOW).toISOString(), text: "" } },
-      packet: { version: "packet-fixture", dossierVersion: "earlier-dossier", files: [{ url: "/api/workflow/fixture.pdf", name: "Fixture résumé.pdf" }] },
+      packet: { version: "packet-fixture", dossierVersion: "earlier-dossier", files: [{ url: "/api/workflow/fixture.pdf", name: "Fixture résumé.pdf", kind: "resume", format: "pdf" }] },
       jobs: { research: { status: "blocked" }, draft: { status: "failed", error: "Earlier draft run interrupted." } },
     };
     const html = renderHtml(model({ workflow: { role, transport: { offline: true, queued: true } } }));
-    assert.match(html, /Posting unavailable · checked 2026-09-01/);
     assert.match(html, /Needs one detail/);
-    assert.match(html, /Paste description or use a direct URL/);
+    assert.match(html, /Paste the description to proceed/);
     assert.match(html, /Queued work resumes when the workflow API is reachable/);
-    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*>Fixture résumé\.pdf/);
+    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*>PDF/);
     assert.doesNotMatch(html, /Retry source check|data-action="workflow-draft"/);
   });
 
