@@ -121,12 +121,20 @@
     return check("Factual audit", status, "Waiting for audit", body, retry ? button("audit", "Recheck factual audit") : "");
   }
 
+  function permitted(handoff, approval) {
+    var selected = approval && approval.version === handoff.version ? approval.grants || [] : null;
+    return Boolean(selected && (handoff.requiredGrants || []).every(function (grant) { return selected.indexOf(grant) !== -1; }));
+  }
+
   function approvalDetails(handoff, approval, interactive) {
     if (!handoff.prompt) return "";
     var grants = handoff.allowedGrants || [];
     var confirmed = approval && approval.version === handoff.version;
-    var output = '<div class="case__approval" data-confirmed="' + (confirmed ? "true" : "false") + '">' +
-      (confirmed ? "<p><strong>Preparation permission recorded</strong> " + time(approval.approvedAt) + ".</p>" : "<p><strong>Your permission is required</strong> before anything is entered or attached.</p>");
+    var complete = permitted(handoff, approval);
+    var output = '<div class="case__approval" data-confirmed="' + (confirmed ? "true" : "false") + '" data-complete="' + (complete ? "true" : "false") + '">' +
+      (complete ? "<p><strong>Preparation permission recorded</strong> " + time(approval.approvedAt) + ".</p>" :
+        confirmed ? "<p><strong>Some required permission is still missing.</strong> Allow every required step before the handoff can run.</p>" :
+          "<p><strong>Your permission is required</strong> before anything is entered or attached.</p>");
     if (grants.length && interactive) {
       output += '<fieldset><legend>Allow for this destination</legend>' + grants.map(function (grant) {
         var checked = confirmed && (approval.grants || []).indexOf(grant) !== -1 ? " checked" : "";
@@ -177,7 +185,9 @@
     var decisions = (handoff.ownerDecisions || []).filter(function (item, index, all) { return all.indexOf(item) === index; });
     var retry = options.retry !== false;
     var overall = preparing ? "preparing" : handoff.status;
-    var confirmed = applying.approval && applying.approval.version === handoff.version;
+    /* Permission counts as given only when every required grant is recorded
+       for this exact version; a partial approval stays under Needs your decision. */
+    var confirmed = permitted(handoff, applying.approval);
     var approval = preparing ? "" : approvalDetails(handoff, applying.approval, options.approve !== false);
     var decide = "";
     if (decisions.length) decide += '<ul class="case__decisions">' + decisions.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";

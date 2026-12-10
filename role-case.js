@@ -650,9 +650,18 @@
     return raw.split(/[-_]+/).filter(Boolean).map(function (word) { return word.charAt(0).toUpperCase() + word.slice(1); }).join(" ");
   }
   var REF_WORDS = { "master-resume": "Master résumé", resume: "Résumé", approved: "Approved evidence", ledger: "Evidence ledger", letter: "Earlier letter" };
+  /* Only words reach the page: an id-like slug (digits, hashes) is dropped
+     rather than printed, so internal references never show as labels. */
+  function slugWords(value) {
+    var raw = String(value || "").trim();
+    if (!raw) return "";
+    if (/\s/.test(raw)) return raw;
+    if (!/^[A-Za-z]+(?:[-_][A-Za-z]+)*$/.test(raw)) return "";
+    return /[A-Z]/.test(raw) ? raw : humanize(raw);
+  }
   function refWords(ref) {
     var base = String(ref || "").split(/[#:]/)[0].trim().toLowerCase();
-    return REF_WORDS[base] || humanize(base) || "Approved evidence";
+    return REF_WORDS[base] || slugWords(base);
   }
   function bytesWords(n) {
     var value = Number(n);
@@ -702,7 +711,17 @@
     var matches = Array.isArray(dossier.matches) ? dossier.matches : [];
     var gaps = Array.isArray(dossier.gaps) ? dossier.gaps : [];
     var source = m.posting || {};
+    /* A restarted preparation must not show the cancelled attempt's handoff
+       or approval while the new attempt is still pending. */
+    var stalePrep = Boolean(transport.preparing && (!applyingModel || applyingModel.active === false ||
+      applyingModel.status === "superseded" || applyingModel.status === "canceled"));
+    var appView = stalePrep ? Object.assign({}, applyingModel || {}, { status: "preparing", handoff: {}, approval: null, form: null, audit: null }) : applyingModel;
+    var handoff = appView && appView.handoff || {};
+    var approval = appView && appView.approval;
+    var permitted = Boolean(approval && handoff.version && approval.version === handoff.version &&
+      (handoff.requiredGrants || []).every(function (grant) { return (approval.grants || []).indexOf(grant) !== -1; }));
     return {
+      appView: appView, stalePrep: stalePrep, preparing: Boolean(transport.preparing || appView && appView.status === "preparing"), permitted: permitted,
       role: role, transport: transport, dossier: dossier, jobs: jobs, research: research, draft: draft, packet: packet,
       ready: ready, current: current, applyingModel: applyingModel, applying: applying, receipt: role.receipt || null,
       drafting: draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft",
@@ -741,9 +760,12 @@
         rows.push({ id: gap.requirementId, text: String(gap.text || "").replace(/^Unconfirmed in approved evidence:\s*/i, ""), kind: "must-have", matches: [], gap: gap });
       }
     });
+    /* The comparison only checks required items and keeps its top matches
+       and gaps, so a requirement with neither was not assessed: it is not a gap. */
     return {
       backed: rows.filter(function (row) { return row.matches.length; }),
-      open: rows.filter(function (row) { return !row.matches.length; }),
+      gaps: rows.filter(function (row) { return !row.matches.length && row.gap; }),
+      unassessed: rows.filter(function (row) { return !row.matches.length && !row.gap; }),
       loose: loose, total: rows.length,
     };
   }
@@ -753,18 +775,19 @@
     if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
     if (s.receipt) return { copy: "Submitted. Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
     if (s.applying) {
-      var handoff = s.applyingModel && s.applyingModel.handoff || {};
-      var copy = handoff.status === "ready-for-review" ? "Approve preparation, then review the handoff." :
-        (s.applyingModel && s.applyingModel.status === "preparing") || s.transport.preparing ? "Checking the application form and documents." : "The application needs a closer look.";
-      return { copy: copy, action: tab("application", "Review the handoff", " data-open-handoff") };
+      var handoff = s.appView && s.appView.handoff || {};
+      if (s.preparing) return { copy: "Checking the application form and documents.", action: tab("application", "View checks") };
+      if (handoff.status === "ready-for-review" && !s.permitted) return { copy: "Give permission for the required steps under Needs your decision.", action: tab("application", "Review permission") };
+      if (handoff.status === "ready-for-review") return { copy: "Permission recorded. Review the handoff before running it.", action: tab("application", "Review the handoff", " data-open-handoff") };
+      return { copy: "The application needs a closer look.", action: tab("application", "Review checks") };
     }
     if (s.researching) return { copy: "Reading the posting and building the dossier.", action: tab("posting", "View posting") };
     if (!s.ready) return { copy: s.hasText ? "The dossier needs one more detail." : "Add the posting so the dossier can be built.", action: tab("posting", "Open posting") };
     if (s.drafting) return { copy: "Drafting the résumé and cover letter.", action: tab("drafts", "View progress") };
     if (s.decision === "pass") return { copy: "You passed on this role. Nothing was sent.", action: tab("fit", "Review decision") };
+    if (s.decision === "hold") return { copy: s.current ? "On hold. Your documents are saved if you change your mind." : "On hold. Revisit the fit when you’re ready.", action: tab("fit", "Review fit") };
     if (s.current) return { copy: "Review both documents, then prepare the application.", action: tab("drafts", "Review documents") };
     if (!s.decision) return { copy: "Compare the requirements with your evidence and decide.", action: tab("fit", "Review fit") };
-    if (s.decision === "hold") return { copy: "On hold. Revisit the fit when you’re ready.", action: tab("fit", "Review fit") };
     return { copy: "Create the tailored résumé and cover letter.", action: tab("drafts", "Open documents") };
   }
 
@@ -805,14 +828,15 @@
     if (key === "fit") {
       if (!s.ready) return "";
       var rows = fitRows(s);
-      return rows.total ? mark(rows.open.length ? "warn" : "done", rows.backed.length + "/" + rows.total, rows.backed.length + " of " + rows.total + " backed") : "";
+      return rows.total ? mark(rows.gaps.length || rows.unassessed.length ? "warn" : "done", rows.backed.length + "/" + rows.total, rows.backed.length + " of " + rows.total + " matched") : "";
     }
     if (key === "drafts") return s.drafting ? mark("busy", "…", "drafting") : s.current ? mark("done", "✓", "ready to review") : s.packet.version ? mark("warn", "Old", "earlier version") : "";
     if (key === "application") {
       if (s.receipt) return mark("done", "✓", "submitted");
       if (!s.applying) return "";
-      var status = s.applyingModel && s.applyingModel.handoff && s.applyingModel.handoff.status;
-      return status === "ready-for-review" ? mark("todo", "Review", "ready for your review") : mark("warn", "!", "needs a closer look");
+      if (s.preparing) return mark("busy", "…", "checking");
+      var status = s.appView && s.appView.handoff && s.appView.handoff.status;
+      return status === "ready-for-review" ? mark("todo", "Review", s.permitted ? "ready for your review" : "needs your permission") : mark("warn", "!", "needs a closer look");
     }
     return "";
   }
@@ -843,11 +867,17 @@
     var kindWords = { employer: "Employer posting", ats: "Employer’s applicant tracking system", pasted: "Description you pasted", cached: "Previously captured posting" }[source.kind] || (sampleUrl ? "Sample posting" : "No posting yet");
     var method = { "ats-api": "ATS listing", "json-ld": "employer posting data", dom: "employer page" }[source.method];
     var checked = dateWords(source.verifiedAt || source.checkedAt || m.health.checkedAt);
+    var lastCheck = dateWords(source.checkedAt || m.health.checkedAt);
+    var lastVerified = dateWords(source.verifiedAt);
     var verify;
     var tone;
     if (m.health.state === "verified" && !m.health.stale) { tone = "ok"; verify = "Verified with the employer" + (checked ? " " + checked : "") + (method ? " · " + method : ""); }
-    else if (m.health.stale) { tone = "warn"; verify = "Last verified " + checked + ". Recheck to confirm it’s still open."; }
-    else if (source.status === "unavailable" || m.health.state === "unavailable") { tone = "warn"; verify = "Couldn’t be reached at the last check" + (checked ? " (" + checked + ")" : "") + "."; }
+    else if (m.health.stale) { tone = "warn"; verify = "Last verified " + (lastVerified || checked) + ". Recheck to confirm it’s still open."; }
+    else if (source.status === "unavailable" || m.health.state === "unavailable") {
+      tone = "warn";
+      verify = "The last check" + (lastCheck ? " (" + lastCheck + ")" : "") + " couldn’t confirm this posting." +
+        (lastVerified && lastVerified !== lastCheck ? " Last verified " + lastVerified + "." : "");
+    }
     else if (source.status === "closed" || m.health.state === "closed") { tone = "warn"; verify = "The employer has closed this posting."; }
     else if (source.kind === "pasted") { tone = "muted"; verify = "Not checked against the employer’s site."; }
     else { tone = "muted"; verify = source.text ? "Not yet verified with the employer." : "Nothing captured yet."; }
@@ -876,7 +906,9 @@
       ["Closes", f.closesAt && !(previewFixture() && f.closesAt === "2099-12-31") ? dateWords(f.closesAt) : ""],
       ["Requisition", f.requisition],
     ].filter(function (row) { return row[1]; });
-    var missing = ["Pay", "Schedule", "Contract"].filter(function (label) { return !rows.some(function (row) { return row[0] === label; }); });
+    var missingCheck = !s.hasText ? [] : ["Pay", "Schedule", "Contract"].filter(function (label) { return !rows.some(function (row) { return row[0] === label; }); });
+    var missing = missingCheck;
+    if (!rows.length && !missing.length) return "";
     return '<section class="case__card case__card--terms" aria-labelledby="case-terms-h"><h4 id="case-terms-h">Stated terms</h4>' +
       (rows.length ? '<dl class="case__terms">' + rows.map(function (row) { return "<div><dt>" + esc(row[0]) + "</dt><dd>" + esc(row[1]) + "</dd></div>"; }).join("") + "</dl>" : "") +
       (missing.length ? '<p class="case__source-line">The posting doesn’t state ' + esc(missing.map(function (x) { return x.toLowerCase(); }).join(", ").replace(/, ([^,]*)$/, " or $1")) + ".</p>" : "") +
@@ -920,58 +952,72 @@
       '<aside class="case__aside" aria-label="Posting source and terms">' + sourceCard(m, s) + termsCard(s) + actions + "</aside></div></section>";
   }
 
+  function decisionBlock(m, s) {
+    if (m.stage.terminal) return "";
+    var choices = [
+      ["apply", "Apply", "Worth it. Draft the documents and prepare the application."],
+      ["hold", "Hold", "Keep it here and decide later."],
+      ["pass", "Pass", "Not pursuing. Nothing is sent or deleted."],
+    ];
+    return '<section class="case__decide" aria-labelledby="case-decide-h"><h4 id="case-decide-h">Your decision</h4>' +
+      '<div class="case__choices" role="group" aria-labelledby="case-decide-h">' + choices.map(function (c) {
+        return '<button type="button" class="case__choice" data-action="workflow-decision" data-value="' + c[0] + '" aria-pressed="' + (s.decision === c[0] ? "true" : "false") + '">' +
+          '<span class="case__choice-icon" aria-hidden="true"></span><span class="case__choice-label">' + c[1] + '</span><span class="case__choice-copy">' + esc(c[2]) + "</span></button>";
+      }).join("") + '</div><p class="case__hint" data-workflow-message role="status"></p></section>';
+  }
+
   function wfFit(m, s) {
     var html = '<section class="case__section case__section--evidence" aria-labelledby="case-fit-title">';
     if (!s.ready) {
       return html + '<h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3><div class="case__empty"><p class="case__empty-h">Waiting for the posting</p>' +
         "<p>Requirements are paired with your approved evidence once the dossier is built.</p>" +
-        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div></section>';
+        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div>' + decisionBlock(m, s) + "</section>";
     }
     var rows = fitRows(s);
     var evidence = s.dossier.evidence || {};
+    var count = function (n, one, many) { return n + " " + (n === 1 ? one : many); };
+    var tail = [rows.gaps.length ? count(rows.gaps.length, "has no match", "have no match") : "",
+      rows.unassessed.length ? count(rows.unassessed.length, "wasn’t compared", "weren’t compared") : ""].filter(Boolean);
     html += '<div class="case__view-head"><div><h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3>' +
-      '<p class="case__fit-sum"><strong>' + rows.backed.length + " of " + rows.total + "</strong> requirements are backed by approved evidence" +
-      (rows.open.length ? "; " + rows.open.length + " " + (rows.open.length === 1 ? "is a gap" : "are gaps") + "." : ".") + "</p></div>" +
-      (rows.total ? '<div class="case__fit-meter" role="img" aria-label="' + attr(rows.backed.length + " backed, " + rows.open.length + " gaps") + '">' +
-        rows.backed.map(function () { return '<span data-tone="ok"></span>'; }).join("") + rows.open.map(function () { return '<span data-tone="gap"></span>'; }).join("") + "</div>" : "") +
+      '<p class="case__fit-sum"><strong>' + rows.backed.length + " of " + rows.total + "</strong> requirements share wording with your approved evidence" +
+      (tail.length ? "; " + esc(tail.join("; ")) + "." : ".") + "</p></div>" +
+      (rows.total ? '<div class="case__fit-meter" role="img" aria-label="' + attr(rows.backed.length + " matched, " + rows.gaps.length + " without a match, " + rows.unassessed.length + " not compared") + '">' +
+        rows.backed.map(function () { return '<span data-tone="ok"></span>'; }).join("") + rows.gaps.map(function () { return '<span data-tone="gap"></span>'; }).join("") +
+        rows.unassessed.map(function () { return '<span data-tone="none"></span>'; }).join("") + "</div>" : "") +
       "</div>";
     if (rows.backed.length) {
-      html += '<div class="case__pairs-head" aria-hidden="true"><span>The posting asks for</span><span>Your approved evidence</span></div>' +
-        '<ol class="case__pairs" aria-label="Requirements backed by evidence">' + rows.backed.map(function (row) {
+      html += '<div class="case__pairs-head" aria-hidden="true"><span>The posting asks for</span><span>Closest approved evidence</span></div>' +
+        '<ol class="case__pairs" aria-label="Requirements with matching evidence">' + rows.backed.map(function (row) {
           return '<li class="case__pair"><p class="case__ask"><span class="case__vh">Requirement: </span>' + esc(row.text) + "</p>" +
             '<div class="case__proofs">' + row.matches.map(function (match) {
-              var refs = (match.sourceRefs || []).map(refWords).filter(function (v, i, a) { return a.indexOf(v) === i; });
-              var from = [refs.join(", "), humanize(match.scope)].filter(Boolean).join(" · ");
+              var refs = (match.sourceRefs || []).map(refWords).filter(function (v, i, a) { return v && a.indexOf(v) === i; });
+              var from = [refs.join(", ") || "Approved evidence", slugWords(match.scope)].filter(Boolean).join(" · ");
               return '<blockquote class="case__proof"><span class="case__vh">Evidence: </span><p>' + markTerms(match.evidenceText, match.sharedTerms) + "</p>" +
-                (from ? '<footer>From ' + esc(from) + "</footer>" : "") + "</blockquote>";
+                '<footer>From ' + esc(from) + "</footer></blockquote>";
             }).join("") + "</div></li>";
-        }).join("") + "</ol>";
+        }).join("") + "</ol>" +
+        '<p class="case__source-line">Matches are based on shared wording. Check that each one really meets the requirement.</p>';
     }
-    if (rows.open.length || rows.loose.length) {
+    if (rows.gaps.length || rows.loose.length) {
       html += '<section class="case__gaps" aria-labelledby="case-gaps-h"><h4 id="case-gaps-h">Gaps to address</h4>' +
-        "<p>Nothing in your approved evidence covers these yet. Address them in the letter or an interview, or decide they’re not worth it.</p>" +
-        '<ul aria-label="Gaps or unknowns">' + rows.open.map(function (row) { return "<li>" + esc(row.text) + (row.kind === "preferred" ? ' <span class="case__soft">preferred</span>' : "") + "</li>"; }).join("") +
+        "<p>No approved evidence shares enough wording with these. Address them in the letter or an interview, or decide they’re not worth it.</p>" +
+        '<ul aria-label="Gaps or unknowns">' + rows.gaps.map(function (row) { return "<li>" + esc(row.text) + "</li>"; }).join("") +
         rows.loose.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul></section>";
+    }
+    if (rows.unassessed.length) {
+      html += '<section class="case__unassessed" aria-labelledby="case-unassessed-h"><h4 id="case-unassessed-h">Not compared</h4>' +
+        "<p>The comparison checks required items only and keeps its top three matches and gaps. Compare these with your evidence yourself.</p>" +
+        '<ul aria-label="Requirements not compared">' + rows.unassessed.map(function (row) {
+          return "<li>" + esc(row.text) + (row.kind === "preferred" ? ' <span class="case__soft">preferred</span>' : "") + "</li>";
+        }).join("") + "</ul></section>";
     }
     html += evidence.revision
       ? '<p class="case__source-line case__provenance">Matched against <span title="' + attr(evidence.revision) + '">' + esc("approved evidence" + (evidence.filename ? " (" + evidence.filename + ")" : "")) + " · revision " + esc(shortVersion(evidence.revision)) + "</span></p>"
       : '<p class="case__source-line case__provenance">The approved evidence revision is unavailable.</p>';
-    if (!m.stage.terminal) {
-      var choices = [
-        ["apply", "Apply", "Worth it. Draft the documents and prepare the application."],
-        ["hold", "Hold", "Keep it here and decide later."],
-        ["pass", "Pass", "Not pursuing. Nothing is sent or deleted."],
-      ];
-      html += '<section class="case__decide" aria-labelledby="case-decide-h"><h4 id="case-decide-h">Your decision</h4>' +
-        '<div class="case__choices" role="group" aria-labelledby="case-decide-h">' + choices.map(function (c) {
-          return '<button type="button" class="case__choice" data-action="workflow-decision" data-value="' + c[0] + '" aria-pressed="' + (s.decision === c[0] ? "true" : "false") + '">' +
-            '<span class="case__choice-icon" aria-hidden="true"></span><span class="case__choice-label">' + c[1] + '</span><span class="case__choice-copy">' + esc(c[2]) + "</span></button>";
-        }).join("") + '</div><p class="case__hint" data-workflow-message role="status"></p></section>';
-    }
-    return html + "</section>";
+    return html + decisionBlock(m, s) + "</section>";
   }
 
-  function documentCard(kind, label, files, packet, m) {
+  function documentCard(kind, label, files, packet, s) {
     var labels = { html: "Open to review", pdf: "PDF", docx: "Word" };
     var order = { html: 0, pdf: 1, docx: 2 };
     var exports = files.filter(function (file) {
@@ -987,17 +1033,27 @@
         attr(label + " · " + labels[file.format] + extra) + '"><span>' + esc(labels[file.format] || file.format) + "</span>" + (size && file.format !== "html" ? "<small>" + esc(size) + "</small>" : "") + "</a>";
     };
     var review = packet.review || {};
-    var checks = kind === "coverLetter" && review.checks ? Object.keys(review.checks) : [];
-    var checkWords = { nameSwap: "Right company and role", plainLanguage: "Plain language", oneAsk: "One clear ask", ownership: "Claims you own" };
+    /* Each label says what its check actually tested; a check that is always
+       true proves nothing and stays off the card. */
+    var checkWords = { nameSwap: "Uses a detail from this posting", plainLanguage: "Avoids phrases your voice rules out", oneAsk: "At most one question" };
+    var checks = kind === "coverLetter" && review.checks ? Object.keys(review.checks).filter(function (key) { return checkWords[key]; }) : [];
+    /* The target comes from the dossier the packet was built from, never the
+       editable tracker title, so a renamed role can't relabel an old export. */
+    var target = s.current && s.dossier.role || null;
     return '<article class="case__doc" data-doc="' + attr(kind) + '" aria-labelledby="case-doc-' + attr(kind) + '">' +
       '<div class="case__doc-sheet" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>' +
       '<div class="case__doc-body"><h4 id="case-doc-' + attr(kind) + '">' + esc(label) + "</h4>" +
-      '<p class="case__doc-for">For ' + esc(m.identity.title || "this role") + (m.identity.company ? " at " + esc(m.identity.company) : "") + "</p>" +
+      (target && target.title ? '<p class="case__doc-for">For ' + esc(target.title) + (target.company ? " at " + esc(target.company) : "") + "</p>" : "") +
       (checks.length ? '<ul class="case__doc-checks" aria-label="Letter checks">' + checks.map(function (key) {
         return '<li data-ok="' + (review.checks[key] ? "true" : "false") + '">' + esc(checkWords[key] || humanize(key)) + (review.checks[key] ? "" : " · needs review") + "</li>";
       }).join("") + (review.wordCount ? '<li data-ok="' + (review.withinWordTarget === false ? "warn" : "true") + '">' + esc(review.wordCount + " words" + (review.withinWordTarget === false ? " · outside the target length" : "")) + "</li>" : "") + "</ul>" : "") +
       '<div class="case__doc-actions">' + (primary ? link(primary, "case__doc-open") : "") + rest.map(function (f) { return link(f, "case__doc-file"); }).join("") + "</div>" +
       "</div></article>";
+  }
+
+  function styleWords(style) {
+    if (!style || !style.id) return "";
+    return style.id === "office-v3" ? "Office V3" + (style.revision ? " " + style.revision : "") : slugWords(style.id) ? slugWords(style.id).toLowerCase() + " voice" : "";
   }
 
   function wfMaterials(m, s) {
@@ -1021,11 +1077,11 @@
     }
     if (packet.version) {
       var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-      html += '<div class="case__docs">' + documentCard("resume", "Résumé", files, packet, m) + documentCard("coverLetter", "Cover letter", files, packet, m) + "</div>";
+      html += '<div class="case__docs">' + documentCard("resume", "Résumé", files, packet, s) + documentCard("coverLetter", "Cover letter", files, packet, s) + "</div>";
       var history = Array.isArray(s.role.packetHistory) ? s.role.packetHistory.length : 0;
       html += '<p class="case__source-line case__provenance" title="' + attr([packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + '">' +
         esc(["Version " + shortVersion(packet.version), packet.dossierVersion && "dossier " + shortVersion(packet.dossierVersion),
-          packet.evidenceVersion && "evidence " + shortVersion(packet.evidenceVersion), packet.style && packet.style.revision && "Office V3 " + packet.style.revision,
+          packet.evidenceVersion && "evidence " + shortVersion(packet.evidenceVersion), styleWords(packet.style),
           history ? history + (history === 1 ? " earlier version" : " earlier versions") : ""].filter(Boolean).join(" · ")) +
         (!s.current && packet.dossierVersion ? " · built from an earlier dossier" : "") + "</p>";
     }
@@ -1042,8 +1098,8 @@
     if ((s.applying || s.receipt) && root.JBRoleApplying && typeof root.JBRoleApplying.render === "function") {
       var api = root.JBRoleWorkflow;
       var controls = { retry: s.active && s.applying && !s.receipt, recordReceipt: Boolean(api && typeof api.recordReceipt === "function") };
-      var applyingData = Object.assign({}, s.applyingModel, { receipt: s.receipt || (s.applyingModel && s.applyingModel.receipt) });
-      return '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, s.jobs, controls) +
+      var applyingData = Object.assign({}, s.appView, { receipt: s.receipt || (s.appView && s.appView.receipt) });
+      return '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, s.stalePrep ? Object.assign({}, s.jobs, { form: null, audit: null }) : s.jobs, controls) +
         (s.active && s.applying && !s.receipt ? '<div class="case__workflow-actions case__workflow-actions--quiet">' + workflowButton("move-research", "Return to Researching") +
         '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
     }
