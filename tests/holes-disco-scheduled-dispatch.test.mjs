@@ -72,6 +72,8 @@ describe("§0.11 · the scheduled run's dispatch POST", () => {
         "--sheet-id", "1AbCdEfGhIjKlMnOpQrSt",
         "--port", String(worker.port),
         "--dispatch-timeout-ms", "300",
+        // On macOS only the desktop timer may send a scheduled-local run.
+        "--desktop-timer",
       ],
       {
         BROWSER_USE_DISCOVERY_WORKER_HOME: home,
