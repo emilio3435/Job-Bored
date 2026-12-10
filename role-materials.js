@@ -1462,14 +1462,17 @@
   /* The Case renders its own [data-mount="materials"]; the legacy dossier
      only has [data-mount="brief"]. Resolve the panel host once, here, so
      every render path lands in the same place during the cutover. */
+  function fixtureMode() {
+    return root.COMMAND_CENTER_CONFIG?.roleWorkflowFixture === true;
+  }
+
   function findMount() {
-    if (typeof document === "undefined" || !document.querySelector) return null;
+    if (fixtureMode() || typeof document === "undefined" || !document.querySelector) return null;
     var region = document.querySelector(REGION_SELECTOR);
     if (!region || typeof region.querySelector !== "function") return null;
-    return (
-      region.querySelector(MATERIALS_MOUNT_SELECTOR)
-      || region.querySelector(BRIEF_SELECTOR)
-    );
+    var dedicatedMount = region.querySelector(MATERIALS_MOUNT_SELECTOR);
+    if (dedicatedMount || region.querySelector(".case--workflow")) return dedicatedMount;
+    return region.querySelector(BRIEF_SELECTOR);
   }
 
   /* Manifest ownership: role-materials is the only module that fetches the
@@ -4006,6 +4009,7 @@
   var ACTION_DEDUPE_MS = 500;
 
   function onRoleAction(e) {
+    if (!findMount()) return;
     var detail = e && e.detail;
     if (!detail) return;
     if (detail.action !== "resume-cover" && detail.action !== "resume-tailor") return;

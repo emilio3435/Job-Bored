@@ -205,9 +205,36 @@
       if (url.origin !== "https://example.invalid") return url.href;
       if (url.pathname === "/jobs/preview-growth-analyst") return "/assets/workflow-demo/posting.html";
       if (url.pathname === "/jobs/preview-growth-analyst/applications/new") return "/assets/workflow-demo/application.html";
+      return extraPostingLink(url.pathname);
     } catch (_) {}
     return "";
   }
 
-  root.JBRoleWorkflowFixture = { enabled, sheetId, rows, fetch, displayLink };
+  function extraPostingLink(pathname) {
+    const slug = /^\/jobs\/preview-(market-operations|revenue-operations|customer-analytics)$/.exec(pathname)?.[1];
+    return slug ? "/assets/workflow-demo/" + slug + ".html" : "";
+  }
+
+  function samplePostingLink(value) {
+    try {
+      const url = new URL(value);
+      return enabled() && url.origin === "https://example.invalid" ? extraPostingLink(url.pathname) : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function readSamplePosting(sourceUrl) {
+    const page = samplePostingLink(sourceUrl);
+    if (!page) throw new Error("There’s no sample posting for this role.");
+    const result = await root.fetch(page);
+    if (!result.ok) throw new Error("The sample posting couldn’t be loaded. Try again.");
+    const source = new root.DOMParser().parseFromString(await result.text(), "text/html");
+    const description = Array.from(source.querySelectorAll("#job-description :is(h2, p, li)"), (item) =>
+      (item.tagName === "LI" ? "- " : "") + item.textContent.trim()).join("\n\n");
+    if (!description) throw new Error("The sample page has no posting text.");
+    return { description, sourceUrl };
+  }
+
+  root.JBRoleWorkflowFixture = { enabled, sheetId, rows, fetch, displayLink, samplePostingLink, readSamplePosting };
 })(window);

@@ -551,11 +551,14 @@
     var research = (role.jobs || {}).research || {};
     var facts = dossier.facts || {};
     var source = posting || {};
+    var sampleUrl = previewFixture() && root.JBRoleWorkflowFixture.samplePostingLink(m.identity.link);
     var sourceName = { employer: "Employer posting", ats: "Employer's ATS", pasted: "Pasted description", cached: "Previously captured posting" }[source.kind];
     if (!sourceName && !m.workflow && !m.identity.link) return "";
     var html = '<section class="case__section case__section--posting" aria-labelledby="case-posting-title">' +
       '<div class="case__section-head"><h3 class="case__section-title" id="case-posting-title">Posting</h3></div>';
-    if (sourceName) {
+    if (sampleUrl) {
+      html += '<p class="case__source-line"><a href="' + attr(sampleUrl) + '" target="_blank" rel="noopener noreferrer">Open sample posting</a></p>';
+    } else if (sourceName) {
       var sourceUrl = /^https?:\/\//i.test(source.url || "") ? postingHref(source.url) : "";
       html += '<p class="case__source-line">' + esc(sourceName) + (sourceUrl ? ' · <a href="' + attr(sourceUrl) + '" target="_blank" rel="noopener noreferrer">' + esc(previewFixture() && sourceUrl.startsWith("/") ? "Open sample posting" : "Open original posting") + "</a>" : "") +
         (source.capturedAt ? " · captured " + esc(source.capturedAt.slice(0, 10)) : "") +
@@ -591,13 +594,21 @@
     var researchPending = m.workflow && m.workflow.transport && m.workflow.transport.pendingType === "research";
     var status = working || researchPending ? "Building dossier" : research.status === "failed" ? "Research interrupted" : dossier.status === "ready" ? "Dossier ready" : dossier.status === "blocked" ? "Needs one detail" : "";
     var reason = dossier.reason || research.error && (research.error.message || research.error) || "";
-    if (!source.text && !status) reason = m.workflow && m.stage.current === "new" ? "Move to Researching to read the employer’s source." : "Posting text has yet to be captured.";
+    if (sampleUrl && !source.text && !working && !researchPending) {
+      status = "Sample posting available";
+      reason = "Load the sample posting to build this dossier and unlock drafting.";
+    } else if (!source.text && !status) reason = m.workflow && m.stage.current === "new" ? "Move to Researching to read the employer’s source." : "Posting text has yet to be captured.";
     if (status || reason) html += '<p class="case__workflow-state" role="status">' + (status ? '<strong>' + esc(status) + '</strong>' : "") + (status && reason ? " · " : "") + esc(reason) + "</p>";
     if (m.health.stale) html += '<p class="case__hint">Recheck the employer’s source to confirm current availability.</p>';
     if (m.workflow && active && !working && !researchPending) {
       var recover = dossier.status === "blocked";
       var canCheck = !recover || dossier.retryable || research.status === "failed";
-      html += '<div class="case__workflow-actions">' + (canCheck && (source.url || m.identity.link) ? workflowButton("research", recover ? "Retry source check" : source.text ? "Recheck posting" : "Check posting") : "") + "</div>";
+      var sourceAction = sampleUrl && !source.text
+        ? workflowButton("sample", "Use sample posting", ' data-source-url="' + attr(m.identity.link) + '"')
+        : !sampleUrl && canCheck && (source.url || m.identity.link)
+          ? workflowButton("research", recover ? "Retry source check" : source.text ? "Recheck posting" : "Check posting")
+          : "";
+      html += '<div class="case__workflow-actions">' + sourceAction + '<p class="case__hint" data-workflow-message role="status"></p></div>';
       html += '<details class="case__source-details" data-case-disclosure="paste"><summary>Use a pasted description</summary>' +
         '<div class="case__paste"><label>Direct posting URL<input type="url" data-workflow-input="sourceUrl" placeholder="https://"' + (m.identity.link && !/^https:\/\/example\.invalid/.test(m.identity.link) ? ' value="' + attr(m.identity.link) + '"' : "") + GUARDS + '></label>' +
         '<label>Posting description<textarea rows="6" data-workflow-input="description"' + GUARDS + ">" + esc(m.workflow.intakeDescription || "") + "</textarea></label>" +
@@ -659,6 +670,10 @@
     html += '<p class="case__workflow-state" role="status">' + (drafting ? "Drafting résumé and letter" :
       draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready for review" :
         packet.version ? "An earlier packet is available" : (ready ? "Ready to draft" : "Waiting for the dossier")) + "</p>";
+    if (!ready && !drafting && !m.stage.terminal) {
+      html += '<p>Drafting starts when the dossier has a posting description.</p>' +
+        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button>';
+    }
     if (draft.error) html += '<p class="case__hint">' + esc(draft.error.message || draft.error) + "</p>";
     if (packet.version) {
       html += '<details class="case__source-details" data-case-disclosure="packet-versions"><summary>Draft details</summary><p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p></details>";
@@ -756,6 +771,13 @@
         return;
       }
       request = workflowRequest(jobKey, "research", { description: description, sourceUrl: sourceUrl });
+    } else if (action === "sample") {
+      var fixture = root.JBRoleWorkflowFixture;
+      if (previewFixture()) {
+        request = fixture.readSamplePosting(button.getAttribute("data-source-url")).then(function (input) {
+          return workflowRequest(jobKey, "research", input);
+        });
+      }
     } else if (action === "research") {
       request = workflowRequest(jobKey, "research", {});
     } else if (action === "draft") {
