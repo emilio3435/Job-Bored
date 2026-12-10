@@ -30,7 +30,7 @@ export type WorkflowPacket = Omit<import("./workflow-office.mjs").WorkflowPacket
 };
 export type WorkflowAudit = {
   status: string; reason?: string; packetVersion?: string; dossierVersion?: string; evidenceRevision?: string;
-  ownerWording?: number;
+  ownerWording?: number; issues?: unknown[];
   files?: { id: string; sha256: string }[];
   answers?: { fieldId: string; version: string; sha256: string; status?: string; evidenceRefs?: string[] }[];
 };

@@ -56,7 +56,7 @@ function createOperations() {
     form: (args) => inspectWorkflowForm({ ...args, fetchImpl: fetchWorkflowPreview }),
     audit: async ({ packet, dossier, answers }) => ({
       status: "verified", packetVersion: packet.version, evidenceRevision: packet.evidenceVersion, dossierVersion: dossier.version,
-      files: packet.files, answers,
+      files: packet.files, answers, ownerWording: 0,
     }),
     composeHandoff: composeWorkflowHandoff,
     validateApproval: validateWorkflowApproval,

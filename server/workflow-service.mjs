@@ -60,7 +60,13 @@ function projectRole(role, apiBase) {
   }));
   const packet = projectPacket(role, role.packet, apiBase);
   const packetHistory = role.packetHistory.map((past) => projectPacket(role, past, apiBase));
-  return { ...role, jobs, packet, packetHistory };
+  /* An audit saved before owner wording was tracked can't say which lines
+     were checked, so it is shown as needing a recheck, never as verified. */
+  const audit = role.applying?.audit;
+  const applying = audit && Array.isArray(audit.files) && audit.files.length && !Number.isInteger(audit.ownerWording)
+    ? { ...role.applying, audit: { ...audit, status: "needs-evidence", issues: [...(Array.isArray(audit.issues) ? audit.issues : []), { status: "needs-evidence", code: "audit_predates_owner_check", message: "Recheck the factual audit. It ran before JobBored tracked your own wording separately." }] } }
+    : role.applying;
+  return { ...role, jobs, packet, packetHistory, applying };
 }
 
 /** @param {StoredRole|null} role @param {WorkflowJob} job */

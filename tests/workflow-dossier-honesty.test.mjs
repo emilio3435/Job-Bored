@@ -25,8 +25,9 @@ const stages = {
 };
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 
+const WIN = { JobBoredStages: stages };
 function load() {
-  const sandbox = { window: { JobBoredStages: stages } };
+  const sandbox = { window: WIN };
   for (const file of ["jb-text.js", "dossier-field-provenance.js", "recruiter-strip.js", "materials-score.js", "role-applying.js", "role-case-model.js", "role-case.js"]) {
     vm.runInNewContext(readFileSync(join(repoRoot, file), "utf8"), sandbox, { filename: file });
   }
@@ -187,13 +188,13 @@ describe("workflow dossier says only what its data establishes", () => {
       letter: { salutation: "Hi team,", paragraphs: [{ text: "Opening.", owner: false }, { text: "My own words.", owner: true }], signoff: "Thanks,", signature: "Casey Morgan" },
       evidence: [{ organization: "Sample Studio", title: "Analyst", claims: [{ id: "c-1", text: "Ran weekly reporting.", included: true }, { id: "c-2", text: "Built a forecast.", included: false }] }],
     };
-    const packet = { version: "packet-1", dossierVersion: "dossier-1", audience: "job", files, preview, edits: { resumeSelection: 0, letterParagraphs: 1 } };
+    const packet = { version: "packet-1", dossierVersion: "dossier-1", audience: "job", files, preview, edits: { resumeSelection: 0, letterParagraphs: 1 }, reviewContract: 2 };
     const html = render(model({ role: { dossier: ready(), packet, jobs: {} }, transport: {} }));
     assert.match(html, /data-doc-tab="resume" aria-pressed="true"/);
     assert.match(html, /class="case__paper-name">Casey Morgan/);
     assert.match(html, /Built &lt;reports&gt;\./, "document text is escaped");
-    assert.match(html, /data-revise-claim value="c-1" checked/);
-    assert.match(html, /data-revise-claim value="c-2">/);
+    assert.match(html, /data-revise-claim data-saved="true" value="c-1" checked/);
+    assert.match(html, /data-revise-claim data-saved="false" value="c-2">/);
     assert.match(html, /<textarea[^>]*data-revise-paragraph[^>]*>My own words\.<\/textarea>/);
     assert.match(html, /data-owner="true">My own words\./);
     assert.match(html, /Includes your wording/);
@@ -217,18 +218,48 @@ describe("workflow dossier says only what its data establishes", () => {
     const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
     const legacy = render(model({ role: { dossier: ready(), packet: { version: "packet-old", dossierVersion: "dossier-1", audience: "job", files }, jobs: {} }, transport: {} }));
     assert.match(legacy, /data-action="workflow-draft"[^>]*>Create updated documents/);
-    assert.match(legacy, /made before in-dossier review/);
+    assert.match(legacy, /made before the current review checks/);
     const preview = {
       resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
       letter: { salutation: "Hi,", paragraphs: [{ text: "Opening.", owner: false }], signoff: "Thanks,", signature: "Casey Morgan" },
       evidence: [],
     };
-    const packet = { version: "packet-2", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {} };
+    const packet = { version: "packet-2", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {}, reviewContract: 2 };
     const current = render(model({ role: { dossier: ready(), packet, jobs: {} }, transport: {} }));
     assert.match(current, /data-action="workflow-revise"[^>]*data-packet-version="packet-2"/);
-    assert.match(current, /data-revise-paragraph maxlength="1500"/);
+    assert.match(current, /data-revise-paragraph data-saved="Opening\." maxlength="1500"/);
     assert.match(current, /data-action="workflow-move-applying"/);
     const drafting = render(model({ role: { dossier: ready(), packet, jobs: { draft: { status: "running" } } }, transport: {} }));
     assert.doesNotMatch(drafting, /data-action="workflow-move-applying"/, "no preparation while new documents are being made");
+  });
+
+  it("B22/B17 (r1): a failed revision keeps its inputs, and a reset is bound to its packet", async () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
+      letter: { salutation: "Hi,", paragraphs: [{ text: "Saved opening.", owner: false }, { text: "Saved close?", owner: false }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [],
+    };
+    const packet = { version: "packet-7", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {}, reviewContract: 2 };
+    const sent = [];
+    WIN.JobBoredApp = { core: { getJobByStableKey: () => ({ id: "job-1" }) } };
+    WIN.JBRoleWorkflow = { getRole: () => ({ packet }), request: (job, type, input) => { sent.push({ type, input }); return Promise.resolve({ ok: true }); } };
+    const areas = [{ value: "My attempted revision." }, { value: "Saved close?" }];
+    const review = { querySelectorAll: (sel) => /paragraph/.test(sel) ? areas : [] };
+    const attrs = { "data-doc": "coverLetter", "data-dossier-version": "dossier-1", "data-packet-version": "packet-7" };
+    const button = { getAttribute: (name) => attrs[name] ?? null, closest: (sel) => /doc-review/.test(sel) ? review : null, disabled: false };
+    const region = { querySelector: () => null };
+    Case.handleWorkflowClick(region, button, "revise", "job-1");
+    await Promise.resolve();
+    assert.equal(sent[0].input.basePacketVersion, "packet-7");
+    assert.equal(JSON.stringify(sent[0].input.revision.letter.paragraphs), JSON.stringify(["My attempted revision.", "Saved close?"]));
+    const failed = render(model({ role: { dossier: ready(), packet, jobs: { draft: { status: "failed", error: "Refused." } } }, transport: {} }));
+    assert.match(failed, /Your last change didn’t go through/);
+    assert.match(failed, /data-doc-editor>/, "the editor stays open after a failure");
+    assert.match(failed, /data-saved="Saved opening\." maxlength="1500"[^>]*>My attempted revision\.<\/textarea>/);
+    Case.handleWorkflowClick(region, button, "revise-reset", "job-1");
+    await Promise.resolve();
+    assert.equal(sent[1].input.basePacketVersion, "packet-7", "a reset is bound to its packet too");
+    assert.equal(sent[1].input.revision, undefined);
   });
 });

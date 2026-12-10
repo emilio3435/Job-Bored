@@ -446,6 +446,9 @@ export function composeWorkflowHandoff({ role, dossier, packet, form, audit, ans
   if (audit?.status !== "verified") {
     return { ...base, status: audit?.status || "waiting-for-audit", detail: "Review the exact documents and any prepared answers before authorizing use." };
   }
+  if (!Number.isInteger(audit.ownerWording)) {
+    return { ...base, status: "stale-audit", detail: "The audit ran before JobBored tracked your own wording separately. Recheck the current packet." };
+  }
   if (audit.packetVersion !== packet.version || audit.dossierVersion !== dossier?.version ||
     packet.dossierVersion !== dossier?.version || audit.evidenceRevision !== packet.evidenceVersion) {
     return { ...base, status: "stale-audit", detail: "The audit belongs to a different dossier, packet or evidence revision. Recheck the current packet." };

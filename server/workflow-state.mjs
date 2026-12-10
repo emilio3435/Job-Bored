@@ -100,8 +100,9 @@ function normalizeInput(type, raw) {
       /* The owner's letter is kept exactly as written: an over-long or
          over-full letter is refused, never trimmed. */
       const paragraphs = revision && isRecord(revision.letter) && Array.isArray(revision.letter.paragraphs)
-        ? revision.letter.paragraphs.map((value) => typeof value === "string" ? value.trim() : "").filter(Boolean) : null;
+        ? revision.letter.paragraphs.map((value) => typeof value === "string" ? value : "") : null;
       if (paragraphs && paragraphs.some((value) => value.length > 1500)) throw workflowError("workflow_paragraph_too_long", "Keep each letter paragraph to 1,500 characters or fewer.", 400);
+      if (paragraphs) paragraphs.splice(0, paragraphs.length, ...paragraphs.map((value) => value.trim()).filter(Boolean));
       if (paragraphs && paragraphs.length > 4) throw workflowError("workflow_letter_too_long", "The letter holds at most four paragraphs.", 400);
       const changes = claimIds?.length || paragraphs?.length;
       const dossierVersion = text(input.dossierVersion, 180);
@@ -111,7 +112,8 @@ function normalizeInput(type, raw) {
       if (changes && (!dossierVersion || !basePacketVersion)) throw workflowError("workflow_revision_unbound", "Reload the dossier, then make the change again.", 400);
       return {
         audience, style: text(input.style ?? input.styleId, 80), template: text(input.template, 60), dossierVersion,
-        ...(changes ? { basePacketVersion, revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
+        ...(basePacketVersion ? { basePacketVersion } : {}),
+        ...(changes ? { revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
       };
     }
     case "retry":
@@ -256,7 +258,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
         throw workflowError("workflow_dossier_changed", "Reload the current dossier before drafting.");
       }
       if (!canDraft(role)) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
-      if (input.revision && (role.packet?.version !== input.basePacketVersion || (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)))) {
+      if ((input.revision || input.basePacketVersion) && (role.packet?.version !== input.basePacketVersion || (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)))) {
         throw workflowError("workflow_packet_changed", "These documents changed since you opened them. Reload, then make the change again.");
       }
       beginJob(role, "draft", action, now, { pinned });
@@ -299,7 +301,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       break;
     case "approval": {
       const outcome = dependencies.validateApproval?.({ handoff: role.applying?.handoff, approval: input, now: () => new Date(now) });
-      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.approval || [role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE_JOB.has(job.status))) {
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.approval || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
         throw workflowError(outcome?.code || "workflow_approval_blocked", outcome?.detail || "Review the current form and materials before approving.");
       }
       role.applying.approval = outcome.approval;
@@ -309,7 +311,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if (role.receipt && role.receipt.confirmationId === input.confirmationId && role.receipt.version === input.version) break;
       if (role.receipt) throw workflowError("workflow_receipt_exists", "This role already has a submission receipt.");
       const outcome = dependencies.validateReceipt?.({ handoff: role.applying?.handoff, approval: role.applying?.approval, receipt: input, now: () => new Date(now) });
-      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.receipt || [role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE_JOB.has(job.status))) {
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.receipt || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
         throw workflowError(outcome?.code || "workflow_receipt_blocked", outcome?.detail || "Confirm the approved submission before recording it.");
       }
       role.receipt = outcome.receipt;

@@ -177,3 +177,14 @@ test("a long single-employer résumé continues between bullets and its two-page
   const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office });
   assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
 });
+
+test("round-1 repairs: raw paragraph length, bound resets, and no approval while new documents are made", () => {
+  assert.throws(() => action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-1", revision: { letter: { paragraphs: [" " + "x".repeat(1500) + " "] } } }), /1,500 characters/);
+  const reset = action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-0" });
+  assert.equal(reset.input.basePacketVersion, "packet-0");
+  assert.throws(() => applyWorkflowAction(stored(), reset, NOW), /changed since you opened them/, "a reset made from an older packet can't replace newer documents");
+  const ready = stored({ applying: { status: "ready-for-review", handoff: { version: "h-1" }, approval: null }, jobs: { research: null, draft: { status: "queued" }, form: null, audit: null } });
+  const ok = { validateApproval: () => ({ ok: true, approval: { version: "h-1", grants: ["profile"] } }), validateReceipt: () => ({ ok: true, receipt: { version: "h-1", confirmationId: "c-1" } }) };
+  assert.throws(() => applyWorkflowAction(ready, action("approval", { version: "h-1", grants: ["profile"] }, 4), NOW, ok), /Review the current form/);
+  assert.throws(() => applyWorkflowAction(ready, action("receipt", { version: "h-1", confirmationId: "c-1" }, 5), NOW, ok), /Confirm the approved submission/);
+});

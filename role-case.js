@@ -1131,7 +1131,12 @@
       '<p class="case__paper-sign">' + esc(l.signoff) + "<br><strong>" + esc(l.signature) + "</strong></p>";
   }
 
-  function resumeEditor(preview) {
+  /* The owner's last attempted revision, per role, until a new packet
+     replaces the one it was made from. A refused or failed revision keeps
+     its inputs; a successful one changes the packet and lets this go. */
+  var reviseDrafts = {};
+
+  function resumeEditor(preview, mine) {
     var groups = preview.evidence || [];
     if (!groups.length) return "<p>No approved evidence lines are available to choose from.</p>";
     return '<p class="case__edit-note">Choose the approved lines this résumé carries. Only lines from your approved résumé can appear; to add a new line, add it there first.</p>' +
@@ -1139,18 +1144,24 @@
         return '<fieldset class="case__edit-group"><legend>' + esc(group.organization) + (group.title ? " <span>" + esc(group.title) + "</span>" : "") + "</legend>" +
           group.claims.map(function (claim, ci) {
             var id = "case-rev-" + gi + "-" + ci;
-            return '<label class="case__check-row" for="' + id + '"><input type="checkbox" id="' + id + '" data-revise-claim value="' + attr(claim.id) + '"' + (claim.included ? " checked" : "") + "> " + esc(claim.text) + "</label>";
+            var on = mine && mine.claimIds ? mine.claimIds.indexOf(claim.id) !== -1 : claim.included;
+            return '<label class="case__check-row" for="' + id + '"><input type="checkbox" id="' + id + '" data-revise-claim data-saved="' + (claim.included ? "true" : "false") + '" value="' + attr(claim.id) + '"' + (on ? " checked" : "") + "> " + esc(claim.text) + "</label>";
           }).join("") + "</fieldset>";
       }).join("");
   }
 
-  function letterEditor(preview) {
+  function letterEditor(preview, mine) {
     var paragraphs = (preview.letter && preview.letter.paragraphs) || [];
-    return '<p class="case__edit-note">Rewrite any paragraph in your own words, up to 1,500 characters each. Your wording is kept exactly as written and marked as your edit. JobBored doesn’t check it against your evidence, and the application handoff asks you to confirm it. Clear a paragraph to remove it.</p>' +
-      paragraphs.map(function (p, index) {
-        var id = "case-rev-p-" + index;
-        return '<label class="case__edit-para" for="' + id + '"><span>Paragraph ' + (index + 1) + (p.owner ? " · your edit" : "") + '</span><textarea id="' + id + '" rows="' + Math.min(9, Math.max(3, Math.ceil(p.text.length / 80))) + '" data-revise-paragraph maxlength="1500" autocomplete="off" spellcheck="true">' + esc(p.text) + "</textarea></label>";
-      }).join("");
+    var attempt = mine && mine.paragraphs ? mine.paragraphs : null;
+    var count = attempt ? Math.max(attempt.length, paragraphs.length) : paragraphs.length;
+    var rows = [];
+    for (var index = 0; index < count; index++) {
+      var p = paragraphs[index] || { text: "", owner: false };
+      var value = attempt ? attempt[index] || "" : p.text;
+      var id = "case-rev-p-" + index;
+      rows.push('<label class="case__edit-para" for="' + id + '"><span>Paragraph ' + (index + 1) + (p.owner ? " · your edit" : "") + '</span><textarea id="' + id + '" rows="' + Math.min(9, Math.max(3, Math.ceil(value.length / 80))) + '" data-revise-paragraph data-saved="' + attr(p.text) + '" maxlength="1500" autocomplete="off" spellcheck="true">' + esc(value) + "</textarea></label>");
+    }
+    return '<p class="case__edit-note">Rewrite any paragraph in your own words, up to 1,500 characters each. Your words are kept as you wrote them, with extra spaces tidied, and marked as your edit. JobBored doesn’t check them against your evidence, and the application handoff asks you to confirm them. Clear a paragraph to remove it.</p>' + rows.join("");
   }
 
   function docReview(kind, m, s, files) {
@@ -1161,6 +1172,8 @@
     var edits = s.packet.edits || {};
     var edited = resume ? edits.resumeSelection > 0 : edits.letterParagraphs > 0;
     var canEdit = s.active && s.current && !s.drafting && !s.receipt && !s.applying && !s.transport.offline;
+    var stash = reviseDrafts[m.jobKey];
+    var mine = canEdit && stash && stash.packet === s.packet.version && stash.kind === kind ? stash : null;
     var review = s.packet.review || {};
     var guided = review.route && review.route !== "simple-local";
     var checkWords = { nameSwap: "Uses a detail from this posting", plainLanguage: "Avoids phrases your voice rules out", oneAsk: "At most one question" };
@@ -1173,8 +1186,10 @@
         (meta ? '<p class="case__doc-for">' + esc(meta) + "</p>" : "") +
         (edited ? '<p class="case__edited-tag">' + (resume ? "Lines chosen by you" : "Includes your wording") + "</p>" : "") + "</div>" +
         '<div class="case__doc-actions">' + docToolbar(kind, label, files) + "</div></header>" +
-      (canEdit ? '<div class="case__review-edit"><button type="button" class="case__btn" data-doc-edit aria-expanded="false">' + (resume ? "Choose résumé lines" : "Edit the letter") + "</button>" +
-        '<div class="case__editor" data-doc-editor hidden>' + (resume ? resumeEditor(preview) : letterEditor(preview)) +
+      (canEdit ? '<div class="case__review-edit"><button type="button" class="case__btn" data-doc-edit aria-expanded="' + (mine ? "true" : "false") + '"' + (mine ? " hidden" : "") + ">" + (resume ? "Choose résumé lines" : "Edit the letter") + "</button>" +
+        '<div class="case__editor" data-doc-editor' + (mine ? "" : " hidden") + ">" +
+        (mine ? '<p class="case__notice" role="status">Your last change didn’t go through. Your edits are kept below.</p>' : "") +
+        (resume ? resumeEditor(preview, mine) : letterEditor(preview, mine)) +
         '<div class="case__workflow-actions">' + workflowButton("revise", "Create revised version", ' data-tone="primary" data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '" data-packet-version="' + attr(s.packet.version) + '"') +
         '<button type="button" class="case__btn" data-doc-cancel>Cancel</button></div></div>' +
         (edited ? workflowButton("revise-reset", resume ? "Use the suggested lines" : "Use the suggested letter", ' data-doc="' + kind + '" data-dossier-version="' + attr(s.dossier.version) + '" data-packet-version="' + attr(s.packet.version) + '"') : "") +
@@ -1207,7 +1222,7 @@
     }
     if (packet.version) {
       var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-      html += packet.preview && packet.preview.resume && packet.preview.letter
+      html += packet.preview && packet.preview.resume && packet.preview.letter && packet.reviewContract >= 2
         ? '<div class="case__doc-switch" role="group" aria-label="Choose a document">' +
           '<button type="button" class="case__doc-tab" data-doc-tab="resume" aria-pressed="true">Résumé</button>' +
           '<button type="button" class="case__doc-tab" data-doc-tab="coverLetter" aria-pressed="false">Cover letter</button></div>' +
@@ -1225,9 +1240,9 @@
       var prepare = s.current && !s.drafting && !s.receipt && !s.applying ? workflowButton("move-applying", "Prepare application", ' data-tone="primary"') : "";
       /* Drafting is deterministic, so a current packet is changed through the
          review editors rather than regenerated to the same result. */
-      var reviewable = Boolean(packet.preview && packet.preview.resume && packet.preview.letter);
+      var reviewable = Boolean(packet.preview && packet.preview.resume && packet.preview.letter && packet.reviewContract >= 2);
       var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"') : "";
-      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before in-dossier review. Create updated documents to read and edit them here.</p>';
+      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before the current review checks. Create updated documents to read, edit and check them here.</p>';
       if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
     }
     return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
@@ -1350,16 +1365,17 @@
         revision.resume = { claimIds: ids };
       } else {
         /* The letter is sent whole, in order, without the cleared paragraphs. */
-        var paragraphs = Array.prototype.map.call(review.querySelectorAll("[data-revise-paragraph]"), function (area) { return area.value.trim(); }).filter(Boolean);
+        var raw = Array.prototype.map.call(review.querySelectorAll("[data-revise-paragraph]"), function (area) { return area.value; });
+        if (raw.some(function (text) { return text.length > 1500; })) { if (message) message.textContent = "Keep each paragraph to 1,500 characters or fewer."; return; }
+        var paragraphs = raw.map(function (text) { return text.trim(); }).filter(Boolean);
         if (!paragraphs.length) { if (message) message.textContent = "Keep at least one paragraph in the letter."; return; }
-        if (paragraphs.some(function (text) { return text.length > 1500; })) { if (message) message.textContent = "Keep each paragraph to 1,500 characters or fewer."; return; }
         revision.letter = { paragraphs: paragraphs };
       }
-      var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") };
-      if (revision.resume || revision.letter) {
-        payload.revision = revision;
-        payload.basePacketVersion = button.getAttribute("data-packet-version");
-      }
+      /* Every change from the review, a reset included, names the packet it
+         was made from, so it can't replace newer documents. */
+      var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version"), basePacketVersion: button.getAttribute("data-packet-version") };
+      if (revision.resume || revision.letter) payload.revision = revision;
+      if (action === "revise") reviseDrafts[jobKey] = { packet: payload.basePacketVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
       request = workflowRequest(jobKey, "draft", payload);
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
@@ -1725,6 +1741,15 @@
         var toggle = box && box.querySelector("[data-doc-edit]");
         if (editor && toggle) {
           var open = edit.hasAttribute("data-doc-edit");
+          if (!open) {
+            /* Cancel discards what wasn't saved, so a later save can't carry it. */
+            editor.querySelectorAll("[data-revise-paragraph]").forEach(function (area) { area.value = area.getAttribute("data-saved") || ""; });
+            editor.querySelectorAll("[data-revise-claim]").forEach(function (input) { input.checked = input.getAttribute("data-saved") === "true"; });
+            var notice = editor.querySelector(".case__notice");
+            if (notice) notice.remove();
+            var panelVersion = edit.closest("[data-doc-review]") && edit.closest("[data-doc-review]").getAttribute("data-packet-version");
+            Object.keys(reviseDrafts).forEach(function (key) { if (reviseDrafts[key].packet === panelVersion) delete reviseDrafts[key]; });
+          }
           editor.hidden = !open;
           toggle.hidden = open;
           toggle.setAttribute("aria-expanded", open ? "true" : "false");

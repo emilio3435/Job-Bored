@@ -25,7 +25,7 @@ const packet = {
 };
 const audit = {
   status: "verified", packetVersion: packet.version, dossierVersion: dossier.version, evidenceRevision: packet.evidenceVersion,
-  files: packet.files.map(({ id, sha256 }) => ({ id, sha256 })), answers: [],
+  files: packet.files.map(({ id, sha256 }) => ({ id, sha256 })), answers: [], ownerWording: 0,
 };
 
 function fixtureForm({ action = "/jobs/732-data-operations/applications", next = "Submit application", answerLimit = 280, cvAccept = ".docx,.pdf", maxBytes = 2048 } = {}) {
@@ -214,4 +214,10 @@ test("letter paragraphs in the owner's words become a decision the owner confirm
   assert.ok(owned.ownerDecisions.some((item) => /2 paragraphs in your own words that JobBored didn’t check/.test(item)));
   const plain = composeWorkflowHandoff({ role, dossier, form, packet, audit });
   assert.ok(!plain.ownerDecisions.some((item) => /own words/.test(item)));
+});
+
+test("an audit saved before owner wording was tracked is stale, never ready", async () => {
+  const { form } = await inspect();
+  const { ownerWording: _omit, ...legacy } = audit;
+  assert.equal(composeWorkflowHandoff({ role, dossier, form, packet, audit: legacy }).status, "stale-audit");
 });

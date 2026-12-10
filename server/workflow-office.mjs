@@ -14,7 +14,7 @@ export { loadWorkflowEvidence, buildWorkflowResume };
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowBrief} WorkflowBrief */
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
 /** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
-/** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
+/** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, reviewContract?: number, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
 /** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}}>}} DraftOptions */
 
 const REVIEW = "Review.json";
@@ -149,6 +149,8 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
     selected_proof: selectedProof, requirements: prepared.review.requirements, editorial_review: prepared.review,
     claim_map: delivery, allowed_links: links, presentation,
     provenance: { dossierVersion: dossier.version, evidenceVersion: evidence.version, ledgerRevision: evidence.ledgerRevision, style, family: rendered.family, templateVersion: rendered.templateVersion },
+    /* 2: owner wording is its own span kind and page-two repeats are mapped. */
+    presentation_contract: 2,
     approved_claims: evidence.claims.map(({ id, text, sourceRefs, employerId }) => ({ id, text, sourceRefs, employerId })),
     approved_employers: evidence.employers,
   };
@@ -158,7 +160,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   return { version, id: packetId, audience: brief.audience, evidenceVersion: evidence.version, evidenceRevision: evidence.version, dossierVersion: dossier.version, style,
     family: rendered.family, templateVersion: rendered.templateVersion, files,
     cacheKey: workflowSha256(JSON.stringify([dossier.version, evidence.version, style.hash, brief.audience, rendered.family, rendered.templateVersion, revision])),
-    edits: prepared.review.edits, preview: packetPreview(prepared, evidence), ...(revision ? { revision } : {}),
+    reviewContract: 2, edits: prepared.review.edits, preview: packetPreview(prepared, evidence), ...(revision ? { revision } : {}),
     review: { sha256: workflowSha256(reviewBody), route: prepared.review.editorialRoute, wordCount: prepared.review.wordCount, withinWordTarget: prepared.review.withinWordTarget, checks: prepared.review.checks, selectedProof, sourceStatus: brief.source_status, sourceUrl: brief.source_url },
   };
 }
@@ -232,6 +234,17 @@ export async function auditWorkflowPacket({ dossier, packet, answers = [], signa
       issues.push({ status: "needs-evidence", code: "artifact_selection_changed", message: "Choose the current résumé and letter copies before checking the packet." });
     }
     const fileResults = await Promise.all(chosen.map((file) => auditWorkflowFile(file, workDir, review.claim_map[file.kind], review.allowed_links, review.presentation?.[file.kind]?.[file.format] || [], signal)));
+    /* A review written before page-two repeats were mapped can't tell a
+       continued heading from new text: say how to fix it. */
+    if (review.presentation_contract !== 2) {
+      for (const result of fileResults) {
+        for (const issue of result.issues) {
+          if (issue.code === "unmapped_rendered_text" && chosen.some((file) => file.id === issue.fileId && file.kind === "resume")) {
+            issue.message = "This résumé was made before two-page checks. Create updated documents, then recheck.";
+          }
+        }
+      }
+    }
     const answerResult = auditWorkflowAnswers(answers, proof.approved);
     issues.push(...fileResults.flatMap((result) => result.issues), ...answerResult.issues);
     const status = issues.some((issue) => issue.status === "conflicts-with-source") ? "conflicts-with-source" : issues.length ? "needs-evidence" : "verified";
