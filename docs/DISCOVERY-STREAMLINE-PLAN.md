@@ -89,10 +89,35 @@ Each item is a surfaced deletion; Emilio approves the list before it runs.
 - [ ] 3e. Trim the run engine stages that Stage 2 made unused.
 - [ ] 3f. Update README, SETUP, AGENTS.md and the setup wizard copy.
 
+## Stage 1 review ledger (Sol, scope `discovery-stage1`)
+
+Round 1 reviewed f8b54bba: BLOCK, 14 blocking. Repairs are in the next
+commit; each id has a test in `tests/discovery-streamline-stage1.test.mjs`
+(B14 also in the worker's schedule-status tests). Status stays `open` until a
+later Sol round confirms `fixed`.
+
+| Id | Claim | Repair | Status |
+|---|---|---|---|
+| B1 | Packaged app does not ship the runner | Staging closure seeds `desktop/*.mjs` | open (repaired) |
+| B2 | Config sheet overrides GitHub/Apps Script `--sheet-id` | Config wins only for `scheduled-local` | open (repaired) |
+| B3 | Hosted run status token logged raw | `redactRunTokens` on all printed worker text | open (repaired) |
+| B4 | Kept launchd refresh + desktop timer = two runs a day | Timer stands by while `com.jobbored.refresh` is installed and enabled | open (repaired) |
+| B5 | Wrapped configs ignored | `scripts/lib/worker-config-shape.mjs` mirrors the worker's read rule | open (repaired) |
+| B6 | Failed spawn or down worker spends the day | `--no-start-worker` exit 75 and spawn errors give the day back; 10 min retry | open (repaired) |
+| B7 | State-write failure wedges timer or throws | Atomic writes, in-memory state, guarded `finish` | open (repaired) |
+| B8 | Quit/update/timeout leave the child running | `stop()` and the timeout send SIGTERM; no start after quit begins | open (repaired) |
+| B9 | Clock moved back repeats a day | Due only when today is later than the last run day | open (repaired) |
+| B10 | Explicit "Any" falls back to stale config | Silent = null (fall back), explicit = "" (no fall back) | open (repaired) |
+| B11 | hybrid_ok/onsite_ok penalize remote jobs | Both map to no restriction | open (repaired) |
+| B12 | Commas split one role into several | `protectRoleDelimiters` keeps one role | open (repaired) |
+| B13 | Relative profile path silently ignored | Same error as the server; run stops | open (repaired) |
+| B14 | Card shows "Not installed yet" while timer is active | Worker counts the desktop timer as installed; breadcrumb restored each tick | open (repaired) |
+
 ## Progress log
 
 - 2026-12-10: plan written; Stage 1 code for 1a, 1b, 1c landed on
-  `fix/discovery-streamline`.
+  `fix/discovery-streamline` (f8b54bba). Sol round 1: BLOCK, 14 findings,
+  all repaired with tests; round 2 pending.
 
 ## Later ideas (out of scope for this plan)
 

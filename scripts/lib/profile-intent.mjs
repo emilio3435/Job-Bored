@@ -4,7 +4,7 @@
  * the user is today instead of a stale worker-config copy.
  *
  * The path rule mirrors server/user-profile.mjs resolveProfilePath():
- * JOBBORED_PROFILE_PATH (absolute) wins, else ~/.jobbored/profile.json.
+ * JOBBORED_PROFILE_PATH (must be absolute) wins, else ~/.jobbored/profile.json.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -13,7 +13,8 @@ import { isAbsolute, join } from "node:path";
 /**
  * Profile seniority enum (fit-profile-schema.js) → the word the worker looks
  * for in a job title (lead-normalizer seniorityMatch is a substring check).
- * Levels with no reliable title word map to "".
+ * Levels with no reliable title word map to "": an explicit choice meaning
+ * "do not match on level", never "fall back to the old config".
  */
 const SENIORITY_TITLE_WORD = Object.freeze({
   intern: "intern",
@@ -30,21 +31,32 @@ const SENIORITY_TITLE_WORD = Object.freeze({
   any: "",
 });
 
-/** Profile workMode enum → the dashboard's remotePolicy vocabulary. */
+/**
+ * Profile workMode enum → the matcher's remotePolicy. Only remote_only is
+ * exclusive. hybrid_ok ("remote or hybrid") and onsite_ok ("remote, hybrid
+ * or on-site") both accept remote jobs, while the matcher scores "hybrid" and
+ * "onsite" as exclusive buckets (job-matcher.ts), so they map to no limit.
+ */
 const WORK_MODE_REMOTE_POLICY = Object.freeze({
   remote_only: "remote",
-  hybrid_ok: "hybrid",
-  onsite_ok: "onsite",
+  hybrid_ok: "",
+  onsite_ok: "",
   any: "",
 });
 
 /**
+ * Same rule and same error as server/user-profile.mjs resolveProfilePath().
  * @param {Record<string, string | undefined>} [env]
  * @param {string} [home]
  */
 export function resolveProfilePath(env = process.env, home = homedir()) {
   const fromEnv = String(env.JOBBORED_PROFILE_PATH || "").trim();
-  if (fromEnv && isAbsolute(fromEnv)) return fromEnv;
+  if (fromEnv) {
+    if (!isAbsolute(fromEnv)) {
+      throw new Error(`JOBBORED_PROFILE_PATH must be absolute; got "${fromEnv}"`);
+    }
+    return fromEnv;
+  }
   return join(home, ".jobbored", "profile.json");
 }
 
@@ -64,12 +76,27 @@ export function readUserProfile(pathname) {
   }
 }
 
-function cleanList(value) {
+/**
+ * The webhook payload carries roles as one delimited string and splits it on
+ * `, ; |`, newlines and ` / ` (discovery-payload.js splitList), so a role such
+ * as "Director, Growth Marketing" would become two roles. Keep it one role.
+ * @param {unknown} role
+ */
+export function protectRoleDelimiters(role) {
+  return String(role == null ? "" : role)
+    .replace(/\s*[,;|\n]\s*/g, " - ")
+    .replace(/\s+\/\s+/g, "/")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s-]+|[\s-]+$/g, "")
+    .trim();
+}
+
+function cleanRoles(value) {
   if (!Array.isArray(value)) return [];
   const seen = new Set();
   const out = [];
   for (const item of value) {
-    const text = String(item || "").trim();
+    const text = protectRoleDelimiters(item);
     const key = text.toLowerCase();
     if (!text || seen.has(key)) continue;
     seen.add(key);
@@ -79,10 +106,12 @@ function cleanList(value) {
 }
 
 /**
- * Search intent derived from the profile. Every field is "" or [] when the
- * profile does not say, so callers can fall back field by field.
+ * Search intent derived from the profile. A field is null (or [] for roles)
+ * when the profile is silent, so callers fall back to the worker config; ""
+ * is an explicit "no restriction" choice, such as "any", and must not fall
+ * back.
  * @param {Record<string, any> | null} profile
- * @returns {{ targetRoles: string[], seniority: string, remotePolicy: string, updatedAt: string }}
+ * @returns {{ targetRoles: string[], seniority: string | null, remotePolicy: string | null, updatedAt: string }}
  */
 export function profileToDiscoveryIntent(profile) {
   const identity =
@@ -96,13 +125,13 @@ export function profileToDiscoveryIntent(profile) {
   const seniorityKey = String(identity.targetSeniority || "").trim().toLowerCase();
   const workModeKey = String(constraints.workMode || "").trim().toLowerCase();
   return {
-    targetRoles: cleanList(identity.targetRoles),
+    targetRoles: cleanRoles(identity.targetRoles),
     seniority: Object.hasOwn(SENIORITY_TITLE_WORD, seniorityKey)
       ? SENIORITY_TITLE_WORD[seniorityKey]
-      : "",
+      : null,
     remotePolicy: Object.hasOwn(WORK_MODE_REMOTE_POLICY, workModeKey)
       ? WORK_MODE_REMOTE_POLICY[workModeKey]
-      : "",
+      : null,
     updatedAt: String((profile && profile.updatedAt) || ""),
   };
 }

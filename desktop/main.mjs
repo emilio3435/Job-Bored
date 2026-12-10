@@ -12,6 +12,7 @@
 
 import { app, dialog, Menu, nativeImage, shell, Tray } from "electron";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -308,8 +309,43 @@ async function runApp() {
 
   // The one daily discovery timer (replaces the launchd refresh job). It
   // follows the dashboard's schedule setting and reuses the worker's env.
+  if (!quitting) await startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv });
+  if (pendingTarget) {
+    const target = pendingTarget;
+    pendingTarget = null;
+    await openTarget(target);
+  }
+}
+
+const LEGACY_REFRESH_LABEL = "com.jobbored.refresh";
+
+/**
+ * True while the old launchd refresh job is installed and not disabled, so
+ * the desktop timer never adds a second run on the same day. If launchctl
+ * cannot answer, an installed plist counts as active (no double runs).
+ * @param {string} home
+ */
+function legacyRefreshActive(home) {
+  if (process.platform !== "darwin") return false;
+  if (!existsSync(join(home, "Library", "LaunchAgents", `${LEGACY_REFRESH_LABEL}.plist`))) return false;
+  try {
+    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+    const out = execFileSync("launchctl", ["print-disabled", `gui/${uid}`], { encoding: "utf8", timeout: 5_000 });
+    return !new RegExp(`"${LEGACY_REFRESH_LABEL.replace(/\./g, "\\.")}"\\s*=>\\s*(disabled|true)`).test(out);
+  } catch {
+    return true;
+  }
+}
+
+/** @param {{ appRoot: string, home: string, runtimeEnv: any, baseEnv: Record<string, string> }} options */
+async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
   try {
     const sup = supervisor;
+    if (!sup) return;
+    const { pickWorkerConfigPayload } = await import(
+      pathToFileURL(join(appRoot, "scripts", "lib", "worker-config-shape.mjs")).href
+    );
+    if (quitting) return;
     dailyDiscovery = createDailyDiscovery({
       appRoot,
       statePath: join(home, ".jobbored", "desktop", "daily-discovery.json"),
@@ -322,21 +358,18 @@ async function runApp() {
         ports: DEFAULT_PORTS,
         baseEnv,
       }),
+      pickConfig: pickWorkerConfigPayload,
       isWorkerReady: () => {
         const state = sup.snapshot().worker?.state;
         return state === "running" || state === "attached";
       },
+      legacyRefreshActive: () => legacyRefreshActive(home),
       onOutput: (chunk) => logs?.child("discovery", chunk),
       log,
     });
     dailyDiscovery.start();
   } catch (err) {
     log(`daily discovery timer not started: ${err instanceof Error ? err.message : err}`);
-  }
-  if (pendingTarget) {
-    const target = pendingTarget;
-    pendingTarget = null;
-    await openTarget(target);
   }
 }
 

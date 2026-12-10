@@ -233,6 +233,36 @@ test("POST /discovery-profile mode:schedule-status returns installed:false when 
   }
 });
 
+test("POST /discovery-profile mode:schedule-status counts the desktop app's timer as installed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
+  try {
+    const statusFor = async (schedule: Record<string, unknown>, desktopScheduleTimer: boolean) => {
+      const response = await handleDiscoveryProfileWebhook(
+        {
+          method: "POST",
+          headers: { "x-discovery-secret": "secret-xyz" },
+          bodyText: requestBody({ mode: "schedule-status", sheetId: "sheet_abc123" }),
+        },
+        {
+          runtimeConfig: makeRuntimeConfig(),
+          scheduleInstalledPath: join(dir, "schedule-installed.json"),
+          desktopScheduleTimer,
+          loadStoredWorkerConfig: async () => makeStoredConfig({ schedule } as never),
+        },
+      );
+      assert.equal(response.status, 200);
+      return JSON.parse(response.body);
+    };
+    const local = { enabled: true, hour: 8, minute: 15, mode: "local" };
+    assert.equal((await statusFor(local, true)).installed, true);
+    assert.equal((await statusFor(local, false)).installed, false);
+    assert.equal((await statusFor({ ...local, enabled: false }, true)).installed, false);
+    assert.equal((await statusFor({ ...local, mode: "github" }, true)).installed, false);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("POST /discovery-profile mode:refresh resolves sheetId from worker-config when scheduler omits it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jobbored-refresh-sheet-"));
   const configPath = join(dir, "worker-config.json");

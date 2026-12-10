@@ -95,6 +95,12 @@ export type HandleDiscoveryProfileDependencies = {
   /** Optional override so tests can point schedule-status at a temp breadcrumb. */
   scheduleInstalledPath?: string;
   /**
+   * True when this worker runs under the JobBored desktop app, whose own
+   * daily timer (desktop/daily-discovery.mjs) runs local schedules. Defaults
+   * to JOBBORED_DESKTOP=1, which the desktop app sets on every child.
+   */
+  desktopScheduleTimer?: boolean;
+  /**
    * Optional overrides so tests can inject canned profile and company results
    * without mocking Gemini. Production leaves these unset; the handler uses
    * the real `extractCandidateProfile` / `discoverCompaniesForProfile`.
@@ -1326,8 +1332,13 @@ export async function handleDiscoveryProfileWebhook(
       const breadcrumb = await readScheduleInstalledBreadcrumb(
         resolveScheduleInstalledPath(dependencies),
       );
+      // Under the desktop app its own timer runs a local schedule as soon as
+      // it is saved, so the schedule is installed even before the timer's
+      // next tick writes the breadcrumb.
+      const desktopTimer =
+        dependencies.desktopScheduleTimer ?? process.env.JOBBORED_DESKTOP === "1";
       const installed =
-        !!breadcrumb &&
+        (!!breadcrumb || desktopTimer) &&
         existing?.schedule.enabled === true &&
         existing.schedule.mode === "local";
       const schedule = toScheduleResponse(

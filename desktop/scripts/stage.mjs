@@ -85,16 +85,22 @@ const SCRIPT_JOIN_RE = /["']scripts["']\s*,\s*["']([\w.-]+\.mjs)["']/g;
 const SCRIPT_LITERAL_RE = /["'](?:\.\/)?scripts\/([\w.-]+\.mjs)["']/g;
 
 /**
- * The scripts/*.mjs the servers import or spawn, found by following relative
- * imports (static and dynamic) and `join(ROOT, "scripts", "x.mjs")` spawns
- * from dev-server.mjs, server/ and scripts/lib/.
+ * The scripts/*.mjs the servers or the desktop app import or spawn, found by
+ * following relative imports (static and dynamic) and
+ * `join(ROOT, "scripts", "x.mjs")` spawns from dev-server.mjs, server/,
+ * scripts/lib/ and desktop/*.mjs (the daily discovery timer spawns
+ * scripts/run-scheduled-discovery.mjs from the bundle).
  * @param {string} repoRoot
  * @param {string[]} tracked
  */
 export function findScriptClosure(repoRoot, tracked = gitLsFiles(repoRoot)) {
   const trackedSet = new Set(tracked);
   const seeds = tracked.filter(
-    (rel) => rel === "dev-server.mjs" || /^server\/.*\.m?js$/.test(rel) || /^scripts\/lib\/.*\.mjs$/.test(rel),
+    (rel) =>
+      rel === "dev-server.mjs" ||
+      /^server\/.*\.m?js$/.test(rel) ||
+      /^scripts\/lib\/.*\.mjs$/.test(rel) ||
+      /^desktop\/[^/]+\.mjs$/.test(rel),
   );
   const closure = new Set(seeds.filter((rel) => rel.startsWith("scripts/")));
   const queue = [...seeds];

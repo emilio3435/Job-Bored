@@ -19,6 +19,10 @@ import {
 } from "./lib/schedule.mjs";
 import { spawnNpm } from "./lib/spawn-npm.mjs";
 import {
+  configuredSheetIdCandidate,
+  pickWorkerConfigPayload,
+} from "./lib/worker-config-shape.mjs";
+import {
   profileToDiscoveryIntent,
   readUserProfile,
   resolveProfilePath,
@@ -29,6 +33,12 @@ const payloadBuilder = require("../discovery-payload.js");
 const FAIL_PREFIX = "scheduled-discovery";
 // HOLES §0.11: the dispatch POST gets a generous 60 s to be accepted.
 export const DEFAULT_DISPATCH_TIMEOUT_MS = 60_000;
+/**
+ * Exit status when nothing was sent because no worker answered and
+ * --no-start-worker forbade starting one (EX_TEMPFAIL). The desktop timer
+ * retries later the same day on this status instead of spending the day.
+ */
+export const EXIT_WORKER_UNAVAILABLE = 75;
 
 function fail(message, code = 1) {
   console.error(`${FAIL_PREFIX}: ${message}`);
@@ -53,6 +63,9 @@ Options:
   --dispatch-timeout-ms N
                   How long the worker has to accept the run. Default: ${DEFAULT_DISPATCH_TIMEOUT_MS}.
   --dry-run       Print the payload JSON instead of POSTing it.
+  --no-start-worker
+                  Do not start a worker when none answers; exit ${EXIT_WORKER_UNAVAILABLE}
+                  instead (the desktop app supervises its own worker).
   --help, -h      Show this message.
 `);
   process.exit(code);
@@ -65,12 +78,17 @@ export function parseArgs(argv) {
     port: null,
     dispatchTimeoutMs: DEFAULT_DISPATCH_TIMEOUT_MS,
     dryRun: false,
+    startWorker: true,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--help" || arg === "-h") printUsage(0);
     if (arg === "--dry-run") {
       out.dryRun = true;
+      continue;
+    }
+    if (arg === "--no-start-worker") {
+      out.startWorker = false;
       continue;
     }
     const next = argv[i + 1];
@@ -199,9 +217,9 @@ export function buildDiscoveryProfile(workerConfig, env, userProfile = null) {
     targetRoles,
     locations: joinStoredList(workerConfig.locations),
     remotePolicy:
-      fromProfile.remotePolicy || String(workerConfig.remotePolicy || "").trim(),
+      fromProfile.remotePolicy ?? String(workerConfig.remotePolicy || "").trim(),
     seniority:
-      fromProfile.seniority || String(workerConfig.seniority || "").trim(),
+      fromProfile.seniority ?? String(workerConfig.seniority || "").trim(),
     keywordsInclude,
     keywordsExclude: joinStoredList(workerConfig.excludeKeywords),
     maxLeadsPerRun:
@@ -265,13 +283,20 @@ function buildPreferencesContext(env) {
 }
 
 /**
- * One sheet: the sheet the dashboard saved into worker-config.json wins. A
- * --sheet-id baked into an old scheduler artifact only applies when the
- * worker config has none, and a disagreement is logged so it is visible.
+ * One sheet for this Mac: on a local scheduled run, the sheet the dashboard
+ * saved into worker-config.json wins over a --sheet-id baked into an old
+ * scheduler job, and a disagreement is logged. Other triggers (GitHub
+ * Actions, Apps Script, cli) pass the sheet they target on purpose, so their
+ * --sheet-id keeps priority.
+ * @param {Record<string, any>} rawWorkerConfig the file as read (any wrapper)
  */
-export function resolveSheetId(args, env, workerConfig, warn = () => {}) {
-  const configured = normalizeSheetIdCandidate(workerConfig.sheetId);
+export function resolveSheetId(args, env, rawWorkerConfig, warn = () => {}) {
+  const configured = normalizeSheetIdCandidate(
+    configuredSheetIdCandidate(rawWorkerConfig),
+  );
   const passed = normalizeSheetIdCandidate(args.sheetId);
+  const localSchedule = (args.trigger || "scheduled-local") === "scheduled-local";
+  if (passed && !localSchedule) return passed;
   if (configured) {
     if (passed && passed !== configured) {
       warn(
@@ -420,14 +445,33 @@ function hasPayloadIntent(payload) {
   );
 }
 
+/**
+ * Hosted workers answer with a run status bearer token (statusToken, or a
+ * token query parameter on statusPath). AGENT_CONTRACT.md forbids logging it
+ * raw, and scheduler output lands in log files, so mask it before printing.
+ * @param {string} text
+ */
+export function redactRunTokens(text) {
+  return String(text || "")
+    .replace(/("(?:statusToken|token|accessToken)"\s*:\s*")[^"]*(")/gi, "$1[redacted]$2")
+    .replace(/([?&](?:statusToken|token|access_token)=)[^&"\s]*/gi, "$1[redacted]");
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const env = { ...parseDotEnv(envPath), ...process.env };
-  const workerConfig = readJson(workerConfigPath);
-  const sheetId = resolveSheetId(args, env, workerConfig, (message) =>
+  const rawWorkerConfig = readJson(workerConfigPath);
+  const sheetId = resolveSheetId(args, env, rawWorkerConfig, (message) =>
     console.warn(`${FAIL_PREFIX}: ${message}`),
   );
-  const userProfile = readUserProfile(resolveProfilePath(env));
+  const workerConfig = pickWorkerConfigPayload(rawWorkerConfig, sheetId);
+  let profilePath;
+  try {
+    profilePath = resolveProfilePath(env);
+  } catch (error) {
+    fail(error instanceof Error ? error.message : String(error));
+  }
+  const userProfile = readUserProfile(profilePath);
   if (!sheetId) {
     fail(`sheetId is required. Pass --sheet-id or set it in ${envPath} or ${workerConfigPath}.`);
   }
@@ -455,9 +499,18 @@ async function main() {
     fail(`BROWSER_USE_DISCOVERY_WEBHOOK_SECRET is not set in ${envPath}.`);
   }
   const port = resolvePort(args, env);
-  // launchd does not keep the worker alive between cron fires; auto-start it
-  // when missing so the cron does not race the user's terminal session.
-  await ensureWorkerRunning(port);
+  if (!args.startWorker) {
+    if (!(await isWorkerHealthy(port))) {
+      console.error(
+        `${FAIL_PREFIX}: worker not reachable on 127.0.0.1:${port}; nothing sent (--no-start-worker).`,
+      );
+      process.exit(EXIT_WORKER_UNAVAILABLE);
+    }
+  } else {
+    // launchd does not keep the worker alive between cron fires; auto-start
+    // it when missing so the cron does not race the user's terminal session.
+    await ensureWorkerRunning(port);
+  }
   const url = `http://127.0.0.1:${port}/webhook`;
   let response;
   let text;
@@ -483,10 +536,10 @@ async function main() {
     throw error;
   }
   if (!response.ok) {
-    fail(`POST ${url} failed with HTTP ${response.status}: ${text}`);
+    fail(`POST ${url} failed with HTTP ${response.status}: ${redactRunTokens(text)}`);
   }
   console.log(`${FAIL_PREFIX}: accepted HTTP ${response.status}`);
-  if (text) console.log(text);
+  if (text) console.log(redactRunTokens(text));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
