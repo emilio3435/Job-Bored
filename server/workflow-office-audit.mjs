@@ -27,6 +27,23 @@ function textTokens(text) {
 /** @param {string} text */
 function tokenString(text) { return textTokens(text).join(" "); }
 
+/* pdftotext drops the hyphen of a compound word broken across lines
+   ("emerging-" / "search" becomes "emergingsearch"). For PDF exports, both
+   the extracted text and the approved wording join hyphenated words, so a
+   line break can't fail an exact claim; every other word must still match. */
+/** @param {string[]} tokens */
+function joinHyphenated(tokens) {
+  /** @type {string[]} */
+  const out = [];
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const word = (/** @type {string|undefined} */ value) => Boolean(value && /^[\p{L}\p{N}]+$/u.test(value));
+    if (token === "-" && word(out.at(-1)) && word(tokens[index + 1])) { out[out.length - 1] += tokens[++index]; continue; }
+    out.push(token);
+  }
+  return out;
+}
+
 /** @param {string} name */
 function plainFileName(name) { return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name) && !name.includes(".."); }
 
@@ -98,12 +115,14 @@ function canonicalLink(value) {
 }
 
 /** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId */
-function matchSpans(lines, expected, presentation, fileId) {
+function matchSpans(lines, expected, presentation, fileId, pdf = false) {
+  const tokenString = (/** @type {string} */ text) => (pdf ? joinHyphenated(textTokens(text)) : textTokens(text)).join(" ");
   /** @type {Issue[]} */
   const issues = [];
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
-  const tokens = textTokens(lines.filter((line) => !/^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line)).join(" "));
+  const kept = textTokens(lines.filter((line) => !/^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line)).join(" "));
+  const tokens = pdf ? joinHyphenated(kept) : kept;
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
     if (key) matching.set(key, { phrase: key, count: 0 });
@@ -185,7 +204,7 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     sha256 = workflowSha256(bytes);
     if (sha256 !== file.sha256) issues.push({ status: "conflicts-with-source", code: "file_changed", message: "This copy changed after rendering. Restore it or create a new version and review it again.", fileId: file.id });
     const extracted = await extractWorkflowArtifact(bytes, file.format, signal);
-    const checked = matchSpans(extracted.lines, expected, presentation, file.id);
+    const checked = matchSpans(extracted.lines, expected, presentation, file.id, file.format === "pdf");
     issues.push(...checked.issues);
     for (const issue of extracted.issues) issues.push({ status: "conflicts-with-source", code: "unsafe_document_structure", message: issue, fileId: file.id });
     const approved = new Set(approvedLinks.map(canonicalLink).filter(Boolean));

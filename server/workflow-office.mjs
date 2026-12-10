@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { auditWorkflowAnswers, auditWorkflowFile, readWorkflowFile } from "./workflow-office-audit.mjs";
-import { buildWorkflowResume, composeWorkflowEditorial } from "./workflow-office-editorial.mjs";
+import { RESUME_LINES_COMPACT, buildWorkflowResume, composeWorkflowEditorial } from "./workflow-office-editorial.mjs";
 import { evidenceText, loadWorkflowEvidence, workflowBrief } from "./workflow-office-evidence.mjs";
 import { LEGACY_STYLE_ID, OFFICE_STYLE_ID, loadOfficeStyle, loadWorkflowLegacyVoice, normalizeOfficeStyleId, officeStyleMetadata, workflowOfficeError, workflowSha256 } from "./workflow-office-style.mjs";
 
@@ -132,12 +132,23 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   }
   const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
   const revision = normalizeRevision(input.revision);
-  const prepared = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
+  let prepared = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
   const version = suppliedVersion || input.packetVersion || basename(workDir);
   if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
   signal?.throwIfAborted();
-  const rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  let rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  /* When JobBored chose the lines and they spill onto page two, try the
+     compact line budget; keep it only if the résumé then fits one page. */
+  if (!revision?.resume && rendered.continuation?.page?.length) {
+    let fitted = false;
+    for (const lines of RESUME_LINES_COMPACT) {
+      const compact = composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines);
+      const onePage = await renderPacket({ workDir, packetId, role, dossier, brief, prepared: compact, signal });
+      if (!onePage.continuation?.page?.length) { prepared = compact; rendered = onePage; fitted = true; break; }
+    }
+    if (!fitted) rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  }
   signal?.throwIfAborted();
   requirePacketFiles(rendered.files);
   const files = await Promise.all(rendered.files.map(async ({ id, name, format, kind }) => ({ id, name, format, kind, sha256: workflowSha256(await readWorkflowFile(workDir, name)) })));

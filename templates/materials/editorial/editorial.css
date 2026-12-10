@@ -286,7 +286,13 @@ li::before {
 .cc { display: block; margin: 0.03in 0 0.06in; }
 .sheet[data-doc="resume"] .career { margin-bottom: 0.12in; }
 .back { row-gap: 0.14in; }
-.back:has(:is([data-section="recognition"], [data-section="languages"])) { grid-template-columns: 1fr 1fr; }
+/* Recognition and languages stack beside education, in the narrow column,
+   so a third credential adds no row below the skills. */
+.back > [data-section="skills"] { grid-row: span 3; }
+.back:has(> [data-section="skills"]) > :is([data-section="education"], [data-section="recognition"], [data-section="languages"]) { grid-column: 2; }
+/* Page two of a continued résumé keeps its back matter after the content,
+   not pinned to the foot of an otherwise short page. */
+.continuation .back { margin-top: 0.22in; }
 .continuation { break-before: page; }
 .continuation-name { margin-bottom: 0.13in; color: var(--ink-2); font: 600 13pt var(--display); }
 .sheet[data-fit~="resume-tight"] .opener { margin-bottom: 0.1in; }
@@ -454,7 +460,8 @@ a.proj { color: inherit; text-decoration: underline; text-decoration-thickness: 
 }
 
 @media screen and (max-width: 450px) {
-  .back, .back:has(:is([data-section="recognition"], [data-section="languages"])) { grid-template-columns: 1fr; }
+  .back { grid-template-columns: 1fr; }
+  .back > * { grid-column: auto; grid-row: auto; }
 }
 
 @media print {

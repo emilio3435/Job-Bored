@@ -47,14 +47,17 @@ function employmentEntry(employer, claims) {
    first. The print layout fits them to one page, or fills page one before it
    continues on a second. */
 const RESUME_LINES = { lead: 5, recent: 3, earlier: 2, project: 3, projects: 3 };
+/* A shorter budget for when the full one spills a little onto page two:
+   a one-page résumé beats a second page holding a line or two. */
+export const RESUME_LINES_COMPACT = [{ lead: 4, recent: 2, earlier: 1, project: 2, projects: 2 }, { lead: 3, recent: 1, earlier: 1, project: 2, projects: 2 }];
 
 /**
  * @param {WorkflowEvidence} evidence @param {WorkflowBrief | null} brief
- * @param {{master?: boolean, ownership?: boolean, selection?: string[] | null}} [options]
+ * @param {{master?: boolean, ownership?: boolean, selection?: string[] | null, lines?: typeof RESUME_LINES}} [options]
  *   selection: the owner's chosen approved claim IDs; when present it replaces
  *   the automatic choice, and only approved claims can be chosen.
  */
-export function buildWorkflowResume(evidence, brief, { master = false, ownership = false, selection = null } = {}) {
+export function buildWorkflowResume(evidence, brief, { master = false, ownership = false, selection = null, lines = RESUME_LINES } = {}) {
   const chosenIds = Array.isArray(selection) ? new Set(selection) : null;
   const ranked = brief ? rankWorkflowClaims(evidence, brief) : evidence.claims.map((claim) => ({ claim, score: 0 }));
   const rank = new Map(ranked.map(({ claim, score }, index) => [claim.id, { score, index }]));
@@ -73,17 +76,17 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
       const picked = sortClaims(eligible.filter((claim) => chosenIds.has(claim.id)));
       return picked.length ? [employmentEntry(entry, picked)] : [];
     }
-    const limit = master ? eligible.length : index === 0 ? RESUME_LINES.lead : index < 3 ? RESUME_LINES.recent : RESUME_LINES.earlier;
+    const limit = master ? eligible.length : index === 0 ? lines.lead : index < 3 ? lines.recent : lines.earlier;
     return [employmentEntry(entry, sortClaims(eligible).slice(0, limit))];
   });
   // Expanding the master's source coverage must not silently invent a match
   // on the targeted CV. A project below the relevance threshold stays out.
   const projectPool = master ? projectEvidence : chosenIds ? projectEvidence
-    : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : RESUME_LINES.projects);
+    : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : lines.projects);
   const projects = projectPool.flatMap(({ entry }) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
-    const limit = master ? eligible.length : RESUME_LINES.project;
+    const limit = master ? eligible.length : lines.project;
     const chosen = chosenIds ? eligible.filter((claim) => chosenIds.has(claim.id)) : sortClaims(eligible).slice(0, limit);
     if (!chosen.length) return [];
     // In the approved source order, the test description precedes its result.
@@ -155,7 +158,7 @@ export function ownerText(value) {
  *   the owner's requested changes: which approved lines the résumé carries,
  *   and their own wording for letter paragraphs.
  */
-export function composeWorkflowEditorial(evidence, brief, style, revision = null) {
+export function composeWorkflowEditorial(evidence, brief, style, revision = null, lines = RESUME_LINES) {
   const ranked = rankWorkflowClaims(evidence, brief);
   const direct = ranked.filter(({ score, claim }) => score > 0 && claim.employerId);
   const safeLetterProof = direct.filter(({ claim }) => OWNERSHIP_VERBS.test(claim.text));
@@ -203,7 +206,7 @@ export function composeWorkflowEditorial(evidence, brief, style, revision = null
   } else if (bridgeSpan) letterParagraphs.push(bridgeSpan);
   letterParagraphs.push(close);
   const selection = Array.isArray(revision?.resume?.claimIds) ? revision.resume.claimIds.filter((id) => evidence.claims.some((claim) => claim.id === id)) : null;
-  const resume = buildWorkflowResume(evidence, brief, { ownership: Boolean(style?.rules.includes("ownership")), selection: selection && selection.length ? selection : null });
+  const resume = buildWorkflowResume(evidence, brief, { ownership: Boolean(style?.rules.includes("ownership")), selection: selection && selection.length ? selection : null, lines });
   /* The owner's revision is the whole letter body, in order. A paragraph
      that matches a composed paragraph word for word keeps its audited spans;
      any other text is the owner's own wording. Nothing is overlaid by
