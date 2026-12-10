@@ -619,101 +619,453 @@
     return html + "</section>";
   }
 
-  function renderEvidence(m) {
-    if (!m.workflow) return "";
-    var role = m.workflow.role || {};
-    var dossier = role.dossier || {};
-    var evidence = dossier.evidence || {};
-    var matches = dossier.matches || [];
-    var gaps = dossier.gaps || [];
-    var html = '<section class="case__section case__section--evidence">' + sectionHead("Evidence and decision");
-    if (evidence.revision) {
-      html += '<details class="case__source-details" data-case-disclosure="evidence-version"><summary>Evidence source</summary><p class="case__source-line">' + esc(evidence.filename || "revision") + " · " + esc(evidence.revision) + "</p></details>";
-    } else if (dossier.version) html += '<p class="case__source-line">Approved evidence revision unavailable.</p>';
-    if (matches.length) {
-      html += '<ul class="case__evidence-list" aria-label="Evidence overlap">' + matches.map(function (match) {
-        var refs = match.sourceRefs && match.sourceRefs.length ? '<details><summary>Evidence references</summary><ul>' + match.sourceRefs.map(function (ref) { return "<li>" + esc(ref) + "</li>"; }).join("") + "</ul></details>" : "";
-        return '<li><p><strong>Posting requirement</strong> ' + esc(match.requirementText) + '</p><p><strong>Approved evidence</strong> ' + esc(match.evidenceText) + '</p>' +
-          refs + "</li>";
-      }).join("") + "</ul>";
-    }
-    if (gaps.length) html += '<ul class="case__evidence-gaps" aria-label="Gaps or unknowns">' + gaps.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul>";
-    if (!m.stage.terminal) {
-      html += '<div class="case__workflow-actions" role="group" aria-label="Your decision">' + [["apply", "Apply"], ["hold", "Hold"], ["pass", "Pass"]].map(function (pair) {
-        return workflowButton("decision", pair[1], ' data-value="' + pair[0] + '" aria-pressed="' + (role.decision === pair[0] ? "true" : "false") + '"');
-      }).join("") + "</div>";
-    }
-    return html + "</section>";
+  /* ------------------------------------------------------------
+     Workflow dossier. Five views share one identity header and one
+     state summary (wfState) so every view tells the same story:
+     what the posting says, how the evidence answers it, the two
+     documents, the application checks, and the notes.
+     ------------------------------------------------------------ */
+  var EMPLOYMENT_WORDS = { CONTRACTOR: "Contract", CONTRACT: "Contract", FULL_TIME: "Full-time", PART_TIME: "Part-time", TEMPORARY: "Temporary", INTERN: "Internship", PER_DIEM: "Per diem" };
+  function employmentWords(value) {
+    var raw = String(value || "").trim();
+    var key = raw.toUpperCase().replace(/[\s-]+/g, "_");
+    return EMPLOYMENT_WORDS[key] || raw;
+  }
+  function dateWords(value) {
+    var raw = String(value || "").trim();
+    if (!raw) return "";
+    var date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + "T12:00:00Z" : raw);
+    if (!Number.isFinite(date.getTime())) return raw;
+    return date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  }
+  function shortVersion(value) {
+    var raw = String(value || "");
+    if (/^[0-9a-f]{16,}$/i.test(raw)) return raw.slice(0, 7);
+    var tail = raw.replace(/^(dossier|packet)-/, "");
+    return tail.length > 10 ? tail.slice(0, 8) : tail;
+  }
+  function humanize(slug) {
+    var raw = String(slug || "").trim();
+    if (!raw || /\s|[A-Z]/.test(raw)) return raw;
+    return raw.split(/[-_]+/).filter(Boolean).map(function (word) { return word.charAt(0).toUpperCase() + word.slice(1); }).join(" ");
+  }
+  var REF_WORDS = { "master-resume": "Master résumé", resume: "Résumé", approved: "Approved evidence", ledger: "Evidence ledger", letter: "Earlier letter" };
+  function refWords(ref) {
+    var base = String(ref || "").split(/[#:]/)[0].trim().toLowerCase();
+    return REF_WORDS[base] || humanize(base) || "Approved evidence";
+  }
+  function bytesWords(n) {
+    var value = Number(n);
+    if (!Number.isFinite(value) || value <= 0) return "";
+    return value < 1024 ? value + " B" : value < 1048576 ? Math.round(value / 1024) + " KB" : (value / 1048576).toFixed(1) + " MB";
+  }
+  /* The shared words in an evidence line get a quiet highlight, so the
+     pairing reads at a glance without a list of raw terms. */
+  function markTerms(text, terms) {
+    var words = (terms || []).filter(function (t) { return typeof t === "string" && t.length > 2; })
+      .map(function (t) { return t.toLowerCase(); });
+    if (!words.length) return esc(text);
+    var tokens = String(text || "").split(/(\s+)/);
+    var hits = tokens.map(function (token) {
+      var core = token.toLowerCase().replace(/[^a-z0-9]+/g, "");
+      return Boolean(core && words.some(function (w) { return core === w || (core.length > 4 && core.indexOf(w) === 0); }));
+    });
+    /* Neighbouring shared words read as one highlighted phrase. */
+    var out = "";
+    var open = false;
+    tokens.forEach(function (token, i) {
+      var space = /^\s+$/.test(token);
+      var hit = space ? open && hits[i + 1] : hits[i];
+      if (hit && !open) { out += "<mark>"; open = true; }
+      if (!hit && open) { out += "</mark>"; open = false; }
+      out += esc(token);
+    });
+    return out + (open ? "</mark>" : "");
   }
 
-  function renderWorkflow(m, applyingOnly) {
-    if (!m.workflow) return "";
-    var wf = m.workflow;
+  function wfState(m) {
+    var wf = m.workflow || {};
     var role = wf.role || {};
     var transport = wf.transport || {};
     var dossier = role.dossier || {};
     var jobs = role.jobs || {};
+    var research = jobs.research || {};
     var draft = jobs.draft || {};
     var savedPacket = role.packet || {};
     var packet = savedPacket.audience && savedPacket.audience !== "job" ? {} : savedPacket;
-    var drafting = draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft";
     var ready = dossier.status === "ready";
-    var current = packet.version && packet.dossierVersion === dossier.version &&
-      (!dossier.evidence?.revision || !packet.evidenceVersion || packet.evidenceVersion === dossier.evidence.revision);
-    var active = m.stage.current === "researching" || m.stage.current === "applying";
+    var current = Boolean(packet.version && packet.dossierVersion === dossier.version &&
+      (!dossier.evidence || !dossier.evidence.revision || !packet.evidenceVersion || packet.evidenceVersion === dossier.evidence.revision));
     var applyingModel = role.applying || null;
     var applying = Boolean(transport.preparing || applyingModel && applyingModel.active !== false && applyingModel.status !== "superseded" && applyingModel.status !== "canceled");
-    var html = '<section class="case__section case__section--workflow"><h3>Résumé and cover letter</h3>';
-    if (transport.offline) html += '<p class="case__workflow-state" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
-    else if (transport.uncertain) html += '<p class="case__workflow-state" role="status">Checking that the stage move was saved.</p>';
-    else if (transport.error) html += '<p class="case__workflow-state" role="status">' + esc(transport.error) + "</p>";
-    html += '<p class="case__workflow-state" role="status">' + (drafting ? "Drafting résumé and letter" :
-      draft.status === "failed" || draft.status === "blocked" ? "Drafting needs attention" : current ? "Ready to review" :
-        packet.version ? "Earlier version available" : (ready ? "Ready to create both documents" : "Waiting for the job description")) + "</p>";
-    if (!ready && !drafting && !m.stage.terminal) {
-      html += '<p>Drafting starts when the dossier has a posting description.</p>' +
-        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button>';
-    }
-    if (draft.error) html += '<p class="case__hint">' + esc(draft.error.message || draft.error) + "</p>";
-    if (packet.version) {
-      html += '<details class="case__source-details" data-case-disclosure="packet-versions"><summary>Draft details</summary><p class="case__source-line">' + esc(["Packet " + packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + "</p></details>";
-      html += renderPacketFiles(packet);
-    }
-    if (ready && !packet.version) html += '<p class="case__materials-copy">Creates both documents from the job description and the résumé evidence on file. The cover letter uses your Office V3 voice.</p>';
-    if (active) {
-      html += '<div class="case__workflow-actions">' +
-        (current && !role.receipt && !applying ? workflowButton("move-applying", "Prepare application") : "") +
-        (ready && !drafting && !transport.offline ? workflowButton("draft", current ? "Regenerate documents" : "Create résumé and cover letter", ' data-dossier-version="' + attr(dossier.version) + '"') : "") + "</div>";
-    }
-    html += '<p class="case__hint" data-workflow-message role="status"></p></section>';
-    if (!applyingOnly) return html;
-    if ((applying || role.receipt) && root.JBRoleApplying && typeof root.JBRoleApplying.render === "function") {
-      var api = root.JBRoleWorkflow;
-      var controls = { retry: active && applying && !role.receipt, recordReceipt: Boolean(api && typeof api.recordReceipt === "function") };
-      var applyingData = Object.assign({}, applyingModel, { receipt: role.receipt || (applyingModel && applyingModel.receipt) });
-      return '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, jobs, controls) +
-        (active && applying && !role.receipt ? '<div class="case__workflow-actions">' + workflowButton("move-research", "Return to Researching") +
-        '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
-    }
-    return '<section class="case__section"><h3>Prepare the application</h3><p>Review the résumé and cover letter before preparing the application.</p>' +
-      '<button type="button" class="case__btn" data-case-tab="drafts">Open résumé and cover letter</button></section>';
+    var requirements = Array.isArray(dossier.requirements) ? dossier.requirements : [];
+    var matches = Array.isArray(dossier.matches) ? dossier.matches : [];
+    var gaps = Array.isArray(dossier.gaps) ? dossier.gaps : [];
+    var source = m.posting || {};
+    return {
+      role: role, transport: transport, dossier: dossier, jobs: jobs, research: research, draft: draft, packet: packet,
+      ready: ready, current: current, applyingModel: applyingModel, applying: applying, receipt: role.receipt || null,
+      drafting: draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft",
+      researching: research.status === "queued" || research.status === "running" || transport.pendingType === "research",
+      active: m.stage.current === "researching" || m.stage.current === "applying",
+      decision: role.decision || "", requirements: requirements, matches: matches, gaps: gaps,
+      facts: dossier.facts || {}, source: source, hasText: Boolean(source.text),
+    };
   }
 
-  function renderPacketFiles(packet) {
-    var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
-    var labels = { html: "Open document", pdf: "PDF", docx: "Word" };
-    return '<div class="case__file-grid">' + [["resume", "Résumé"], ["coverLetter", "Cover letter"]].map(function (document) {
-      var exports = files.filter(function (file) {
-        return file && file.kind === document[0] && typeof file.url === "string" &&
-          (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url));
+  /* One row per real requirement: the evidence that answers it, or a gap.
+     Gaps that name no requirement stay as open questions. */
+  function fitRows(s) {
+    var byReq = {};
+    s.matches.forEach(function (match) { (byReq[match.requirementId] = byReq[match.requirementId] || []).push(match); });
+    var gapByReq = {};
+    var loose = [];
+    s.gaps.forEach(function (gap) {
+      if (gap && gap.requirementId) gapByReq[gap.requirementId] = gap;
+      else if (gap && gap.text) loose.push(gap);
+    });
+    var rows = s.requirements.map(function (req) {
+      return { id: req.id, text: req.text, kind: req.kind, matches: byReq[req.id] || [], gap: gapByReq[req.id] || null };
+    });
+    var known = {};
+    rows.forEach(function (row) { known[row.id] = true; });
+    s.matches.forEach(function (match) {
+      if (!known[match.requirementId]) {
+        known[match.requirementId] = true;
+        rows.push({ id: match.requirementId, text: match.requirementText, kind: "must-have", matches: byReq[match.requirementId], gap: null });
+      }
+    });
+    s.gaps.forEach(function (gap) {
+      if (gap && gap.requirementId && !known[gap.requirementId]) {
+        known[gap.requirementId] = true;
+        rows.push({ id: gap.requirementId, text: String(gap.text || "").replace(/^Unconfirmed in approved evidence:\s*/i, ""), kind: "must-have", matches: [], gap: gap });
+      }
+    });
+    return {
+      backed: rows.filter(function (row) { return row.matches.length; }),
+      open: rows.filter(function (row) { return !row.matches.length; }),
+      loose: loose, total: rows.length,
+    };
+  }
+
+  function wfNext(m, s) {
+    var tab = function (target, label, extra) { return '<button type="button" class="case__btn case__btn--primary" data-case-tab="' + target + '"' + (extra || "") + ">" + esc(label) + "</button>"; };
+    if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
+    if (s.receipt) return { copy: "Submitted. Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
+    if (s.applying) {
+      var handoff = s.applyingModel && s.applyingModel.handoff || {};
+      var copy = handoff.status === "ready-for-review" ? "Approve preparation, then review the handoff." :
+        (s.applyingModel && s.applyingModel.status === "preparing") || s.transport.preparing ? "Checking the application form and documents." : "The application needs a closer look.";
+      return { copy: copy, action: tab("application", "Review the handoff", " data-open-handoff") };
+    }
+    if (s.researching) return { copy: "Reading the posting and building the dossier.", action: tab("posting", "View posting") };
+    if (!s.ready) return { copy: s.hasText ? "The dossier needs one more detail." : "Add the posting so the dossier can be built.", action: tab("posting", "Open posting") };
+    if (s.drafting) return { copy: "Drafting the résumé and cover letter.", action: tab("drafts", "View progress") };
+    if (s.decision === "pass") return { copy: "You passed on this role. Nothing was sent.", action: tab("fit", "Review decision") };
+    if (s.current) return { copy: "Review both documents, then prepare the application.", action: tab("drafts", "Review documents") };
+    if (!s.decision) return { copy: "Compare the requirements with your evidence and decide.", action: tab("fit", "Review fit") };
+    if (s.decision === "hold") return { copy: "On hold. Revisit the fit when you’re ready.", action: tab("fit", "Review fit") };
+    return { copy: "Create the tailored résumé and cover letter.", action: tab("drafts", "Open documents") };
+  }
+
+  var DECISION_WORDS = { apply: "Decision: apply", hold: "Decision: hold", pass: "Decision: pass" };
+
+  function wfHeader(m, s, stageKey) {
+    var id = m.identity;
+    var stageLabel = { new: "Discovered", researching: "Researching", applying: "Applying" }[stageKey] || m.stage.label || stageKey;
+    var closes = s.facts.closesAt && !(previewFixture() && s.facts.closesAt === "2099-12-31") ? dateWords(s.facts.closesAt) : "";
+    var terms = [
+      ["type", employmentWords(s.facts.employmentType || id.employment)],
+      ["place", id.location || s.facts.location],
+      ["pay", s.facts.pay || id.salary],
+      ["date", closes ? "Closes " + closes : ""],
+    ].filter(function (t) { return t[1]; });
+    var next = wfNext(m, s);
+    var initial = String(id.company || id.title || "?").trim().charAt(0).toUpperCase();
+    return '<header class="case__work-head">' +
+      '<div class="case__id">' +
+        '<button type="button" class="case__back" data-action="close-role">← Back to pipeline</button>' +
+        '<div class="case__id-main"><span class="case__monogram" aria-hidden="true">' + esc(initial) + '</span><div>' +
+          '<p class="case__work-company">' + esc(id.company) + '</p><h2>' + esc(id.title || "Opportunity") + "</h2></div></div>" +
+        (terms.length ? '<ul class="case__work-terms" aria-label="Role facts">' + terms.map(function (t) {
+          return '<li data-term="' + t[0] + '">' + esc(t[1]) + "</li>";
+        }).join("") + "</ul>" : "") +
+      "</div>" +
+      '<div class="case__next" role="group" aria-label="Next step">' +
+        '<p class="case__stage-line"><span class="case__stage" data-stage="' + attr(stageKey) + '">' + esc(stageLabel) + "</span>" +
+          (s.decision && DECISION_WORDS[s.decision] && stageKey !== "applying" ? '<span class="case__decision-tag" data-decision="' + attr(s.decision) + '">' + esc(DECISION_WORDS[s.decision]) + "</span>" : "") + "</p>" +
+        '<p class="case__next-k">Next step</p><p class="case__next-copy">' + esc(next.copy) + "</p>" + next.action +
+        '<p class="case__hint" data-workflow-message role="status"></p>' +
+      "</div></header>";
+  }
+
+  function tabMark(key, m, s) {
+    var mark = function (tone, short, words) { return '<span class="case__tab-mark" data-tone="' + tone + '" aria-hidden="true">' + esc(short) + '</span><span class="case__vh">, ' + esc(words) + "</span>"; };
+    if (key === "posting") return s.hasText ? mark("done", "✓", "captured") : s.researching ? mark("busy", "…", "reading") : mark("todo", "!", "needs the posting");
+    if (key === "fit") {
+      if (!s.ready) return "";
+      var rows = fitRows(s);
+      return rows.total ? mark(rows.open.length ? "warn" : "done", rows.backed.length + "/" + rows.total, rows.backed.length + " of " + rows.total + " backed") : "";
+    }
+    if (key === "drafts") return s.drafting ? mark("busy", "…", "drafting") : s.current ? mark("done", "✓", "ready to review") : s.packet.version ? mark("warn", "Old", "earlier version") : "";
+    if (key === "application") {
+      if (s.receipt) return mark("done", "✓", "submitted");
+      if (!s.applying) return "";
+      var status = s.applyingModel && s.applyingModel.handoff && s.applyingModel.handoff.status;
+      return status === "ready-for-review" ? mark("todo", "Review", "ready for your review") : mark("warn", "!", "needs a closer look");
+    }
+    return "";
+  }
+
+  function postingBody(text) {
+    var blocks = String(text || "").replace(/\r/g, "").split(/\n\s*\n/).map(function (b) { return b.trim(); }).filter(Boolean);
+    var html = "";
+    var list = [];
+    var flush = function () { if (list.length) { html += "<ul>" + list.join("") + "</ul>"; list = []; } };
+    blocks.forEach(function (block) {
+      block.split(/\n/).forEach(function (line) {
+        var trimmed = line.trim();
+        if (!trimmed) return;
+        var bullet = /^[-•*]\s+/.exec(trimmed);
+        if (bullet) { list.push("<li>" + esc(trimmed.slice(bullet[0].length)) + "</li>"); return; }
+        flush();
+        if (trimmed.length < 60 && !/[.!?:;,]$/.test(trimmed) && trimmed.split(/\s+/).length <= 7) html += "<h4>" + esc(trimmed) + "</h4>";
+        else html += "<p>" + esc(trimmed) + "</p>";
       });
-      var links = exports.map(function (file) {
-        return '<a href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer" aria-label="' +
-          attr(document[1] + ' · ' + labels[file.format]) + '">' + esc(labels[file.format]) + '</a>';
-      });
-      return links.length ? '<article class="case__file-card"><div class="case__file-heading"><span class="case__paper-icon" aria-hidden="true"></span><h4>' + document[1] + '</h4></div>' +
-        '<div class="case__file-links">' + links.join("") + '</div></article>' : "";
-    }).join("") + '</div>';
+    });
+    flush();
+    return html;
+  }
+
+  function sourceCard(m, s) {
+    var source = s.source;
+    var sampleUrl = previewFixture() && root.JBRoleWorkflowFixture.samplePostingLink(m.identity.link);
+    var kindWords = { employer: "Employer posting", ats: "Employer’s applicant tracking system", pasted: "Description you pasted", cached: "Previously captured posting" }[source.kind] || (sampleUrl ? "Sample posting" : "No posting yet");
+    var method = { "ats-api": "ATS listing", "json-ld": "employer posting data", dom: "employer page" }[source.method];
+    var checked = dateWords(source.verifiedAt || source.checkedAt || m.health.checkedAt);
+    var verify;
+    var tone;
+    if (m.health.state === "verified" && !m.health.stale) { tone = "ok"; verify = "Verified with the employer" + (checked ? " " + checked : "") + (method ? " · " + method : ""); }
+    else if (m.health.stale) { tone = "warn"; verify = "Last verified " + checked + ". Recheck to confirm it’s still open."; }
+    else if (source.status === "unavailable" || m.health.state === "unavailable") { tone = "warn"; verify = "Couldn’t be reached at the last check" + (checked ? " (" + checked + ")" : "") + "."; }
+    else if (source.status === "closed" || m.health.state === "closed") { tone = "warn"; verify = "The employer has closed this posting."; }
+    else if (source.kind === "pasted") { tone = "muted"; verify = "Not checked against the employer’s site."; }
+    else { tone = "muted"; verify = source.text ? "Not yet verified with the employer." : "Nothing captured yet."; }
+    var href = sampleUrl || (/^https?:\/\//i.test(source.url || m.identity.link || "") ? postingHref(source.url || m.identity.link) : "");
+    var linkWords = sampleUrl || (previewFixture() && href && href.charAt(0) === "/") ? "Open sample posting" : "Open original posting";
+    var html = '<section class="case__card case__card--source" aria-labelledby="case-source-h"><h4 id="case-source-h">Source</h4>' +
+      '<p class="case__source-kind">' + esc(kindWords) + "</p>" +
+      '<p class="case__verify" data-tone="' + tone + '">' + esc(verify) + "</p>" +
+      (source.capturedAt ? '<p class="case__source-line">Captured ' + esc(dateWords(source.capturedAt)) + "</p>" : "") +
+      (href ? '<p class="case__source-line"><a href="' + attr(href) + '" target="_blank" rel="noopener noreferrer">' + esc(linkWords) + "</a></p>" : "");
+    if (source.fetchedUrl && source.fetchedUrl !== source.url && /^https?:\/\//i.test(source.fetchedUrl)) {
+      html += '<p class="case__source-line">Read from <a href="' + attr(safeHref(source.fetchedUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(source.fetchedUrl) + "</a></p>";
+    }
+    if (source.checkedUrl && source.checkedUrl !== source.url && source.status === "unavailable" && /^https?:\/\//i.test(source.checkedUrl)) {
+      html += '<p class="case__source-line">Last check tried <a href="' + attr(safeHref(source.checkedUrl)) + '" target="_blank" rel="noopener noreferrer">' + esc(source.checkedUrl) + "</a></p>";
+    }
+    return html + "</section>";
+  }
+
+  function termsCard(s) {
+    if (!s.dossier.version) return "";
+    var f = s.facts;
+    var rows = [
+      ["Contract", employmentWords(f.employmentType)], ["Work arrangement", f.remote], ["Location", f.location], ["Schedule", f.schedule],
+      ["Pay", f.pay], ["Posted", dateWords(f.postedAt)],
+      ["Closes", f.closesAt && !(previewFixture() && f.closesAt === "2099-12-31") ? dateWords(f.closesAt) : ""],
+      ["Requisition", f.requisition],
+    ].filter(function (row) { return row[1]; });
+    var missing = ["Pay", "Schedule", "Contract"].filter(function (label) { return !rows.some(function (row) { return row[0] === label; }); });
+    return '<section class="case__card case__card--terms" aria-labelledby="case-terms-h"><h4 id="case-terms-h">Stated terms</h4>' +
+      (rows.length ? '<dl class="case__terms">' + rows.map(function (row) { return "<div><dt>" + esc(row[0]) + "</dt><dd>" + esc(row[1]) + "</dd></div>"; }).join("") + "</dl>" : "") +
+      (missing.length ? '<p class="case__source-line">The posting doesn’t state ' + esc(missing.map(function (x) { return x.toLowerCase(); }).join(", ").replace(/, ([^,]*)$/, " or $1")) + ".</p>" : "") +
+      "</section>";
+  }
+
+  function wfPosting(m, s) {
+    var dossier = s.dossier;
+    var research = s.research;
+    var sampleUrl = previewFixture() && root.JBRoleWorkflowFixture.samplePostingLink(m.identity.link);
+    var status = s.researching ? "Building dossier" : research.status === "failed" ? "Research interrupted" : dossier.status === "blocked" ? "Needs one detail" : "";
+    var reason = dossier.reason || research.error && (research.error.message || research.error) || "";
+    if (m.stage.current === "new" && !s.hasText) { status = "Not researched yet"; reason = "Start research to read the employer’s posting."; }
+    else if (sampleUrl && !s.hasText && !s.researching) { status = "Sample posting available"; reason = "Load the sample posting to build this dossier and unlock drafting."; }
+    var read = s.hasText
+      ? '<div class="case__posting-body">' + postingBody(s.source.text) + "</div>" +
+        (s.source.excerpt ? '<p class="case__source-line">This is the captured excerpt; the full posting may be longer.</p>' : "")
+      : '<div class="case__empty"><p class="case__empty-h">' + esc(status || "No posting text yet") + "</p><p>" +
+        esc(reason || (m.stage.current === "new" ? "Start research to read the employer’s posting." : "Check the employer’s posting or paste the description.")) + "</p></div>";
+    var actions = "";
+    if (m.workflow && s.active && !s.researching) {
+      var recover = dossier.status === "blocked";
+      var canCheck = !recover || dossier.retryable || research.status === "failed";
+      var sourceAction = sampleUrl && !s.hasText
+        ? workflowButton("sample", "Use sample posting", ' data-source-url="' + attr(m.identity.link) + '" data-tone="primary"')
+        : !sampleUrl && canCheck && (s.source.url || m.identity.link)
+          ? workflowButton("research", recover ? "Retry source check" : s.hasText ? "Recheck posting" : "Check posting", s.hasText ? "" : ' data-tone="primary"')
+          : "";
+      actions = '<div class="case__workflow-actions">' + sourceAction + '<p class="case__hint" data-workflow-message role="status"></p></div>' +
+        '<details class="case__disclosure" data-case-disclosure="paste"><summary>Paste a description instead</summary>' +
+        '<div class="case__paste"><label>Direct posting URL<input type="url" data-workflow-input="sourceUrl" placeholder="https://"' + (m.identity.link && !/^https:\/\/example\.invalid/.test(m.identity.link) ? ' value="' + attr(m.identity.link) + '"' : "") + GUARDS + "></label>" +
+        '<label>Posting description<textarea rows="6" data-workflow-input="description"' + GUARDS + ">" + esc(m.workflow.intakeDescription || "") + "</textarea></label>" +
+        workflowButton("paste", "Save source") + '<p class="case__hint" data-workflow-source-message role="status"></p></div></details>';
+    } else if (m.workflow && m.stage.current === "new") {
+      actions = '<div class="case__workflow-actions">' + workflowButton("move-research", "Start research", ' data-tone="primary"') + "</div>";
+    }
+    var state = s.hasText && status ? '<p class="case__workflow-state" role="status"><strong>' + esc(status) + "</strong>" + (reason ? " · " + esc(reason) : "") + "</p>" :
+      s.researching ? '<p class="case__workflow-state" role="status"><strong>Building dossier</strong></p>' : "";
+    return '<section class="case__section case__section--posting" aria-labelledby="case-posting-title">' +
+      '<div class="case__split"><article class="case__read"><h3 class="case__section-title" id="case-posting-title">' + (s.hasText ? "What the posting says" : "Posting") + "</h3>" + state + read + "</article>" +
+      '<aside class="case__aside" aria-label="Posting source and terms">' + sourceCard(m, s) + termsCard(s) + actions + "</aside></div></section>";
+  }
+
+  function wfFit(m, s) {
+    var html = '<section class="case__section case__section--evidence" aria-labelledby="case-fit-title">';
+    if (!s.ready) {
+      return html + '<h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3><div class="case__empty"><p class="case__empty-h">Waiting for the posting</p>' +
+        "<p>Requirements are paired with your approved evidence once the dossier is built.</p>" +
+        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div></section>';
+    }
+    var rows = fitRows(s);
+    var evidence = s.dossier.evidence || {};
+    html += '<div class="case__view-head"><div><h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3>' +
+      '<p class="case__fit-sum"><strong>' + rows.backed.length + " of " + rows.total + "</strong> requirements are backed by approved evidence" +
+      (rows.open.length ? "; " + rows.open.length + " " + (rows.open.length === 1 ? "is a gap" : "are gaps") + "." : ".") + "</p></div>" +
+      (rows.total ? '<div class="case__fit-meter" role="img" aria-label="' + attr(rows.backed.length + " backed, " + rows.open.length + " gaps") + '">' +
+        rows.backed.map(function () { return '<span data-tone="ok"></span>'; }).join("") + rows.open.map(function () { return '<span data-tone="gap"></span>'; }).join("") + "</div>" : "") +
+      "</div>";
+    if (rows.backed.length) {
+      html += '<div class="case__pairs-head" aria-hidden="true"><span>The posting asks for</span><span>Your approved evidence</span></div>' +
+        '<ol class="case__pairs" aria-label="Requirements backed by evidence">' + rows.backed.map(function (row) {
+          return '<li class="case__pair"><p class="case__ask"><span class="case__vh">Requirement: </span>' + esc(row.text) + "</p>" +
+            '<div class="case__proofs">' + row.matches.map(function (match) {
+              var refs = (match.sourceRefs || []).map(refWords).filter(function (v, i, a) { return a.indexOf(v) === i; });
+              var from = [refs.join(", "), humanize(match.scope)].filter(Boolean).join(" · ");
+              return '<blockquote class="case__proof"><span class="case__vh">Evidence: </span><p>' + markTerms(match.evidenceText, match.sharedTerms) + "</p>" +
+                (from ? '<footer>From ' + esc(from) + "</footer>" : "") + "</blockquote>";
+            }).join("") + "</div></li>";
+        }).join("") + "</ol>";
+    }
+    if (rows.open.length || rows.loose.length) {
+      html += '<section class="case__gaps" aria-labelledby="case-gaps-h"><h4 id="case-gaps-h">Gaps to address</h4>' +
+        "<p>Nothing in your approved evidence covers these yet. Address them in the letter or an interview, or decide they’re not worth it.</p>" +
+        '<ul aria-label="Gaps or unknowns">' + rows.open.map(function (row) { return "<li>" + esc(row.text) + (row.kind === "preferred" ? ' <span class="case__soft">preferred</span>' : "") + "</li>"; }).join("") +
+        rows.loose.map(function (gap) { return "<li>" + esc(gap.text) + "</li>"; }).join("") + "</ul></section>";
+    }
+    html += evidence.revision
+      ? '<p class="case__source-line case__provenance">Matched against <span title="' + attr(evidence.revision) + '">' + esc("approved evidence" + (evidence.filename ? " (" + evidence.filename + ")" : "")) + " · revision " + esc(shortVersion(evidence.revision)) + "</span></p>"
+      : '<p class="case__source-line case__provenance">The approved evidence revision is unavailable.</p>';
+    if (!m.stage.terminal) {
+      var choices = [
+        ["apply", "Apply", "Worth it. Draft the documents and prepare the application."],
+        ["hold", "Hold", "Keep it here and decide later."],
+        ["pass", "Pass", "Not pursuing. Nothing is sent or deleted."],
+      ];
+      html += '<section class="case__decide" aria-labelledby="case-decide-h"><h4 id="case-decide-h">Your decision</h4>' +
+        '<div class="case__choices" role="group" aria-labelledby="case-decide-h">' + choices.map(function (c) {
+          return '<button type="button" class="case__choice" data-action="workflow-decision" data-value="' + c[0] + '" aria-pressed="' + (s.decision === c[0] ? "true" : "false") + '">' +
+            '<span class="case__choice-icon" aria-hidden="true"></span><span class="case__choice-label">' + c[1] + '</span><span class="case__choice-copy">' + esc(c[2]) + "</span></button>";
+        }).join("") + '</div><p class="case__hint" data-workflow-message role="status"></p></section>';
+    }
+    return html + "</section>";
+  }
+
+  function documentCard(kind, label, files, packet, m) {
+    var labels = { html: "Open to review", pdf: "PDF", docx: "Word" };
+    var order = { html: 0, pdf: 1, docx: 2 };
+    var exports = files.filter(function (file) {
+      return file && file.kind === kind && typeof file.url === "string" && (/^https?:\/\//i.test(file.url) || /^\/api\//.test(file.url));
+    }).sort(function (a, b) { return (order[a.format] || 9) - (order[b.format] || 9); });
+    if (!exports.length) return "";
+    var primary = exports.filter(function (f) { return f.format === "html"; })[0];
+    var rest = exports.filter(function (f) { return f !== primary; });
+    var link = function (file, cls) {
+      var extra = file.format === "docx" ? " · downloads" : file.format === "pdf" ? " · opens in a new tab" : "";
+      var size = bytesWords(file.bytes);
+      return '<a class="' + cls + '" href="' + attr(file.url) + '" target="_blank" rel="noopener noreferrer" data-format="' + attr(file.format) + '" aria-label="' +
+        attr(label + " · " + labels[file.format] + extra) + '"><span>' + esc(labels[file.format] || file.format) + "</span>" + (size && file.format !== "html" ? "<small>" + esc(size) + "</small>" : "") + "</a>";
+    };
+    var review = packet.review || {};
+    var checks = kind === "coverLetter" && review.checks ? Object.keys(review.checks) : [];
+    var checkWords = { nameSwap: "Right company and role", plainLanguage: "Plain language", oneAsk: "One clear ask", ownership: "Claims you own" };
+    return '<article class="case__doc" data-doc="' + attr(kind) + '" aria-labelledby="case-doc-' + attr(kind) + '">' +
+      '<div class="case__doc-sheet" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></div>' +
+      '<div class="case__doc-body"><h4 id="case-doc-' + attr(kind) + '">' + esc(label) + "</h4>" +
+      '<p class="case__doc-for">For ' + esc(m.identity.title || "this role") + (m.identity.company ? " at " + esc(m.identity.company) : "") + "</p>" +
+      (checks.length ? '<ul class="case__doc-checks" aria-label="Letter checks">' + checks.map(function (key) {
+        return '<li data-ok="' + (review.checks[key] ? "true" : "false") + '">' + esc(checkWords[key] || humanize(key)) + (review.checks[key] ? "" : " · needs review") + "</li>";
+      }).join("") + (review.wordCount ? '<li data-ok="' + (review.withinWordTarget === false ? "warn" : "true") + '">' + esc(review.wordCount + " words" + (review.withinWordTarget === false ? " · outside the target length" : "")) + "</li>" : "") + "</ul>" : "") +
+      '<div class="case__doc-actions">' + (primary ? link(primary, "case__doc-open") : "") + rest.map(function (f) { return link(f, "case__doc-file"); }).join("") + "</div>" +
+      "</div></article>";
+  }
+
+  function wfMaterials(m, s) {
+    var packet = s.packet;
+    var draft = s.draft;
+    var transport = s.transport;
+    var html = '<section class="case__section case__section--workflow" aria-labelledby="case-docs-title"><div class="case__view-head"><div>' +
+      '<h3 class="case__section-title" id="case-docs-title">Résumé and cover letter</h3>';
+    var state = s.drafting ? ["busy", "Drafting résumé and letter"] :
+      draft.status === "failed" || draft.status === "blocked" ? ["warn", "Drafting needs attention"] :
+        s.current ? ["ok", "Ready to review"] : packet.version ? ["warn", "Earlier version available"] :
+          s.ready ? ["todo", "Ready to create both documents"] : ["muted", "Waiting for the job description"];
+    html += '<p class="case__workflow-state" role="status" data-tone="' + state[0] + '">' + esc(state[1]) + "</p></div></div>";
+    if (transport.offline) html += '<p class="case__notice" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
+    else if (transport.uncertain) html += '<p class="case__notice" role="status">Checking that the stage move was saved.</p>';
+    else if (transport.error) html += '<p class="case__notice" role="status">' + esc(transport.error) + "</p>";
+    if (draft.error) html += '<p class="case__notice">' + esc(draft.error.message || draft.error) + "</p>";
+    if (!s.ready && !s.drafting && !m.stage.terminal) {
+      html += '<div class="case__empty"><p class="case__empty-h">Drafting starts from the posting</p><p>Once the dossier has the job description, one action creates both documents.</p>' +
+        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div>';
+    }
+    if (packet.version) {
+      var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
+      html += '<div class="case__docs">' + documentCard("resume", "Résumé", files, packet, m) + documentCard("coverLetter", "Cover letter", files, packet, m) + "</div>";
+      var history = Array.isArray(s.role.packetHistory) ? s.role.packetHistory.length : 0;
+      html += '<p class="case__source-line case__provenance" title="' + attr([packet.version, packet.dossierVersion, packet.evidenceVersion, packet.style && packet.style.revision].filter(Boolean).join(" · ")) + '">' +
+        esc(["Version " + shortVersion(packet.version), packet.dossierVersion && "dossier " + shortVersion(packet.dossierVersion),
+          packet.evidenceVersion && "evidence " + shortVersion(packet.evidenceVersion), packet.style && packet.style.revision && "Office V3 " + packet.style.revision,
+          history ? history + (history === 1 ? " earlier version" : " earlier versions") : ""].filter(Boolean).join(" · ")) +
+        (!s.current && packet.dossierVersion ? " · built from an earlier dossier" : "") + "</p>";
+    }
+    if (s.ready && !packet.version && !s.drafting) html += '<p class="case__materials-copy">One action creates both documents from the job description and the résumé evidence on file, in the job-application format. The cover letter uses your Office V3 voice.</p>';
+    if (s.active) {
+      var prepare = s.current && !s.receipt && !s.applying ? workflowButton("move-applying", "Prepare application", ' data-tone="primary"') : "";
+      var create = s.ready && !s.drafting && !transport.offline ? workflowButton("draft", s.current ? "Regenerate documents" : "Create résumé and cover letter", (s.current ? "" : ' data-tone="primary"') + ' data-dossier-version="' + attr(s.dossier.version) + '"') : "";
+      if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
+    }
+    return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
+  }
+
+  function wfApplication(m, s) {
+    if ((s.applying || s.receipt) && root.JBRoleApplying && typeof root.JBRoleApplying.render === "function") {
+      var api = root.JBRoleWorkflow;
+      var controls = { retry: s.active && s.applying && !s.receipt, recordReceipt: Boolean(api && typeof api.recordReceipt === "function") };
+      var applyingData = Object.assign({}, s.applyingModel, { receipt: s.receipt || (s.applyingModel && s.applyingModel.receipt) });
+      return '<div class="case__applying" data-workflow-applying>' + root.JBRoleApplying.render(applyingData, s.jobs, controls) +
+        (s.active && s.applying && !s.receipt ? '<div class="case__workflow-actions case__workflow-actions--quiet">' + workflowButton("move-research", "Return to Researching") +
+        '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
+    }
+    return '<section class="case__section" aria-labelledby="case-app-title"><h3 class="case__section-title" id="case-app-title">Application prep</h3>' +
+      '<div class="case__empty"><p class="case__empty-h">' + (s.current ? "Ready when you are" : "Documents first") + "</p><p>" +
+      (s.current ? "Prepare the application from the Résumé &amp; letter view. JobBored checks the form and audits both documents before anything is entered." :
+        "Review the résumé and cover letter before preparing the application.") + "</p>" +
+      '<button type="button" class="case__btn" data-case-tab="drafts">Open résumé and cover letter</button></div></section>';
+  }
+
+  function wfNotes(m) {
+    var id = m.identity;
+    var body = m.notes ? m.notes.body : "";
+    return '<div class="case__split case__split--notes">' +
+      '<section class="case__section case__section--notes" aria-labelledby="case-notes-h"><h3 class="case__section-title" id="case-notes-h">Notes</h3>' +
+      '<div class="case__notes"><textarea data-action="notes" aria-labelledby="case-notes-h" placeholder="Interview prep, recruiter name, links you’ve gathered, next steps…">' + esc(body) + "</textarea></div>" +
+      '<p class="case__source-line">Saved to the Notes column of your sheet.</p></section>' +
+      '<div class="case__aside">' + renderPeople(m) + renderRecord(m) +
+      '<details class="case__disclosure" data-case-disclosure="identity"><summary>Edit role details</summary>' +
+      [["title", "Title"], ["company", "Company"], ["location", "Location"], ["salary", "Pay"]].map(function (field) {
+        return '<label class="case__edit-field">' + field[1] + editInput(field[0], id[field[0]], "case__fact-input", field[1]) + "</label>";
+      }).join("") + "</details></div></div>";
   }
 
   function workflowRequest(jobKey, type, input) {
@@ -1089,42 +1441,25 @@
   }
 
   function workflowPage(model) {
-    var role = model.workflow.role || {};
+    var s = wfState(model);
+    var role = s.role;
     var applying = Boolean(role.receipt ||
       (model.workflow.transport && model.workflow.transport.preparing && model.stage.current === "researching"));
     var currentStage = applying && !role.receipt ? "applying" : model.stage.current;
     var phase = applying ? "application" : role.packet ? "drafts" : "posting";
-    var stage = { new: "Discovered", researching: "Researching", applying: "Applying" }[currentStage] ||
-      model.stage.label || currentStage;
-    var id = model.identity;
-    var facts = (role.dossier && role.dossier.facts) || {};
-    var terms = [facts.employmentType && String(facts.employmentType).replace(/^CONTRACTOR$/i, "Contract"), id.location, facts.pay || id.salary].filter(Boolean);
-    var rail = '<header class="case__work-head"><div><button type="button" class="case__back" data-action="close-role">← Back</button>' +
-      '<p class="case__work-company">' + esc(id.company) + '</p><h2>' + esc(id.title || "Opportunity") + '</h2>' +
-      '<p class="case__work-terms">' + terms.map(esc).join(" <span> / </span> ") + '</p></div>' +
-      '<div class="case__work-stage"><span>' + esc(stage) + '</span>' +
-      (model.stage.current === "new" ? workflowButton("move-research", "Start researching") :
-        applying ? '<button type="button" class="case__btn" data-case-tab="application" data-open-handoff>Review the handoff</button>' :
-        '<button type="button" class="case__btn" data-case-tab="drafts">Résumé and cover letter</button>') +
-      '<p class="case__hint" data-workflow-message role="status"></p></div></header>';
     var sections = [
-      ["posting", "Posting", renderPosting(model)],
-      ["fit", "Fit & evidence", renderEvidence(model)],
-      ["drafts", "Résumé & letter", renderWorkflow(model, false)],
-      ["application", "Application prep", renderWorkflow(model, true)],
-      ["notes", "Notes & history", renderNotes(model) + renderPeople(model) + renderRecord(model) +
-        '<details class="case__source-details" data-case-disclosure="identity"><summary>Edit role details</summary>' +
-        [["title", "Title"], ["company", "Company"], ["location", "Location"], ["salary", "Pay"]].map(function (field) {
-          return '<label class="case__edit-field">' + field[1] + editInput(field[0], id[field[0]], "case__fact-input", field[1]) + '</label>';
-        }).join("") + '</details>'],
-
+      ["posting", "Posting", wfPosting(model, s)],
+      ["fit", "Fit & evidence", wfFit(model, s)],
+      ["drafts", "Résumé & letter", wfMaterials(model, s)],
+      ["application", "Application prep", wfApplication(model, s)],
+      ["notes", "Notes & history", wfNotes(model)],
     ];
-    return '<div class="case case--workflow" data-workflow-stage="' + attr(currentStage) + '" data-case-phase="' + phase + '">' + rail +
+    return '<div class="case case--workflow" data-workflow-stage="' + attr(currentStage) + '" data-case-phase="' + phase + '">' + wfHeader(model, s, currentStage) +
       '<nav class="case__work-nav" aria-label="Dossier sections">' + sections.map(function (entry) {
-        return '<button type="button" data-case-tab="' + entry[0] + '">' + entry[1] + '</button>';
+        return '<button type="button" data-case-tab="' + entry[0] + '"><span class="case__tab-label">' + esc(entry[1]) + "</span>" + tabMark(entry[0], model, s) + "</button>";
       }).join("") + '</nav><div class="case__work-content">' + sections.map(function (entry) {
-        return '<div data-case-page="' + entry[0] + '" hidden>' + entry[2] + '</div>';
-      }).join("") + '</div></div>';
+        return '<div data-case-page="' + entry[0] + '" hidden>' + entry[2] + "</div>";
+      }).join("") + "</div></div>";
   }
 
   function bindWorkflowPage(mount, jobKey) {
@@ -1206,7 +1541,7 @@
       fitUi.openKey = "";
     }
     var posting = renderPosting(model);
-    var overview = posting ? '<div class="case__overview">' + posting + renderEvidence(model) + renderWorkflow(model) + "</div>" : "";
+    var overview = posting ? '<div class="case__overview">' + posting + "</div>" : "";
     mount.innerHTML = '<div class="case">' +
       renderRail(model) + notice + (model.workflow ? renderDocket(model, stages) + overview + renderVerdict(model) : overview + renderVerdict(model) + renderDocket(model, stages)) +
       '<div class="case__body">' + canvas + ledger + "</div>" +

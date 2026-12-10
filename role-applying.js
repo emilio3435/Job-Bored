@@ -71,78 +71,97 @@
     return "<strong>" + esc(field.label) + "</strong> · " + esc(flags.join(" · "));
   }
 
-  function formDetails(form, job) {
+  var TONES = {
+    verified: "ok", "ready-for-review": "ok", queued: "busy", running: "busy", checking: "busy", preparing: "busy",
+    blocked: "warn", failed: "warn", "form-blocked": "warn", "stale-audit": "warn", "stale-answers": "warn",
+    "needs-file-selection": "warn", "needs-evidence": "warn", "conflicts-with-source": "warn",
+  };
+  function tone(status) { return TONES[status] || "muted"; }
+
+  function check(title, status, fallback, body, action) {
+    return '<li class="case__check" data-tone="' + tone(status) + '"><span class="case__check-icon" aria-hidden="true"></span><div>' +
+      "<h5>" + esc(title) + '</h5><p class="case__check-status">' + esc(STATUS[status] || fallback) + "</p>" + body + (action || "") + "</div></li>";
+  }
+
+  function formDetails(form, job, decisions, retry) {
     var present = form && form.checkedAt;
     var progress = job && job.status;
     var status = ["queued", "running"].includes(progress) ? progress : (present ? form.status : progress);
-    var output = '<h4>Application form</h4><p>' + esc(STATUS[status] || "Waiting for inspection") +
-      (present ? " · Checked " + time(form.checkedAt) : "") + "</p>";
+    var body = present ? "<p>Checked " + time(form.checkedAt) + "</p>" : "";
     if (form && form.destination) {
       var fixture = root.JBRoleWorkflowFixture;
       var preview = fixture && fixture.enabled();
       var destination = preview ? fixture.displayLink(form.destination) : form.destination;
-      if (destination) output += "<p>" + link(destination, preview ? "Open sample application" : "Open application form", preview) + "</p>";
+      if (destination) body += "<p>" + link(destination, preview ? "Open sample application" : "Open application form", preview) + "</p>";
     }
     if (form && form.requisition && !(root.JBRoleWorkflowFixture && root.JBRoleWorkflowFixture.enabled())) {
-      output += "<p>Requisition " + esc(form.requisition) + "</p>";
+      body += "<p>Requisition " + esc(form.requisition) + "</p>";
     }
-    if (form && form.detail) output += "<p>" + esc(form.detail) + "</p>";
-    if (form && form.fields && form.fields.length) output += "<details data-case-disclosure='form-fields'><summary>Checked fields and uploads</summary>" + list(form.fields.map(fieldLine)) + "</details>";
-    if (form && form.lastSafeStep) output += "<p>" + esc(form.lastSafeStep) + "</p>";
-    if (form && form.nextPageUnknown) output += "<p>Later pages remain uninspected.</p>";
-    return output;
+    if (form && form.detail) body += decisions.indexOf(form.detail) === -1 ? "<p>" + esc(form.detail) + "</p>" : "<p>Details are under Needs your decision.</p>";
+    if (form && form.fields && form.fields.length) body += "<details class='case__disclosure' data-case-disclosure='form-fields'><summary>Checked fields and uploads · " + form.fields.length + "</summary>" + list(form.fields.map(fieldLine)) + "</details>";
+    if (form && form.lastSafeStep) body += '<p class="case__check-note">' + esc(form.lastSafeStep) + "</p>";
+    if (form && form.nextPageUnknown) body += '<p class="case__check-note">Later pages remain uninspected.</p>';
+    return check("Application form", status, "Waiting for inspection", body, retry ? button("form", "Recheck form") : "");
   }
 
-  function auditDetails(audit, job) {
+  function auditDetails(audit, job, retry) {
     var current = audit && audit.status;
     var progress = job && job.status;
     var status = ["queued", "running"].includes(progress) ? progress : current || progress;
-    var output = '<h4>Factual audit</h4><p>' + esc(STATUS[status] || "Waiting for audit") + "</p>";
+    var body = "";
     var files = audit && Array.isArray(audit.files) ? audit.files : [];
-    if (files.length) output += "<p>" + files.length + (files.length === 1 ? " exact export checked." : " exact exports checked.") + "</p>";
+    var count = files.length || (audit && Number.isInteger(audit.files) ? audit.files : 0);
+    if (count) body += "<p>" + count + (count === 1 ? " exact export checked against your evidence." : " exact exports checked against your evidence.") + "</p>";
     var issues = audit && Array.isArray(audit.issues) ? audit.issues : [];
     if (issues.length) {
-      output += "<details data-case-disclosure='audit-findings'><summary>Audit findings</summary>" + list(issues.map(function (issue) {
+      body += "<details class='case__disclosure' data-case-disclosure='audit-findings'><summary>Audit findings · " + issues.length + "</summary>" + list(issues.map(function (issue) {
         return esc(typeof issue === "string" ? issue : issue && (issue.repair || issue.detail || issue.message || issue.label || issue.code)) || "Review this audit finding.";
       })) + "</details>";
     }
-    return output;
+    return check("Factual audit", status, "Waiting for audit", body, retry ? button("audit", "Recheck factual audit") : "");
   }
 
   function approvalDetails(handoff, approval, interactive) {
     if (!handoff.prompt) return "";
     var grants = handoff.allowedGrants || [];
     var confirmed = approval && approval.version === handoff.version;
-    var output = confirmed ? "<p>Preparation permission recorded " + time(approval.approvedAt) + ".</p>" : "<p>Owner permission required before entering data or attaching files.</p>";
+    var output = '<div class="case__approval" data-confirmed="' + (confirmed ? "true" : "false") + '">' +
+      (confirmed ? "<p><strong>Preparation permission recorded</strong> " + time(approval.approvedAt) + ".</p>" : "<p><strong>Your permission is required</strong> before anything is entered or attached.</p>");
     if (grants.length && interactive) {
-      output += '<fieldset><legend>Preparation permission for this destination</legend>' + list(grants.map(function (grant) {
+      output += '<fieldset><legend>Allow for this destination</legend>' + grants.map(function (grant) {
         var checked = confirmed && (approval.grants || []).indexOf(grant) !== -1 ? " checked" : "";
-        return '<label><input type="checkbox" data-applying-grant value="' + esc(grant) + '"' + checked + '> ' + esc(GRANTS[grant] || grant) + '</label>';
-      })) + '</fieldset>';
+        return '<label class="case__check-row"><input type="checkbox" data-applying-grant value="' + esc(grant) + '"' + checked + "> " + esc(GRANTS[grant] || grant) + "</label>";
+      }).join("") + "</fieldset>";
     }
     if (interactive) output += button("approve", confirmed ? "Update permission" : "Approve preparation");
-    return output + '<details data-case-disclosure="handoff"><summary>Computer-use handoff</summary><label>Version-bound prompt<textarea class="case__fact-input" aria-label="Version-bound computer-use prompt" rows="9" readonly data-applying-prompt>' + esc(handoff.prompt) + '</textarea></label>' + button("copy", "Copy handoff") + '</details>';
+    return output + "</div>";
+  }
+
+  function handoffDetails(handoff) {
+    if (!handoff.prompt) return "";
+    return '<details class="case__disclosure" data-case-disclosure="handoff"><summary>Computer-use handoff</summary><p>Bound to this exact version. It stops before the final submission control.</p>' +
+      '<label>Version-bound prompt<textarea class="case__fact-input" aria-label="Version-bound computer-use prompt" rows="9" readonly data-applying-prompt>' + esc(handoff.prompt) + "</textarea></label>" + button("copy", "Copy handoff") + "</details>";
   }
 
   function receiptDetails(handoff, approval, receipt, options) {
     if (receipt && receipt.id) {
       var recorded = receipt.status === "recorded";
-      return '<h4>Submission</h4><p>' + (recorded ? "Submitted · recorded" : "Submitted · recording pending") + '</p>' +
-        (!recorded && options.recordReceipt !== false ? button("record", "Retry tracker recording") : "");
+      return '<div class="case__receipt" data-recorded="' + (recorded ? "true" : "false") + '"><h5>Submission</h5><p>' + (recorded ? "Submitted · recorded in your tracker" : "Submitted · recording pending") + "</p>" +
+        (!recorded && options.recordReceipt !== false ? button("record", "Retry tracker recording") : "") + "</div>";
     }
     if (!handoff.prompt || !approval || approval.version !== handoff.version || options.confirmReceipt === false) return "";
     var selected = new Set(approval.grants || []);
     if (!(handoff.requiredGrants || []).every(function (grant) { return selected.has(grant); })) return "";
     var files = selected.has("attachments") ? handoff.files || [] : [];
-    return '<details><summary>Record a completed external submission</summary>' +
-      '<p>Use this after the external destination confirms submission.</p>' +
+    return '<details class="case__disclosure"><summary>Record a completed external submission</summary>' +
+      "<p>Use this only after the employer’s site confirms the submission.</p>" +
       '<label>Confirmation reference <input class="case__fact-input" type="text" data-applying-reference maxlength="120" autocomplete="off"></label>' +
       '<label>Confirmed submission time <input class="case__fact-input" type="datetime-local" data-applying-confirmed-at></label>' +
-      (files.length ? '<fieldset><legend>Files shown as submitted</legend>' + list(files.map(function (file) {
-        return '<label><input type="checkbox" data-applying-sent value="' + esc(file.fieldId) + '"> ' + esc(file.filename) + (file.required ? ' (required)' : '') + '</label>';
-      })) + '</fieldset>' : '') +
-      '<label><input type="checkbox" data-applying-confirmed> I verified that this destination accepted the submission.</label>' +
-      button("confirm", "Record submission receipt") + '</details>';
+      (files.length ? "<fieldset><legend>Files shown as submitted</legend>" + files.map(function (file) {
+        return '<label class="case__check-row"><input type="checkbox" data-applying-sent value="' + esc(file.fieldId) + '"> ' + esc(file.filename) + (file.required ? " (required)" : "") + "</label>";
+      }).join("") + "</fieldset>" : "") +
+      '<label class="case__check-row"><input type="checkbox" data-applying-confirmed> I verified that this destination accepted the submission.</label>' +
+      button("confirm", "Record submission receipt") + "</details>";
   }
 
   function render(applying, jobs, options) {
@@ -155,25 +174,37 @@
       return job && ["queued", "running"].includes(job.status);
     });
     var files = handoff.files || [];
-    var decisions = handoff.ownerDecisions || [];
-    var output = '<section class="case__section" aria-label="Applying" data-applying-panel data-applying-version="' + esc(handoff.version) +
-      '" data-applying-destination="' + esc(handoff.destination) + '" data-applying-receipt-id="' + esc(applying.receipt && applying.receipt.id) + '">' +
-      '<div class="case__section-head"><h3 class="case__section-title">Applying</h3></div>' +
-      '<p>' + esc(STATUS[preparing ? "preparing" : handoff.status] || "Preparing application") + '</p>' +
-      '<div class="case__application-checks"><section>' + formDetails(form, jobs.form) +
-      (options.retry === false ? "" : button("form", "Recheck form")) +
-      '</section><section>' + auditDetails(applying.audit, jobs.audit) +
-      (options.retry === false ? "" : button("audit", "Recheck factual audit")) + '</section></div>';
-    if (handoff.detail && (!form || handoff.detail !== form.detail)) output += '<p>' + esc(handoff.detail) + '</p>';
-    if (files.length) output += '<h4>Files for this destination</h4>' + list(files.map(function (file) {
+    var decisions = (handoff.ownerDecisions || []).filter(function (item, index, all) { return all.indexOf(item) === index; });
+    var retry = options.retry !== false;
+    var overall = preparing ? "preparing" : handoff.status;
+    var confirmed = applying.approval && applying.approval.version === handoff.version;
+    var approval = preparing ? "" : approvalDetails(handoff, applying.approval, options.approve !== false);
+    var decide = "";
+    if (decisions.length) decide += '<ul class="case__decisions">' + decisions.map(function (item) { return "<li>" + esc(item) + "</li>"; }).join("") + "</ul>";
+    if (approval && !confirmed) decide += approval;
+    if (!decide) decide = '<p class="case__quiet">' + (preparing ? "Nothing yet. Checks are still running." : applying.receipt ? "Nothing. This application is submitted." : "Nothing is waiting on you.") + "</p>";
+    var readyHtml = "";
+    if (files.length) readyHtml += '<ul class="case__slots" aria-label="Files for this destination">' + files.map(function (file) {
       var field = form && (form.files || []).find(function (row) { return row.id === file.fieldId; });
       var slot = field ? field.label : "Attachment";
       var fileData = esc(JSON.stringify({ fieldId: file.fieldId, id: file.id, sha256: file.sha256, filename: file.filename }));
-      return '<span data-applying-file="' + fileData + '">' + link(file.url, file.filename, true) + '</span> · ' + esc(slot) + ' · ' + (file.required ? "Required" : "Optional");
-    }));
-    if (decisions.length) output += '<h4>Owner decisions</h4>' + list(decisions.map(esc));
-    return output + (preparing ? "" : approvalDetails(handoff, applying.approval, options.approve !== false)) +
-      receiptDetails(preparing ? {} : handoff, applying.approval, applying.receipt, options) +
+      return '<li><span class="case__slot-name">' + esc(slot) + '</span><span data-applying-file="' + fileData + '">' + link(file.url, file.filename, true) + "</span>" +
+        '<span class="case__slot-need" data-required="' + (file.required ? "true" : "false") + '">' + (file.required ? "Required" : "Optional") + "</span></li>";
+    }).join("") + "</ul>";
+    if (approval && confirmed) readyHtml += approval;
+    if (!preparing) readyHtml += handoffDetails(handoff);
+    readyHtml += receiptDetails(preparing ? {} : handoff, applying.approval, applying.receipt, options);
+    if (!readyHtml) readyHtml = '<p class="case__quiet">Files and the handoff appear here once the checks pass.</p>';
+    if (handoff.detail && (!form || handoff.detail !== form.detail) && decisions.indexOf(handoff.detail) === -1) decide = "<p>" + esc(handoff.detail) + "</p>" + decide;
+    return '<section class="case__section case__section--applying" aria-label="Applying" data-applying-panel data-applying-version="' + esc(handoff.version) +
+      '" data-applying-destination="' + esc(handoff.destination) + '" data-applying-receipt-id="' + esc(applying.receipt && applying.receipt.id) + '">' +
+      '<div class="case__view-head"><div><h3 class="case__section-title">Application prep</h3>' +
+      '<p class="case__workflow-state" data-tone="' + tone(overall) + '">' + esc(STATUS[overall] || "Preparing application") + "</p></div></div>" +
+      '<div class="case__app-grid">' +
+      '<section class="case__app-group" data-group="decide" data-empty="' + (decisions.length || (approval && !confirmed) ? "false" : "true") + '"><h4>Needs your decision</h4>' + decide + "</section>" +
+      '<section class="case__app-group" data-group="checked"><h4>What’s been checked</h4><ul class="case__checks">' + formDetails(form, jobs.form, decisions, retry) + auditDetails(applying.audit, jobs.audit, retry) + "</ul></section>" +
+      '<section class="case__app-group" data-group="ready"><h4>Ready to use</h4>' + readyHtml + "</section>" +
+      "</div>" +
       '<p class="case__notice" role="status" aria-live="polite" data-applying-feedback></p></section>';
   }
 

@@ -122,17 +122,21 @@ describe("The Case renders every block from the model", () => {
     };
     const html = renderHtml(model({ workflow: { role: { dossier, decision: "hold", jobs: {} }, transport: {} } }));
     assert.match(html, /Employer posting/);
-    assert.match(html, /First employer paragraph\.\n\nUse &lt;example&gt; exactly/);
-    assert.match(html, /<dt>Schedule<\/dt><dd>Not stated/);
+    assert.match(html, /<p>First employer paragraph\.<\/p><p>Use &lt;example&gt; exactly/, "the posting text renders upfront, escaped once");
+    assert.doesNotMatch(html, /data-case-disclosure="posting"/, "the posting is not hidden behind a disclosure");
+    assert.match(html, /<dt>Work arrangement<\/dt><dd>Remote in the US/);
+    assert.doesNotMatch(html, /Not stated/, "empty facts are suppressed instead of filled with Not stated");
+    assert.match(html, /doesn’t state pay or schedule/);
     assert.match(html, /Led accessible forms work for a small team\./);
-    assert.match(html, /approved:forms/);
-    assert.match(html, /Schedule still unknown/);
-    assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">Hold/);
-    assert.match(html, /data-action="workflow-draft" data-dossier-version="dossier-fixture-1">Create résumé and cover letter/);
+    assert.match(html, /From Approved evidence · Team lead/, "evidence provenance is labelled in words");
+    assert.doesNotMatch(html, />[^<]*approved:forms/, "raw evidence IDs stay out of the visible text");
+    assert.match(html, /class="case__gaps"[\s\S]*?Schedule still unknown/, "gaps get their own place");
+    assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">[\s\S]*?Hold<\/span>/);
+    assert.match(html, /data-action="workflow-draft"[^>]*data-dossier-version="dossier-fixture-1">Create résumé and cover letter/);
     assert.match(html, /Office V3 voice/);
     assert.doesNotMatch(html, /Consulting client|Prospect introduction|data-workflow-input="audience"/);
     assert.match(html, /approved-fixture-11/);
-    assert.match(html, /Read posting text/);
+    assert.match(html, /What the posting says/);
     assert.doesNotMatch(html, /AI summary|In their words|data-action="resume-cover"/);
   });
 
@@ -146,7 +150,7 @@ describe("The Case renders every block from the model", () => {
     assert.match(html, /Needs one detail/);
     assert.match(html, /Paste the description to proceed/);
     assert.match(html, /Queued work resumes when the workflow API is reachable/);
-    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*>PDF/);
+    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*><span>PDF<\/span>/);
     assert.doesNotMatch(html, /Retry source check|data-action="workflow-draft"/);
   });
 

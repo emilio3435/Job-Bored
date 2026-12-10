@@ -197,6 +197,8 @@ test("the Applying panel renders track decisions and escapes portal-controlled l
   });
   assert.match(html, /Ready for review/);
   assert.match(html, /Checked fields and uploads/);
+  assert.match(html, /data-group="decide"[\s\S]*?Needs your decision[\s\S]*?data-group="checked"[\s\S]*?What’s been checked[\s\S]*?data-group="ready"[\s\S]*?Ready to use/,
+    "the panel separates what needs a decision, what was checked and what is ready");
   assert.match(html, /Northwind-Resume\.docx/);
   assert.match(html, /&lt;svg onload=evil\(\)&gt;/);
   assert.doesNotMatch(html, /href="javascript|<svg|<script>/);
