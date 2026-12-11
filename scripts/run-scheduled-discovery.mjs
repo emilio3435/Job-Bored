@@ -19,14 +19,7 @@ import {
   workerConfigPath,
 } from "./lib/schedule.mjs";
 import { spawnNpm } from "./lib/spawn-npm.mjs";
-import {
-  claimScheduledDay,
-  scheduledDispatchDir,
-} from "./lib/scheduled-claim.mjs";
-import {
-  configuredSheetIdCandidate,
-  pickWorkerConfigPayload,
-} from "./lib/worker-config-shape.mjs";
+import { pickWorkerConfigPayload } from "./lib/worker-config-shape.mjs";
 import {
   profileToDiscoveryIntent,
   readUserProfile,
@@ -39,9 +32,9 @@ const FAIL_PREFIX = "scheduled-discovery";
 // HOLES §0.11: the dispatch POST gets a generous 60 s to be accepted.
 export const DEFAULT_DISPATCH_TIMEOUT_MS = 60_000;
 /**
- * Exit status when nothing was sent because no worker answered and
- * --no-start-worker forbade starting one (EX_TEMPFAIL). The desktop timer
- * retries later the same day on this status instead of spending the day.
+ * Exit status when provably nothing was sent (EX_TEMPFAIL): no worker
+ * answered under --no-start-worker, the connection was refused, or the
+ * worker was busy with another run. A scheduler may retry later.
  */
 export const EXIT_WORKER_UNAVAILABLE = 75;
 
@@ -70,14 +63,11 @@ Options:
   --dry-run       Print the payload JSON instead of POSTing it.
   --no-start-worker
                   Do not start a worker when none answers; exit ${EXIT_WORKER_UNAVAILABLE}
-                  instead (the desktop app supervises its own worker).
-  --day YYYY-MM-DD
-                  The local day a scheduled-local run is for (the desktop
-                  timer passes it). Default: today.
-  --desktop-timer Set by the JobBored desktop app's daily timer. On macOS a
-                  scheduled-local run without it is refused: the desktop
-                  app is the only local scheduler there.
+                  instead.
   --help, -h      Show this message.
+
+On macOS a scheduled-local run is refused: the launchd daily refresh is
+retired and daily scheduling moves into the JobBored desktop app.
 `);
   process.exit(code);
 }
@@ -90,8 +80,6 @@ export function parseArgs(argv) {
     dispatchTimeoutMs: DEFAULT_DISPATCH_TIMEOUT_MS,
     dryRun: false,
     startWorker: true,
-    desktopTimer: false,
-    day: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -104,19 +92,7 @@ export function parseArgs(argv) {
       out.startWorker = false;
       continue;
     }
-    if (arg === "--desktop-timer") {
-      out.desktopTimer = true;
-      continue;
-    }
     const next = argv[i + 1];
-    if (arg === "--day") {
-      if (!next || !/^\d{4}-\d{2}-\d{2}$/.test(next)) {
-        fail("--day must be YYYY-MM-DD");
-      }
-      out.day = next;
-      i += 1;
-      continue;
-    }
     if (
       arg === "--trigger" ||
       arg === "--sheet-id" ||
@@ -314,40 +290,21 @@ function buildPreferencesContext(env) {
 }
 
 /**
- * One sheet for this Mac: on a local scheduled run, the sheet the dashboard
- * saved into worker-config.json wins over a --sheet-id baked into an old
- * scheduler job, and a disagreement is logged. Other triggers (GitHub
- * Actions, Apps Script, cli) keep the original order unchanged: --sheet-id,
- * then the sheet env vars, then the config.
- * @param {Record<string, any>} rawWorkerConfig the file as read (any wrapper)
+ * The sheet to send: an explicit --sheet-id, then the sheet env vars, then
+ * the worker config (unchanged order, so a cron/systemd/Task Scheduler job
+ * that pins a sheet keeps it). The stale-sheet problem came from the retired
+ * macOS launchd job; on macOS scheduled-local runs are refused.
+ * @param {Record<string, any>} rawWorkerConfig the file as read
  */
-export function resolveSheetId(args, env, rawWorkerConfig, warn = () => {}) {
-  const passed = normalizeSheetIdCandidate(args.sheetId);
-  const fromEnv =
+export function resolveSheetId(args, env, rawWorkerConfig) {
+  return (
+    normalizeSheetIdCandidate(args.sheetId) ||
     normalizeSheetIdCandidate(env.BROWSER_USE_DISCOVERY_SHEET_ID) ||
     normalizeSheetIdCandidate(env.JOBBORED_SHEET_ID) ||
-    normalizeSheetIdCandidate(env.SHEET_ID);
-  const localSchedule = (args.trigger || "scheduled-local") === "scheduled-local";
-  if (!localSchedule) {
-    return (
-      passed ||
-      fromEnv ||
-      normalizeSheetIdCandidate(rawWorkerConfig && rawWorkerConfig.sheetId) ||
-      readWorkerConfigSheetId()
-    );
-  }
-  const configured = normalizeSheetIdCandidate(
-    configuredSheetIdCandidate(rawWorkerConfig),
+    normalizeSheetIdCandidate(env.SHEET_ID) ||
+    normalizeSheetIdCandidate(rawWorkerConfig && rawWorkerConfig.sheetId) ||
+    readWorkerConfigSheetId()
   );
-  if (configured) {
-    if (passed && passed !== configured) {
-      warn(
-        `--sheet-id ${passed} differs from the dashboard's sheet ${configured} in ${workerConfigPath}; using the dashboard's sheet.`,
-      );
-    }
-    return configured;
-  }
-  return passed || fromEnv || readWorkerConfigSheetId();
 }
 
 function resolvePort(args, env) {
@@ -482,19 +439,15 @@ function hasPayloadIntent(payload) {
 }
 
 /**
- * On macOS the desktop app's timer is the only local scheduler: a
- * scheduled-local run started any other way (an old launchd job left on
- * disk, a manual command) is refused, so it can neither double a day nor
- * ignore the dashboard's off switch.
- * @param {{ trigger: string, desktopTimer: boolean }} args
+ * The macOS launchd daily refresh is retired (owner decision 2026-12-10) and
+ * daily scheduling moves into the JobBored desktop app in a follow-up. Until
+ * then a scheduled-local run on macOS (an old launchd job left on disk) is
+ * refused, so it cannot run on stale settings or a stale sheet.
+ * @param {{ trigger: string }} args
  * @param {string} osPlatform
  */
 export function refusesLocalSchedule(args, osPlatform) {
-  return (
-    args.trigger === "scheduled-local" &&
-    osPlatform === "darwin" &&
-    !args.desktopTimer
-  );
+  return args.trigger === "scheduled-local" && osPlatform === "darwin";
 }
 
 /**
@@ -539,9 +492,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   const env = { ...parseDotEnv(envPath), ...process.env };
   const rawWorkerConfig = readJson(workerConfigPath);
-  const sheetId = resolveSheetId(args, env, rawWorkerConfig, (message) =>
-    console.warn(`${FAIL_PREFIX}: ${message}`),
-  );
+  const sheetId = resolveSheetId(args, env, rawWorkerConfig);
   const workerConfig = pickWorkerConfigPayload(rawWorkerConfig, sheetId);
   let profilePath;
   try {
@@ -580,7 +531,7 @@ async function main() {
 
   if (refusesLocalSchedule(args, platform())) {
     console.error(
-      `${FAIL_PREFIX}: on macOS the JobBored desktop app runs the daily schedule; nothing sent. Remove an old launchd job with: npm run schedule:uninstall-local`,
+      `${FAIL_PREFIX}: on macOS the launchd daily refresh is retired and daily scheduling is moving into the JobBored desktop app; nothing sent. Use Find jobs in the dashboard meanwhile. Remove an old launchd job with: npm run schedule:uninstall-local`,
     );
     return;
   }
@@ -590,41 +541,6 @@ async function main() {
     fail(`BROWSER_USE_DISCOVERY_WEBHOOK_SECRET is not set in ${envPath}.`);
   }
   const port = resolvePort(args, env);
-  // Today's scheduled run is recorded in scripts/lib/scheduled-claim.mjs:
-  // claimed before anything is sent, marked "sent" before the request
-  // leaves, and released on every path that provably sent nothing.
-  let claim = null;
-  let sent = false;
-  if (args.trigger === "scheduled-local") {
-    const result = claimScheduledDay(
-      scheduledDispatchDir({ env }),
-      new Date(),
-      // The desktop timer passes the day it decided on, so a run it starts
-      // just before midnight never claims tomorrow's slot.
-      { day: args.day },
-    );
-    if (result.status === "sent") {
-      console.log(
-        `${FAIL_PREFIX}: today's scheduled run was already sent; nothing to do.`,
-      );
-      return;
-    }
-    if (result.status === "busy") {
-      console.error(
-        `${FAIL_PREFIX}: another scheduled run is starting right now; nothing sent.`,
-      );
-      process.exit(EXIT_WORKER_UNAVAILABLE);
-    }
-    claim = result.handle;
-    process.on("exit", () => {
-      if (claim && !sent) claim.release();
-    });
-    // The desktop app stops a runner with SIGTERM on quit; exit normally so
-    // the hook above gives back a day that was claimed but never sent.
-    for (const signal of ["SIGTERM", "SIGINT"]) {
-      process.on(signal, () => process.exit(sent ? 143 : EXIT_WORKER_UNAVAILABLE));
-    }
-  }
   if (!args.startWorker) {
     if (!(await isWorkerHealthy(port))) {
       console.error(
@@ -640,19 +556,6 @@ async function main() {
   const url = `http://127.0.0.1:${port}/webhook`;
   let response;
   let text;
-  if (claim) {
-    try {
-      claim.markSent();
-    } catch (error) {
-      console.error(
-        `${FAIL_PREFIX}: could not record today's run (${
-          error instanceof Error ? error.message : String(error)
-        }); nothing sent.`,
-      );
-      process.exit(EXIT_WORKER_UNAVAILABLE);
-    }
-    sent = true;
-  }
   try {
     response = await fetch(url, {
       method: "POST",
@@ -668,10 +571,6 @@ async function main() {
     // A refused connection means the request never left: the worker went
     // away between the health probe and the POST. Nothing was sent.
     if (isConnectionRefused(error)) {
-      if (claim) {
-        sent = false;
-        claim.release();
-      }
       console.error(
         `${FAIL_PREFIX}: worker on 127.0.0.1:${port} refused the connection; nothing sent.`,
       );
@@ -687,29 +586,15 @@ async function main() {
     throw error;
   }
   if (isRunActiveRefusal(response.status, text)) {
-    // The worker is busy with another run and accepted nothing; the day
-    // stays open so the scheduler retries once the worker is idle.
-    if (claim) {
-      sent = false;
-      claim.release();
-    }
+    // The worker is busy with another run and accepted nothing.
     console.error(
       `${FAIL_PREFIX}: the worker is busy with another run; nothing sent.`,
     );
     process.exit(EXIT_WORKER_UNAVAILABLE);
   }
   if (!response.ok) {
-    // A 4xx is a refusal before any work (a bad request, a missing Sheets
-    // credential): give the day back so a fix later today still gets its run.
-    // A 5xx may come after the run started (a synchronous worker records the
-    // run, then fails), so the day stays spent to avoid a second run.
-    const refusedBeforeWork = response.status >= 400 && response.status < 500;
-    if (claim && refusedBeforeWork) {
-      sent = false;
-      claim.release();
-    }
     fail(
-      refusedBeforeWork
+      response.status >= 400 && response.status < 500
         ? `POST ${url} was refused with HTTP ${response.status}; nothing was accepted: ${redactRunTokens(text)}`
         : `POST ${url} failed with HTTP ${response.status}; the run may have started — check Runs before running it again: ${redactRunTokens(text)}`,
     );

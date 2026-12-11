@@ -23,7 +23,6 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
-import { createDailyDiscovery } from "./daily-discovery.mjs";
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
@@ -41,8 +40,6 @@ let supervisor = null;
 let supervisorReady = null;
 /** @type {ReturnType<typeof createUpdater> | null} */
 let updater = null;
-/** @type {ReturnType<typeof createDailyDiscovery> | null} */
-let dailyDiscovery = null;
 /** @type {Tray | null} */
 let tray = null;
 /** @type {ReturnType<typeof createLogSink> | null} */
@@ -191,7 +188,6 @@ function refreshTray() {
 
 async function installUpdate() {
   quitting = true;
-  dailyDiscovery?.stop();
   await supervisor?.stop();
   if (!updater?.installNow()) app.exit(0);
 }
@@ -228,8 +224,7 @@ async function firstRunOffers(/** @type {string} */ home, /** @type {string} */ 
         detail:
           `An earlier setup left ${agents.length} background helper${agents.length === 1 ? "" : "s"} running ` +
           `(${agents.map((a) => a.label).join(", ")}). The app can turn them off and keep JobBored running itself. ` +
-          "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back. " +
-          "The old daily refresh (com.jobbored.refresh) is turned off either way: the app's own daily timer replaces it.",
+          "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back.",
         buttons: ["Turn them off", "Keep them"],
         defaultId: 0,
         cancelId: 1,
@@ -279,16 +274,14 @@ async function runApp() {
   );
   tray.setToolTip("JobBored");
 
-  const runtimeEnv = await loadRuntimeEnv(appRoot);
-  const baseEnv = childBaseEnv(process.env, tmp);
   supervisor = createSupervisor({
     appRoot,
     home,
     execPath: process.execPath,
     desktopVersion: app.getVersion(),
     ports: DEFAULT_PORTS,
-    runtimeEnv,
-    baseEnv,
+    runtimeEnv: await loadRuntimeEnv(appRoot),
+    baseEnv: childBaseEnv(process.env, tmp),
     onChange: refreshTray,
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
@@ -306,85 +299,10 @@ async function runApp() {
   supervisorReady = supervisor.start().catch((err) => log(`supervisor start failed: ${err.message}`));
   ready = true;
   await supervisorReady;
-
-  // The one daily discovery timer (replaces the launchd refresh job). It
-  // follows the dashboard's schedule setting and reuses the worker's env.
-  if (!quitting) await startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv });
   if (pendingTarget) {
     const target = pendingTarget;
     pendingTarget = null;
     await openTarget(target);
-  }
-}
-
-const LEGACY_REFRESH_LABEL = "com.jobbored.refresh";
-
-/**
- * Starts the daily discovery timer, the only local scheduler on macOS (the
- * runner refuses scheduled-local runs it did not start).
- * @param {{ appRoot: string, home: string, runtimeEnv: any, baseEnv: Record<string, string> }} options
- */
-async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
-  try {
-    const sup = supervisor;
-    if (!sup) return;
-    const lib = (name) => import(pathToFileURL(join(appRoot, "scripts", "lib", name)).href);
-    const [configShape, claims] = await Promise.all([lib("worker-config-shape.mjs"), lib("scheduled-claim.mjs")]);
-    if (quitting) return;
-    // The launchd daily refresh is retired: this timer is the only local
-    // scheduler. Retire a leftover com.jobbored.refresh on every start (its
-    // plist is moved to ~/.jobbored/launchagents-disabled, so it can be put
-    // back), whatever was chosen for the other helpers. If it cannot be
-    // retired, the timer does not start, so a day never gets two schedulers.
-    const workerSpec = runtimeEnv.resolveWorkerEnv({
-      appRoot,
-      home,
-      execPath: process.execPath,
-      desktop: true,
-      desktopVersion: app.getVersion(),
-      ports: DEFAULT_PORTS,
-      baseEnv,
-    });
-    const uid = process.getuid?.() ?? -1;
-    if (uid >= 0) {
-      const legacy = { home, uid, labels: [LEGACY_REFRESH_LABEL] };
-      if ((await listJobBoredLaunchAgents(legacy)).length) {
-        const result = await migrateLaunchAgents({ ...legacy, consent: true });
-        log(`retired the launchd daily refresh: ${result.migrated.map((m) => m.movedTo || m.label).join(", ") || "nothing moved"}`);
-        if ((await listJobBoredLaunchAgents(legacy)).length) {
-          log("daily discovery timer not started: the old launchd daily refresh could not be retired");
-          return;
-        }
-        // The old job kept no record of today's run and may already have
-        // sent one: count today as done, so the timer starts tomorrow and
-        // the handoff day never gets a second run.
-        const dispatchDir = claims.scheduledDispatchDir({ env: workerSpec.env, cwd: workerSpec.cwd || appRoot });
-        claims.recordSentDay(dispatchDir, claims.localDay(new Date()), "launchd daily refresh retired today");
-      }
-    }
-    if (quitting) return;
-    dailyDiscovery = createDailyDiscovery({
-      appRoot,
-      home,
-      workerSpec,
-      configShape,
-      claims,
-      // Only the worker this app started, from the same spec and config the
-      // timer reads. A worker it merely attached to may use another config
-      // (another sheet), so scheduled runs wait until the app runs its own.
-      isWorkerReady: () => {
-        const worker = sup.snapshot().worker;
-        // "running" with a pid: the supervisor's own live child. While it
-        // replaces a worker the child is cleared before the state changes,
-        // so a missing pid means "not ours right now".
-        return worker?.state === "running" && Number.isInteger(worker.pid) && worker.pid > 0;
-      },
-      onOutput: (chunk) => logs?.child("discovery", chunk),
-      log,
-    });
-    dailyDiscovery.start();
-  } catch (err) {
-    log(`daily discovery timer not started: ${err instanceof Error ? err.message : err}`);
   }
 }
 
@@ -488,7 +406,6 @@ app.on("before-quit", (event) => {
   quitting = true;
   log("quitting: stopping the services this app started");
   updater?.stop();
-  dailyDiscovery?.stop();
   supervisor.stop().finally(() => app.exit(0));
 });
 

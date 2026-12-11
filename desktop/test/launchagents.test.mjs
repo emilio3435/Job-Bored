@@ -145,25 +145,3 @@ test("R19: bad home or uid throws before any launchctl call", async () => {
     f.cleanup();
   }
 });
-
-test("STREAMLINE v2-B2: retiring only the daily refresh leaves the other helpers alone", async () => {
-  const f = fixture();
-  try {
-    const labels = ["com.jobbored.refresh"];
-    assert.deepEqual((await listJobBoredLaunchAgents({ home: f.home, uid: 501, launchctl: f.launchctl, labels })).map((a) => a.label), labels);
-    const result = await migrateLaunchAgents({ consent: true, home: f.home, uid: 501, launchctl: f.launchctl, labels });
-    assert.deepEqual(result.migrated.map((m) => m.label), labels);
-    assert.equal(existsSync(join(f.dir, "com.jobbored.refresh.plist")), false);
-    for (const other of LABELS.filter((l) => l !== "com.jobbored.refresh")) {
-      assert.equal(existsSync(join(f.dir, other + ".plist")), true, other);
-    }
-    assert.deepEqual(await listJobBoredLaunchAgents({ home: f.home, uid: 501, launchctl: f.launchctl, labels }), []);
-    assert.deepEqual(
-      (await listJobBoredLaunchAgents({ home: f.home, uid: 501, launchctl: f.launchctl, labels: ["not.a.jobbored.label"] })),
-      [],
-      "labels outside the fixed five are ignored",
-    );
-  } finally {
-    f.cleanup();
-  }
-});

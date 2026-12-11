@@ -1,6 +1,6 @@
 # Schedule / automation
 
-Cross-platform recurring discovery without a maintainer-hosted service. Install a local scheduler (launchd / systemd / Windows Task Scheduler) or generate a GitHub Actions workflow.
+Cross-platform recurring discovery without a maintainer-hosted service. Install a local scheduler (systemd / Windows Task Scheduler; macOS scheduling is moving into the desktop app) or generate a GitHub Actions workflow.
 
 ## Surface
 
@@ -8,7 +8,7 @@ Discovery drawer → Automation → Schedule. Implemented in the settings discov
 
 ## Scripts
 
-- `scripts/install-schedule.mjs`, `scripts/uninstall-schedule.mjs` — local scheduler install/remove on Linux and Windows; on macOS the desktop app's timer (`desktop/daily-discovery.mjs`) is the only scheduler and `npm run schedule:uninstall-local` removes an old launchd job
+- `scripts/install-schedule.mjs`, `scripts/uninstall-schedule.mjs` — local scheduler install/remove on Linux and Windows; on macOS the launchd refresh is retired (desktop-app scheduling is a follow-up) and `npm run schedule:uninstall-local` removes an old job
 - `scripts/install-discovery-tunnel-autostart.mjs`, `scripts/uninstall-discovery-tunnel-autostart.mjs` — local tunnel autostart
 - `scripts/discovery-keep-alive.mjs` — watches ngrok tunnel rotation and updates the relay target
 - `scripts/install-cloudflare-relay.mjs` — Cloudflare Worker deploy helper

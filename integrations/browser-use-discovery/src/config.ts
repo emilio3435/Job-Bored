@@ -939,35 +939,17 @@ export async function loadStoredWorkerConfig(
 // dev-server, is not covered by this lock.)
 const workerConfigWriteChains = new Map<string, Promise<unknown>>();
 
-const SHEET_GROUP_KEYS = ["sheets", "workers", "workspaces", "bySheetId", "configs"] as const;
-
-/** In a grouped config, switch off enabled local schedules on other sheets. */
-function disableOtherLocalSchedules(document: AnyRecord, keepSheetId: string): void {
-  for (const key of SHEET_GROUP_KEYS) {
-    const group = document[key];
-    if (!isPlainRecord(group)) continue;
-    for (const [sheetId, entry] of Object.entries(group as AnyRecord)) {
-      if (sheetId === keepSheetId || !isPlainRecord(entry)) continue;
-      const schedule = (entry as AnyRecord).schedule;
-      if (isPlainRecord(schedule) && parseBoolean((schedule as AnyRecord).enabled, false) && (schedule as AnyRecord).mode === "local") {
-        (entry as AnyRecord).schedule = { ...(schedule as AnyRecord), enabled: false };
-      }
-    }
-  }
-}
 
 /**
  * One serialized write of a sheet entry. `mutate` (optional) computes the
  * mutations from the entry as it is inside the write lock, so a decision
  * based on the current value cannot race another save; returning null writes
- * nothing. `exclusiveLocalSchedule` turns off an enabled local schedule on
- * every other sheet of a grouped config (one scheduled sheet per machine).
+ * nothing.
  */
 export type StoredWorkerConfigUpsertInput = {
   sheetId: string;
   mutations: Partial<StoredWorkerConfig>;
   mutate?: (existing: StoredWorkerConfig) => Partial<StoredWorkerConfig> | null;
-  exclusiveLocalSchedule?: boolean;
 };
 
 export function upsertStoredWorkerConfig(
@@ -1022,9 +1004,6 @@ async function upsertStoredWorkerConfigUnlocked(
     input.sheetId,
     merged as unknown as Record<string, unknown>,
   );
-  if (input.exclusiveLocalSchedule && merged.schedule?.enabled && merged.schedule.mode === "local") {
-    disableOtherLocalSchedules(nextDocument, input.sheetId);
-  }
   const tmpPath = `${pathname}.tmp-${Date.now()}-${Math.random()
     .toString(36)
     .slice(2, 10)}`;

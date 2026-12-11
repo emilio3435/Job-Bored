@@ -1917,7 +1917,7 @@
   function describeOsArtifact(platform) {
     switch (platform) {
       case "darwin":
-        return "macOS detected — the JobBored desktop app runs this schedule while it is open; no install command is needed. (Old launchd jobs: npm run schedule:uninstall.)";
+        return "macOS detected — the old launchd daily refresh is retired and daily scheduling is moving into the JobBored desktop app. Until then, run discovery with Find jobs. (Remove an old launchd job: npm run schedule:uninstall.)";
       case "linux":
         return "Linux detected — the install command will register a systemd user timer (or crontab as fallback).";
       case "win32":
@@ -2127,11 +2127,6 @@
     if (els.scheduleLocalCopyInstall) {
       els.scheduleLocalCopyInstall.hidden = !installable;
     }
-    // On macOS the enable checkbox is the off switch; old launchd jobs are
-    // retired by the desktop app, so there is no uninstall command to copy.
-    if (els.scheduleLocalCopyUninstall) {
-      els.scheduleLocalCopyUninstall.hidden = !installable;
-    }
   }
 
   function applyCloudUiFromState() {
@@ -2226,10 +2221,6 @@
   var scheduleStatusRetryTimerId = null;
   var scheduleStatusRetryAttempt = 0;
   var SCHEDULE_STATUS_RETRY_DELAYS_MS = [300, 800, 2000, 5000];
-  // After enabling, re-check until the desktop timer's next tick (60 s).
-  var scheduleInstallFollowups = 0;
-  var SCHEDULE_INSTALL_FOLLOWUP_MAX = 3;
-  var SCHEDULE_INSTALL_FOLLOWUP_MS = 70000;
 
   async function fetchScheduleStatus() {
     var config = resolveWebhookConfig();
@@ -2263,20 +2254,6 @@
       var data = await postProfileEndpoint({ mode: "schedule-status" }, 10000);
       if (data && data.ok === true) {
         renderLocalBadge(data);
-        // The desktop app's timer reads the schedule once a minute, so right
-        // after enabling it the badge can say "Not installed yet". Look
-        // again a few times so it settles on the real state.
-        var awaitingTimer =
-          data.installed !== true &&
-          data.schedule &&
-          data.schedule.enabled === true &&
-          data.schedule.mode === "local";
-        if (awaitingTimer && scheduleInstallFollowups < SCHEDULE_INSTALL_FOLLOWUP_MAX) {
-          scheduleInstallFollowups += 1;
-          window.setTimeout(fetchScheduleStatus, SCHEDULE_INSTALL_FOLLOWUP_MS);
-        } else if (!awaitingTimer) {
-          scheduleInstallFollowups = 0;
-        }
       }
       return data;
     } catch (err) {

@@ -267,49 +267,6 @@ test("POST /discovery-profile mode:schedule-status returns installed:false when 
   }
 });
 
-test("POST /discovery-profile mode:schedule-status counts a live desktop timer serving this sheet as installed", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
-  const heartbeatPath = join(dir, "desktop-timer.json");
-  const now = Date.parse("2026-12-10T15:00:00.000Z");
-  try {
-    const statusFor = async (schedule: Record<string, unknown>, sheetId = "sheet_abc123") => {
-      const response = await handleDiscoveryProfileWebhook(
-        {
-          method: "POST",
-          headers: { "x-discovery-secret": "secret-xyz" },
-          bodyText: requestBody({ mode: "schedule-status", sheetId }),
-        },
-        {
-          runtimeConfig: makeRuntimeConfig(),
-          scheduleInstalledPath: join(dir, "schedule-installed.json"),
-          desktopTimerHeartbeatPath: heartbeatPath,
-          nowMs: () => now,
-          loadStoredWorkerConfig: async () => makeStoredConfig({ schedule } as never),
-        },
-      );
-      assert.equal(response.status, 200);
-      return JSON.parse(response.body);
-    };
-    const beat = (ageMs: number, sheetId: string) =>
-      writeFile(heartbeatPath, JSON.stringify({ pid: 1, updatedAt: new Date(now - ageMs).toISOString(), sheetId }));
-    const local = { enabled: true, hour: 8, minute: 15, mode: "local" };
-
-    assert.equal((await statusFor(local)).installed, false, "no heartbeat");
-    await beat(30_000, "sheet_abc123");
-    assert.equal((await statusFor(local)).installed, true, "fresh heartbeat for this sheet");
-    assert.equal((await statusFor({ ...local, enabled: false })).installed, false);
-    assert.equal((await statusFor({ ...local, mode: "github" })).installed, false);
-    assert.equal((await statusFor(local, "sheet_other456")).installed, false, "timer serves another sheet");
-    await beat(30_000, "");
-    assert.equal((await statusFor(local)).installed, false, "a heartbeat naming no sheet certifies none");
-    await beat(30_000, "sheet_abc123");
-    await beat(10 * 60_000, "sheet_abc123");
-    assert.equal((await statusFor(local)).installed, false, "stale heartbeat: the app is not running");
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("POST /discovery-profile mode:refresh resolves sheetId from worker-config when scheduler omits it", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jobbored-refresh-sheet-"));
   const configPath = join(dir, "worker-config.json");
@@ -578,28 +535,6 @@ test("STREAMLINE v2-B6: overlapping saves (local on, GitHub off) keep the local 
     const stored = JSON.parse(await readFileAsync(configPath, "utf8"));
     assert.equal(stored.schedule.mode, "local");
     assert.equal(stored.schedule.enabled, true);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("STREAMLINE v2-B9: enabling the local schedule for one sheet turns it off on the others", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
-  try {
-    const configPath = join(dir, "worker-config.json");
-    await writeFile(
-      configPath,
-      JSON.stringify({ sheets: { sheetAAAAAAAAAAAAAAAA: { sheetId: "sheetAAAAAAAAAAAAAAAA", schedule: { enabled: true, mode: "local", hour: 8, minute: 0 } }, sheetBBBBBBBBBBBBBBBB: { sheetId: "sheetBBBBBBBBBBBBBBBB", schedule: { enabled: false } } } }),
-    );
-    const runtimeConfig = makeRuntimeConfig({ workerConfigPath: configPath });
-    const response = await handleDiscoveryProfileWebhook(
-      { method: "POST", headers: { "x-discovery-secret": "secret-xyz" }, bodyText: requestBody({ mode: "schedule-save", sheetId: "sheetBBBBBBBBBBBBBBBB", schedule: { enabled: true, mode: "local", hour: 9, minute: 0 } }) },
-      { runtimeConfig, loadStoredWorkerConfig: (id: string) => realLoad(runtimeConfig, id), upsertStoredWorkerConfig: realUpsert } as any,
-    );
-    assert.equal(response.status, 200);
-    const stored = JSON.parse(await readFileAsync(configPath, "utf8"));
-    assert.equal(stored.sheets.sheetBBBBBBBBBBBBBBBB.schedule.enabled, true);
-    assert.equal(stored.sheets.sheetAAAAAAAAAAAAAAAA.schedule.enabled, false, "one scheduled sheet per machine");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -25,7 +25,7 @@ That's it. While the dashboard tab is open in your browser, it'll re-run discove
 
 **Best for:** you have the discovery worker running locally (`npm run discovery:worker:start-local`) and want a real daily schedule without cloud setup.
 
-**macOS:** there is nothing to install. Turn on **"Runs daily on this computer,"** pick a time, and keep the JobBored desktop app running: its daily timer runs the search once a day after that time (catching up after sleep), and the badge shows **"Installed"** while the app's timer is running. The old launchd job is retired; the app turns off a leftover one, and `npm run schedule:uninstall` removes it by hand. The steps below are for Linux and Windows.
+**macOS:** the old launchd daily refresh is retired, so there is nothing to install. Daily scheduling on macOS is moving into the JobBored desktop app; until it ships, run discovery with **Find jobs**. `npm run schedule:uninstall` removes a leftover launchd job. The steps below are for Linux and Windows.
 
 1. In the Schedule card, find **"Runs daily on this computer."**
 2. Pick a time (e.g. `08:00`) — the card tells you which OS it detected.
@@ -41,7 +41,7 @@ That's it. While the dashboard tab is open in your browser, it'll re-run discove
 
 Under the hood, that one command:
 
-- **macOS** → nothing (prints a pointer to the desktop app; the launchd job is retired).
+- **macOS** → nothing (prints that the launchd job is retired and desktop-app scheduling is coming).
 - **Linux** → writes a **systemd user timer** at `~/.config/systemd/user/jobbored-refresh.timer` (or falls back to `crontab` if systemd user activation isn't available).
 - **Windows** → registers a **Task Scheduler** task `JobBoredRefresh` that runs `scripts/windows/refresh.ps1`.
 - Each OS path runs `scripts/run-scheduled-discovery.mjs`, which builds the current `command-center.discovery` payload at fire time and posts it to the worker's `/webhook` endpoint.
@@ -50,7 +50,7 @@ To uninstall (Linux/Windows): click **"Copy uninstall command"** and run `npm ru
 
 **Works on:** macOS / Linux / Windows. Detected from the browser.
 **Requires:** the local worker running when the schedule fires (otherwise the POST fails silently — check `state/schedule-installed.json` exists).
-**Downside:** the machine must be on. On macOS the desktop app catches up after sleep (it runs once that day as soon as it can); Linux systemd's `Persistent=true` also retries after sleep; Windows skips a missed day. To stop the schedule on macOS, untick **Enable** (there is no uninstall command).
+**Downside:** the machine must be on. Linux systemd's `Persistent=true` retries after sleep; Windows skips a missed day.
 
 **Secret safety:** local scheduler artifacts run the repo script and read `BROWSER_USE_DISCOVERY_WEBHOOK_SECRET` from `.env` at runtime. macOS launchd, Linux systemd/crontab, and Windows Task Scheduler artifacts should still be treated as local machine config, but they no longer need to embed the webhook secret in the generated command.
 

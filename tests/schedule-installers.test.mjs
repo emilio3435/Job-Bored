@@ -27,7 +27,7 @@ import { repoRoot } from "../scripts/lib/schedule.mjs";
 
 test("macOS installs no launchd refresh job: the desktop app runs the schedule", () => {
   assert.equal(scriptForPlatform("darwin"), null);
-  assert.match(MACOS_DESKTOP_SCHEDULE_MESSAGE, /desktop app runs the daily schedule/);
+  assert.match(MACOS_DESKTOP_SCHEDULE_MESSAGE, /launchd daily refresh is retired/);
   assert.equal(existsSync(join(repoRoot, "scripts", "install-launchd-refresh.mjs")), false);
   assert.equal(existsSync(join(repoRoot, "templates", "launchd", "com.jobbored.refresh.plist")), false);
   assert.match(scriptForPlatform("linux"), /install-cron-refresh\.mjs$/);

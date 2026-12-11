@@ -44,18 +44,19 @@ and dashboard discovery code. Supersedes the unfinished
 - [x] 1a. Daily runs read the profile. `scripts/run-scheduled-discovery.mjs`
       takes target roles, seniority and work mode from `profile.json`; the
       worker config only fills gaps (keywords, locations, lead cap).
-- [x] 1b. One sheet. The sheet the dashboard saved into the worker config wins
-      over a stale `--sheet-id` from an old launchd job, with a warning in the
-      log when they disagree.
-- [x] 1c. One daily timer. `desktop/daily-discovery.mjs` runs inside the
-      desktop app, follows the dashboard's schedule setting (on/off, hour,
-      minute), fires once a day, and catches up after sleep.
+- [x] 1b. One sheet. The stale sheet came from the launchd job; the launchd
+      refresh is retired and `scheduled-local` is refused on macOS, so no
+      scheduler can send to a stale sheet. The runner keeps the original sheet
+      order (pinned `--sheet-id`, env, config) for Linux/Windows schedulers.
+- [ ] 1c. **Deferred (Emilio, 2026-12-10)** to its own follow-up scope:
+      the desktop daily timer, its day record and its status UI, on branch
+      `feat/desktop-daily-timer` (31bcea16). Round-3 open ids carry there:
+      v2-B3, v2-B4, v2-B12, v2-B14, v2-B16, v2-B17, v2-B18, B14/B18. Until it
+      lands, macOS runs discovery with Find jobs.
 - [ ] 1d. Unattended saving. Needs a Google service account or OAuth token
       file for the worker (`BROWSER_USE_DISCOVERY_GOOGLE_SERVICE_ACCOUNT_FILE`
-      or `_OAUTH_TOKEN_FILE`). Emilio step; see the PR body.
-- [ ] 1e. Live proof. With the timer on, one daily run lands leads in the
-      dashboard's sheet using the current profile. Emilio step (turn on the
-      schedule in the dashboard, keep the desktop app running).
+      or `_OAUTH_TOKEN_FILE`). Emilio step; belongs with 1c.
+- [ ] 1e. Live proof of a daily run. Belongs with 1c.
 
 ## Stage 2: better leads
 
@@ -191,6 +192,21 @@ again (r2), with new ids:
 | v2-B12 | Upgrade day: old launchd run plus desktop run | Retiring the old job records today as sent (`recordSentDay`) |
 | v2-B13 | Snapshot / mergedUserProfile refilled marked empties | With `intentFromProfile`, only top-level and `searchPlan.query` count (contract updated) |
 | B14/B18 | Badge could stay "Not installed yet" after enabling | Card re-checks up to 3 times, 70 s apart, while enabled-local and not installed |
+
+### Round 3 and Emilio's decision
+
+Round 3 on 31bcea16: BLOCK, 9 blocking + 1 ship-later; every open id was in
+scheduled dispatch (timer, day record, status UI) or the runner's sheet rule.
+Emilio chose to defer the timer to a follow-up (2026-12-10). The narrowed
+release removes: the timer and its wiring, the day record, the
+`--desktop-timer`/`--day` paths, the config-wins sheet rule (v2-B15), the
+heartbeat status, the exclusive-local save (v2-B16) and the badge polling.
+It keeps: profile-driven intent with `intentFromProfile` (v2-B13 fixed),
+retiring the launchd installer with macOS `scheduled-local` refused, the
+overlapping-save guard (v2-B6 fixed), token redaction, clear "nothing sent"
+exits, and honest macOS copy. One Sol verification round runs on the narrowed
+revision; the deferred part restarts with three fresh rounds, its carried ids
+reopened as open.
 
 ## Progress log
 

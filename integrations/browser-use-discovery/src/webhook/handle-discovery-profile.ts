@@ -92,14 +92,6 @@ export type HandleDiscoveryProfileDependencies = {
   /** Optional override so tests can point schedule-status at a temp breadcrumb. */
   scheduleInstalledPath?: string;
   /**
-   * Heartbeat written each minute by the JobBored desktop app's daily timer
-   * (desktop/daily-discovery.mjs), naming the sheet it serves. Defaults to
-   * desktop-timer.json beside the worker config.
-   */
-  desktopTimerHeartbeatPath?: string;
-  /** Clock for heartbeat freshness (tests). */
-  nowMs?: () => number;
-  /**
    * Optional overrides so tests can inject canned profile and company results
    * without mocking Gemini. Production leaves these unset; the handler uses
    * the real `extractCandidateProfile` / `discoverCompaniesForProfile`.
@@ -1074,44 +1066,6 @@ function resolveScheduleInstalledPath(
   );
 }
 
-/** A heartbeat older than this means the desktop timer is not running. */
-const DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS = 3 * 60_000;
-
-function resolveDesktopTimerHeartbeatPath(
-  dependencies: HandleDiscoveryProfileDependencies,
-): string {
-  if (dependencies.desktopTimerHeartbeatPath) {
-    return dependencies.desktopTimerHeartbeatPath;
-  }
-  return join(dirname(resolveScheduleInstalledPath(dependencies)), "desktop-timer.json");
-}
-
-/**
- * True when the desktop app's daily timer is alive (heartbeat younger than
- * three minutes) and names this sheet. A heartbeat without a sheet id
- * certifies no sheet.
- */
-async function desktopTimerServes(
-  path: string,
-  sheetId: string,
-  nowMs: number,
-): Promise<boolean> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(path, "utf8"));
-  } catch {
-    return false;
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
-  const beat = parsed as { updatedAt?: unknown; sheetId?: unknown };
-  const updatedAt = Date.parse(String(beat.updatedAt || ""));
-  if (!Number.isFinite(updatedAt)) return false;
-  const age = nowMs - updatedAt;
-  if (age < -60_000 || age > DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS) return false;
-  const served = typeof beat.sheetId === "string" ? beat.sheetId.trim() : "";
-  return !!served && served === sheetId;
-}
-
 async function readScheduleInstalledBreadcrumb(
   path: string,
 ): Promise<ScheduleInstalledBreadcrumb | null> {
@@ -1345,10 +1299,6 @@ export async function handleDiscoveryProfileWebhook(
             }
             return { schedule: buildNext(current.schedule) };
           },
-          // One scheduled sheet per machine: enabling the local schedule
-          // here turns it off on other sheets of a grouped config.
-          exclusiveLocalSchedule:
-            requestedSchedule.enabled === true && requestedSchedule.mode === "local",
         },
       );
       if (kept) {
@@ -1404,24 +1354,17 @@ export async function handleDiscoveryProfileWebhook(
       const breadcrumb = await readScheduleInstalledBreadcrumb(
         resolveScheduleInstalledPath(dependencies),
       );
-      // The desktop app's timer counts as installed only while it is alive
-      // (a fresh heartbeat) and serving this sheet.
-      const desktopTimer = await desktopTimerServes(
-        resolveDesktopTimerHeartbeatPath(dependencies),
-        targetSheetId,
-        dependencies.nowMs ? dependencies.nowMs() : Date.now(),
-      );
       // A macOS ("darwin") breadcrumb belongs to the retired launchd refresh,
       // which no longer runs anything; only Linux and Windows installer
       // breadcrumbs still mean a scheduler is installed.
       const installerScheduler = !!breadcrumb && breadcrumb.platform !== "darwin";
       const installed =
-        (installerScheduler || desktopTimer) &&
+        installerScheduler &&
         existing?.schedule.enabled === true &&
         existing.schedule.mode === "local";
       const schedule = toScheduleResponse(
         existing?.schedule,
-        installed ? (installerScheduler ? breadcrumb?.installedAt : null) || null : undefined,
+        installed ? breadcrumb?.installedAt || null : undefined,
       );
       dependencies.log?.("discovery.profile.schedule_status", {
         enabled: schedule.enabled,
@@ -1432,16 +1375,12 @@ export async function handleDiscoveryProfileWebhook(
         ok: true,
         schedule,
         installed,
-        // The scheduler that actually runs it: the desktop timer when its
-        // heartbeat names this sheet, else whatever an installer recorded.
-        installedArtifact: desktopTimer
-          ? { platform: "desktop", path: "JobBored desktop app (daily timer)" }
-          : breadcrumb
-            ? {
-                platform: breadcrumb.platform,
-                path: breadcrumb.artifactPath,
-              }
-            : null,
+        installedArtifact: breadcrumb
+          ? {
+              platform: breadcrumb.platform,
+              path: breadcrumb.artifactPath,
+            }
+          : null,
       });
     } catch (error) {
       const message =
