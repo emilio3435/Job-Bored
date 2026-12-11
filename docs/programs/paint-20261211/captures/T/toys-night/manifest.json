@@ -1,0 +1,31 @@
+{
+  "head": "75207a3dbac5c9c37e0c0b6db771f12b75a35c9a",
+  "timestamp": "2026-12-11T21:43:59.208Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 159.0.8154.6",
+  "theme": "night",
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "toy-recap"
+  ],
+  "shots": [
+    {
+      "id": "toy-recap",
+      "width": 1440,
+      "file": "toy-recap-1440.png",
+      "ok": true,
+      "note": "{\"download\":\"jobbored-week-2026-12-11.png\",\"badge\":{\"count\":1,\"queueDue\":1,\"hrefKind\":\"data:image/png;base64,\"},\"cleared\":{\"count\":0,\"plainRestored\":true},\"shiftCheck\":{\"dawnBottom\":596,\"recapTop\":596,\"filename\":null}}; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "toy-recap",
+      "width": 390,
+      "file": "toy-recap-390.png",
+      "ok": true,
+      "note": "{\"download\":\"jobbored-week-2026-12-11.png\",\"badge\":{\"count\":1,\"queueDue\":1,\"hrefKind\":\"data:image/png;base64,\"},\"cleared\":{\"count\":0,\"plainRestored\":true},\"shiftCheck\":{\"dawnBottom\":475,\"recapTop\":475,\"filename\":null}}; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    }
+  ]
+}
