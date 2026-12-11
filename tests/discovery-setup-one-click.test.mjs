@@ -362,6 +362,20 @@ describe("C. Terminal commands always carry the folder", () => {
     );
   });
 
+  it("the runtime response's JOBBORED_HOME survives normalization into the command", () => {
+    const ui = loadUi();
+    const info = buildLocalRuntimeInfo(
+      { JOBBORED_DESKTOP: "1", JOBBORED_HOME: "/Volumes/Data/My JobBored" },
+      "/Applications/JobBored.app/Contents/Resources/app-bundle",
+    );
+    const hints = ui.normalizeDiscoveryRuntimeHints(JSON.parse(JSON.stringify(info)));
+    assert.equal(hints.jobboredHome, "/Volumes/Data/My JobBored");
+    assert.match(
+      ui.adaptDiscoveryCommandForRuntime("npm run cloudflare-relay:deploy -- --worker-name 'w'", hints),
+      /JOBBORED_HOME="\/Volumes\/Data\/My JobBored"/,
+    );
+  });
+
   it("runtime info reports a custom desktop JOBBORED_HOME, never in source mode or to tailnet callers", () => {
     const custom = buildLocalRuntimeInfo(
       { JOBBORED_DESKTOP: "1", JOBBORED_HOME: "/Volumes/Data/jb/" },

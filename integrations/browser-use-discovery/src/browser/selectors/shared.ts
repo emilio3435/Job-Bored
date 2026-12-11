@@ -66,12 +66,22 @@ function hasIsoCodeAmount(text: string): boolean {
   return false;
 }
 
+// A whole value that is only an amount or range in any currency symbol, with
+// an optional period and region label: "₱125,000–₱375,000 / month",
+// "₪30,000 (Israel)". Text around it ("Application fee: ₱500") does not count.
+const SYMBOL_AMOUNT = String.raw`(?:\p{Sc}\s?)?\d[\d,]*(?:\.\d+)?\s?[kKmM]?(?:\s?\p{Sc})?`;
+const SYMBOL_PAY_VALUE = new RegExp(
+  String.raw`^(?=[^]*\p{Sc})${SYMBOL_AMOUNT}(?:\s*(?:[-–—]|to)\s*${SYMBOL_AMOUNT})?` +
+    String.raw`(?:\s*(?:\/\s*|per\s+|an?\s+)(?:hour|day|week|month|year|2 weeks))?` +
+    String.raw`(?:\s*\([^()]{1,60}\))?$`,
+  "iu",
+);
+
 export function looksLikeCompensation(text: string): boolean {
   return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
     text,
   ) || WHOLE_PERIOD_PAY.test(text.trim()) || hasIsoCodeAmount(text) ||
-    // Any Unicode currency symbol beside an amount (₱125,000, ₪, ₫, ₦ …).
-    /\p{Sc}\s?\d|\d\s?\p{Sc}/u.test(text);
+    SYMBOL_PAY_VALUE.test(text.trim());
 }
 
 export function sanitizeCompensationText(input: string): string {

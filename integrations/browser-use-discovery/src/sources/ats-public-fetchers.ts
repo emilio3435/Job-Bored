@@ -518,7 +518,13 @@ function ashbyCompensation(body: Record<string, unknown>): string {
         stringField(tier, "currencyCode").toUpperCase() ===
           stringField(component, "currencyCode").toUpperCase() &&
         tier.minValue === component.minValue &&
-        tier.maxValue === component.maxValue,
+        tier.maxValue === component.maxValue &&
+        formatCompensationRange({
+          currency: tier.currencyCode,
+          min: tier.minValue,
+          max: tier.maxValue,
+          interval: tier.interval,
+        }) === text,
     );
     return match && match.title ? `${text} (${match.title})` : "";
   }

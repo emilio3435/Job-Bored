@@ -314,3 +314,20 @@ test("Ashby multi-currency pay with no matching tier leaves Salary empty", async
   if (!result.ok) return;
   assert.equal(result.rawListing.compensationText || "", "");
 });
+
+test("a currency symbol inside other text is not pay; a whole symbol range is", () => {
+  assert.equal(looksLikeCompensation("Application fee: ₱500"), false);
+  assert.equal(sanitizeCompensationText("Application fee: ₱500"), "");
+  assert.equal(looksLikeCompensation("₱125,000 / month"), true);
+  assert.equal(looksLikeCompensation("₪30,000–₪40,000 (Israel)"), true);
+});
+
+test("Ashby tier must match the summary's pay period, or Salary stays empty", async () => {
+  const body = ashbyMultiTier(140000);
+  body.jobs[0].compensation.summaryComponents[0].interval = "1 MONTH";
+  const { fetchImpl } = fetchCapturing(body);
+  const result = await fetchAshbyJob({ slug: "acme", jobId: "a1" }, { fetchImpl });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.rawListing.compensationText || "", "");
+});

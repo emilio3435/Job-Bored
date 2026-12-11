@@ -150,6 +150,8 @@ function normalizeDiscoveryRuntimeHints(data) {
       execPath: typeof node.execPath === "string" ? node.execPath.trim() : "",
     },
     wranglerAvailable: data.wranglerAvailable !== false,
+    jobboredHome:
+      typeof data.jobboredHome === "string" ? data.jobboredHome.trim() : "",
   };
 }
 
@@ -4233,6 +4235,7 @@ async function handleDiscoveryWizardAction(actionId) {
   // finish handler so its persist + goLiveDone gate can be driven behaviorally.
   ui._internal = {
     adaptDiscoveryCommandForRuntime,
+    normalizeDiscoveryRuntimeHints,
     buildDiscoveryTerminalCommand,
     buildRunInRepoCommand,
     buildDiscoveryRunCommandFileBody,

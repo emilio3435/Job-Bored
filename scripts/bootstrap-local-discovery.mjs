@@ -1548,10 +1548,12 @@ function readProcessStartMs(pid, { spawnSyncImpl = spawnSync } = {}) {
   try {
     const result = spawnSyncImpl("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
+      // UTC: a local time is ambiguous in the repeated fall-back hour.
+      env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
     });
     if (!result || result.error || result.status !== 0) return NaN;
-    return Date.parse(String(result.stdout || "").trim().replace(/\s+/g, " "));
+    const text = String(result.stdout || "").trim().replace(/\s+/g, " ");
+    return text ? Date.parse(`${text} UTC`) : NaN;
   } catch (_) {
     return NaN;
   }
