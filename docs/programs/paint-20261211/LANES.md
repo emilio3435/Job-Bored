@@ -10,9 +10,9 @@ Reports: `/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-<LANE>/.lan
 | B | feat/paint-B | block:01a266fe-209e-7ae1-83b2-e5e547178262 | DONE, merged (integrator floor: unit failing set == base, desktop icon test 6/6, lint, gitleaks) |
 | S | feat/paint-S | block:01a266fe-22fe-7403-8e3c-38af37d919f5 | launched 15:26 |
 | T | feat/paint-T | block:01a266fe-25a4-7bdb-9d51-eef56508f9dc | launched 15:26 |
-| P | feat/paint-P | block:01a266fe-282b-7347-b511-be16030d5071 | launched 15:26 |
-| L | feat/paint-L | block:01a266fe-2ab0-716b-8b33-4c75c5d12254 | launched 15:26 |
+| P | feat/paint-P | block:01a266fe-282b-7347-b511-be16030d5071 | DONE, merged after design review (integrator floor on the merge) |
+| L | feat/paint-L | block:01a266fe-2ab0-716b-8b33-4c75c5d12254 | DONE, merged after design review (integrator floor on the merge) |
 | D | feat/paint-D | block:01a266fe-2d90-7dee-b16b-8f4c79b8af9c | launched 15:26 |
-| M | feat/paint-M | block:01a266fe-7fc1-7343-a836-ddc19076a121 | launched 15:28 |
+| M | feat/paint-M | block:01a266fe-7fc1-7343-a836-ddc19076a121 | DONE, merged after design review (integrator floor on the merge) |
 | O | feat/paint-O | block:01a266fe-8015-7ef4-9344-18178fcf7f3f | DONE, merged (integrator floor on the merge: lint, typecheck, full unit suite; 2 load flakes pass in isolation) |
 | X | feat/paint-X | block:01a266fe-8069-7cbd-bce3-55abdf487776 | DONE, merged (integrator: lint + pinned tests on the merge; full suite deferred to quiet machine) |
