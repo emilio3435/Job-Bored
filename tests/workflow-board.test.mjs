@@ -347,3 +347,27 @@ test("B37/B39/B44 (s3 r2): a draft failure saved before slots existed stays unti
   assert.equal(h.runtime.statusFor(jobs[2]).error, "", "Dismiss clears it");
   assert.equal(h.runtime.statusFor(jobs[2]).queued, queued, "queued work is untouched");
 });
+
+test("an Applied row with no dossier can ask for its posting; a built one cannot", async () => {
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  const h = harness();
+  const jobs = await h.load();
+  const row = jobs[3];
+  assert.equal(row.status, "Applied");
+  const before = JSON.parse(JSON.stringify(h.fixture.rows("Pipeline")[4]));
+  const description = "Customer Analytics Lead. You will own retention reporting, partner with product on experiments, and mentor two analysts across the customer team.";
+  assert.deepEqual(plain(await h.runtime.request(row, "draft", { audience: "job" })), { ok: false, code: "not_researching" });
+  assert.equal((await h.runtime.request(row, "research", { description })).ok, true);
+  await h.runtime.sync();
+  const sent = [...h.store.actions.values()];
+  assert.deepEqual(sent.map((action) => [action.type, action.role.stage, action.input.description]), [["research", "Applied", description]]);
+  assert.equal(h.browser.writes, 0, "asking for the posting writes nothing to the Sheet");
+  assert.deepEqual(JSON.parse(JSON.stringify(h.fixture.rows("Pipeline")[4])), before);
+  h.store.roles.set(sent[0].roleId, { roleId: sent[0].roleId, jobs: {}, dossier: { version: "dossier-built", status: "ready" } });
+  await h.runtime.sync();
+  assert.deepEqual(plain(await h.runtime.request(row, "research", {})), { ok: false, code: "not_researching" });
+  h.store.roles.set(sent[0].roleId, { roleId: sent[0].roleId, jobs: {}, dossier: { status: "blocked" }, packet: { version: "packet-earlier" } });
+  await h.runtime.sync();
+  assert.deepEqual(plain(await h.runtime.request(row, "research", {})), { ok: false, code: "not_researching" });
+  assert.equal(h.store.actions.size, 1);
+});

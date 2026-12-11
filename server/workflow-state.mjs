@@ -222,6 +222,18 @@ function requireResearching(role) {
   }
 }
 
+/* A row added to the Sheet at Applied or later never passed through
+   Researching, so nothing read its posting. It may be read there once: a
+   finished dossier, or one that documents were drafted from, is that
+   application's record and is only rebuilt in Researching. */
+const AFTER_APPLYING = new Set(["Applied", "Phone Screen", "Interviewing", "Offer"]);
+
+/** @param {StoredRole} role */
+function requireReadablePosting(role) {
+  if (AFTER_APPLYING.has(role.stage) && role.dossier?.status !== "ready" && !role.packet) return;
+  requireResearching(role);
+}
+
 /** @param {StoredRole|null} existing @param {WorkflowAction} action @param {string} now @param {ApprovalOps} [dependencies] @param {ApprovedPaths|null} [pinned] */
 export function applyWorkflowAction(existing, action, now, dependencies = {}, pinned = null) {
   const role = existing ?? newRole(action, now);
@@ -250,7 +262,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       leaveApplying(role, now);
       break;
     case "research":
-      requireResearching(role);
+      requireReadablePosting(role);
       beginJob(role, "research", action, now, { replace: Boolean(input.description) });
       break;
     case "draft":

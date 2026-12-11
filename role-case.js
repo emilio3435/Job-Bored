@@ -734,6 +734,9 @@
       drafting: draft.status === "queued" || draft.status === "running" || transport.pendingType === "draft",
       researching: research.status === "queued" || research.status === "running" || transport.pendingType === "research",
       active: m.stage.current === "researching" || m.stage.current === "applying",
+      /* A row added at Applied or later has no dossier; its posting can be
+         read there once. A finished or drafted-from dossier is left alone. */
+      backfill: ["applied", "phone-screen", "interviewing", "offer"].indexOf(m.stage.current) !== -1 && !ready && !savedPacket.version,
       decision: role.decision || "", requirements: requirements, matches: matches, gaps: gaps,
       facts: dossier.facts || {}, source: source, hasText: Boolean(source.text),
     };
@@ -956,7 +959,7 @@
       : '<div class="case__empty"><p class="case__empty-h">' + esc(status || "No posting text yet") + "</p><p>" +
         esc(reason || (m.stage.current === "new" ? "Start research to read the employer’s posting." : "Check the employer’s posting or paste the description.")) + "</p></div>";
     var actions = "";
-    if (m.workflow && s.active && !s.researching) {
+    if (m.workflow && (s.active || s.backfill) && !s.researching) {
       var recover = dossier.status === "blocked";
       var canCheck = !recover || dossier.retryable || research.status === "failed";
       var sourceAction = sampleUrl && !s.hasText

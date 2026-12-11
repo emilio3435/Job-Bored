@@ -9,7 +9,7 @@ import {
   composeWorkflowHandoff, inspectWorkflowForm, validateWorkflowApproval, validateWorkflowReceipt,
 } from "../server/workflow-applying.mjs";
 import { fetchWorkflowPreview } from "../server/workflow-preview-fixture.mjs";
-import { hashValue } from "../server/workflow-state.mjs";
+import { applyWorkflowAction, hashValue, normalizeWorkflowAction } from "../server/workflow-state.mjs";
 import { createWorkflowService } from "../server/workflow-service.mjs";
 
 const sheetId = "workflow-preview-tests";
@@ -174,4 +174,78 @@ test("joins Applying with exact exports, preserves form on audit, and records an
   const saved = await service.act(item("test-applied-receipt-write", "transition", { from: "Researching", to: "Applied", input: { receiptId: receipt.id } }));
   assert.equal(saved.role.receipt.status, "recorded");
   assert.equal((await service.act(item("test-applied-recorded-retry", "recorded", { input: { receiptId: receipt.id } }))).role.receipt.id, receipt.id);
+});
+
+/* A row typed into the Pipeline sheet at Applied never passed through
+   Researching, so no research job ever read its posting. */
+const appliedRoleId = "posting:https://example.invalid/jobs/sheet-import-applied";
+const appliedRole = { title: "Operations Analyst", company: "Harbor Pine Supply", url: appliedRoleId.slice(8), stage: "Applied" };
+const applied = (actionId, type, extra = {}) => ({ sheetId, roleId: appliedRoleId, actionId, type, role: appliedRole, ...extra });
+const syntheticPosting = "Operations Analyst. You will reconcile weekly inventory reports, build dashboards for the warehouse team, and document process changes. " +
+  "Requirements: three years of spreadsheet modelling and clear written communication.";
+const readyAt = (service, id = appliedRoleId) => waitFor(() => {
+  const current = service.get(sheetId, id);
+  return current?.dossier?.status === "ready" && current;
+});
+
+test("a role first seen at Applied reads its posting once and stays Applied", async (t) => {
+  const { service } = await setup(t);
+  assert.equal(service.get(sheetId, appliedRoleId), null, "a sheet import leaves no workflow state behind");
+  const accepted = await service.act(applied("test-applied-backfill", "research", { input: { description: syntheticPosting } }));
+  assert.equal(accepted.role.stage, "Applied");
+  assert.equal(accepted.role.jobs.research.status, "queued");
+  const built = await readyAt(service);
+  assert.equal(built.stage, "Applied");
+  assert.equal(built.dossier.source.kind, "pasted");
+  assert.equal(built.dossier.source.text, syntheticPosting);
+  assert.equal(built.jobs.research.status, "complete");
+  assert.deepEqual([built.jobs.draft, built.jobs.form, built.jobs.audit, built.applying, built.packet, built.receipt], [null, null, null, null, null, null],
+    "reading the posting starts no draft, form check, audit or application");
+  /* The finished dossier is this application's record: it isn't rebuilt at Applied. */
+  await assert.rejects(service.act(applied("test-applied-recheck", "research", { input: { description: syntheticPosting + " Second reading." } })), { code: "workflow_stage_changed" });
+  assert.equal(service.get(sheetId, appliedRoleId).dossier.version, built.dossier.version);
+  await assert.rejects(service.act(applied("test-applied-draft", "draft", { input: { audience: "job" } })), { code: "workflow_dossier_needed" });
+});
+
+test("the posting backfill covers the stages after Applied and no new or closed role", async (t) => {
+  const { service } = await setup(t);
+  for (const [index, stage] of ["Phone Screen", "Interviewing", "Offer"].entries()) {
+    const id = `${appliedRoleId}-${index}`;
+    const sent = await service.act({ ...applied(`test-later-stage-${index}`, "research", { input: { description: syntheticPosting } }), roleId: id, role: { ...appliedRole, url: id.slice(8), stage } });
+    assert.equal(sent.role.stage, stage);
+    assert.equal((await readyAt(service, id)).stage, stage);
+  }
+  for (const [index, stage] of ["New", "Rejected", "Passed", "Expired", "Dismissed"].entries()) {
+    const id = `${appliedRoleId}-closed-${index}`;
+    await assert.rejects(service.act({ ...applied(`test-refused-stage-${index}`, "research", { input: { description: syntheticPosting } }), roleId: id, role: { ...appliedRole, url: id.slice(8), stage } }),
+      { code: "workflow_stage_changed" }, `${stage} must not start research`);
+    assert.equal(service.get(sheetId, id), null);
+  }
+});
+
+test("the posting backfill never replaces a dossier that documents were drafted from", () => {
+  const action = normalizeWorkflowAction(applied("test-applied-after-draft", "research", { input: { description: syntheticPosting } }));
+  const role = {
+    sheetId, roleId: appliedRoleId, snapshot: {}, stage: "Applied", revision: 3, createdAt: "", updatedAt: "",
+    dossier: { version: "dossier-earlier", status: "blocked", reason: "The employer lists this posting as closed." },
+    packet: { version: "packet-earlier", dossierVersion: "dossier-earlier", files: [] }, packetHistory: [],
+    applying: null, decision: null, receipt: null, jobs: { research: null, draft: null, form: null, audit: null },
+  };
+  assert.throws(() => applyWorkflowAction(role, action, "2026-12-11T00:00:00.000Z"), { code: "workflow_stage_changed" });
+  assert.equal(role.jobs.research, null);
+});
+
+test("a local Researching round trip builds an Applied role's dossier and returns it to Applied", async (t) => {
+  /* The route that works without the backfill: three local actions, no Sheet write. */
+  const { service } = await setup(t);
+  await service.act(applied("test-round-trip-open", "transition", { from: "Applied", to: "Researching" }));
+  assert.equal(service.get(sheetId, appliedRoleId).jobs.research, null, "only a move out of New starts research by itself");
+  await service.act(applied("test-round-trip-read", "research", { input: { description: syntheticPosting } }));
+  await readyAt(service);
+  const closed = (await service.act(applied("test-round-trip-close", "transition", { from: "Researching", to: "Applied" }))).role;
+  assert.equal(closed.stage, "Applied");
+  assert.equal(closed.dossier.status, "ready");
+  assert.equal(closed.dossier.source.text, syntheticPosting);
+  assert.equal(closed.jobs.research.status, "complete");
+  assert.equal(closed.applying, null);
 });

@@ -384,8 +384,13 @@
       const live = jobOf(key);
       if (!live || roleIdFor(live) !== roleId || live.dismissedAt) return { ok: false, code: "missing_role" };
       const role = snapshot(live, stageOf(live.status));
+      /* A row added at Applied or later has no dossier: its posting may be
+         read there once. The server holds the same rule. */
+      const saved = getRole(live);
+      const backfill = type === "research" && ["Applied", "Phone Screen", "Interviewing", "Offer"].includes(role.stage) &&
+        !(saved && (saved.packet || (saved.dossier && saved.dossier.status === "ready")));
       if (["applying", "draft", "cancelApplying", "research", "retry"].includes(type) &&
-          role.stage !== "Researching") return { ok: false, code: "not_researching" };
+          role.stage !== "Researching" && !backfill) return { ok: false, code: "not_researching" };
       if (type === "applying" && writer?.verifyWorkflowResearching && !await writer.verifyWorkflowResearching(ref)) {
         return { ok: false, code: "not_researching" };
       }

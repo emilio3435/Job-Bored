@@ -155,6 +155,27 @@ describe("The Case renders every block from the model", () => {
     assert.doesNotMatch(html, /Retry source check|data-action="workflow-draft"/);
   });
 
+  it("offers the posting check to an Applied role that has no dossier, and to no finished one", () => {
+    /* A row added to the sheet at Applied never passed through Researching. */
+    const empty = renderHtml(model({ vmPatch: { stage: "applied", enrichment: null }, workflow: { role: { jobs: {} }, transport: {} } }));
+    assert.match(empty, /No posting text yet/);
+    assert.match(empty, /Waiting for the posting/);
+    assert.match(empty, /data-action="workflow-research"[^>]*>Check posting</, "the empty Applied dossier offers the check");
+    assert.match(empty, /data-workflow-input="description"[\s\S]*?data-action="workflow-paste"[^>]*>Save source</, "and the pasted description");
+    assert.doesNotMatch(empty, /data-action="workflow-(?:draft|move-research|move-applying)"/, "nothing that drafts or moves the role");
+    const blocked = { status: "blocked", reason: "Paste the description to proceed.", retryable: false, source: { url: "https://jobs.example.test/1", kind: "none", status: "unavailable", text: "" } };
+    const pasteOnly = renderHtml(model({ vmPatch: { stage: "interviewing", enrichment: null }, workflow: { role: { dossier: blocked, jobs: { research: { status: "blocked" } } }, transport: {} } }));
+    assert.match(pasteOnly, /data-action="workflow-paste"/, "later stages keep the pasted description");
+    const ready = { version: "dossier-built", status: "ready", source: { url: "https://jobs.example.test/1", kind: "pasted", status: "unchecked", text: "The captured posting text for this role." }, facts: {}, requirements: [], matches: [], gaps: [] };
+    const built = renderHtml(model({ vmPatch: { stage: "applied" }, workflow: { role: { dossier: ready, jobs: {} }, transport: {} } }));
+    assert.match(built, /The captured posting text for this role\./);
+    assert.doesNotMatch(built, /data-action="workflow-(?:research|paste)"/, "a finished dossier is not rebuilt after applying");
+    const drafted = renderHtml(model({ vmPatch: { stage: "applied", enrichment: null }, workflow: { role: { dossier: blocked, packet: { version: "packet-earlier", dossierVersion: "dossier-earlier", files: [] }, jobs: {} }, transport: {} } }));
+    assert.doesNotMatch(drafted, /data-action="workflow-(?:research|paste)"/, "nor one that documents were drafted from");
+    const closed = renderHtml(model({ vmPatch: { stage: "rejected", enrichment: null }, workflow: { role: { jobs: {} }, transport: {} } }));
+    assert.doesNotMatch(closed, /data-action="workflow-(?:research|paste)"/, "a closed role stays read-only");
+  });
+
   it("rail, stepper, numbers, one-line", () => {
     const html = renderHtml(model());
     assert.match(html, /<header class="case__rail">/);
