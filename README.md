@@ -373,7 +373,7 @@ The dashboard reads the **Pipeline** tab (and ignores other tabs).
 | L: Contact         | Recruiter/HM name if found                                                            | Auto                             |
 | M: Status          | New / Researching / Applied / Phone Screen / Interviewing / Offer / Rejected / Passed / Expired | **You** (via dashboard or Sheet) |
 | N: Applied Date    | When you applied                                                                      | **You**                          |
-| O: Notes           | Personal notes                                                                        | **You**                          |
+| O: Notes           | Personal notes. New rows from discovery start with one "Why picked: …" line          | **You** (discovery on new rows only) |
 | P: Follow-up Date  | When to follow up                                                                     | **You**                          |
 | Q: Talking Points  | Cover letter bullets (auto for 8+ scores)                                             | Auto                             |
 | R: Last contact    | Optional. When you last heard from them (shown on cards & in the brief)               | **You** or automation            |
