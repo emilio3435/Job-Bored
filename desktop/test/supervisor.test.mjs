@@ -1,8 +1,9 @@
-// GFX DESK-A F4 / R19 / R22: the supervisor spawns the three servers straight
-// from runtime-env, attaches to a healthy JobBored instead of double-spawning,
-// names a foreign port owner without killing it, restarts crashes on a budget,
-// and stops only what it started. No Electron, no real ports: spawn, fetch and
-// lsof are a fake port world.
+// GFX DESK-A F4 / R19 / R22, W3-S1: the supervisor spawns the three servers
+// straight from runtime-env, attaches only to a JobBored that echoes this
+// build's fingerprint, names any other port owner (another JobBored or another
+// app) without killing it, restarts crashes on a budget, and stops only what
+// it started. No Electron, no real ports: spawn, fetch and lsof are a fake
+// port world whose servers echo the fingerprint their env carries.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -15,18 +16,22 @@ const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HOME = "/Users/tester";
 const EXEC = "/Applications/JobBored.app/Contents/MacOS/JobBored";
 const PORTS = { dashboard: 18780, api: 18781, worker: 18782 };
+const OURS = "0.1.0+abcdef012345-lq2k3";
+const OLDER = "0.1.0+111111111111-kz0a1";
 
 const HEALTHY = {
-  dashboard: { ok: true, version: "0.1.0", runtime: "source", routes: ["ping", "full-boot"] },
+  dashboard: { ok: true, version: "0.1.0", runtime: "desktop", routes: ["ping", "full-boot"] },
   api: { ok: true, service: "command-center-job-scraper" },
   worker: { status: "ok", service: "browser-use-discovery-worker" },
 };
 const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "--experimental-strip-types": "worker" };
 
 /**
- * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any }} Listener
+ * `build` is the fingerprint the server echoes (none: an older or source
+ * JobBored); `workflow` is the API's dossier service.
+ * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string }} Listener
  */
-function world({ spawnHealthyAfterMs = 1, crashOnSpawn = () => false } = {}) {
+function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true } = {}) {
   /** @type {Map<number, Listener>} */
   const ports = new Map();
   /** @type {{ cmd: string, args: string[], opts: any, child: any }[]} */
@@ -50,7 +55,13 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = () => false } = {}) {
     } else {
       assert.equal(u.pathname, "/health");
     }
-    return new Response(JSON.stringify(HEALTHY[service]), { status: 200 });
+    const body = {
+      ...HEALTHY[service],
+      ...(l.build ? { desktopBuild: l.build } : {}),
+      ...(l.version ? { desktopVersion: l.version } : {}),
+      ...(service === "api" && l.workflow !== undefined ? { workflow: l.workflow } : {}),
+    };
+    return new Response(JSON.stringify(body), { status: 200 });
   };
 
   const lsof = async (/** @type {number} */ port) => {
@@ -86,7 +97,17 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = () => false } = {}) {
     } else {
       setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) {
-          ports.set(portOf(service), { kind: "jobbored", service, pid: child.pid, command: "JobBored", child });
+          ports.set(portOf(service), {
+            kind: "jobbored",
+            service,
+            pid: child.pid,
+            command: "JobBored",
+            child,
+            // What the real servers do: echo the build they were given and
+            // report the dossier service the env mounted.
+            build: opts.env.JOBBORED_DESKTOP_BUILD,
+            workflow: opts.env.JOBBORED_WORKFLOW === "1" && apiWorkflow,
+          });
         }
       }, spawnHealthyAfterMs);
     }
@@ -102,6 +123,7 @@ function supervisorFor(/** @type {ReturnType<typeof world>} */ w, overrides = {}
     home: HOME,
     execPath: EXEC,
     desktopVersion: "0.1.0",
+    desktopBuild: OURS,
     ports: PORTS,
     runtimeEnv,
     baseEnv: { PATH: "/usr/bin:/bin" },
@@ -127,7 +149,7 @@ test("F4: free ports spawn the three servers from runtime-env, argv only, no she
     worker: "running",
   });
   assert.equal(w.spawned.length, 3);
-  const opts = { appRoot: REPO, home: HOME, execPath: EXEC, desktop: true, desktopVersion: "0.1.0", ports: PORTS, baseEnv: { PATH: "/usr/bin:/bin" } };
+  const opts = { appRoot: REPO, home: HOME, execPath: EXEC, desktop: true, desktopVersion: "0.1.0", desktopBuild: OURS, ports: PORTS, baseEnv: { PATH: "/usr/bin:/bin" } };
   const expected = {
     "dev-server.mjs": runtimeEnv.resolveDevServerEnv(opts),
     "index.mjs": runtimeEnv.resolveScraperEnv(opts),
@@ -143,25 +165,127 @@ test("F4: free ports spawn the three servers from runtime-env, argv only, no she
     assert.equal(spawnOpts.env.ELECTRON_RUN_AS_NODE, "1");
     assert.equal(spawnOpts.env.JOBBORED_DESKTOP, "1");
     assert.equal(spawnOpts.env.HOME, HOME);
+    assert.equal(spawnOpts.env.JOBBORED_DESKTOP_BUILD, OURS, "every child carries this build's fingerprint");
   }
+  for (const name of /** @type {const} */ (["dashboard", "api", "worker"])) assert.equal(snap[name].own, true, name);
   await sup.stop();
+  assert.equal(sup.snapshot().api.own, false, "a stopped service is not ours to use");
 });
 
-test("R19: a healthy JobBored on every port is attached to, never double-spawned", async () => {
+test("W3-S1: a healthy JobBored with our fingerprint is attached to, never double-spawned", async () => {
   const w = world();
-  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored` });
-  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "node", cwd: `${HOME}/Job-Bored/server` });
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node" });
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "JobBored", cwd: "/", build: OURS });
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OURS, workflow: true });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
   const sup = supervisorFor(w);
   await sup.start();
   await sup.start();
   assert.equal(w.spawned.length, 0);
   const snap = sup.snapshot();
   assert.equal(snap.dashboard.state, "attached");
-  assert.equal(snap.dashboard.detail, "Running from ~/Job-Bored (pid 111)");
+  assert.equal(snap.dashboard.detail, "Running from / (pid 111)");
   assert.equal(snap.worker.detail, "Running from node (pid 113)");
+  // PLAN 4.3: an attached same-build server is ours (the nightly timer posts to it).
+  assert.equal(snap.api.own, true);
+  assert.equal(snap.dashboard.own, true);
   await sup.stop();
   assert.deepEqual(w.kills, [], "stop never signals an attached process");
+});
+
+test("W3-S1: a healthy JobBored with a different or missing fingerprint is a conflict of kind other-jobbored and is never signalled", async () => {
+  const w = world();
+  // A source checkout (no fingerprint) on the dashboard, an older app on the API.
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+  const sup = supervisorFor(w);
+  await sup.start();
+  const snap = sup.snapshot();
+  assert.equal(snap.dashboard.state, "conflict");
+  assert.equal(snap.dashboard.own, false);
+  assert.equal(snap.dashboard.detail, "Another copy of JobBored is running from ~/Job-Bored (version 0.1.0)");
+  assert.deepEqual(snap.dashboard.conflict, {
+    kind: "other-jobbored",
+    owners: [{ pid: 111, command: "node", cwd: `${HOME}/Job-Bored` }],
+    version: "0.1.0",
+    runtime: "desktop",
+  });
+  assert.equal(snap.api.state, "conflict");
+  assert.equal(snap.api.conflict?.kind, "other-jobbored");
+  assert.equal(snap.api.own, false);
+  assert.equal(snap.worker.state, "running", "a free port still gets our own child");
+  assert.deepEqual(w.spawned.map((s) => s.args[0]), ["--experimental-strip-types"]);
+  await sup.stop();
+  assert.ok(!w.kills.some((k) => k.pid === 111 || k.pid === 112), "never signalled");
+  assert.equal(w.ports.get(PORTS.dashboard)?.pid, 111);
+  assert.equal(w.ports.get(PORTS.api)?.pid, 112);
+});
+
+test("W3-S1: a stale JobBored that appears later is not attached to by the monitor", async () => {
+  // Another app held the worker port at start; it quits and an old copy of
+  // JobBored (a LaunchAgent from a past install) takes the port.
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "foreign", pid: 222, command: "hermes" });
+  const sup = supervisorFor(w);
+  await sup.start();
+  assert.equal(sup.snapshot().worker.conflict?.kind, "other-app");
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 909, command: "node", cwd: `${HOME}/old-checkout`, build: OLDER });
+  await sup.checkNow();
+  assert.equal(sup.snapshot().worker.state, "conflict");
+  assert.equal(sup.snapshot().worker.conflict?.kind, "other-jobbored");
+  assert.equal(sup.snapshot().worker.detail, "Another copy of JobBored is running from ~/old-checkout (version unknown)");
+  // Our attached same-build orphan leaves and a stale copy takes its place.
+  const w2 = world();
+  w2.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
+  const sup2 = supervisorFor(w2);
+  await sup2.start();
+  assert.equal(sup2.snapshot().worker.state, "attached");
+  w2.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 910, command: "node", build: OLDER });
+  await sup2.checkNow();
+  assert.equal(sup2.snapshot().worker.state, "conflict");
+  assert.equal(sup2.snapshot().worker.own, false);
+  await sup.stop();
+  await sup2.stop();
+  assert.ok(![...w.kills, ...w2.kills].some((k) => k.pid === 909 || k.pid === 910 || k.pid === 222));
+  assert.equal(w.spawned.filter((s) => s.args[0] === "--experimental-strip-types").length, 0, "never spawned over it");
+});
+
+test("W3-S1: an API with our fingerprint and workflow: false is failed, with the dossier reason", async () => {
+  const w = world({ apiWorkflow: false });
+  const sup = supervisorFor(w);
+  await sup.start();
+  const snap = sup.snapshot();
+  assert.equal(snap.api.state, "failed");
+  assert.equal(snap.api.detail, "the dossier service did not start");
+  assert.equal(snap.api.own, false);
+  assert.equal(snap.dashboard.state, "running");
+  await sup.stop();
+  // Someone else's broken same-build API (an orphan) is a conflict, not ours.
+  const w2 = world();
+  w2.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 444, command: "JobBored", build: OURS, workflow: false });
+  const sup2 = supervisorFor(w2);
+  await sup2.start();
+  assert.equal(sup2.snapshot().api.state, "conflict");
+  await sup2.stop();
+  assert.ok(!w2.kills.some((k) => k.pid === 444));
+});
+
+test("W3-S1: a supervisor built without desktopBuild still fingerprints its children from appRoot", async () => {
+  const w = world();
+  const sup = supervisorFor(w, { desktopBuild: undefined });
+  const { readBuildFingerprint } = await import("../identity.mjs");
+  const expected = readBuildFingerprint(REPO, "0.1.0");
+  assert.equal(sup.desktopBuild, expected);
+  await sup.start();
+  assert.equal(sup.snapshot().api.state, "running");
+  assert.ok(w.spawned.every((s) => s.opts.env.JOBBORED_DESKTOP_BUILD === expected));
+  await sup.stop();
+  // ...and so never attaches to a stranger by leaving it out.
+  const w2 = world();
+  w2.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node" });
+  const sup2 = supervisorFor(w2, { desktopBuild: undefined });
+  await sup2.start();
+  assert.equal(sup2.snapshot().worker.state, "conflict");
+  await sup2.stop();
 });
 
 test("R22: a foreign owner is named in a conflict and never killed; the rest still start", async () => {
@@ -212,9 +336,10 @@ test("F4: a child signalled by someone else, replaced by a healthy JobBored, is 
   const sup = supervisorFor(w);
   await sup.start();
   const worker = w.spawned.find((s) => s.args[0] === "--experimental-strip-types");
-  // The dashboard's full-boot SIGTERMs the worker and starts its own.
+  // The dashboard's full-boot SIGTERMs the worker and starts its own, which
+  // inherits the dashboard's env and so echoes this build's fingerprint.
   worker?.child.exit(null, "SIGTERM");
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 777, command: "JobBored" });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 777, command: "JobBored", build: OURS });
   await tick(80);
   assert.equal(sup.snapshot().worker.state, "attached");
   assert.equal(w.spawned.length, 3);
@@ -224,7 +349,7 @@ test("F4: a child signalled by someone else, replaced by a healthy JobBored, is 
 
 test("stop() signals only its own children, and they exit", async () => {
   const w = world();
-  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "node" });
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "node", build: OURS, workflow: true });
   const sup = supervisorFor(w);
   await sup.start();
   const own = w.spawned.map((s) => s.child.pid).sort();
@@ -263,7 +388,7 @@ test("concurrent start() calls spawn each server once", async () => {
 
 test("R19: when an attached JobBored goes away, the monitor takes the free port over", async () => {
   const w = world();
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node" });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
   const sup = supervisorFor(w);
   await sup.start();
   assert.equal(sup.snapshot().worker.state, "attached");

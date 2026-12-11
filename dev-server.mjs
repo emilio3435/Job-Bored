@@ -974,22 +974,62 @@ async function serveDashboardConfig(req, res, dashboardConfigPath) {
     return;
   }
   if (process.env.JOBBORED_DESKTOP === "1") {
-    data = Buffer.concat([Buffer.from(data), Buffer.from(DESKTOP_RUNTIME_MARKER)]);
+    data = Buffer.concat([Buffer.from(data), Buffer.from(desktopRuntimeMarker(process.env))]);
   }
   sendStaticBody(req, res, MIME[".js"], data, dashboardConfigPath);
 }
 
 /**
+ * Appended to the served desktop config.js (never written to the user's
+ * file). Three jobs:
+ *
  * GFX R13: the page can only learn it runs inside the desktop app from its
- * own config — when no server answers, there is no ping to ask. Appended
- * to the served desktop config.js (never written to the user's file), and
- * it leaves an explicit user value alone. local-server.js reads it.
+ * own config — when no server answers, there is no ping to ask. An explicit
+ * user value is left alone. local-server.js reads it.
+ *
+ * W3 3.7 / safe default S-2: the app always shows the tabbed dossier. Its
+ * API always mounts the workflow service (runtime-env) and the supervisor
+ * refuses an API without it, so no config line may switch the page back to
+ * the old dossier. An explicit false is overridden, with one console line.
+ *
+ * W3 C3 / review F9: dossier traffic goes to the API this app started and
+ * verified, never to a URL a config line names (that could be another copy
+ * of JobBored on another loopback port). On a non-default API port (smoke
+ * and check runs) the other three API keys follow too, when they are empty
+ * or point at some other loopback port; a non-loopback (hosted) URL is the
+ * owner's and is kept. On the default port those three are left exactly as
+ * written. The discovery worker's URL is NOT moved here: page scripts the
+ * app does not own hard-code 8644 (see the W3-S1 hand-off).
+ * @param {Record<string, string | undefined>} [env]
  */
-const DESKTOP_RUNTIME_MARKER =
-  '\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (c && !c.jobBoredRuntime) c.jobBoredRuntime = "desktop";' +
-  /* The desktop API runs the role workflow (runtime-env JOBBORED_WORKFLOW),
-     so its dashboard shows the tabbed dossier unless the user turned it off. */
-  ' if (c && c.roleWorkflowEnabled === undefined) c.roleWorkflowEnabled = true; })();\n';
+export function desktopRuntimeMarker(env = process.env) {
+  const apiPort = resolveApiPortFrom(env);
+  const apiOrigin = `http://127.0.0.1:${apiPort}`;
+  const follow = apiPort !== DEFAULT_PROFILE_API_PORT;
+  return (
+    "\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (!c) return;" +
+    ' if (!c.jobBoredRuntime) c.jobBoredRuntime = "desktop";' +
+    " if (c.roleWorkflowEnabled === false && typeof console !== \"undefined\")" +
+    ' console.info("JobBored app: the tabbed dossier is always on here; roleWorkflowEnabled: false in config.js is ignored.");' +
+    " c.roleWorkflowEnabled = true;" +
+    ` var api = ${JSON.stringify(apiOrigin)};` +
+    " c.roleWorkflowApiBaseUrl = api;" +
+    (follow
+      ? " function elsewhere(u) { if (!u) return true; try { var x = new URL(String(u));" +
+        ' return /^(localhost|127\\.0\\.0\\.1|\\[::1\\])$/.test(x.hostname) && x.origin !== api; } catch (e) { return false; } }' +
+        ' if (elsewhere(c.jobBoredApiUrl)) c.jobBoredApiUrl = api;' +
+        ' if (elsewhere(c.jobPostingScrapeUrl)) c.jobPostingScrapeUrl = api;' +
+        ' if (elsewhere(c.atsScoringServerUrl)) c.atsScoringServerUrl = api;'
+      : "") +
+    " })();\n"
+  );
+}
+
+/** JOBBORED_API_PORT from an env object, as resolveProfileApiPort reads it. @param {Record<string, string | undefined>} env */
+function resolveApiPortFrom(env) {
+  const port = Number.parseInt(String((env && env.JOBBORED_API_PORT) || "").trim(), 10);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : DEFAULT_PROFILE_API_PORT;
+}
 
 async function serveStatic(urlPath, res, { req, dashboardConfigPath } = {}) {
   if (urlPath === "/config.js") {
@@ -2435,12 +2475,17 @@ function readPackageVersion() {
 export function buildPingBody(env = process.env, version = readPackageVersion()) {
   const desktop = String((env && env.JOBBORED_DESKTOP) || "") === "1";
   const desktopVersion = String((env && env.JOBBORED_DESKTOP_VERSION) || "").trim();
+  // W3-S1: the app attaches only to a dashboard that echoes its own build.
+  const desktopBuild = String((env && env.JOBBORED_DESKTOP_BUILD) || "").trim();
+  const desktopWindow = String((env && env.JOBBORED_DESKTOP_WINDOW) || "") === "1";
   return {
     ok: true,
     version,
     runtime: desktop ? "desktop" : "source",
     routes: env?.JOBBORED_PREVIEW === "1" ? ["ping"] : [...PING_ROUTES],
     ...(desktopVersion ? { desktopVersion } : {}),
+    ...(desktopBuild ? { desktopBuild } : {}),
+    ...(desktopWindow ? { desktopWindow: true } : {}),
   };
 }
 

@@ -190,11 +190,14 @@ describe("GFX-DESK-B dev-server desktop mode", () => {
     assert.equal(evalConfig(res.text).jobBoredRuntime, "source", "an explicit value is left alone");
   });
 
-  it("turns on the tabbed dossier (role workflow) in the desktop app unless the user set it", async () => {
+  // W3-S1 / safe default S-2 deliberately reverses 95c32c95's "an explicit
+  // off stays off": in the app the build decides, and no config line can
+  // bring the old dossier back.
+  it("always turns on the tabbed dossier (role workflow) in the desktop app, even over an explicit false", async () => {
     const seeded = join(home, ".jobbored", "desktop", "config.js");
     const evalConfig = (text) => {
       const win = {};
-      vm.runInNewContext(text, { window: win });
+      vm.runInNewContext(text, { window: win, console: { info() {} } });
       return win.COMMAND_CENTER_CONFIG;
     };
     writeFileSync(seeded, 'window.COMMAND_CENTER_CONFIG = { title: "desk-b" };\n');
@@ -202,7 +205,8 @@ describe("GFX-DESK-B dev-server desktop mode", () => {
     assert.equal(evalConfig(res.text).roleWorkflowEnabled, true);
     writeFileSync(seeded, 'window.COMMAND_CENTER_CONFIG = { roleWorkflowEnabled: false };\n');
     res = await httpCall(port, "/config.js");
-    assert.equal(evalConfig(res.text).roleWorkflowEnabled, false, "an explicit off stays off");
+    assert.equal(evalConfig(res.text).roleWorkflowEnabled, true, "an explicit off is overridden in the app");
+    assert.equal(readFileSync(seeded, "utf8").includes("roleWorkflowEnabled: false"), true, "the user's file is never rewritten");
   });
 
   it("R23 a missing config.js is a 404 script, not 403 text/plain", async () => {

@@ -6,6 +6,10 @@
  * the hosted page's Open JobBored button) go through protocol.mjs and reach
  * nothing but shell.openExternal with a constant URL.
  *
+ * It opens only its own servers (W3-S1): each echoes this build's
+ * fingerprint, and any other JobBored or app on a port is named in a dialog
+ * (conflict-flow.mjs) instead of being shown.
+ *
  * JOBBORED_DESKTOP_SMOKE=1 starts the stack on alternate ports with a
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
  */
@@ -23,6 +27,8 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
+import { QUIT, blockingProblem, conflictDialog, pingIsOurs } from "./conflict-flow.mjs";
+import { readBuildFingerprint } from "./identity.mjs";
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
@@ -137,28 +143,84 @@ function writeState(stateFile, state) {
   }
 }
 
-/** @type {Promise<unknown> | null} */
+/** @type {Promise<boolean> | null} */
 let conflictWarning = null;
+/** @type {string} */
+let appHome = "";
+
+/**
+ * Until nothing blocks JobBored: tell the owner what is in the way, then try
+ * again or quit. Resolves true when the app's own servers are up.
+ * One dialog at a time, however many times the app is reopened or the
+ * monitor notices something.
+ */
+function resolveBlockers() {
+  if (!conflictWarning) {
+    conflictWarning = runConflictFlow().finally(() => {
+      conflictWarning = null;
+    });
+  }
+  return conflictWarning;
+}
+
+async function runConflictFlow() {
+  let agentsOffered = false;
+  for (;;) {
+    if (quitting || !supervisor) return false;
+    const problem = blockingProblem(supervisor.snapshot());
+    if (!problem) return true;
+    log(`blocked: ${problem.service} ${problem.kind} (${problem.snap.detail})`);
+    /* An old install's LaunchAgents restart their servers by themselves, so
+       asking the owner to quit that copy would not hold. Offer the migration
+       again, even if it was declined before (spec 3.4.3 step 1). */
+    if (problem.kind === "other-jobbored" && !agentsOffered) {
+      agentsOffered = true;
+      if (await offerLaunchAgentMigration(appHome)) {
+        await supervisor.restart();
+        continue;
+      }
+    }
+    const { response } = await dialog.showMessageBox(conflictDialog(problem, { home: appHome }));
+    if (quitting) return false;
+    if (response === QUIT) {
+      log("owner chose Quit at the conflict dialog");
+      app.quit();
+      return false;
+    }
+    log("owner chose Try again at the conflict dialog");
+    await supervisor.restart();
+  }
+}
+
+/** Does the dashboard answering on its port prove it is this build? */
+async function dashboardIsOurs() {
+  if (!supervisor) return false;
+  const port = supervisor.snapshot().dashboard.port;
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/__proxy/ping`, {
+      headers: { origin: `http://localhost:${port}` },
+      signal: AbortSignal.timeout(3_000),
+    });
+    return pingIsOurs(await res.json(), supervisor.desktopBuild);
+  } catch {
+    return false;
+  }
+}
 
 /** @param {string} target a constant from protocol.mjs */
 async function openTarget(target) {
   if (supervisorReady) await supervisorReady;
-  const dashboard = supervisor?.snapshot().dashboard;
-  if (dashboard?.state === "conflict") {
-    // One warning at a time, however many times the app is reopened.
-    if (!conflictWarning) {
-      conflictWarning = dialog
-        .showMessageBox({
-          type: "warning",
-          message: "JobBored can't open its dashboard",
-          detail: `${dashboard.detail}. Quit that app, then choose Restart services from the JobBored menu.`,
-        })
-        .finally(() => {
-          conflictWarning = null;
-        });
+  if (!(await resolveBlockers())) return;
+  /* The monitor runs every 15 s; another copy could have taken the port
+     since. Check the fingerprint right before showing anything. */
+  if (!(await dashboardIsOurs())) {
+    log("dashboard did not answer with this build's fingerprint; checking again");
+    await supervisor?.checkNow();
+    if (!(await resolveBlockers())) return;
+    if (!(await dashboardIsOurs())) {
+      log("not opening: the dashboard on its port is not this build's");
+      return;
     }
-    await conflictWarning;
-    return;
   }
   await shell.openExternal(target);
 }
@@ -173,6 +235,13 @@ const STATE_TEXT = /** @type {Record<string, string>} */ ({
   failed: "Stopped",
   stopped: "Stopped",
 });
+
+/** Supervisor onChange: repaint, and name a blocker the monitor found later. */
+function onSupervisorChange() {
+  refreshTray();
+  if (!startupSettled || quitting || conflictWarning || !supervisor) return;
+  if (blockingProblem(supervisor.snapshot())) void resolveBlockers();
+}
 
 function refreshTray() {
   if (!tray || !supervisor) return;
@@ -246,36 +315,46 @@ async function firstRunOffers(/** @type {string} */ home, /** @type {string} */ 
   }
   const latest = readState(stateFile);
   if (!latest.launchAgentsOffered) {
-    const uid = process.getuid?.() ?? -1;
-    const agents = uid >= 0 ? await listJobBoredLaunchAgents({ home, uid }) : [];
-    if (agents.length) {
-      const { response } = await dialog.showMessageBox({
-        type: "question",
-        message: "Let the JobBored app run JobBored from now on?",
-        detail:
-          `An earlier setup left ${agents.length} background helper${agents.length === 1 ? "" : "s"} running ` +
-          `(${agents.map((a) => a.label).join(", ")}). The app can turn them off and keep JobBored running itself. ` +
-          "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back.",
-        buttons: ["Turn them off", "Keep them"],
-        defaultId: 0,
-        cancelId: 1,
-      });
-      const result = await migrateLaunchAgents({ consent: response === 0, home, uid });
-      log(
-        result.declined
-          ? "launchagent migration declined; attaching to them"
-          : `launchagents migrated: ${result.migrated.map((m) => m.label).join(", ") || "none"}; failed: ${result.failed.map((f) => f.label).join(", ") || "none"}`,
-      );
-    }
+    await offerLaunchAgentMigration(home);
     writeState(stateFile, { ...readState(stateFile), launchAgentsOffered: true });
   }
   return true;
+}
+
+/**
+ * Offers to turn off an earlier setup's LaunchAgents. True when at least one
+ * was turned off (the caller restarts the servers).
+ * @param {string} home
+ */
+async function offerLaunchAgentMigration(home) {
+  const uid = process.getuid?.() ?? -1;
+  const agents = uid >= 0 && home ? await listJobBoredLaunchAgents({ home, uid }) : [];
+  if (!agents.length) return false;
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "Let the JobBored app run JobBored from now on?",
+    detail:
+      `An earlier setup left ${agents.length} background helper${agents.length === 1 ? "" : "s"} running ` +
+      `(${agents.map((a) => a.label).join(", ")}). The app can turn them off and keep JobBored running itself. ` +
+      "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back.",
+    buttons: ["Turn them off", "Keep them"],
+    defaultId: 0,
+    cancelId: 1,
+  });
+  const result = await migrateLaunchAgents({ consent: response === 0, home, uid });
+  log(
+    result.declined
+      ? "launchagent migration declined; the app will not show their servers"
+      : `launchagents migrated: ${result.migrated.map((m) => m.label).join(", ") || "none"}; failed: ${result.failed.map((f) => f.label).join(", ") || "none"}`,
+  );
+  return !result.declined && result.migrated.length > 0;
 }
 
 // ---- normal run --------------------------------------------------------------
 
 async function runApp() {
   const home = app.getPath("home");
+  appHome = home;
   logs = createLogSink(join(home, ".jobbored", "logs"));
   log(`JobBored ${app.getVersion()} starting (${app.isPackaged ? "packaged" : "unpackaged"})`);
   app.dock?.hide();
@@ -293,6 +372,8 @@ async function runApp() {
     exists: existsSync,
   });
   log(`app root: ${appRoot}`);
+  const desktopBuild = readBuildFingerprint(appRoot, app.getVersion());
+  log(`build fingerprint: ${desktopBuild}`);
   const tmp = join(home, ".jobbored", "desktop", "tmp");
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
 
@@ -310,10 +391,11 @@ async function runApp() {
     home,
     execPath: process.execPath,
     desktopVersion: app.getVersion(),
+    desktopBuild,
     ports: DEFAULT_PORTS,
     runtimeEnv: await loadRuntimeEnv(appRoot),
     baseEnv: childBaseEnv(process.env, tmp),
-    onChange: refreshTray,
+    onChange: onSupervisorChange,
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
   });
@@ -338,6 +420,8 @@ async function runApp() {
   pendingTarget = null;
   startupSettled = true;
   if (target) await openTarget(target).catch((err) => log(`open failed: ${err.message}`));
+  // A quiet login start still names a blocker: JobBored cannot do its work.
+  else await resolveBlockers().catch((err) => log(`conflict flow failed: ${err.message}`));
 }
 
 /** True when macOS started the app as a login item (Electron 44: macOS only). */

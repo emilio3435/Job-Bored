@@ -78,20 +78,28 @@ export function childBaseEnv(env, tmpDir) {
 }
 
 /**
- * @param {Record<string, { state: string }>} snapshot
+ * @param {Record<string, { state: string, own?: boolean }>} snapshot
  * @param {any} ping
  * @param {string} appVersion
+ * @param {string} [desktopBuild] this build's fingerprint; when given the
+ *   ping must echo exactly it. Either way the ping must carry one, so a
+ *   result line always names the build it proved.
  */
-export function evaluateSmoke(snapshot, ping, appVersion) {
+export function evaluateSmoke(snapshot, ping, appVersion, desktopBuild) {
   /** @type {string[]} */
   const failures = [];
   for (const [name, s] of Object.entries(snapshot)) {
     if (s.state !== "running") failures.push(`${name} is ${s.state}, not running`);
+    else if (s.own === false) failures.push(`${name} is not this build's server`);
   }
   if (!ping || ping.ok !== true) failures.push("dashboard ping failed");
   else {
     if (ping.runtime !== "desktop") failures.push(`ping runtime is ${ping.runtime}`);
     if (ping.desktopVersion !== appVersion) failures.push(`ping desktopVersion ${ping.desktopVersion} != ${appVersion}`);
+    if (typeof ping.desktopBuild !== "string" || !ping.desktopBuild) failures.push("ping carries no desktopBuild fingerprint");
+    else if (desktopBuild && ping.desktopBuild !== desktopBuild) {
+      failures.push(`ping desktopBuild ${ping.desktopBuild} != ${desktopBuild}`);
+    }
   }
   return { ok: failures.length === 0, failures };
 }

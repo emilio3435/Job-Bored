@@ -15,8 +15,10 @@ Any web page can fire a `jobbored://` link, so the handler trusts none of it.
 
 - Children are spawned with `spawn(cmd, args, { cwd, env })` from the spec in `scripts/lib/runtime-env.mjs`, which is the frozen contract. They are never spawned with `shell: true`.
 - Children start from a curated environment (`app-config.mjs` `childBaseEnv`): a system PATH plus locale and user name. The app's own environment (API keys, `NODE_OPTIONS`, `DYLD_*`) is not passed on.
-- **Attach before spawn.** A port already answered by a healthy JobBored (a source checkout, or an earlier LaunchAgent) is attached to rather than started a second time.
-- **Never kill what we didn't start.** A foreign process on a port is named in the tray (via `/usr/sbin/lsof`, argv only) and left alone. Quit and Restart signal only children this app spawned, together with their process groups, which contain only processes those children started.
+- **Only our own servers (`identity.mjs`).** Each child gets this build's fingerprint (`JOBBORED_DESKTOP_BUILD`: the app version plus the staged bundle's `build-id.json`, or the app folder for an unstaged run) and echoes it in its health answer. A port is attached to only when its server echoes exactly that fingerprint, and the API must also report the dossier (workflow) service mounted. A same-build server left behind by a crash is still attached to.
+- **Another JobBored is a conflict, not a server.** A healthy JobBored with any other fingerprint, or none (a source checkout, an older app, an earlier LaunchAgent), is never attached to or shown. Neither is another app on one of the three ports. The app names it in a dialog (command, folder, version) with **Try again** and **Quit JobBored**, and opens nothing until it is gone. Before opening the dashboard, the app also checks that the dashboard's ping carries this build's fingerprint, which closes the gap between the 15-second monitor passes.
+- **Never kill what we didn't start.** A foreign process on a port is named (via `/usr/sbin/lsof`, argv only) and left alone. There is no "Stop the other copy" button: whether the app may ever stop another JobBored is open owner decision D-5. Quit and Restart signal only children this app spawned, together with their process groups, which contain only processes those children started.
+- **The fingerprint is not authentication.** It stops the app from showing a stale or different copy. A hostile local process could copy it, but such a process can already do anything as the user.
 
 ## LaunchAgent migration (`launchagents.mjs`)
 

@@ -4,28 +4,39 @@
  * drive it against a fake port world.
  *
  * For each server:
- *   1. Probe its port. A healthy JobBored (a source checkout, a LaunchAgent,
- *      the dashboard's own worker respawn) is ATTACHED to, never doubled.
- *   2. Anything else holding the port is a CONFLICT: named through lsof,
- *      never signalled. The user decides what to do with it.
+ *   1. Probe its port. A healthy JobBored that echoes THIS build's
+ *      fingerprint (a same-build orphan after a crash, the dashboard's own
+ *      worker respawn) is ATTACHED to, never doubled (identity.mjs).
+ *   2. Anything else holding the port is a CONFLICT: another JobBored (a
+ *      source checkout, an older app, an old LaunchAgent) or another app,
+ *      named through lsof, never signalled. The user decides what to do.
  *   3. A free port gets our own child, spawned straight from runtime-env's
  *      spec: spawn(spec.cmd, spec.args, { cwd, env }), never a shell.
- * A child that dies is replaced by the first healthy JobBored on its port,
+ * A child that dies is replaced by a same-build JobBored on its port,
  * or respawned with backoff until a restart budget runs out. stop() signals
  * only the children this supervisor spawned.
  */
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { isAbsolute } from "node:path";
+import { classifyHolder, isHealthyBody, readBuildFingerprint, reportedVersion } from "./identity.mjs";
 import { runFile } from "./run-file.mjs";
+
+export { isHealthyBody };
 
 export const SERVICE_NAMES = Object.freeze(/** @type {const} */ (["dashboard", "api", "worker"]));
 export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker: 8644 });
 
 /** @typedef {"dashboard" | "api" | "worker"} ServiceName */
 /** @typedef {"idle" | "starting" | "running" | "attached" | "conflict" | "restarting" | "failed" | "stopped"} ServiceState */
-/** @typedef {{ state: ServiceState, detail: string, port: number, pid: number | null, restarts: number }} ServiceSnapshot */
 /** @typedef {{ pid: number, command: string, cwd?: string }} PortOwner */
+/** @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string }} ServiceConflict */
+/**
+ * `own` is true only for this build's server: our running child, or an
+ * attached server that echoed this build's fingerprint. Callers that act on
+ * the API (the nightly timer) check it rather than `state`.
+ * @typedef {{ state: ServiceState, detail: string, port: number, pid: number | null, restarts: number, own: boolean, conflict?: ServiceConflict }} ServiceSnapshot
+ */
 
 const RESOLVER = /** @type {const} */ ({
   dashboard: "resolveDevServerEnv",
@@ -46,19 +57,6 @@ const DEFAULT_TIMING = {
   stopTimeoutMs: 5_000,
   monitorIntervalMs: 15_000,
 };
-
-/**
- * Is this response a healthy JobBored server of the given kind?
- * @param {ServiceName} service
- * @param {number} status
- * @param {any} body
- */
-export function isHealthyBody(service, status, body) {
-  if (status !== 200 || !body || typeof body !== "object") return false;
-  if (service === "dashboard") return body.ok === true && Array.isArray(body.routes) && body.routes.includes("ping");
-  if (service === "api") return body.service === "command-center-job-scraper";
-  return body.service === "browser-use-discovery-worker";
-}
 
 /**
  * What to do after one of our children exits.
@@ -142,6 +140,10 @@ function defaultKillChild(child, signal) {
  * @param {string} options.home
  * @param {string} options.execPath
  * @param {string} [options.desktopVersion]
+ * @param {string} [options.desktopBuild] This build's fingerprint
+ *   (identity.mjs). Omitted: read from appRoot, so every constructor (the
+ *   app, the smoke run, a source-mode driver) gets one and none can attach
+ *   to a stranger by leaving it out.
  * @param {{ dashboard: number, api: number, worker: number }} [options.ports]
  * @param {Record<string, (opts: object) => { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} options.runtimeEnv
  *   scripts/lib/runtime-env.mjs (the frozen contract), loaded from the bundle.
@@ -161,6 +163,7 @@ export function createSupervisor({
   home,
   execPath,
   desktopVersion,
+  desktopBuild,
   ports = DEFAULT_PORTS,
   runtimeEnv,
   baseEnv,
@@ -178,7 +181,8 @@ export function createSupervisor({
     throw new TypeError("supervisor: execPath must be an absolute path");
   }
   const timing = { ...DEFAULT_TIMING, ...timingOverrides };
-  const resolverOptions = { appRoot, home, execPath, desktop: true, desktopVersion, ports, baseEnv };
+  const ourBuild = typeof desktopBuild === "string" && desktopBuild ? desktopBuild : readBuildFingerprint(appRoot, desktopVersion);
+  const resolverOptions = { appRoot, home, execPath, desktop: true, desktopVersion, desktopBuild: ourBuild, ports, baseEnv };
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
   /** @type {Record<ServiceName, { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} */
@@ -213,6 +217,8 @@ export function createSupervisor({
         port: ports[name],
         state: /** @type {ServiceState} */ ("idle"),
         detail: "",
+        own: false,
+        /** @type {ServiceConflict | null} */ conflict: null,
         /** @type {any} */ child: null,
         /** @type {number | null} */ attachedPid: null,
         /** @type {number[]} */ restartTimes: [],
@@ -238,17 +244,29 @@ export function createSupervisor({
       Object.fromEntries(
         SERVICE_NAMES.map((name) => {
           const s = services[name];
-          return [name, { state: s.state, detail: s.detail, port: s.port, pid: s.child?.pid ?? s.attachedPid, restarts: s.restarts }];
+          /** @type {ServiceSnapshot} */
+          const snap = {
+            state: s.state,
+            detail: s.detail,
+            port: s.port,
+            pid: s.child?.pid ?? s.attachedPid,
+            restarts: s.restarts,
+            own: s.own && (s.state === "running" || s.state === "attached"),
+          };
+          if (s.state === "conflict" && s.conflict) snap.conflict = { ...s.conflict, owners: s.conflict.owners.map((o) => ({ ...o })) };
+          return [name, snap];
         }),
       )
     );
   }
 
-  /** @param {Service} s @param {ServiceState} state @param {string} detail */
-  function setState(s, state, detail) {
-    if (s.state === state && s.detail === detail) return;
+  /** @param {Service} s @param {ServiceState} state @param {string} detail @param {boolean} [own] */
+  function setState(s, state, detail, own = false) {
+    if (state !== "conflict") s.conflict = null;
+    if (s.state === state && s.detail === detail && s.own === own) return;
     s.state = state;
     s.detail = detail;
+    s.own = own;
     log(`${s.name}: ${state}${detail ? ` (${detail})` : ""}`);
     try {
       onChange(snapshot());
@@ -278,9 +296,9 @@ export function createSupervisor({
       } catch {
         body = null;
       }
-      return { healthy: isHealthyBody(s.name, res.status, body), body };
+      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild), body };
     } catch {
-      return { healthy: false, body: null };
+      return { kind: /** @type {const} */ ("none"), body: null };
     }
   }
 
@@ -293,35 +311,58 @@ export function createSupervisor({
     }
   }
 
-  /** @param {Service} s */
+  /** Only ever called for a holder that classified as "own". @param {Service} s */
   async function attach(s) {
     const [owner] = await owners(s);
     s.attachedPid = owner?.pid ?? null;
-    const where = owner ? `${tildify(owner.cwd) || owner.command} (pid ${owner.pid})` : "another JobBored";
-    setState(s, "attached", `Running from ${where}`);
+    const where = owner ? `${tildify(owner.cwd) || owner.command} (pid ${owner.pid})` : "this JobBored";
+    setState(s, "attached", `Running from ${where}`, true);
   }
 
-  /** @param {Service} s @param {PortOwner[]} found */
-  function conflict(s, found) {
+  /**
+   * @param {Service} s
+   * @param {PortOwner[]} found
+   * @param {"other-jobbored" | "other-app"} kind
+   * @param {any} [body] the holder's health answer, for its version
+   */
+  function conflict(s, found, kind, body) {
     s.attachedPid = null;
-    const who = found.length
-      ? found.map((o) => `${o.command} (pid ${o.pid})`).join(", ")
-      : "another app";
-    setState(s, "conflict", `Port ${s.port} is in use by ${who}`);
+    /** @type {ServiceConflict} */
+    const info = { kind, owners: found.map((o) => ({ ...o })) };
+    let detail;
+    if (kind === "other-jobbored") {
+      const version = reportedVersion(body);
+      if (version) info.version = version;
+      if (body && typeof body.runtime === "string") info.runtime = body.runtime;
+      const first = found[0];
+      const where = first ? tildify(first.cwd) || first.command : "";
+      detail = `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
+    } else {
+      const who = found.length
+        ? found.map((o) => `${o.command} (pid ${o.pid})`).join(", ")
+        : "another app";
+      detail = `Port ${s.port} is in use by ${who}`;
+    }
+    s.conflict = info;
+    setState(s, "conflict", detail);
   }
 
   /** @param {Service} s */
   async function ensure(s) {
     if (stopping) return;
     if (s.child) return;
-    if ((await probe(s)).healthy) return attach(s);
+    let seen = await probe(s);
+    if (seen.kind === "own") return attach(s);
+    if (seen.kind !== "none") return conflict(s, await owners(s), "other-jobbored", seen.body);
     let found = await owners(s);
     if (found.length) {
       // A JobBored may still be booting on it: look once more.
       await sleep(timing.attachRetryMs);
-      if ((await probe(s)).healthy) return attach(s);
+      seen = await probe(s);
+      if (seen.kind === "own") return attach(s);
       found = await owners(s);
-      if (found.length) return conflict(s, found);
+      if (seen.kind !== "none") return conflict(s, found, "other-jobbored", seen.body);
+      if (found.length) return conflict(s, found, "other-app");
     }
     await spawnChild(s);
   }
@@ -373,10 +414,19 @@ export function createSupervisor({
         await exitHandled;
         return;
       }
-      if ((await probe(s)).healthy) {
-        if (s.child === child) setState(s, "running", `pid ${child.pid}`);
+      const seen = await probe(s);
+      if (seen.kind === "own") {
+        if (s.child === child) setState(s, "running", `pid ${child.pid}`, true);
         return;
       }
+      if (seen.kind === "own-broken") {
+        // Our own API without the dossier service: the page would show the
+        // old screens or nothing. Say so; never call it running.
+        if (s.child === child) setState(s, "failed", "the dossier service did not start");
+        return;
+      }
+      // "other-jobbored" while ours boots means a stranger holds the port;
+      // our child cannot bind and will exit, and handleExit names the holder.
       await sleep(timing.pollMs);
     }
     if (s.child === child) {
@@ -405,23 +455,26 @@ export function createSupervisor({
     const why = signal ? `signal ${signal}` : `exit code ${code}`;
     // A signal we did not send usually means the dashboard's full-boot is
     // replacing the worker: give a replacement a moment to come up.
-    let replacementHealthy = false;
+    /** @type {Awaited<ReturnType<typeof probe>>} */
+    let seen = { kind: "none", body: null };
     const graceUntil = Date.now() + (signal ? timing.replacementGraceMs : 0);
     do {
-      replacementHealthy = (await probe(s)).healthy;
-      if (replacementHealthy || stopping) break;
+      seen = await probe(s);
+      if (seen.kind === "own" || stopping) break;
       await sleep(timing.pollMs);
     } while (Date.now() < graceUntil);
     if (stopping) return setState(s, "stopped", "");
+    const replacementHealthy = seen.kind === "own";
+    const otherJobBored = seen.kind === "other-jobbored" || seen.kind === "own-broken";
     const found = replacementHealthy ? [] : await owners(s);
     const action = decideSupervisorExit({
       initiatedByUs: false,
       replacementHealthy,
-      foreignOwner: found.length > 0,
+      foreignOwner: found.length > 0 || otherJobBored,
       budgetLeft: budgetLeft(s),
     });
     if (action === "attach") return attach(s);
-    if (action === "conflict") return conflict(s, found);
+    if (action === "conflict") return conflict(s, found, otherJobBored ? "other-jobbored" : "other-app", seen.body);
     if (action === "give_up") {
       setState(s, "failed", `stopped after ${s.restarts} restarts (last: ${why}); use Restart services`);
       return;
@@ -454,7 +507,7 @@ export function createSupervisor({
           if (stopping || s.retryTimer || s.state === "failed") return;
           if (s.child) {
             if (s.state !== "running") return;
-            if ((await probe(s)).healthy) {
+            if ((await probe(s)).kind === "own") {
               s.failedChecks = 0;
               return;
             }
@@ -539,5 +592,14 @@ export function createSupervisor({
     return SERVICE_NAMES.map((name) => services[name].child?.pid).filter((pid) => Number.isInteger(pid));
   }
 
-  return { start, stop, restart, snapshot, checkNow, ownedPids, label: (/** @type {ServiceName} */ n) => LABEL[n] };
+  return {
+    start,
+    stop,
+    restart,
+    snapshot,
+    checkNow,
+    ownedPids,
+    desktopBuild: ourBuild,
+    label: (/** @type {ServiceName} */ n) => LABEL[n],
+  };
 }
