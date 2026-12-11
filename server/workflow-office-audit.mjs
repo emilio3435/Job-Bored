@@ -17,7 +17,7 @@ const DOCX_CHECKER = fileURLToPath(new URL("./workflow-office-docx.py", import.m
 const STRUCTURE = ["Summary", "Skills", "Education", "Languages", "Professional Experience", "Earlier Experience", "Experience", "Work History", "Selected Projects", "Projects", "Recognition & Results", "Recognition and Results", "To", "Re", "Date", "Résumé", "Resume", "Cover Letter", "Continued", "Contact"];
 
 /** @param {string} text */
-function textTokens(text) {
+export function textTokens(text) {
   return text.normalize("NFKC")
     .replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/[‐‑‒–—−]/g, "-")
     .replace(/\u00AD/g, "").replace(/[\u200B-\u200D\uFEFF]/g, "")
@@ -27,79 +27,21 @@ function textTokens(text) {
 /** @param {string} text */
 function tokenString(text) { return textTokens(text).join(" "); }
 
-/* pdftotext drops the hyphen of a compound word broken across lines:
-   "emerging-" at a line end and "search" on the next become one word,
-   "emergingsearch". The raw extraction keeps that hyphen at the line end.
-   Each break is located by the letters and digits around it, which both
-   extractions share, and only the word at that exact place is split back.
-   A break whose surroundings don't read the same in both, or appear more
-   than once, splits nothing, so the claim fails rather than passing.
-   A word printed without its hyphen on one line ("1012" for "10-12") has
-   no break at its place and still fails the exact match, even when the
-   same word is broken correctly elsewhere in the file. */
-const BREAK_CONTEXT = 32;
-const ALNUM = /[\p{L}\p{N}]/gu;
-
-/** @param {string} text */
-function alnumOf(text) { return (String(text).normalize("NFKC").toLowerCase().match(ALNUM) || []).join(""); }
-
-/** @param {string} raw @returns {Array<{before: string, after: string}>} */
-export function pdfLineBreaks(raw) {
-  const lines = String(raw).split(/\r?\n|\f/u);
-  /** @type {Array<{before: string, after: string}>} */
-  const breaks = [];
-  let seen = "";
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    seen += alnumOf(line);
-    const next = lines[index + 1];
-    if (next === undefined || !/[\p{L}\p{N}][-\u2010\u2011]\s*$/u.test(line.normalize("NFKC")) || !/^\s*[\p{L}\p{N}]/u.test(next.normalize("NFKC"))) continue;
-    const rest = alnumOf(lines.slice(index + 1).join("\n").slice(0, BREAK_CONTEXT * 8));
-    breaks.push({ before: seen.slice(-BREAK_CONTEXT), after: rest.slice(0, BREAK_CONTEXT) });
-  }
-  return breaks;
-}
-
-/**
- * Split joined words back at their line breaks. The break is located in
- * the full extracted text, page numbers included, so its surroundings read
- * the same as in the raw extraction; `keep` (one flag per token) then drops
- * the tokens the audit ignores, such as a folio, after the split.
- * @param {string[]} tokens @param {Array<{before: string, after: string}>} breaks @param {boolean[]} [keep]
- */
-export function splitLineBreaks(tokens, breaks, keep) {
-  const kept = (/** @type {number} */ index) => !keep || keep[index] !== false;
-  if (!breaks.length) return tokens.filter((_token, index) => kept(index));
-  const stream = tokens.filter((token) => /^[\p{L}\p{N}]+$/u.test(token)).join("");
-  /** @type {Set<number>} */
-  const cuts = new Set();
-  for (const { before, after } of breaks) {
-    // Only a break whose full surroundings appear exactly once is trusted.
-    const key = before + after;
-    if (key.length < 12) continue;
-    const at = stream.indexOf(key);
-    if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
-    cuts.add(at + before.length);
-  }
-  /* The word that holds a cut must itself appear once: with two copies the
-     extractions may have ordered them differently, and the split could
-     land on the copy that was never broken. */
-  /** @type {Map<string, number>} */
-  const counts = new Map();
-  for (const token of tokens) if (/^[\p{L}\p{N}]+$/u.test(token)) counts.set(token, (counts.get(token) || 0) + 1);
+/* pdftotext's plain output joins a word broken across lines at a hyphen
+   ("emerging-" + "search" becomes "emergingsearch"), so it can't tell a
+   wrapped "10-12" from a printed "1012". Its word-box output keeps every
+   word as printed, the line-end hyphen included, in the same reading
+   order, so the PDF is read line by line from there. The documents set no
+   automatic hyphenation, so every printed hyphen is part of the text. */
+/** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
+export function pdfBoxLines(xml) {
+  const $ = load(String(xml), { xml: true });
   /** @type {string[]} */
-  const out = [];
-  let offset = 0;
-  tokens.forEach((token, index) => {
-    if (!/^[\p{L}\p{N}]+$/u.test(token)) { if (kept(index)) out.push(token); return; }
-    const inside = counts.get(token) === 1 ? [...cuts].filter((cut) => cut > offset && cut < offset + token.length).sort((a, b) => a - b) : [];
-    offset += token.length;
-    if (!kept(index)) return;
-    let from = 0;
-    for (const cut of inside) { out.push(token.slice(from, cut - (offset - token.length)), "-"); from = cut - (offset - token.length); }
-    out.push(token.slice(from));
+  const lines = [];
+  $("line").each((_index, line) => {
+    lines.push($(line).find("word").map((_at, word) => $(word).text()).get().join(" "));
   });
-  return out;
+  return lines;
 }
 
 /** @param {string} name */
@@ -136,7 +78,7 @@ function extractWith(command, args, bytes, signal) {
   });
 }
 
-/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[], breaks?: Array<{before: string, after: string}>}>} */
+/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[]}>} */
 export async function extractWorkflowArtifact(bytes, format, signal) {
   signal?.throwIfAborted();
   if (format === "docx") {
@@ -144,15 +86,14 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
   }
   if (format === "pdf") {
     if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("Invalid PDF.");
-    const [body, raw, linkTable] = await Promise.all([
-      extractWith("pdftotext", ["-enc", "UTF-8", "-", "-"], bytes, signal),
-      extractWith("pdftotext", ["-raw", "-enc", "UTF-8", "-", "-"], bytes, signal),
+    const [boxes, linkTable] = await Promise.all([
+      extractWith("pdftotext", ["-bbox-layout", "-enc", "UTF-8", "-", "-"], bytes, signal),
       extractWith("pdfinfo", ["-url", "-"], bytes, signal),
     ]);
-    const lines = String(body).split(/[\r\n\f]+/u);
+    const lines = pdfBoxLines(String(boxes));
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
     const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [], breaks: pdfLineBreaks(String(raw)) };
+    return { lines, links, issues: [] };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();
@@ -173,16 +114,15 @@ function canonicalLink(value) {
   } catch { return ""; }
 }
 
-/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId @param {Array<{before: string, after: string}>} [breaks] PDF line-end hyphen breaks from the raw extraction */
-function matchSpans(lines, expected, presentation, fileId, breaks = []) {
+/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId */
+function matchSpans(lines, expected, presentation, fileId) {
   const tokenString = (/** @type {string} */ text) => textTokens(text).join(" ");
   /** @type {Issue[]} */
   const issues = [];
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
   const folio = (/** @type {string} */ line) => /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line);
-  const perLine = lines.map((line) => ({ tokens: textTokens(line), keep: !folio(line) }));
-  const tokens = splitLineBreaks(perLine.flatMap(({ tokens: words }) => words), breaks, perLine.flatMap(({ tokens: words, keep }) => words.map(() => keep)));
+  const tokens = textTokens(lines.filter((line) => !folio(line)).join(" "));
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
     if (key) matching.set(key, { phrase: key, count: 0 });
@@ -264,7 +204,7 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     sha256 = workflowSha256(bytes);
     if (sha256 !== file.sha256) issues.push({ status: "conflicts-with-source", code: "file_changed", message: "This copy changed after rendering. Restore it or create a new version and review it again.", fileId: file.id });
     const extracted = await extractWorkflowArtifact(bytes, file.format, signal);
-    const checked = matchSpans(extracted.lines, expected, presentation, file.id, extracted.breaks || []);
+    const checked = matchSpans(extracted.lines, expected, presentation, file.id);
     issues.push(...checked.issues);
     for (const issue of extracted.issues) issues.push({ status: "conflicts-with-source", code: "unsafe_document_structure", message: issue, fileId: file.id });
     const approved = new Set(approvedLinks.map(canonicalLink).filter(Boolean));

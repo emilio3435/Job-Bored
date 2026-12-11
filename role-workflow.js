@@ -246,8 +246,7 @@
            earlier failure, so its recovery advice stops showing; a failure
            elsewhere (the other document, another retried job) stays. */
         for (const older of readEntries(sid)) {
-          const legacyDraft = !older.slot && older.action.type === "draft" && legacyEditCleared(older, entry, item);
-          if (older.status === "failed" && older.action.roleId === item.roleId && (legacyDraft || slotOf(older) === slotOf(entry)) && older.createdAt < entry.createdAt) {
+          if (older.status === "failed" && older.action.roleId === item.roleId && slotOf(older) === slotOf(entry) && older.createdAt < entry.createdAt) {
             try { remove(older); } catch (_) {}
           }
         }
@@ -334,17 +333,19 @@
     return entry.action.type + (input.job ? ":" + input.job : "");
   }
 
-  /* A draft failure saved before slots existed names no document. A later
-     draft that went through clears it (new documents, a retried draft, or
-     an edit), unless the failure edited only the other document. */
-  function legacyEditCleared(older, entry, item) {
-    if (item.type === "retry") return Boolean(item.input && item.input.job === "draft");
-    if (item.type !== "draft") return false;
-    const doc = { "draft:resume": "resume", "draft:coverLetter": "letter" }[entry.slot];
-    if (!doc) return true;
-    const before = (older.action.input && older.action.input.revision) || {};
-    const touched = ["resume", "letter"].filter((key) => before[key]);
-    return !(touched.length === 1 && touched[0] !== doc);
+  /* The owner's way to clear failures this page can't attribute to one
+     later action, such as a draft failure saved before outbox slots existed.
+     It removes only failed entries for this role; queued work is untouched. */
+  function clearFailures(value) {
+    const sid = sheetId();
+    const roleId = roleIdFor(value);
+    if (!enabled() || !roleId) return { ok: false, code: "missing_role" };
+    let cleared = 0;
+    for (const entry of readEntries(sid)) {
+      if (entry.action.roleId === roleId && entry.status === "failed") { remove(entry); cleared++; }
+    }
+    emit(sid, roleId);
+    return { ok: true, cleared };
   }
 
   async function request(value, type, input, options = {}) {
@@ -443,7 +444,7 @@
   }
 
   root.JBRoleWorkflow = {
-    enabled, start, getRole, refresh, sync, request, recordReceipt, statusFor, roleIdFor, projectStage,
+    enabled, start, getRole, refresh, sync, request, recordReceipt, statusFor, clearFailures, roleIdFor, projectStage,
     stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id,
   };
 })(window);

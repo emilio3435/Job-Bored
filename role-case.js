@@ -1231,7 +1231,7 @@
     html += '<p class="case__workflow-state" role="status" data-tone="' + state[0] + '">' + esc(state[1]) + "</p></div></div>";
     if (transport.offline) html += '<p class="case__notice" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
     else if (transport.uncertain) html += '<p class="case__notice" role="status">Checking that the stage move was saved.</p>';
-    else if (transport.error) html += '<p class="case__notice" role="status">' + esc(transport.error) + "</p>";
+    else if (transport.error) html += '<p class="case__notice" role="status">' + esc(transport.error) + " " + workflowButton("clear-failed", "Dismiss", ' aria-label="Dismiss this error"') + "</p>";
     if (draft.error) html += '<p class="case__notice">' + esc(draft.error.message || draft.error) + "</p>";
     if (!s.ready && !s.drafting && !m.stage.terminal) {
       html += '<div class="case__empty"><p class="case__empty-h">Drafting starts from the posting</p><p>Once the dossier has the job description, one action creates both documents.</p>' +
@@ -1394,7 +1394,6 @@
       var revision = {};
       if (prior.resume) revision.resume = prior.resume;
       if (prior.letter) revision.letter = prior.letter;
-      /* Choosing the suggested version discards a failed attempt for it. */
       /* Choosing the suggested version discards a failed attempt for it once
          the reset lands; a refused reset leaves the attempt in the editor. */
       if (action === "revise-reset") {
@@ -1419,6 +1418,10 @@
       if (revision.resume || revision.letter) payload.revision = revision;
       if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, dossier: payload.dossierVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
       request = workflowRequest(jobKey, "draft", payload, { slot: "draft:" + doc });
+    } else if (action === "clear-failed") {
+      var runtime = root.JBRoleWorkflow;
+      if (runtime && typeof runtime.clearFailures === "function") runtime.clearFailures(jobKey);
+      return;
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
     }

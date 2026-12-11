@@ -309,7 +309,7 @@ test("B33 (r3): a success clears only a failure of the same document or retried 
   assert.deepEqual(failures.map((entry) => entry.action.input.tag || entry.action.input.job).sort(), ["audit", "letter-edit"]);
 });
 
-test("B37 (r4): a draft failure saved before slots existed clears once a later draft goes through", async () => {
+test("B37/B39/B44 (s3 r2): a draft failure saved before slots existed stays until the owner dismisses it", async () => {
   const h = harness();
   const jobs = await h.load();
   const send = h.window.fetch;
@@ -319,14 +319,17 @@ test("B37 (r4): a draft failure saved before slots existed clears once a later d
     if (refuse && action?.type === "draft") { refuse = false; return response({ error: "Legacy letter edit refused." }, 409); }
     return send(url, options);
   };
-  await h.runtime.request(jobs[2], "draft", { tag: "legacy", revision: { letter: { paragraphs: ["Old try."] } } });
+  await h.runtime.request(jobs[2], "draft", { tag: "legacy", revision: { resume: { claimIds: ["c-1"] } } });
   await h.runtime.sync();
   assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/);
+  // Nothing later can prove which document it was: no edit or retry clears it.
   await h.runtime.request(jobs[2], "draft", { tag: "resume", revision: { resume: { claimIds: ["c-1"] } } }, { slot: "draft:resume" });
+  await h.runtime.request(jobs[2], "draft", { tag: "letter", revision: { letter: { paragraphs: ["New try."] } } }, { slot: "draft:coverLetter" });
+  await h.runtime.request(jobs[2], "retry", { job: "draft" });
   await h.runtime.sync();
-  assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/, "B39: a résumé save leaves the old letter failure");
-  // B37 (s3): the letter save carries the résumé edit that landed meanwhile.
-  await h.runtime.request(jobs[2], "draft", { tag: "letter", revision: { resume: { claimIds: ["c-1"] }, letter: { paragraphs: ["New try."] } } }, { slot: "draft:coverLetter" });
-  await h.runtime.sync();
-  assert.equal(h.runtime.statusFor(jobs[2]).error, "", "a letter save clears it");
+  assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/);
+  const queued = h.runtime.statusFor(jobs[2]).queued;
+  assert.equal(h.runtime.clearFailures(jobs[2]).cleared, 1);
+  assert.equal(h.runtime.statusFor(jobs[2]).error, "", "Dismiss clears it");
+  assert.equal(h.runtime.statusFor(jobs[2]).queued, queued, "queued work is untouched");
 });

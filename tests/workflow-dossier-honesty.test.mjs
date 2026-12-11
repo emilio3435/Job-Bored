@@ -372,4 +372,13 @@ describe("workflow dossier says only what its data establishes", () => {
     const html = render(model({ role: { dossier: ready(), packet: reset, jobs: { draft: { status: "complete" } } }, transport: {} }));
     assert.doesNotMatch(html, /Discarded attempt|Your last change didn’t go through/);
   });
+
+  it("B37 (s3 r2): an outbox error offers Dismiss, which clears the role's failures", () => {
+    const html = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Old edit refused." } }));
+    assert.match(html, /Old edit refused\. <button[^>]*data-action="workflow-clear-failed"[^>]*>Dismiss<\/button>/);
+    let cleared = null;
+    WIN.JBRoleWorkflow = { clearFailures: (key) => { cleared = key; return { ok: true, cleared: 1 }; } };
+    Case.handleWorkflowClick({ querySelector: () => null }, { getAttribute: () => null, closest: () => null, disabled: false }, "clear-failed", "job-1");
+    assert.equal(cleared, "job-1");
+  });
 });

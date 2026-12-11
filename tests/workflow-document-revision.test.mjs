@@ -218,15 +218,6 @@ test("B11 (r2): an audit saved before owner wording was tracked can't back an ap
   assert.equal(applyWorkflowAction(tracked, action("approval", { version: "h-1", grants: ["profile"] }, 8), NOW, ok).applying.approval.version, "h-1");
 });
 
-test("B24 (r2): a PDF word is split back at a hyphen only where the raw text shows a line break", async () => {
-  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
-  const broken = pdfLineBreaks("peers on emerging-\nsearch strategy.");
-  assert.deepEqual(splitLineBreaks(["peers", "on", "emergingsearch", "strategy"], broken), ["peers", "on", "emerging", "-", "search", "strategy"]);
-  assert.deepEqual(splitLineBreaks(["managed", "1012", "accounts"], pdfLineBreaks("Managed 1012 accounts")), ["managed", "1012", "accounts"], "a missing hyphen on one line stays a mismatch");
-  assert.deepEqual(splitLineBreaks(["resign", "the", "accounts"], pdfLineBreaks("resign the accounts\nnext line")), ["resign", "the", "accounts"]);
-  assert.deepEqual(splitLineBreaks(["asked", "them", "to", "resign", "the", "renewal"], pdfLineBreaks("Asked them to re-\nsign the renewal")), ["asked", "them", "to", "re", "-", "sign", "the", "renewal"]);
-});
-
 test("B27/B29/B30/B31 (r2): logos are looked up only for printed employers, same-name employers get none, a one-project résumé drafts, and a failed compact try keeps the good draft", async (t) => {
   const ledger = { ...LEDGER, employers: [
     ...LEDGER.employers,
@@ -295,12 +286,7 @@ test("B34 (r3): edits can't ride into documents for new research, and a chosen l
   await assert.rejects(prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office, revision: { resume: { claimIds: ["owned", "withdrawn"] } } }, workDir: join(directory, "gone"), renderPacket: renderWithoutPdf }), /no longer in your approved evidence/);
 });
 
-test("B24/B35 (r3): a PDF break is matched to its own place, and a line left off by its entry's limit removes nothing elsewhere", async (t) => {
-  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
-  const tokens = ["managed", "1012", "accounts", "reviewed", "1012", "reports"];
-  // Since B41 (s3) a word with two copies is never split: the audit fails safe
-  // rather than risk restoring the hyphen on the copy that wasn't broken.
-  assert.deepEqual(splitLineBreaks(tokens, pdfLineBreaks("Managed 1012 accounts\nReviewed 10-\n12 reports")), tokens);
+test("B35 (r3): a line left off by its entry's limit removes nothing elsewhere", async (t) => {
   const { buildWorkflowResume } = await import("../server/workflow-office-editorial.mjs");
   const ledger = { ...LEDGER, claims: [
     ...LEDGER.claims,
@@ -345,7 +331,7 @@ test("B27 (r3): an employer only the unchosen version prints is never looked up"
   assert.ok(asked.includes("Juniper Labs"));
 });
 
-test("B34/B36 (r4): a retried revision keeps its binding, and a letter folio doesn't hide a real line break", async () => {
+test("B34 (r4): a retried revision keeps its binding", async () => {
   const letter = { paragraphs: ["One."] };
   const revise = action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-1", revision: { letter } }, 11);
   const failed = applyWorkflowAction(stored(), revise, NOW);
@@ -356,26 +342,34 @@ test("B34/B36 (r4): a retried revision keeps its binding, and a letter folio doe
   assert.throws(() => applyWorkflowAction(structuredClone(replaced), action("retry", { job: "draft" }, 13), NOW), /changed since you opened them/);
   assert.equal(applyWorkflowAction(structuredClone(failed), action("retry", { job: "draft" }, 14), NOW).jobs.draft.status, "queued", "an unchanged retry still runs");
 
-  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
-  const raw = "Thanks for reading.\nReviewed 10-\n12 reports\nGrowth Analyst 1";
-  // Normal mode puts the folio on its own line; the audit drops it after the split.
-  const normal = ["thanks", "for", "reading", ".", "reviewed", "1012", "reports", "growth", "analyst", "1"];
-  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw), normal.map((_token, index) => index < 9)), ["thanks", "for", "reading", ".", "reviewed", "10", "-", "12", "reports", "growth", "analyst"]);
 });
 
-test("B41 (r5): a break whose surroundings read differently in the two extractions moves no hyphen", async () => {
-  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
-  // Raw order: east block first; normal order: west block first.
-  const raw = "East region\nReviewed 10-\n12 reports\nWest region\nReviewed 1012 reports";
-  const normal = ["west", "region", "reviewed", "1012", "reports", "east", "region", "reviewed", "1012", "reports"];
-  const out = splitLineBreaks(normal, pdfLineBreaks(raw));
-  assert.equal(out.filter((token) => token === "-").length, 0, "no hyphen is placed when the context can't be confirmed");
-});
+/* A one-page PDF with Helvetica text at fixed baselines; Poppler reads it
+   the way it reads the printed documents. */
+function tinyPdf(lines) {
+  const text = lines.map(([x, y, words]) => `BT /F1 11 Tf ${x} ${y} Td (${words}) Tj ET`).join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+    `<< /Length ${Buffer.byteLength(text)} >>\nstream\n${text}\nendstream`,
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  ];
+  let body = "%PDF-1.4\n";
+  const offsets = objects.map((object, index) => { const at = Buffer.byteLength(body); body += `${index + 1} 0 obj\n${object}\nendobj\n`; return at; });
+  const xref = Buffer.byteLength(body);
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((at) => `${String(at).padStart(10, "0")} 00000 n \n`).join("")}`;
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, "latin1");
+}
 
-test("B41 (s3): a broken word that also appears unbroken elsewhere is never split", async () => {
-  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
-  const raw = "Alpha beta gamma delta reviewed 10-\n12 reports omega sigma";
-  const normal = ["alpha", "beta", "gamma", "delta", "reviewed", "1012", "reports", "omega", "sigma", "also", "1012"];
-  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw)), normal, "two copies of 1012: no split, so the claim fails instead of passing");
-  assert.ok(splitLineBreaks(normal.slice(0, 9), pdfLineBreaks(raw)).includes("-"), "one copy: the break is restored");
+test("B41/B43 (s3 r2): PDF text keeps every printed hyphen where it was printed, with no guessing", async () => {
+  const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
+  const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
+  // West prints 1012; east wraps 10-12 across a line. Each stays as printed.
+  const swapped = await read([[72, 700, "West region reviewed 1012 kg"], [72, 680, "East region reviewed 10-"], [72, 666, "12kg of stock"]]);
+  assert.match(swapped, /reviewed 1012 kg .*reviewed 10 - 12kg/);
+  // The same wrapped word twice, and a wrapped word beside its unbroken twin.
+  const twice = await read([[72, 700, "Led cross-"], [72, 686, "functional planning"], [72, 660, "Ran cross-"], [72, 646, "functional reviews"], [72, 620, "Managed 1012 accounts"]]);
+  assert.match(twice, /led cross - functional planning ran cross - functional reviews managed 1012 accounts/);
 });
