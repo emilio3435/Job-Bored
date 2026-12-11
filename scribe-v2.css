@@ -176,13 +176,13 @@ jb-scribe.scribe .scribe__page {
   /* The preview is a generated document with its own design: it stays a
      light sheet in Night shift, an object on the desk (ink edge, rest shadow). */
   color-scheme: light;
-  margin: 0 auto; overflow: hidden; background: Canvas;
+  margin: 0 auto; overflow: hidden; background: var(--jb-doc-sheet);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-xs); box-shadow: var(--jb-shadow-rest);
   transition: opacity var(--jb-transition-base);
 }
 jb-scribe.scribe .scribe__frame {
-  display: block; width: 816px; height: 1056px; border: 0; background: Canvas;
+  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-doc-sheet);
   transform-origin: 0 0;
 }
 jb-scribe.scribe .scribe__docnote {
@@ -393,14 +393,14 @@ jb-scribe.scribe .scribe__compare-sheet {
   /* The preview is a generated document with its own design: it stays a
      light sheet in Night shift, an object on the desk (ink edge, rest shadow). */
   color-scheme: light;
-  margin: 0 auto; overflow: hidden; background: Canvas;
+  margin: 0 auto; overflow: hidden; background: var(--jb-doc-sheet);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-xs); box-shadow: var(--jb-shadow-rest);
 }
 jb-scribe.scribe .scribe__compare-sheet[aria-busy="true"] { opacity: 0.6; }
 jb-scribe.scribe .scribe__compare-fig--b .scribe__compare-sheet { border-color: var(--jb-accent-ink); }
 jb-scribe.scribe .scribe__compare-frame {
-  display: block; width: 816px; height: 1056px; border: 0; background: Canvas; transform-origin: 0 0;
+  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-doc-sheet); transform-origin: 0 0;
 }
 
 jb-scribe.scribe .scribe__compare-changes { max-width: 72ch; margin: 0 auto var(--jb-space-6); }

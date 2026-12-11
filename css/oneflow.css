@@ -1271,7 +1271,7 @@
 .oneflow-ai .oneflow-judge__toggle {
   min-height: 44px;
   padding: 0 var(--space-3);
-  border: 1px solid var(--jb-line-strong, var(--border));
+  border: 1px solid var(--jb-line-strong);
   border-radius: var(--jb-radius-pill, 999px);
   background: var(--jb-paper, var(--surface));
   color: var(--jb-action, var(--text));

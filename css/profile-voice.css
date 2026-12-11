@@ -195,7 +195,7 @@
   margin: 0;
   padding: var(--jb-space-3, 12px) var(--jb-space-4, 16px);
   border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-info-bg, var(--surface));
+  background: var(--jb-info-bg);
   font-size: var(--jb-type-small, 0.8125rem);
   line-height: 1.45;
   color: var(--jb-ink-2, var(--text));

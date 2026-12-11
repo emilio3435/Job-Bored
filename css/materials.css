@@ -1091,7 +1091,7 @@ body.jb-v2 .expired-review-item__link {
   padding: var(--space-8) var(--space-7);
   /* A blank page while the draft loads: a light sheet in both themes. */
   color-scheme: light;
-  background: Canvas;
+  background: var(--jb-doc-sheet);
   border-radius: var(--jb-radius-xs);
   box-shadow: var(--jb-shadow-rest);
   border: var(--jb-edge-w) solid var(--jb-edge);
@@ -1132,7 +1132,7 @@ body.jb-v2 .expired-review-item__link {
 .doc-preview {
   /* The generated document keeps its own look: a light sheet in Night too. */
   color-scheme: light;
-  --doc-preview-bg: Canvas;
+  --doc-preview-bg: var(--jb-doc-sheet);
   --doc-preview-fg: var(--jb-materials-signal-ink);
   --doc-accent: var(--jb-materials-volt);
   --doc-section-border: var(--jb-materials-volt-line);
@@ -2269,7 +2269,7 @@ body.jb-v2 .expired-review-item__link {
     min-height: 100%;
     padding: 0;
     color-scheme: light;
-    background: Canvas !important;
+    background: var(--jb-doc-sheet) !important;
     backdrop-filter: none;
   }
   .doc-output-header,
@@ -2281,7 +2281,7 @@ body.jb-v2 .expired-review-item__link {
   .doc-output-scroll {
     overflow: visible !important;
     padding: 0.75in !important;
-    background: Canvas !important;
+    background: var(--jb-doc-sheet) !important;
   }
   .doc-paper {
     max-width: 100%;
@@ -2289,7 +2289,7 @@ body.jb-v2 .expired-review-item__link {
   .doc-preview {
     box-shadow: none !important;
     border: none !important;
-    background: var(--doc-preview-bg, Canvas) !important;
+    background: var(--doc-preview-bg, var(--jb-doc-sheet)) !important;
     color: var(--doc-preview-fg, var(--jb-materials-signal-ink)) !important;
     padding: 0 !important;
   }

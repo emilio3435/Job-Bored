@@ -567,7 +567,7 @@ body.jb-v2 [data-region="role"] .case .case__btn[disabled] { opacity: 0.55; curs
 /* C12 (TA-18, TR-24, AX-22): one inline notice replaces the stacked toasts. */
 body.jb-v2 [data-region="role"] .case .case__notice {
   margin: 8px 0 0; padding: 8px 12px; border-radius: var(--jb-radius-sm, 6px);
-  background: var(--jb-info-bg, transparent); color: var(--jb-ink-2, inherit);
+  background: var(--jb-info-bg); color: var(--jb-ink-2, inherit);
   font-family: var(--jb-font-body, inherit); font-size: var(--jb-text-sm, 13px); line-height: 1.45;
 }
 
@@ -617,7 +617,7 @@ body.jb-v2 [data-region="role"] .case .case__draft-notes { margin-top: 8px; font
 body.jb-v2 [data-region="role"] .case .case__draft-notes > summary { cursor: pointer; color: var(--jb-ink-2, inherit); min-height: 24px; }
 body.jb-v2 [data-region="role"] .case .case__draft-notes-input {
   display: block; width: 100%; box-sizing: border-box; margin-top: 6px; padding: 8px 10px; resize: vertical;
-  border: 1px solid var(--jb-line-strong, currentColor); border-radius: var(--jb-radius-sm, 6px);
+  border: 1px solid var(--jb-line-strong); border-radius: var(--jb-radius-sm, 6px);
   background: var(--jb-paper, transparent); color: var(--jb-ink, inherit); font: inherit;
 }
 
@@ -646,7 +646,7 @@ body.jb-v2 .case-return .case-return__q { flex: 1 1 16rem; margin: 0; font-size:
 body.jb-v2 .case-return .case-return__actions { display: flex; gap: 8px; }
 body.jb-v2 .case-return .case-return__btn {
   min-height: 32px; padding: 6px 12px; border-radius: var(--jb-radius-pill, 999px); cursor: pointer;
-  border: 1px solid var(--jb-line-strong, currentColor); background: transparent; color: var(--jb-ink, inherit); font: inherit; font-size: 13px;
+  border: 1px solid var(--jb-line-strong); background: transparent; color: var(--jb-ink, inherit); font: inherit; font-size: 13px;
 }
 body.jb-v2 .case-return .case-return__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
 body.jb-v2 .case-return .case-return__btn:focus-visible { outline: 2px solid var(--jb-navy, currentColor); outline-offset: 2px; }
