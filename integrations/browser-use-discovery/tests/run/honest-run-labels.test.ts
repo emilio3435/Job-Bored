@@ -48,6 +48,20 @@ test("2f: updates count as saved too", () => {
   assert.match(result.reasonMessage!, /^Saved 3 leads \(0 new, 3 updated\)\.$/);
 });
 
+test("2f: a Sheet duplicate-review warning alone is not blamed on a source (r1 B12)", () => {
+  const dup = "Possible duplicate: Head of Growth at Acme resembles Pipeline row 3";
+  const sheetOnly = { ...write(1), warnings: [dup] };
+  assert.equal(
+    classifyFailureReason("partial", sheetOnly, counters(), [dup], ["greenhouse"] as any).failureClass,
+    "sheet_review",
+  );
+  assert.equal(
+    classifyFailureReason("partial", sheetOnly, counters(), [dup, "Greenhouse board acme failed: HTTP 500"], ["greenhouse"] as any)
+      .failureClass,
+    "source_degraded",
+  );
+});
+
 test("2f: nothing saved keeps the existing diagnoses", () => {
   assert.equal(
     classifyFailureReason("partial", write(0), counters(), [], ["greenhouse"] as any).failureClass,

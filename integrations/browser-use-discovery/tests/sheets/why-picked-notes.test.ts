@@ -4,7 +4,26 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { buildWhyPickedLine } from "../../src/sheets/pipeline-writer.ts";
+import {
+  buildLeadRow,
+  buildWhyPickedLine,
+  reconcileRemoteNotStatedTag,
+} from "../../src/sheets/pipeline-writer.ts";
+import { PIPELINE_COL } from "../../src/sheets/sheets-client.ts";
+
+test("2e: only leads a discovery run selected get the line; a manually added job gets none (r1 B11)", () => {
+  const row = (metadata: Record<string, unknown>) =>
+    buildLeadRow(lead({ url: "https://example.org/jobs/1", company: "Acme", location: "Remote", metadata }), new Date("2026-12-10T12:00:00Z"));
+  assert.equal(row({ sourceQuery: "Manual fill:https://example.org/jobs/1" })[PIPELINE_COL.notes], "");
+  assert.match(row({ sourceQuery: "Head of Growth", pickedByDiscovery: true })[PIPELINE_COL.notes], /^Why picked: /);
+});
+
+test("2c: the Remote not stated tag follows the row's Work Mode on re-discovery (r1 B6)", () => {
+  assert.equal(reconcileRemoteNotStatedTag("Growth", "Remote not stated", ""), "Growth, Remote not stated", "gains the flag");
+  assert.equal(reconcileRemoteNotStatedTag("Growth, Remote not stated", "", "remote"), "Growth", "loses it once remote is stated");
+  assert.equal(reconcileRemoteNotStatedTag("Remote not stated", "Remote not stated", ""), "Remote not stated", "no duplicate");
+  assert.equal(reconcileRemoteNotStatedTag("Mine", "", ""), "Mine", "other tags untouched");
+});
 
 const lead = (overrides: Record<string, unknown> = {}) =>
   ({

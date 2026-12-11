@@ -162,23 +162,48 @@ export function inferRemoteBucket(input) {
   const explicit = normalizeRemoteBucket(input.remoteBucket);
   if (explicit !== "unknown") return explicit;
 
-  const haystack = normalizeLocationText(
+  const haystack = remoteHaystack(input);
+  if (!haystack) return "unknown";
+  const unnegated = stripDeniedRemoteSignals(haystack);
+  if (REMOTE_LOCATION_PATTERN.test(unnegated)) return "remote";
+  if (HYBRID_LOCATION_PATTERN.test(unnegated)) return "hybrid";
+  if (ONSITE_LOCATION_PATTERN.test(unnegated)) return "onsite";
+  return "unknown";
+}
+
+/**
+ * True when the listing mentions remote work only to deny it ("This is not a
+ * remote position"). inferRemoteBucket reports such a listing as "unknown";
+ * remote-only gates use this to reject it rather than flag it "remote not
+ * stated" (Stage 2c).
+ * @param {{ remoteBucket?: string, location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input
+ */
+export function deniesRemote(input) {
+  if (normalizeRemoteBucket(input.remoteBucket) !== "unknown") return false;
+  const haystack = remoteHaystack(input);
+  if (!haystack || !REMOTE_LOCATION_PATTERN.test(haystack)) return false;
+  return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
+}
+
+/** @param {{ location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input */
+function remoteHaystack(input) {
+  return normalizeLocationText(
     [input.location, input.descriptionText, input.fitAssessment, input.title]
       .map((value) => stripHtml(value || ""))
       .filter(Boolean)
       .join(" "),
   );
+}
 
-  if (!haystack) return "unknown";
-  // Remove denied signals without hiding a separate positive remote clause.
+/**
+ * Remove denied remote signals without hiding a separate positive remote clause.
+ * @param {string} haystack
+ */
+function stripDeniedRemoteSignals(haystack) {
   const remoteSignal = REMOTE_LOCATION_PATTERN.source;
-  const unnegated = haystack
+  return haystack
     .replace(new RegExp(`\\b(?:no|not(?!\\s+only\\b)|never|without|cannot|\\w+n['’]t|non)(?:\\s+(?:eligible\\s+for|(?:currently\\s+)?be|offer)|\\s*(?:…|\\.{3}))?(?:\\s+(?:a|an))?(?:\\s+fully)?[\\s-]+${remoteSignal}`, "gi"), " ")
     .replace(new RegExp(`${remoteSignal}(?:\\s+(?:work|working|position|role))?\\s+(?:(?:is|are)\\s+(?:not|never)|(?:is|are)n['’]t)\\s+(?:available|offered|allowed|an?\\s+option)\\b`, "gi"), " ");
-  if (REMOTE_LOCATION_PATTERN.test(unnegated)) return "remote";
-  if (HYBRID_LOCATION_PATTERN.test(unnegated)) return "hybrid";
-  if (ONSITE_LOCATION_PATTERN.test(unnegated)) return "onsite";
-  return "unknown";
 }
 
 /**
@@ -332,7 +357,7 @@ export function runPreFilter(rawListing, profile) {
   const flags = [];
   const remoteBucket = inferRemoteBucket(rawListing);
   if (hc.workMode === "remote_only") {
-    if (remoteBucket === "unknown") {
+    if (remoteBucket === "unknown" && !deniesRemote(rawListing)) {
       flags.push("remote_not_stated");
     } else if (remoteBucket !== "remote") {
       return {

@@ -574,6 +574,33 @@ test("should revalidate backlog against the current profile prefilter and the de
   });
 });
 
+test("2c: a backlog lead that does not state remote is tagged and promoted after a confirmed-remote one (r1 B5)", async () => {
+  const rows = [
+    { fingerprintKey: "unknown", leadPayload: backlogLead("Head of Digital Sales", "1", { fitScore: 9, location: "", metadata: {} }) },
+    { fingerprintKey: "remote", leadPayload: backlogLead("Director of Digital Sales", "2", { fitScore: 8 }) },
+  ];
+  const promote = (slots: number) =>
+    selectBacklogPromotions({
+      store: { listBacklogCandidates: async () => rows.map((row) => ({ ...row, leadPayload: { ...row.leadPayload } })) } as never,
+      runId: "run_x",
+      sheetId: "sheet_catalog",
+      intentKey: "intent:current",
+      now: NOW,
+      slots,
+      excludeFingerprintKeys: [],
+      userProfile: {
+        version: 1,
+        identity: { targetRoles: ["Director of Digital Sales"], targetSeniority: "director", primaryNarrative: "x" },
+        strengths: [{ name: "sales", rank: 1 }],
+        hardConstraints: { workMode: "remote_only" },
+      } as never,
+    });
+  assert.deepEqual((await promote(1)).fingerprintKeys, ["remote"], "the one slot goes to the confirmed-remote lead");
+  const both = await promote(2);
+  assert.deepEqual(both.fingerprintKeys, ["remote", "unknown"]);
+  assert.ok(both.leads[1].tags?.includes("Remote not stated"), "the promoted lead carries the flag");
+});
+
 test("should write novel leads before re-sighted written ones so backlog drains", async () => {
   const { raw, store, close } = openStore();
   try {

@@ -274,7 +274,7 @@ function buildQueries(
       if (!locationLooksRemote(locationSuffix)) {
         pushQuery(`${role} remote`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority.toLowerCase())) {
+      if (seniority && !roleHasLevel(role, seniority)) {
         pushQuery(`${seniority} ${role} ${locationSuffix}`);
       }
     } else {
@@ -293,18 +293,32 @@ function buildQueries(
         pushQuery(`${role} ${keyword} remote`);
         pushQuery(`${role} ${keyword}`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority.toLowerCase())) {
+      if (seniority && !roleHasLevel(role, seniority)) {
         pushQuery(`${seniority} ${role} remote`);
       }
     }
     }
-    if (queries.length) perRole.push(applySeededQueryOrder(queries, options.querySeed));
+    // The group's first query is its target title's own search; it always
+    // leads, so every target title is searched. Only the rest of the
+    // ladder rotates by the daily seed (review r1 B9).
+    if (queries.length) {
+      const headKey = (locationSuffix ? `${group[0]} ${locationSuffix}` : `${group[0]} remote`).toLowerCase();
+      const headIndex = Math.max(0, queries.findIndex((query) => query.toLowerCase() === headKey));
+      const rest = queries.filter((_query, index) => index !== headIndex);
+      perRole.push([queries[headIndex], ...applySeededQueryOrder(rest, options.querySeed)]);
+    }
   }
 
+  // More target titles than query slots: rotate which titles lead, so the
+  // later ones are searched on other days instead of never.
+  const groupOrder =
+    perRole.length > maxQueries
+      ? applySeededQueryOrder(perRole.map((_list, index) => String(index)), options.querySeed).map(Number)
+      : perRole.map((_list, index) => index);
   const out: string[] = [];
   for (let index = 0; out.length < maxQueries; index += 1) {
     let added = false;
-    for (const list of perRole) {
+    for (const list of groupOrder.map((groupIndex) => perRole[groupIndex])) {
       if (index < list.length && out.length < maxQueries) {
         out.push(list[index]);
         added = true;
@@ -407,7 +421,7 @@ export function expandRoleCandidates(inputRoles: string[], seniority = ""): stri
     isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
   for (const role of roles) {
     const normalized = role.toLowerCase();
-    if (leadership && /growth|performance marketing|demand gen|acquisition|paid (social|search|media)/.test(normalized)) {
+    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development/.test(normalized)) {
       for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
       continue;
     }
@@ -504,6 +518,18 @@ function isStopwordKeyword(keyword: string): boolean {
     "senior",
     "staff",
   ].includes(keyword);
+}
+
+/**
+ * True when the title already names a level, so no seniority word is
+ * prefixed ("Director VP of Talent Acquisition", "Senior Head of Growth").
+ */
+function roleHasLevel(role: string, seniority: string): boolean {
+  const lower = role.toLowerCase();
+  return (
+    lower.includes(seniority.toLowerCase()) ||
+    /\b(vp|vice president|head|chief|director|senior|sr|principal|staff|lead|svp|evp)\b/.test(lower)
+  );
 }
 
 function normalizeSeniority(input: string): string {

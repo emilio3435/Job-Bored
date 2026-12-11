@@ -1987,6 +1987,11 @@ export async function runDiscovery(
   });
 
   throwIfRunCancelled(dependencies.abortSignal);
+  // Stage 2e: these rows were chosen by this search, so the writer may
+  // explain why in Notes (O). In place: the run tracks leads by identity.
+  for (const lead of leadsToWrite) {
+    if (lead.metadata) lead.metadata.pickedByDiscovery = true;
+  }
   if (leadsToWrite.length) dependencies.checkpointSelectedLeads?.(config.sheetId, leadsToWrite);
   checkpointRunProgress("write");
   let writeResult: PipelineWriteResult;
@@ -4205,10 +4210,14 @@ export function classifyFailureReason(
         `${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings.slice(0, 2).join("; ")}`,
       );
     }
+    // Warnings the Sheet writer raised (a possible duplicate to review) are
+    // not a source problem; only blame sources when one of theirs is present.
+    const sheetWarnings = new Set(writeResult.warnings || []);
+    const sourceWarnings = warnings.filter((warning) => !sheetWarnings.has(warning));
     return {
       reasonCode: "saved_with_warnings",
       reasonMessage: parts.join(" "),
-      failureClass: "source_degraded",
+      failureClass: sourceWarnings.length > 0 ? "source_degraded" : "sheet_review",
     };
   }
 

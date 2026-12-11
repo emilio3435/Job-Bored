@@ -15,6 +15,7 @@ import {
 } from "../normalize/intake-identity.ts";
 import { inferRemoteBucket, normalizeLeadUrl } from "../normalize/lead-normalizer.ts";
 import { PIPELINE_COLUMNS } from "./pipeline-columns.generated.ts";
+import { REMOTE_NOT_STATED_TAG } from "../run/lead-ranking.ts";
 import {
   DEFAULT_SHEET_NAME,
   DEFAULT_TOKEN_SCOPE,
@@ -250,7 +251,7 @@ export function buildWhyPickedLine(lead: NormalizedLead, remoteBucket: string): 
   return `Why picked: ${parts.join("; ")}.`;
 }
 
-function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
+export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
   const dateFound = localCalendarDay(lead.discoveredAt || now);
   const fitScore = clampScore(lead.fitScore);
   // Search Match is already 0–10 from finalizeMatchDecision; clampScore treats
@@ -280,9 +281,11 @@ function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     lead.contact || "",
     "New",
     "",
-    // O Notes: the why-picked line on new rows (Stage 2e); `preserve` on
-    // re-discovery, so this never overwrites the user's notes.
-    lead.notes || buildWhyPickedLine(lead, remoteBucket),
+    // O Notes: the why-picked line on new rows a discovery run selected
+    // (Stage 2e); `preserve` on re-discovery, so this never overwrites the
+    // user's notes. Manually added jobs get no invented explanation.
+    lead.notes ||
+      (lead.metadata?.pickedByDiscovery ? buildWhyPickedLine(lead, remoteBucket) : ""),
     "",
     lead.talkingPoints || "",
     "",
@@ -320,6 +323,31 @@ const LOCKABLE_INDEX: Record<string, number> = {
  * empty, honours the row's Edit Lock for identity columns, and never touches
  * the CRM columns.
  */
+/**
+ * Stage 2c: Tags (K) is fillIfEmpty, so the "Remote not stated" marker is
+ * kept in step on its own: a row whose Work Mode (Z) now states remote,
+ * hybrid or on-site loses the marker; a re-sighted lead still flagged gains
+ * it. Every other tag the user or an earlier run wrote is kept as is.
+ */
+export function reconcileRemoteNotStatedTag(
+  existingTags: string,
+  incomingTags: string,
+  workMode: string,
+): string {
+  const split = (value: string) =>
+    value.split(",").map((tag) => tag.trim()).filter(Boolean);
+  const tags = split(existingTags);
+  const has = tags.includes(REMOTE_NOT_STATED_TAG);
+  const stated = /^(remote|hybrid|onsite)$/i.test(workMode.trim());
+  if (stated && has) {
+    return tags.filter((tag) => tag !== REMOTE_NOT_STATED_TAG).join(", ");
+  }
+  if (!stated && !has && split(incomingTags).includes(REMOTE_NOT_STATED_TAG)) {
+    return [...tags, REMOTE_NOT_STATED_TAG].join(", ");
+  }
+  return existingTags;
+}
+
 function mergeExistingRow(
   existingRow: string[],
   leadRow: string[],
@@ -376,6 +404,13 @@ function mergeExistingRow(
         throw new Error(`Unknown discoveryMerge: ${String(unknownMerge)}`);
       }
     }
+  }
+  if (!skipIndexes.has(PIPELINE_COL.tags)) {
+    merged[PIPELINE_COL.tags] = reconcileRemoteNotStatedTag(
+      merged[PIPELINE_COL.tags] || "",
+      leadRow[PIPELINE_COL.tags] || "",
+      merged[PIPELINE_COL.workMode] || "",
+    );
   }
   // A fresh sighting offers an Expired row for reopening without changing
   // its status or erasing notes. The browser already reads Notes (O).

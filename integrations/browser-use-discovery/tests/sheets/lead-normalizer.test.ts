@@ -273,7 +273,7 @@ test("normalizeLeadWithDiagnostics rejects roles whose structured location misse
   assert.match(result.rejection?.detail || "", /Riyadh, Saudi Arabia/);
 });
 
-test("normalizeLeadWithDiagnostics rejects roles that do not satisfy remotePolicy in the location field", async () => {
+test("normalizeLeadWithDiagnostics reads the description too for remotePolicy (Stage 2c): remote-first in the text keeps a Chicago listing", async () => {
   const result = await normalizeLeadWithDiagnostics(
     {
       sourceId: "greenhouse",
@@ -283,6 +283,32 @@ test("normalizeLeadWithDiagnostics rejects roles that do not satisfy remotePolic
       location: "Chicago, IL",
       url: "https://jobs.example.com/stripe-growth-marketing-manager",
       descriptionText: "Join a remote-first team working across growth programs.",
+      tags: ["Marketing"],
+    },
+    makeRun({
+      companies: [{ name: "Stripe" }],
+      includeKeywords: ["growth", "marketing"],
+      targetRoles: ["Growth Marketing"],
+      locations: ["Chicago", "Remote"],
+      remotePolicy: "remote",
+      seniority: "",
+    }),
+  );
+
+  assert.ok(result.lead, JSON.stringify(result.rejection));
+
+});
+
+test("normalizeLeadWithDiagnostics still rejects a listing that says hybrid under remotePolicy", async () => {
+  const result = await normalizeLeadWithDiagnostics(
+    {
+      sourceId: "greenhouse",
+      sourceLabel: "Greenhouse",
+      title: "Growth Marketing Manager",
+      company: "Stripe",
+      location: "Chicago, IL",
+      url: "https://jobs.example.com/stripe-growth-marketing-manager-hybrid",
+      descriptionText: "This is a hybrid role, three days a week in our Chicago office.",
       tags: ["Marketing"],
     },
     makeRun({

@@ -738,6 +738,12 @@ export type NormalizedLead = {
     remoteBucket?: RemoteBucket;
     employmentType?: string;
     companyKey?: string;
+    /**
+     * Set by a discovery run on the leads it selected for the Sheet. Only
+     * those rows get the "Why picked" Notes line; a manually added job
+     * (ingest URL, manual fill) has no search behind it to explain.
+     */
+    pickedByDiscovery?: boolean;
   };
 };
 
@@ -1053,6 +1059,11 @@ export type LoopFailureClass =
    * skipped lane). The run did its job; the warnings say what degraded.
    */
   | "source_degraded"
+  /**
+   * Leads were saved and every source ran; the Sheet writer only flagged
+   * rows to review (for example a possible duplicate of an existing row).
+   */
+  | "sheet_review"
   /**
    * Unknown/unclassified failure.
    */

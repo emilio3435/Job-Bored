@@ -571,3 +571,42 @@ test("Stage 2a: a director growth profile searches every target title, and adjac
   }
   assert.ok(observed.every((q) => !/^director director/i.test(q)), "no doubled level word");
 });
+
+const queriesFor = async (profile: Record<string, unknown>, querySeed?: string) => {
+  const observed: string[] = [];
+  await collectSerpApiGoogleJobsListings({
+    profile: { locations: [], remotePolicy: "remote", ...profile } as any,
+    runtimeConfig: makeRuntimeConfig(),
+    ...(querySeed ? { querySeed } : {}),
+    fetchImpl: async (url: string | URL) => {
+      const q = new URL(typeof url === "string" ? url : url.toString()).searchParams.get("q");
+      if (q) observed.push(q);
+      return { ok: true, status: 200, json: async () => ({ jobs_results: [] }) } as Response;
+    },
+  } as any);
+  return observed;
+};
+
+test("Stage 2a: whatever the daily seed, each target title's own query is sent (r1 B9)", async () => {
+  const roles = ["Director of Performance Marketing", "Director of Growth Marketing"];
+  for (const seed of ["2026-12-10", "2026-12-11", "2026-12-12", "x"]) {
+    const observed = (await queriesFor({ targetRoles: roles, seniority: "director" }, seed)).map((q) => q.toLowerCase());
+    for (const role of roles) {
+      assert.ok(observed.includes(`${role.toLowerCase()} remote`), `${seed}: ${role} | ${observed.join(" | ")}`);
+    }
+  }
+});
+
+test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers (r1 B10)", async () => {
+  for (const role of ["VP of Talent Acquisition", "Director of Mergers & Acquisitions"]) {
+    const observed = await queriesFor({ targetRoles: [role], seniority: "director" });
+    assert.ok(observed.length > 0);
+    // The leadership growth adjacents (Stage 2a) are not added. The older
+    // lane variations (directional-prompting.ts) are unchanged here.
+    assert.ok(
+      observed.every((q) => !/head of growth|director of performance marketing|demand generation|user acquisition/i.test(q)),
+      `${role}: ${observed.join(" | ")}`,
+    );
+    assert.ok(observed.every((q) => !/^director (vp|director)\b/i.test(q)), `no doubled level: ${observed.join(" | ")}`);
+  }
+});

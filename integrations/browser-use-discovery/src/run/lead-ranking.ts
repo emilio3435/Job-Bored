@@ -15,23 +15,30 @@ export function isRemoteNotStated(lead: NormalizedLead): boolean {
 
 /**
  * Tag leads whose remote status is unknown when the profile is remote_only.
- * Returns new lead objects; leads that need no tag are returned as is.
+ * Tags in place: the run tracks each selected lead by object identity
+ * (write fates, backlog promotion ledger), so a copy would lose its record.
  */
 export function flagRemoteNotStated(
   leads: NormalizedLead[],
   workMode: unknown,
 ): NormalizedLead[] {
   if (workMode !== "remote_only") return leads;
-  return leads.map((lead) => {
-    if (isRemoteNotStated(lead)) return lead;
+  for (const lead of leads) {
+    if (isRemoteNotStated(lead)) continue;
     const bucket = inferRemoteBucket({
       remoteBucket: lead.metadata?.remoteBucket,
       location: lead.location,
       title: lead.title,
     });
-    if (bucket !== "unknown") return lead;
-    return { ...lead, tags: [...(lead.tags || []), REMOTE_NOT_STATED_TAG] };
-  });
+    if (bucket === "unknown") tagRemoteNotStated(lead);
+  }
+  return leads;
+}
+
+/** Add the "Remote not stated" tag to one lead, in place. */
+export function tagRemoteNotStated(lead: NormalizedLead): void {
+  if (isRemoteNotStated(lead)) return;
+  lead.tags = [...(lead.tags || []), REMOTE_NOT_STATED_TAG];
 }
 
 /**

@@ -58,8 +58,16 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
       "marketing lead",
       "marketing manager",
       "marketing operations",
-      // Stage 2d: adjacent growth/acquisition titles a performance-marketing
-      // director also fits.
+    ],
+  },
+  {
+    // Stage 2d: adjacent growth/acquisition titles a performance-marketing
+    // director also fits. Title-only: phrases like "digital marketing" or
+    // "customer acquisition" appear in descriptions of unrelated jobs
+    // (legal, sales, warehouse) and must not make them growth roles.
+    id: "growth_marketing",
+    titleOnly: true,
+    patterns: [
       "head of growth",
       "vp of growth",
       "vp growth",
@@ -828,7 +836,7 @@ export function inferRoleFamilies(
   const out: string[] = [];
   for (const rule of ROLE_FAMILY_RULES) {
     const text = rule.titleOnly ? titleHaystack : haystack;
-    if (rule.patterns.some((pattern) => text.includes(pattern))) {
+    if (!out.includes(rule.id) && rule.patterns.some((pattern) => text.includes(pattern))) {
       out.push(rule.id);
     }
   }
@@ -859,9 +867,15 @@ function extractLocationFromTitle(title: string): string {
  * ("Remote", "New York, NY", "US", "EMEA"), not part of the role
  * ("Performance Marketing", "Paid Social").
  */
+const ROLE_WORD_PATTERN =
+  /\b(marketing|growth|media|sales|director|manager|lead|head|vp|chief|officer|engineer(?:ing)?|product|paid|performance|acquisition|brand|content|data|design|operations|strategy|analytics|demand|social|search|partnerships?|account|customer|lifecycle|retention|campaigns?|advertising)\b/i;
+
 export function isLocationLikeTitleSegment(segment: string): boolean {
   const text = cleanText(segment);
   if (!text) return false;
+  // A role word means the segment is part of the job: "Global Performance
+  // Marketing", "Performance Marketing, Paid Media" (review r1 B8).
+  if (ROLE_WORD_PATTERN.test(text)) return false;
   if (/,/.test(text)) return true; // "Austin, TX", "Remote, US"
   return /\b(remote|hybrid|on-?site|in[- ]office|anywhere|worldwide|global|usa?|united states|u\.s\.|uk|united kingdom|canada|emea|apac|latam|europe|americas|north america|nyc|new york|san francisco|sf bay area|bay area|london|toronto|chicago|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas)\b/i.test(
     text,

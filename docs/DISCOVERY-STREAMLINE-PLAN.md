@@ -39,13 +39,50 @@ scheduling, ship the search improvements on their own.**
 
 | What | Where | Status |
 |---|---|---|
-| Search quality for Find jobs: 2a-1 grounded web default, 2a Google Jobs by title, 2c keep-and-flag remote not stated, 2d title matcher, 2e why-picked Notes, 2f honest run labels, 2g dry-run tool | this branch, `feat/discovery-search-quality` (from main) | new review scope `discovery-search-quality` |
+| Search quality for Find jobs: 2a-1 grounded web default, 2a Google Jobs by title, 2c keep-and-flag remote not stated, 2d title matcher, 2e why-picked Notes, 2f honest run labels (2g measurement tools stay off this branch, see below) | this branch, `feat/discovery-search-quality` (from main) | new review scope `discovery-search-quality` |
 | Stage 1: profile-driven scheduled runs, launchd retirement, one-sheet rule; plus scheduled-run parts of Stage 2 (runner sends `mergedUserProfile`, 2b `companyScope`) | `fix/discovery-streamline` (837e1ef0) and `feat/discovery-better-leads` | deferred to the scheduling program; carried open ids listed above |
 | Desktop daily timer, day record, status UI | `feat/desktop-daily-timer` (31bcea16) | deferred to the scheduling program; carries v2-B3, v2-B4, v2-B12, v2-B14, v2-B16, v2-B17, v2-B18, B14/B18 as open |
 
 The sections below are the program history as written on the Stage 2
 branch; on this branch, items 2b and the runner change of 2a are not
 included.
+
+### 2g measurement (2026-12-10, dry run, no sheet writes)
+
+One real search with the Stage 2 code and the cap at 30, against a throwaway
+copy of worker state (tool on `feat/discovery-better-leads` at 8b604539, not
+shipped): 664 listings scanned, 30 kept, 13 on-target titles (Oct 3: 890
+scanned, 15 kept, 7 on-target). Director-level growth roles now land (Life360,
+Puffy, Flex, Wpromote, Arizent, Kiddom, Pro Coffee Gear). Two gaps found:
+"remote not stated" was still dropped (207 `remote_policy_mismatch`) by the
+normalizer's location-only remote gate, fixed in round-1 repairs; and spare
+slots fill with weak company-board jobs (Angi, Red Ventures), which 2b
+`companyScope` addresses in the deferred scheduling program.
+
+### Sol ledger, scope `discovery-search-quality`
+
+Round 1 on d29db505: BLOCK, 14 blocking, 2 ship-later. Repairs:
+
+| ID | Status | Repair |
+|---|---|---|
+| B1, B2, B3, B13 | removed | Dry-run mode and its script are not shipped (served their one measurement). |
+| B14 | removed | Replay script not shipped. |
+| B4 | fixed | `deniesRemote()` in the shared prefilter; "not a remote position" rejects instead of flagging. |
+| B5 | fixed | Backlog promotion tags `remote_not_stated` from the prefilter and sorts after confirmed-remote; tagging is in place so identity-keyed ledgers keep their record. |
+| B6 | fixed | `reconcileRemoteNotStatedTag`: the marker follows Work Mode (Z) on re-discovery; other tags untouched. |
+| B7 | fixed | New growth adjacents are a title-only rule; description mentions no longer make legal/sales/warehouse jobs growth roles. |
+| B8 | fixed | A trailing title segment with a role word is never a location. |
+| B9 | fixed | Each title's own query leads its group regardless of seed; groups rotate when titles exceed slots. |
+| B10 | fixed | Leadership growth adjacents need a growth/marketing acquisition phrase and skip talent/M&A; no level word is prefixed to a title that has one. |
+| B11 | fixed | Why-picked line only for leads a discovery run selected (`metadata.pickedByDiscovery`). |
+| B12 | fixed | Sheet-only warnings report `failureClass: sheet_review`, not `source_degraded`. |
+| Ship-later: changelog Notes wording | fixed | Changelog row names the Expired reopening notice. |
+| Ship-later: dry-run log deletion | removed | Tool not shipped. |
+| Extra (2g finding) | fixed | Normalizer remote-policy gate reads location+description+title and keeps unstated listings (`remoteNotStatedPasses`). |
+
+Not fixed here (pre-existing, outside this scope): the older lane
+variations in `directional-prompting.ts` still add marketing phrasings for
+non-marketing titles under a remote policy.
 
 ## Guardrails (read before each step)
 
@@ -112,8 +149,9 @@ Order: 2f, 2a-1, 2d (with a title replay script), 2c, 2e, 2b, 2a-2, 2g.
 - [ ] 2e. Each lead's Notes says in one line why it was picked.
 - [x] 2f. Honest run labels: a run that saved leads is not reported as a seed
       quality failure (`saved_with_warnings` / `source_degraded`).
-- [ ] 2g. Measure: compare kept-lead count and on-target share against the
-      Oct 3 baseline (15 kept of 890).
+- [x] 2g. Measure: compare kept-lead count and on-target share against the
+      Oct 3 baseline (15 kept of 890). Dry run done (see Release split);
+      the real run waits for the merged code.
 
 ## Stage 3: make it smaller (after 7 clean days)
 

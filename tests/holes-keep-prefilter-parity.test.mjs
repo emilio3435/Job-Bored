@@ -11,6 +11,7 @@ import {
   runPreFilter as workerRunPreFilter,
 } from "../integrations/browser-use-discovery/src/normalize/profile-aware-scorer.ts";
 import { _internal as rescore } from "../server/profile-rescore-worker.mjs";
+import { deniesRemote } from "../server/shared/listing-prefilter.mjs";
 
 const fixture = JSON.parse(
   readFileSync(new URL("./fixtures/holes-keep/prefilter-parity.json", import.meta.url), "utf8"),
@@ -85,12 +86,20 @@ describe("R2: rescore infers remote the way discovery does", () => {
         c.description,
         remoteOnly,
       );
-      // Stage 2c: "unknown" passes flagged remote_not_stated; only a stated
-      // hybrid/on-site bucket is a work_mode_mismatch.
-      const expected = c.expected === "remote" || c.expected === "unknown" ? "pass" : "work_mode_mismatch";
+      // Stage 2c: "unknown" passes flagged remote_not_stated; a stated
+      // hybrid/on-site bucket, or a listing that denies remote ("not a remote
+      // position"), is a work_mode_mismatch.
+      const denied = deniesRemote({
+        remoteBucket: c.workMode,
+        location: c.location,
+        title: c.title,
+        descriptionText: c.description,
+      });
+      const notStated = c.expected === "unknown" && !denied;
+      const expected = c.expected === "remote" || notStated ? "pass" : "work_mode_mismatch";
       assert.equal(outcome(worker), expected, "profile-aware-scorer");
       assert.equal(outcome(server), expected, "profile-rescore-worker");
-      const expectedFlags = c.expected === "unknown" ? ["remote_not_stated"] : undefined;
+      const expectedFlags = notStated ? ["remote_not_stated"] : undefined;
       if (worker.pass) assert.deepEqual(worker.flags, expectedFlags, "scorer flags");
       if (server.pass) assert.deepEqual(server.flags, expectedFlags, "rescore flags");
       if (!worker.pass) assert.equal(worker.remoteBucket, c.expected, "scorer bucket");

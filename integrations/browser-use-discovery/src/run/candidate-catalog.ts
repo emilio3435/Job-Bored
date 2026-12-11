@@ -13,7 +13,7 @@ import {
   normalizeLeadUrl,
 } from "../normalize/lead-normalizer.ts";
 import { runPreFilter } from "../normalize/profile-aware-scorer.ts";
-import { compareNormalizedLeads } from "./lead-ranking.ts";
+import { compareNormalizedLeads, tagRemoteNotStated } from "./lead-ranking.ts";
 import { normalizeCompanyKey } from "../discovery/company-keys.ts";
 import {
   computeListingFingerprint,
@@ -384,6 +384,9 @@ export async function selectBacklogPromotions(input: {
             skip(preFilter.reason);
             continue;
           }
+          // Stage 2c: a promoted lead carries the same flag and rank as a
+          // fresh one, so it sorts after confirmed-remote leads below.
+          if (preFilter.flags?.includes("remote_not_stated")) tagRemoteNotStated(lead);
         }
         if (isDeadLink && (await isDeadLink(lead.url, input.now))) {
           skip("dead_link");

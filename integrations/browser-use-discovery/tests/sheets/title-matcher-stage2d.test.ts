@@ -45,6 +45,26 @@ test("2d: on-target titles the Oct 3 run rejected now pass the title gate", () =
   }
 });
 
+test("2d: a title-only adjacent phrase in the description does not make an unrelated job a growth role (r1 B7)", () => {
+  const withDescription = (title: string, descriptionText: string) =>
+    scoreListingMatch(
+      { title, company: "acme", location: "Remote", url: "", sourceId: "greenhouse", tags: [], descriptionText } as any,
+      { ...run, config: { ...run.config, targetRoles: ["Director of Performance Marketing"] } },
+    ).decision;
+  assert.equal(withDescription("Senior Legal Counsel", "You will advise the digital marketing team."), "reject");
+  assert.equal(withDescription("Night Warehouse Associate", "Support customer acquisition goals."), "reject");
+  assert.equal(withDescription("Account Executive", "Partner with our paid social team."), "reject");
+});
+
+test("2d: role words after a dash are kept even with 'global' or a comma (r1 B8)", () => {
+  for (const title of [
+    "Senior Director - Global Performance Marketing",
+    "Senior Director - Performance Marketing, Paid Media",
+  ]) {
+    assert.notEqual(decide(title), "reject", title);
+  }
+});
+
 test("2d: off-target titles still fail", () => {
   for (const title of ["Senior Software Engineer", "Data Acquisition Lead, Frontier Environments", "Account Executive"]) {
     assert.equal(decide(title), "reject", title);

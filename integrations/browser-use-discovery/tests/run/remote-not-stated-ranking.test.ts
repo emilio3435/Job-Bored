@@ -34,6 +34,9 @@ test("2c: remote_only tags leads whose remote status is unknown, and only those"
   assert.deepEqual(tagged[1].tags, [REMOTE_NOT_STATED_TAG]);
   assert.equal(flagRemoteNotStated(leads, "any"), leads, "other work modes are untouched");
   assert.equal(flagRemoteNotStated(tagged, "remote_only")[1].tags.length, 1, "tagging is idempotent");
+  // r1 B5: the run tracks selected leads by identity (write fates, promotion
+  // ledger), so tagging must not replace the lead object.
+  assert.equal(tagged[1], leads[1], "tagging keeps the same lead object");
 });
 
 test("2c: flagged leads rank after every confirmed-remote lead, then by fit", () => {
