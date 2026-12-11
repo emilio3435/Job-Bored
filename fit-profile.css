@@ -9,8 +9,9 @@
   inset: 0;
   z-index: 2000;
   display: none;
-  background: var(--surface, #0f1115);
-  color: var(--text, #e7e8ee);
+  /* PAINT O: the wizard is a page of its own on the paper desk. */
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
   overflow: auto;
 }
 
@@ -23,10 +24,26 @@
   display: none;
 }
 
+/* The head and the progress bar sit outside __inner (fit-profile-wizard.js
+   builds them as siblings), so they get the same column here. Without it
+   the title sat flush at the top-left of the overlay and its handwritten
+   ascenders were clipped at 1440. */
+.fp-wizard__head-wrap {
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 32px 24px 0;
+  box-sizing: border-box;
+}
+
+.fp-wizard > .fp-wizard__progress {
+  max-width: 672px;
+  margin: 0 auto 4px;
+}
+
 .fp-wizard__inner {
   max-width: 720px;
   margin: 0 auto;
-  padding: 32px 24px 80px;
+  padding: 24px 24px 80px;
 }
 
 .fp-wizard__head {
@@ -40,14 +57,17 @@
 
 .fp-wizard__title {
   margin: 0;
-  font-size: var(--text-lg, 18px);
+  font-family: var(--jb-font-display);
+  font-size: 2rem;
+  line-height: 1.2;
   font-weight: 700;
+  color: var(--jb-navy);
 }
 
 .fp-wizard__step-label {
   font-size: var(--text-xs, 12px);
   font-weight: 600;
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   text-transform: uppercase;
   letter-spacing: 0.06em;
 }
@@ -55,7 +75,7 @@
 .fp-wizard__progress {
   position: relative;
   height: 4px;
-  background: var(--divider, rgba(255, 255, 255, 0.08));
+  background: var(--jb-line);
   border-radius: 999px;
   overflow: hidden;
   margin-bottom: 28px;
@@ -64,7 +84,7 @@
 .fp-wizard__progress-fill {
   position: absolute;
   inset: 0 auto 0 0;
-  background: var(--accent, #5fb4ff);
+  background: var(--jb-mint);
   transition: width 240ms ease;
 }
 
@@ -84,7 +104,7 @@
 
 .fp-wizard__panel-lede {
   margin: 0 0 20px;
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-sm, 13px);
   line-height: 1.5;
 }
@@ -95,7 +115,7 @@
   gap: 12px;
   margin-top: 32px;
   padding-top: 16px;
-  border-top: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--jb-line);
 }
 
 .fp-wizard__actions-right {
@@ -106,10 +126,10 @@
 .fp-wizard__error {
   margin: 12px 0 0;
   padding: 10px 12px;
-  background: rgba(239, 68, 68, 0.08);
-  border: 1px solid rgba(239, 68, 68, 0.32);
+  background: var(--jb-err-tint);
+  border: 1px solid color-mix(in srgb, var(--jb-err) 32%, transparent);
   border-radius: 8px;
-  color: #ef9b9b;
+  color: var(--jb-err);
   font-size: var(--text-sm, 13px);
 }
 
@@ -137,7 +157,7 @@
 .fp-field__hint {
   margin: 6px 0 0;
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
 }
 
 .fp-input,
@@ -145,10 +165,12 @@
 .fp-select {
   width: 100%;
   padding: 8px 10px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  color: var(--text, #e7e8ee);
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  /* The inked well (SPEC §2.3 inputs). */
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-inset);
   font: inherit;
   box-sizing: border-box;
 }
@@ -162,20 +184,19 @@
 .fp-input:focus-visible,
 .fp-textarea:focus-visible,
 .fp-select:focus-visible {
-  outline: 2px solid var(--accent, #5fb4ff);
-  outline-offset: 0;
-  border-color: transparent;
+  outline: none;
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 .fp-counter {
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   text-align: right;
   margin-top: 4px;
 }
 
 .fp-counter[data-warn="true"] {
-  color: #f0b358;
+  color: var(--jb-warn);
 }
 
 /* ── Ordered list (target roles, strengths) ── */
@@ -193,9 +214,9 @@
   align-items: flex-start;
   gap: 8px;
   padding: 10px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  background: var(--jb-paper);
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
 }
 
 .fp-list__handle {
@@ -206,16 +227,16 @@
   width: 24px;
   height: 24px;
   background: transparent;
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
+  border: 1px solid var(--jb-line);
   border-radius: 6px;
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   cursor: grab;
   font-size: 12px;
   user-select: none;
 }
 
 .fp-list__handle:hover {
-  color: var(--text, #e7e8ee);
+  color: var(--jb-ink);
 }
 
 .fp-list__rank {
@@ -226,8 +247,8 @@
   min-width: 22px;
   height: 22px;
   padding: 0 6px;
-  background: var(--accent-dim, rgba(95, 180, 255, 0.18));
-  color: var(--accent, #5fb4ff);
+  background: var(--jb-mint-soft);
+  color: var(--jb-green-ink);
   border-radius: 999px;
   font-size: 11px;
   font-weight: 700;
@@ -244,8 +265,8 @@
 .fp-list__remove {
   flex-shrink: 0;
   background: transparent;
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
-  color: var(--text-muted, #98a0ad);
+  border: 1px solid var(--jb-line);
+  color: var(--jb-ink-2);
   border-radius: 6px;
   padding: 4px 8px;
   font-size: 11px;
@@ -253,8 +274,8 @@
 }
 
 .fp-list__remove:hover {
-  color: #ef9b9b;
-  border-color: rgba(239, 68, 68, 0.32);
+  color: var(--jb-err);
+  border-color: var(--jb-err);
 }
 
 .fp-list__add-row {
@@ -267,41 +288,91 @@
   flex: 1 1 auto;
 }
 
+/* Every .fp-btn wears the kit's .jb-btn recipe (SPEC §2.3). */
 .fp-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 8px 14px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  color: var(--text, #e7e8ee);
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
-  border-radius: 8px;
+  min-height: 36px;
+  padding: 0 14px;
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-pop);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
-.fp-btn:hover {
-  background: var(--surface-hover, rgba(255, 255, 255, 0.08));
+.fp-btn:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.fp-btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.fp-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .fp-btn--primary {
-  background: var(--accent, #5fb4ff);
-  color: #0a0d12;
-  border-color: transparent;
+  background: var(--jb-action);
+  color: var(--jb-on-action);
 }
 
-.fp-btn--primary:hover {
-  filter: brightness(1.08);
+.fp-btn--primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 
 .fp-btn--ghost {
   background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.fp-btn--ghost:hover:not(:disabled) {
+  background: var(--jb-paper-3);
+  transform: none;
+  box-shadow: none;
+}
+
+.fp-btn--ghost:active:not(:disabled),
+.fp-btn.fp-btn--ghost:disabled {
+  transform: none;
+  box-shadow: none;
 }
 
 .fp-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  box-shadow: var(--jb-shadow-rest);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fp-btn,
+  .fp-template-card,
+  .fp-resume-prefill-card {
+    transition: box-shadow var(--jb-transition-fast);
+  }
+  .fp-btn:hover:not(:disabled),
+  .fp-btn:active:not(:disabled),
+  .fp-template-card:hover,
+  .fp-template-card:active,
+  .fp-resume-prefill-card:hover:not(:disabled),
+  .fp-resume-prefill-card:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* ── Chips ── */
@@ -317,8 +388,8 @@
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
-  background: var(--accent-dim, rgba(95, 180, 255, 0.18));
-  color: var(--accent, #5fb4ff);
+  background: var(--jb-mint-soft);
+  color: var(--jb-green-ink);
   border: 1px solid transparent;
   border-radius: 999px;
   font-size: var(--text-xs, 12px);
@@ -336,7 +407,7 @@
 }
 
 .fp-chip__remove:hover {
-  color: #ef9b9b;
+  color: var(--jb-err);
 }
 
 /* ── Resume pre-fill card (primary action above template grid) ── */
@@ -350,23 +421,33 @@
   gap: 6px;
   width: 100%;
   padding: 16px 18px;
-  background: var(--accent-dim, rgba(95, 180, 255, 0.12));
-  border: 1px solid var(--accent, #5fb4ff);
-  border-radius: 12px;
+  background: var(--jb-mint-soft);
+  /* The main action on step 1: an edged card with the pop shadow. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-pop);
   cursor: pointer;
   text-align: left;
   color: inherit;
   font: inherit;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .fp-resume-prefill-card:hover:not(:disabled) {
-  background: var(--accent-dim-strong, rgba(95, 180, 255, 0.2));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.fp-resume-prefill-card:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .fp-resume-prefill-card[data-selected="true"] {
-  background: var(--accent-dim-strong, rgba(95, 180, 255, 0.22));
-  box-shadow: 0 0 0 1px var(--accent, #5fb4ff) inset;
+  background: var(--jb-mint-soft);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .fp-resume-prefill-card[data-state="loading"] {
@@ -385,20 +466,20 @@
 }
 
 .fp-resume-prefill-card__desc {
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
   line-height: 1.4;
 }
 
 .fp-resume-prefill__hint {
   margin: 8px 2px 0;
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
   line-height: 1.4;
 }
 
 .fp-resume-prefill__hint--error {
-  color: var(--danger, #ef9b9b);
+  color: var(--jb-err);
 }
 
 /* ── Template grid ── */
@@ -414,22 +495,32 @@
   flex-direction: column;
   gap: 6px;
   padding: 14px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
-  border-radius: 10px;
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   text-align: left;
   color: inherit;
   font: inherit;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .fp-template-card:hover {
-  border-color: var(--accent, #5fb4ff);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.fp-template-card:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .fp-template-card[data-selected="true"] {
-  border-color: var(--accent, #5fb4ff);
-  background: var(--accent-dim, rgba(95, 180, 255, 0.12));
+  background: var(--jb-mint-soft);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .fp-template-card__name {
@@ -438,15 +529,15 @@
 }
 
 .fp-template-card__desc {
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
   line-height: 1.4;
 }
 
 /* ── Review JSON ── */
 .fp-review {
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
   border-radius: 8px;
   padding: 8px 12px;
   margin: 12px 0;
@@ -464,7 +555,7 @@
   max-height: 320px;
   overflow: auto;
   padding: 10px;
-  background: rgba(0, 0, 0, 0.2);
+  background: var(--jb-paper-3);
   border-radius: 6px;
   font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: pre-wrap;
@@ -488,16 +579,17 @@
 
 .fp-settings__explainer {
   font-size: var(--text-sm, 13px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   line-height: 1.5;
   margin: 0 0 8px;
 }
 
 .fp-settings__bucket {
   padding: 14px 16px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.03));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
-  border-radius: 10px;
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .fp-settings__bucket-title {
@@ -509,7 +601,7 @@
 .fp-settings__bucket-lede {
   margin: 0 0 12px;
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
 }
 
 .fp-settings__save-row {
@@ -519,12 +611,12 @@
   gap: 12px;
   flex-wrap: wrap;
   padding-top: 12px;
-  border-top: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
+  border-top: 1px solid var(--jb-line);
 }
 
 .fp-settings__saved-at {
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
 }
 
 .fp-settings__status {
@@ -533,11 +625,11 @@
 }
 
 .fp-settings__status[data-kind="ok"] {
-  color: #6ee7b7;
+  color: var(--jb-ok);
 }
 
 .fp-settings__status[data-kind="error"] {
-  color: #ef9b9b;
+  color: var(--jb-err);
 }
 
 .fp-brand-logos__head {
@@ -556,7 +648,7 @@
 
 .fp-brand-logos__empty {
   margin: 0;
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
   line-height: 1.5;
 }
@@ -567,9 +659,9 @@
   align-items: center;
   gap: 12px;
   padding: 12px;
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
+  border: 1px solid var(--jb-line);
   border-radius: 10px;
-  background: var(--surface, rgba(255, 255, 255, 0.02));
+  background: var(--jb-paper);
 }
 
 .fp-brand-logo-row__thumb {
@@ -577,8 +669,8 @@
   height: 44px;
   object-fit: contain;
   border-radius: 8px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.08));
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
 }
 
 .fp-brand-logo-row__main {
@@ -599,7 +691,7 @@
 }
 
 .fp-brand-logo-row__meta {
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
 }
 
@@ -614,7 +706,7 @@
 .fp-brand-logo-row__field-label {
   display: block;
   font-size: var(--text-xs, 12px);
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
   margin-bottom: 4px;
 }
 
@@ -622,22 +714,22 @@
 .fp-brand-logos .fp-field__control {
   width: 100%;
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.14));
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  color: var(--text, #e8ebf0);
+  border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
+  color: var(--jb-ink);
   font-size: var(--text-sm, 13px);
   box-sizing: border-box;
 }
 
 .fp-brand-logos .fp-field__control:focus {
   outline: none;
-  border-color: var(--accent, #6aa3ff);
-  box-shadow: 0 0 0 2px rgba(106, 163, 255, 0.25);
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 .fp-brand-logos .fp-field__control::placeholder {
-  color: var(--text-muted, #98a0ad);
+  color: var(--jb-ink-2);
 }
 
 /* Drag-and-drop logo upload zone. */
@@ -650,10 +742,10 @@
   width: 150px;
   min-height: 66px;
   padding: 10px;
-  border: 1.5px dashed var(--divider, rgba(255, 255, 255, 0.22));
+  border: 1.5px dashed var(--jb-line);
   border-radius: 8px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.03));
-  color: var(--text-muted, #98a0ad);
+  background: var(--jb-paper-2);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs, 12px);
   text-align: center;
   cursor: pointer;
@@ -662,17 +754,17 @@
 
 .fp-logo-drop:hover,
 .fp-logo-drop:focus-visible {
-  border-color: var(--accent, #6aa3ff);
-  background: rgba(106, 163, 255, 0.08);
-  color: var(--text, #e8ebf0);
+  border-color: var(--jb-edge);
+  background: var(--jb-mint-tint);
+  color: var(--jb-ink);
   outline: none;
 }
 
 .fp-logo-drop.is-drag {
   border-style: solid;
-  border-color: var(--accent, #6aa3ff);
-  background: rgba(106, 163, 255, 0.16);
-  color: var(--text, #e8ebf0);
+  border-color: var(--jb-edge);
+  background: var(--jb-mint-soft);
+  color: var(--jb-ink);
 }
 
 .fp-logo-drop__icon {
@@ -689,9 +781,9 @@
   flex-direction: column;
   gap: 6px;
   padding: 12px 10px;
-  border: 1px dashed var(--divider, rgba(255, 255, 255, 0.12));
+  border: 1px dashed var(--jb-line);
   border-radius: 8px;
-  background: var(--surface, rgba(255, 255, 255, 0.02));
+  background: var(--jb-paper);
 }
 
 .fp-brand-logos__add-label {
@@ -749,8 +841,8 @@
   align-items: center;
   gap: 6px;
   padding: 6px 12px;
-  background: var(--surface-2, rgba(255, 255, 255, 0.04));
-  border: 1px solid var(--divider, rgba(255, 255, 255, 0.12));
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
   border-radius: 999px;
   font-size: var(--text-xs, 12px);
   font-weight: 600;
@@ -759,13 +851,13 @@
 
 .fp-radio input {
   margin: 0;
-  accent-color: var(--accent, #5fb4ff);
+  accent-color: var(--jb-mint-deep);
 }
 
 .fp-radio[data-checked="true"] {
-  border-color: var(--accent, #5fb4ff);
-  background: var(--accent-dim, rgba(95, 180, 255, 0.12));
-  color: var(--accent, #5fb4ff);
+  border-color: var(--jb-edge);
+  background: var(--jb-mint-soft);
+  color: var(--jb-green-ink);
 }
 
 /* ── Salary inline row ── */
@@ -784,6 +876,12 @@
 }
 
 @media (max-width: 640px) {
+  .fp-wizard__head-wrap {
+    padding: 20px 16px 0;
+  }
+  .fp-wizard > .fp-wizard__progress {
+    margin: 0 16px 4px;
+  }
   .fp-wizard__inner {
     padding: 20px 16px 60px;
   }
