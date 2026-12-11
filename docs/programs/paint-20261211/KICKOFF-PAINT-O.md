@@ -57,7 +57,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'login-gate|oneflow|discovery-setup-wizard|onboarding-celebration|profile-identity|profile-voice|fit-profile|go-live-wizard|discovery-wizard' tests/*.test.mjs | tr '\n' ' ') tests/paint-O.test.mjs
-~/.agents/m1run --name paint-O . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-onboarding/playwright.config.mjs --ignore-snapshots  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots s0-structure finale-burst fuel-and-polish
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/O/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/O/night

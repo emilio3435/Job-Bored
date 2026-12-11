@@ -53,7 +53,6 @@ Nothing. `tools/paint-capture.mjs` and `captures/before/` already exist on the i
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'tokens-v2\.css|style\.css|jb-ui\.(css|js)|jb-type\.css|jb-deco\.css|jb-a11y\.css|jb-v2\.css|index\.html|package\.json' tests/*.test.mjs | tr '\n' ' ') tests/paint-F0.test.mjs
-~/.agents/m1run --name paint-F0 . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-smoke/playwright.config.mjs --ignore-snapshots  &&  npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots shell-today
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/F0/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/F0/night

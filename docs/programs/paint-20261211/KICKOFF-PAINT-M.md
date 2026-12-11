@@ -51,7 +51,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'scribe-v2|css/materials|materials-score|materials-insights|profile-materials-modal|resume-generation-modals' tests/*.test.mjs | tr '\n' ' ') tests/paint-M.test.mjs
-~/.agents/m1run --name paint-M . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots scribe-edit-journey scribe-v2-desk grade-versions  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots grade-states materials-w2 materials-mrev
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/M/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/M/night

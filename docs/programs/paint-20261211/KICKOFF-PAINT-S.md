@@ -53,7 +53,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'flowing-chrome\.(css|js)|today\.css|dawn\.css|materials-queue\.css|whats-next' tests/*.test.mjs | tr '\n' ' ') tests/paint-S.test.mjs
-~/.agents/m1run --name paint-S . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots shell-today  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots shell-structure
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/S/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/S/night

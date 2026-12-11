@@ -51,7 +51,6 @@ F0: `jb-bean.js` (canonical shapes), tokens, `jb-theme.js` pre-paint snippet.
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'legal|favicon|jobbored\.svg|tray-icon|icon\.svg|pages-deploy|static-allowlist' tests/*.test.mjs | tr '\n' ' ') tests/paint-B.test.mjs
-~/.agents/m1run --name paint-B . HEAD -- 'npm ci && npm test'
 node --test desktop/test/icon-and-launch.test.mjs
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/B/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/B/night

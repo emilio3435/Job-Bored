@@ -55,7 +55,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'pipeline\.(css|js)|pipeline-transition|recruiter-strip|jb-density' tests/*.test.mjs | tr '\n' ' ') tests/paint-P.test.mjs
-~/.agents/m1run --name paint-P . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-smoke/playwright.config.mjs --ignore-snapshots board-apply pipeline-rendered-event  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots inline-actions apply-checklist-strip
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/P/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/P/night

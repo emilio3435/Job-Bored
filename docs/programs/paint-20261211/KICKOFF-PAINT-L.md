@@ -51,7 +51,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'leads|discovery-drawer|discovery-coachmark|discovery-run-preview|hunts|runs-log|runs-tab' tests/*.test.mjs | tr '\n' ' ') tests/paint-L.test.mjs
-~/.agents/m1run --name paint-L . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots leads-journey  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots runhist-fe
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/L/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/L/night

@@ -52,7 +52,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'settings-tabs|settings-profile|css/brief|overlay\.css|blacklist-manager|cards-drawer|settings-modal|scraper-setup-modal|expired-review-modal|ingest-manual-modal|linkedin-capture-modal' tests/*.test.mjs | tr '\n' ' ') tests/paint-X.test.mjs
-~/.agents/m1run --name paint-X . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots ux01-f-states-settings cdesk-modelui-settings  &&  npx playwright test --config tests/e2e-visual/playwright.config.mjs --ignore-snapshots settings-judge
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/X/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/X/night

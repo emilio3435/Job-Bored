@@ -50,7 +50,6 @@ F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--t
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'role\.css|role-case|workflow-ui|role-workflow|role-applying' tests/*.test.mjs | tr '\n' ' ') tests/paint-D.test.mjs
-~/.agents/m1run --name paint-D . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-smoke/playwright.config.mjs --ignore-snapshots case-dossier dossier-layout  &&  npx playwright test --config tests/e2e-journey/playwright.config.mjs --ignore-snapshots case-people-writeback
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/D/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/D/night

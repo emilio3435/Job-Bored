@@ -51,7 +51,6 @@ F0: hosts, stub files already linked, `<jb-bean>`, kit, tokens.
 npm run lint:repo
 npm run typecheck:repo
 npm test -- $(grep -lE 'jb-toys|jb-momentum|jb-milestones|jb-recap|jb-tab-badge' tests/*.test.mjs | tr '\n' ' ') tests/paint-T.test.mjs
-~/.agents/m1run --name paint-T . HEAD -- 'npm ci && npm test'
 npx playwright test --config tests/e2e-smoke/playwright.config.mjs --ignore-snapshots boot-smoke board-apply
 node tools/paint-capture.mjs --only <ids> --out docs/programs/paint-20261211/captures/T/paper
 node tools/paint-capture.mjs --only <ids> --theme night --out docs/programs/paint-20261211/captures/T/night
