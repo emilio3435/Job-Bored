@@ -347,10 +347,6 @@
 .fp-btn--primary.jb-details-settings__save {
   box-shadow: var(--jb-shadow-rest);
 }
-.fp-brand-logos__add-row > .fp-btn--primary:hover:not(:disabled),
-.fp-btn--primary.jb-details-settings__save:hover:not(:disabled) {
-  box-shadow: var(--jb-shadow-pop);
-}
 .fp-brand-logos__add-row > .fp-btn--primary:focus-visible,
 .fp-btn--primary.jb-details-settings__save:focus-visible {
   box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
