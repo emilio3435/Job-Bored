@@ -32,35 +32,16 @@ function tokenString(text) { return textTokens(text).join(" "); }
    wrapped "10-12" from a printed "1012". Its word-box output keeps every
    word as printed, the line-end hyphen included, in the same reading
    order, so the PDF is read line by line from there. The documents set no
-   automatic hyphenation, so every printed hyphen is part of the text. */
-/* A page number reads as that page's own number ("1" on page 1, "1/2",
-   "Page 1 of 2"), sits in the page's top or bottom margin, and is the
-   outermost such line there. At most one line per page edge is dropped;
-   any other number, wherever it sits, is part of the document. */
-const FOLIO_MARGIN = 0.08;
-
-/** @param {string} text @param {number} number */
-function readsAsPage(text, number) {
-  const match = /^\s*(?:Page\s+)?(\d+)(?:\s*(?:of|\/)\s*\d+)?\s*$/i.exec(text);
-  return match !== null && Number(match[1]) === number;
-}
-
+   automatic hyphenation, so every printed hyphen is part of the text.
+   The documents print no page numbers either, so every line is checked:
+   a number anywhere on the page must be approved text. */
 /** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
 export function pdfBoxLines(xml) {
   const $ = load(String(xml), { xml: true });
   /** @type {string[]} */
   const lines = [];
-  $("page").each((pageIndex, page) => {
-    const height = Number($(page).attr("height")) || 0;
-    const rows = $(page).find("line").map((_at, line) => ({
-      text: $(line).find("word").map((_w, word) => $(word).text()).get().join(" "),
-      top: Number($(line).attr("yMin")),
-      bottom: Number($(line).attr("yMax")),
-    })).get();
-    const candidates = rows.filter((row) => height > 0 && readsAsPage(row.text, pageIndex + 1));
-    const footer = candidates.filter((row) => row.top >= height * (1 - FOLIO_MARGIN)).sort((a, b) => b.top - a.top)[0];
-    const header = candidates.filter((row) => row.bottom <= height * FOLIO_MARGIN).sort((a, b) => a.top - b.top)[0];
-    for (const row of rows) if (row !== footer && row !== header) lines.push(row.text);
+  $("line").each((_index, line) => {
+    lines.push($(line).find("word").map((_at, word) => $(word).text()).get().join(" "));
   });
   return lines;
 }
@@ -114,7 +95,7 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
     const lines = pdfBoxLines(String(boxes));
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
     const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [], folios: "removed" };
+    return { lines, links, issues: [], folios: "none" };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();
@@ -143,7 +124,7 @@ function matchSpans(lines, expected, presentation, fileId, folios = true) {
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
   const folio = (/** @type {string} */ line) => /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line);
-  // PDF page numbers are removed by position when the PDF is read.
+  // PDFs keep every line: their templates print no page numbers.
   const tokens = textTokens((folios ? lines.filter((line) => !folio(line)) : lines).join(" "));
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
@@ -226,7 +207,7 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     sha256 = workflowSha256(bytes);
     if (sha256 !== file.sha256) issues.push({ status: "conflicts-with-source", code: "file_changed", message: "This copy changed after rendering. Restore it or create a new version and review it again.", fileId: file.id });
     const extracted = await extractWorkflowArtifact(bytes, file.format, signal);
-    const checked = matchSpans(extracted.lines, expected, presentation, file.id, extracted.folios !== "removed");
+    const checked = matchSpans(extracted.lines, expected, presentation, file.id, extracted.folios !== "none");
     issues.push(...checked.issues);
     for (const issue of extracted.issues) issues.push({ status: "conflicts-with-source", code: "unsafe_document_structure", message: issue, fileId: file.id });
     const approved = new Set(approvedLinks.map(canonicalLink).filter(Boolean));

@@ -373,25 +373,9 @@ test("B41/B43 (s3 r2): PDF text keeps every printed hyphen where it was printed,
   const twice = await read([[72, 700, "Led cross-"], [72, 686, "functional planning"], [72, 660, "Ran cross-"], [72, 646, "functional reviews"], [72, 620, "Managed 1012 accounts"]]);
   assert.match(twice, /led cross - functional planning ran cross - functional reviews managed 1012 accounts/);
 });
-
-test("B49 (s3 r3): only a number in the page margin is a page number", async () => {
+test("B49-B53: PDFs keep every line, so a number anywhere must be approved text", async () => {
   const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
   const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
-  // A body line that wrapped its final 2, and a footer folio.
-  const text = await read([[72, 700, "Grew accounts in region"], [72, 686, "2"], [72, 660, "Closing line."], [560, 30, "1"]]);
-  assert.match(text, /grew accounts in region 2 closing line \.$/, "the body 2 stays and the footer 1 goes");
-  const header = await read([[72, 700, "Body text."], [560, 770, "Page 1 of 3"]]);
-  assert.equal(header, "body text .", "a running page number at the top goes too");
-});
-
-test("B49/B50 (narrowed): a page number must read as that page's number and be the outermost one", async () => {
-  const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
-  const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
-  // Body numbers low on the page, inside the bottom band, above the real footer "1".
-  assert.equal(await read([[72, 700, "Regions"], [72, 46, "2"], [72, 40, "23"], [560, 30, "1"]]), "regions 2 23");
-  // A body "1" in the band stays; only the outermost "1" is the page number.
-  assert.equal(await read([[72, 700, "Rank"], [72, 46, "1"], [560, 30, "1"]]), "rank 1");
-  // A number that isn't this page's own number is never dropped.
-  assert.equal(await read([[72, 700, "Body"], [560, 30, "2"]]), "body 2");
-  assert.equal(await read([[72, 700, "Body"], [560, 30, "1/2"]]), "body");
+  // Body numbers low on the page, a footer-like "1", "1 of 2" and a header "Page 1 of 3" are all kept.
+  assert.equal(await read([[72, 700, "Regions"], [72, 46, "2"], [72, 40, "23"], [72, 34, "1 of 2"], [560, 20, "1"], [560, 770, "Page 1 of 3"]]), "page 1 of 3 regions 2 23 1 of 2 1");
 });
