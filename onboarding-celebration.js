@@ -47,9 +47,30 @@
   // Confetti burst — a handful of mint/amber/violet pieces with randomized
   // start, drift, and spin. Pure decoration (aria-hidden); cleared when the
   // overlay hides.
+  // The palette comes from the theme tokens (mint, amber, violet, the phone
+  // stage's teal, soft amber), read at burst time so Night shift's values
+  // apply. A token that is missing falls back to currentColor.
+  const CONFETTI_TOKENS = ["--jb-mint", "--jb-amber", "--jb-violet", "--jb-stage-phone", "--jb-amber-soft"];
+  function confettiColors() {
+    let styles = null;
+    try {
+      if (typeof getComputedStyle === "function" && document.documentElement) {
+        styles = getComputedStyle(document.documentElement);
+      }
+    } catch (_) {
+      styles = null;
+    }
+    return CONFETTI_TOKENS.map((name) => {
+      const value = styles && typeof styles.getPropertyValue === "function"
+        ? String(styles.getPropertyValue(name) || "").trim()
+        : "";
+      return value || "currentColor";
+    });
+  }
+
   function spawnCelebrationConfetti(host) {
     if (!host || typeof host.appendChild !== "function") return;
-    const colors = ["#5FCB8E", "#EF8F26", "#7C3AED", "#5BB5C9", "#FCEFA8"];
+    const colors = confettiColors();
     for (let i = 0; i < 28; i += 1) {
       const piece = document.createElement("span");
       piece.className = "onboarding-celebration__confetti-piece";

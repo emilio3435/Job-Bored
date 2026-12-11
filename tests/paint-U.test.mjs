@@ -12,8 +12,11 @@ import { describe, it } from "node:test";
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** The declaration block for an exact selector (first match). */
+/** The declaration block for a selector: an exact "selector {" rule first,
+ *  else the first selector list that starts with it. */
 function block(css, selector) {
+  const exact = new RegExp(`(?:^|[}\\n])\\s*${escape(selector)}\\s*\\{([^}]*)\\}`, "m").exec(css);
+  if (exact) return exact[1];
   const m = new RegExp(`(?:^|[},])\\s*${escape(selector)}\\s*(?:,[^{]*)?\\{([^}]*)\\}`, "m").exec(css);
   return m ? m[1] : null;
 }
@@ -104,5 +107,34 @@ describe("B5 script-built empty and waiting states use .jb-empty with the bean",
   for (const [path, re] of cases) it(path, () => assert.match(read(path), re));
   it("role-materials.js has no bare mat-hist__empty line left", () => {
     assert.doesNotMatch(read("role-materials.js"), /'<p class="mat-hist__empty">/);
+  });
+});
+
+describe("B6 Upgrades icons", () => {
+  it("the Upgrades tab carries inline stroke SVGs in currentColor, no emoji", () => {
+    const html = read("partials/settings-modal.html");
+    const start = html.indexOf('id="settings-panel-upgrades"');
+    const panel = html.slice(start, start + 12000);
+    assert.doesNotMatch(panel, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u);
+    const icons = panel.match(/<svg class="settings-setup-block__icon"[^>]*>/g) || [];
+    assert.ok(icons.length >= 5, `expected the Upgrades icons, got ${icons.length}`);
+    for (const tag of icons) {
+      assert.match(tag, /stroke="currentColor"/);
+      assert.match(tag, /aria-hidden="true"/);
+    }
+  });
+});
+
+describe("B7 celebration", () => {
+  const js = read("onboarding-celebration.js");
+  it("confetti colours come from tokens, not hex literals", () => {
+    assert.doesNotMatch(js, /#[0-9a-f]{6}\b/i);
+    assert.match(js, /getComputedStyle\(document\.documentElement\)/);
+    assert.match(js, /"--jb-mint", "--jb-amber", "--jb-violet"/);
+  });
+  it("the burst floats low, clear of the wizard's title and progress bar", () => {
+    const css = read("css/onboarding-celebration.css");
+    assert.match(block(css, ".onboarding-celebration--burst"), /align-items: flex-end;/);
+    assert.match(block(css, ".onboarding-celebration--burst"), /pointer-events: none;/);
   });
 });

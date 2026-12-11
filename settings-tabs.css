@@ -116,6 +116,15 @@
   background: var(--jb-err-tint);
 }
 
+/* Upgrades: small stroke icons in currentColor stand in for the old emoji. */
+.settings-setup-block__title .settings-setup-block__icon {
+  width: 1.05em;
+  height: 1.05em;
+  margin-inline-end: var(--jb-space-2);
+  vertical-align: -0.15em;
+  color: var(--jb-ink-2);
+}
+
 .settings-setup-block__title {
   margin: 0 0 var(--space-2);
   font-size: var(--text-sm);
