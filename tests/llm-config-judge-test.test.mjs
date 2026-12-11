@@ -79,7 +79,8 @@ describe("POST /api/llm-config/judge-test", () => {
       assert.equal(res.body.code, "judge_no_structured_output");
       assert.deepEqual(fetchImpl.calls[0].body.response_format.json_schema.schema.required, ["grade"]);
       assert.deepEqual(Object.keys(fetchImpl.calls[0].body.response_format.json_schema.schema.properties), ["grade"]);
-      assert.ok(timeouts.filter((ms) => ms === 60_000).length >= 2, JSON.stringify(timeouts));
+      /* Deadline-derived limits can read a few ms under 60 s on a loaded runner. */
+      assert.ok(timeouts.filter((ms) => ms <= 60_000 && ms > 59_000).length >= 2, JSON.stringify(timeouts));
     } finally {
       AbortSignal.timeout = originalTimeout;
     }

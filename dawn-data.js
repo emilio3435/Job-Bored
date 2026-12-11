@@ -1458,7 +1458,19 @@
     for (var i = 0; i < cards.length; i++) {
       if (_attr(cards[i], "data-stable-key") === key) return cards[i];
     }
-    return null;
+    /* The board filters (Favorites, search, Dismissed) hide rows the Brief
+       and Today still link to; the dossier reads those from the full
+       pipeline, through the same card model the board uses. */
+    if (opts && opts.doc) return null;
+    var pr = root.JobBoredApp && root.JobBoredApp.pipelineRender;
+    var api = root.JobBored;
+    if (!pr || typeof pr.kanbanCardModel !== "function" || !api || typeof api.getPipelineJobs !== "function") return null;
+    var idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0) return null;
+    var job;
+    try { job = (api.getPipelineJobs() || [])[idx]; } catch (_) { job = null; }
+    if (!job) return null;
+    try { return _cardRecordFromModel(pr.kanbanCardModel(job, idx)); } catch (_) { return null; }
   }
 
   function _suggestionsFor(ats) {

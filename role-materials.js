@@ -81,8 +81,6 @@
   /* C12 (TA-26): a run past this is "taking longer than usual" — about twice
      the median local run, instead of silence for 30 minutes. */
   var STALL_NOTICE_SECONDS = 180;
-  /* C12 (TA-03): auto-draft on a move to Researching is opt-in. */
-  var AUTO_DRAFT_STORAGE_KEY = "jobBored:autoDraft:v1";
   /* C12 (TA-05): how long an optimistic "queued" row outlives a manifest
      that has not caught up with the request yet. */
   var OPTIMISTIC_HOLD_MS = 90 * 1000;
@@ -707,17 +705,6 @@
     var done = function () { if (btn) btn.textContent = "Copied"; };
     if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
       nav.clipboard.writeText(START_COMMAND).then(done, function () { /* the command is on screen */ });
-    }
-  }
-
-  /* -------------------- C12: auto-draft is opt-in -------------------- */
-  function isAutoDraftEnabled() {
-    var cfg = root.COMMAND_CENTER_CONFIG;
-    if (cfg && cfg.autoDraftOnResearching === true) return true;
-    try {
-      return !!(root.localStorage && root.localStorage.getItem(AUTO_DRAFT_STORAGE_KEY) === "on");
-    } catch (e) {
-      return false;
     }
   }
 
@@ -1475,14 +1462,17 @@
   /* The Case renders its own [data-mount="materials"]; the legacy dossier
      only has [data-mount="brief"]. Resolve the panel host once, here, so
      every render path lands in the same place during the cutover. */
+  function fixtureMode() {
+    return root.COMMAND_CENTER_CONFIG?.roleWorkflowFixture === true;
+  }
+
   function findMount() {
-    if (typeof document === "undefined" || !document.querySelector) return null;
+    if (fixtureMode() || typeof document === "undefined" || !document.querySelector) return null;
     var region = document.querySelector(REGION_SELECTOR);
     if (!region || typeof region.querySelector !== "function") return null;
-    return (
-      region.querySelector(MATERIALS_MOUNT_SELECTOR)
-      || region.querySelector(BRIEF_SELECTOR)
-    );
+    var dedicatedMount = region.querySelector(MATERIALS_MOUNT_SELECTOR);
+    if (dedicatedMount || region.querySelector(".case--workflow")) return dedicatedMount;
+    return region.querySelector(BRIEF_SELECTOR);
   }
 
   /* Manifest ownership: role-materials is the only module that fetches the
@@ -3483,327 +3473,12 @@
     return true;
   }
 
-  /* -------------------- kanban auto-draft trigger --------------------
-     The board writes Status to Sheets before emitting jb:write:succeeded.
-     Use that confirmed event, not the optimistic drag event, so Hermes
-     only queues materials for moves that actually persisted. */
-
-  var autoDraftInFlight = Object.create(null);
-
   function normalizeStageKey(value) {
     var s = String(value == null ? "" : value).trim().toLowerCase();
     if (!s) return "";
     s = s.replace(/[_\s]+/g, "-");
     if (s === "discovered") return "new";
     return s;
-  }
-
-  function isAutoDraftMove(detail) {
-    if (!detail || detail.kind !== "pipeline:move") return false;
-    var fromStage = normalizeStageKey(detail.fromStage);
-    var toStage = normalizeStageKey(detail.toStage || detail.status);
-    return (fromStage === "new" || fromStage === "")
-      && toStage === "researching";
-  }
-
-  var AUTO_DRAFT_SNAPSHOT_STORAGE_KEY = "jobBored:autoDraftStageSnapshot:v1";
-  var autoDraftStageSnapshot = null;
-
-  function getAutoDraftSnapshotStorageKey() {
-    var sheetId = "";
-    var jb = root.JobBored;
-    try {
-      if (jb && typeof jb.getSheetId === "function") {
-        sheetId = String(jb.getSheetId() || "").trim();
-      }
-    } catch (e) { /* fall through to default key */ }
-    return AUTO_DRAFT_SNAPSHOT_STORAGE_KEY + ":" + (sheetId || "default");
-  }
-
-  function readAutoDraftStageSnapshot() {
-    var storage = root.localStorage;
-    if (!storage || typeof storage.getItem !== "function") return null;
-    try {
-      var raw = storage.getItem(getAutoDraftSnapshotStorageKey());
-      if (!raw) return null;
-      var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : null;
-    } catch (e) {
-      return null;
-    }
-  }
-
-  function writeAutoDraftStageSnapshot(snapshot) {
-    var storage = root.localStorage;
-    if (!storage || typeof storage.setItem !== "function") return;
-    try {
-      storage.setItem(getAutoDraftSnapshotStorageKey(), JSON.stringify(snapshot || {}));
-    } catch (e) { /* best-effort only */ }
-  }
-
-  function pipelineStageRows() {
-    var jb = root.JobBored;
-    if (!jb || typeof jb.getPipelineJobs !== "function") return [];
-    var jobs = [];
-    try {
-      jobs = jb.getPipelineJobs() || [];
-    } catch (e) {
-      return [];
-    }
-    if (!Array.isArray(jobs)) return [];
-    return jobs.map(function (job, index) {
-      return {
-        jobKey: String(index),
-        stage: normalizeStageKey(job && (job.status || job.stage || "")),
-      };
-    });
-  }
-
-  function refreshAutoDraftStageSnapshot() {
-    if (!shouldRun()) return;
-    var rows = pipelineStageRows();
-    if (!rows.length) return;
-    if (!autoDraftStageSnapshot) {
-      autoDraftStageSnapshot = readAutoDraftStageSnapshot();
-    }
-    var next = Object.create(null);
-    rows.forEach(function (row) {
-      next[row.jobKey] = row.stage;
-      if (!autoDraftStageSnapshot) return;
-      var prior = Object.prototype.hasOwnProperty.call(autoDraftStageSnapshot, row.jobKey)
-        ? autoDraftStageSnapshot[row.jobKey]
-        : "";
-      if ((prior === "new" || prior === "") && row.stage === "researching") {
-        requestAutoDraftForMove({
-          jobKey: row.jobKey,
-          kind: "pipeline:move",
-          fromStage: prior || "new",
-          toStage: "researching",
-          status: "Researching",
-        });
-      }
-    });
-    autoDraftStageSnapshot = next;
-    writeAutoDraftStageSnapshot(next);
-  }
-
-  function getJobForAutoDraft(jobKey) {
-    var api = root.JobBoredDawn && root.JobBoredDawn.data;
-    var vmJob = null;
-    if (api && typeof api.getRoleViewModel === "function") {
-      try {
-        var vm = api.getRoleViewModel(jobKey);
-        vmJob = vm && vm.job;
-      } catch (e) { /* fall through */ }
-    }
-    var job = mergeMaterialsJob(vmJob, getPipelineJobByKey(jobKey));
-    return hasJobIdentity(job) ? job : null;
-  }
-
-  function manifestHasDoc(manifest, type) {
-    var docs = manifest && Array.isArray(manifest.documents) ? manifest.documents : [];
-    return docs.some(function (doc) {
-      return doc && doc.type === type && Array.isArray(doc.files) && doc.files.length > 0;
-    });
-  }
-
-  function autoDraftSkipReason(manifest) {
-    if (!manifest) return "";
-    if (manifest.pending) return "pending";
-    if (manifestHasDoc(manifest, "resume") && manifestHasDoc(manifest, "cover_letter")) {
-      return "ready";
-    }
-    return "";
-  }
-
-  function fetchManifestOrNull(base, slug) {
-    return fetchJson(base + "/api/applications/" + encodeURIComponent(slug) + "/manifest")
-      .catch(function (err) {
-        if (err && err.status === 404) return null;
-        throw err;
-      });
-  }
-
-  function emitAutoDraftSkipped(detail, reason, slug) {
-    dispatch("jb:materials:auto-request-skipped", {
-      jobKey: detail && detail.jobKey,
-      slug: slug || "",
-      reason: reason || "not-applicable",
-    });
-  }
-
-  /* True only when `jobKey` is the role currently open in the dossier, so
-     the kanban auto-draft path renders into / polls the right surface and
-     never paints one role's progress over another. */
-  function isOpenRole(jobKey) {
-    var openKey = root.JobBoredFlowing
-      && root.JobBoredFlowing.openRole
-      && root.JobBoredFlowing.openRole.get
-      && root.JobBoredFlowing.openRole.get();
-    return openKey != null && openKey !== "" && String(openKey) === String(jobKey);
-  }
-
-  function renderAutoDraftManifestInOpenDossier(jobKey, manifest, base) {
-    if (!isOpenRole(jobKey)) return;
-    var brief = findMount();
-    if (!brief) return;
-    commitManifest(brief, manifest, base, jobKey);
-    if (manifest && manifest.pending) startPolling(manifest.slug, base);
-    else stopPolling();
-  }
-
-  /* After an auto-request writes pending.json, re-read the manifest into
-     the open dossier and start the bounded poll — the same tail as the
-     manual submitDraftRequest path. Without this the dossier renders its
-     pre-request snapshot and stops, so generated docs only appear after a
-     manual browser refresh. No-ops when a different role (or none) is open
-     or the request resolved into another role. */
-  function reflectAutoDraftInOpenDossier(jobKey, slug, base) {
-    if (!isOpenRole(jobKey)) return;
-    fetchJson(base + "/api/applications/" + encodeURIComponent(slug) + "/manifest")
-      .then(function (manifest) {
-        renderAutoDraftManifestInOpenDossier(jobKey, manifest, base);
-      })
-      .catch(function () {
-        /* Leave the optimistic in-progress card up; the global queue strip
-           and the next manual open both recover the real state. */
-      });
-  }
-
-  function requestAutoDraftForMove(detail) {
-    if (!shouldRun() || !isAutoDraftMove(detail)) return;
-    /* C12 (TA-03): a stage move no longer spends AI quota on its own. */
-    if (!isAutoDraftEnabled()) {
-      emitAutoDraftSkipped(detail, "opt-in-off", "");
-      return;
-    }
-
-    var jobKey = detail.jobKey;
-    var job = getJobForAutoDraft(jobKey);
-    var role = job && (job.role || job.title || "");
-    var company = job && job.company;
-    if (!job || (!company && !role)) {
-      dispatch("jb:materials:auto-request-failed", {
-        jobKey: jobKey,
-        slug: "",
-        error: "Could not resolve job for auto materials request.",
-      });
-      return;
-    }
-
-    var base = getBaseUrl();
-    var slug = buildCandidateSlug({ company: company, role: role });
-    if (!base || !slug) {
-      dispatch("jb:materials:auto-request-failed", {
-        jobKey: jobKey,
-        slug: slug || "",
-        error: !base ? "Local materials server is not configured." : "Could not build materials slug.",
-      });
-      return;
-    }
-
-    var lockKey = String(jobKey == null ? "" : jobKey) + "|" + slug;
-    if (autoDraftInFlight[lockKey]) {
-      emitAutoDraftSkipped(detail, "in-flight", slug);
-      return;
-    }
-    autoDraftInFlight[lockKey] = true;
-
-    var ctx = {
-      jobKey: jobKey,
-      slug: slug,
-      company: String(company || ""),
-      title: String(role || ""),
-      jobUrl: pickPostingUrl(job),
-      base: base,
-      cachedJobDescription: pickCachedJobDescription(job),
-      enrichment: materialsEnrichment(job),
-    };
-
-    /* If this role is the one open in the dossier, stamp an immediate
-       in-progress card so the move visibly registers while the JD chain
-       and request round-trip resolve. */
-    if (isOpenRole(jobKey)) {
-      renderOptimisticPending(ctx, "both", "", "kanban-auto");
-    }
-
-    getApplications(base, { refresh: true })
-      .catch(function () { return []; })
-      .then(function (apps) {
-        var picked = pickApplication({ company: company, role: role }, apps);
-        if (picked && picked.slug) {
-          slug = picked.slug;
-          ctx.slug = picked.slug;
-        }
-        return fetchManifestOrNull(base, slug);
-      })
-      .then(function (manifest) {
-        var reason = autoDraftSkipReason(manifest);
-        if (reason) {
-          if (manifest) renderAutoDraftManifestInOpenDossier(jobKey, manifest, base);
-          emitAutoDraftSkipped(detail, reason, slug);
-          return null;
-        }
-        var resumeForRun = null;
-        return readResume()
-          .then(function (r) {
-            if (r.available && !r.resume) {
-              var noResume = new Error("Auto-draft skipped for " + (ctx.title || ctx.company) + ": add your resume first.");
-              noResume.code = RESUME_REQUIRED_CODE;
-              throw noResume;
-            }
-            resumeForRun = r.resume;
-            return ensureJobDescription(ctx);
-          })
-          .then(function (jdResult) {
-            var body = {
-              slug: slug,
-              company: ctx.company,
-              title: ctx.title,
-              feature: "both",
-              jobUrl: ctx.jobUrl,
-              notes: "",
-              jdSource: jdResult && jdResult.source,
-            };
-            if (ctx.enrichment) body.enrichment = ctx.enrichment;
-            if (resumeForRun) body.resume = resumeForRun;
-            /* The opt-in run says what it is spending, as it happens. */
-            toast("Drafting resume + letter for " + (ctx.title || "this role") + (ctx.company ? " at " + ctx.company : ""), "info");
-            return withTemplatePreference(body).then(function (b) {
-              return postJson(base + "/api/applications/" + encodeURIComponent(slug) + "/request", b);
-            });
-          })
-          .then(function (result) {
-            getApplications(base, { refresh: true });
-            dispatch("jb:materials:changed", { slug: slug, reason: "auto-request-sent" });
-            dispatch("jb:materials:auto-requested", {
-              jobKey: jobKey,
-              slug: slug,
-              feature: "both",
-              result: result || null,
-            });
-            /* Re-read the manifest into the open dossier and start the
-               bounded poll so resume + cover letter surface live. */
-            reflectAutoDraftInOpenDossier(jobKey, slug, base);
-            return result;
-          });
-      })
-      .catch(function (err) {
-        var message = (err && err.message) || (err && err.code) || "Auto materials request failed.";
-        if (root.console && root.console.warn) {
-          root.console.warn("[role-materials] auto materials request failed", message);
-        }
-        /* TA-03: failures used to reach only the console. */
-        toast(isResumeRequiredError(err) && !(err && err.status) ? message : "Auto-draft failed: " + message, "error");
-        dispatch("jb:materials:auto-request-failed", {
-          jobKey: jobKey,
-          slug: slug,
-          error: message,
-        });
-      })
-      .then(function () {
-        delete autoDraftInFlight[lockKey];
-      });
   }
 
   /* -------------------- C16 (MP-04): back from the posting --------------------
@@ -3916,10 +3591,6 @@
       }
       t = t.parentNode;
     }
-  }
-
-  function onWriteSucceeded(e) {
-    requestAutoDraftForMove(e && e.detail);
   }
 
   function pickPostingUrl(job) {
@@ -4338,6 +4009,7 @@
   var ACTION_DEDUPE_MS = 500;
 
   function onRoleAction(e) {
+    if (!findMount()) return;
     var detail = e && e.detail;
     if (!detail) return;
     if (detail.action !== "resume-cover" && detail.action !== "resume-tailor") return;
@@ -4400,7 +4072,6 @@
        inside onRoleAction is a belt-and-braces backup. */
     if (typeof document !== "undefined" && document.addEventListener) {
       document.addEventListener("jb:role:action", onRoleAction);
-      document.addEventListener("jb:write:succeeded", onWriteSucceeded);
       document.addEventListener("click", onDocumentClick);
       document.addEventListener("visibilitychange", onVisibilityChange);
     }
@@ -4411,7 +4082,6 @@
        the materials panel. */
     if (typeof document !== "undefined" && document.addEventListener) {
       document.addEventListener("jb:pipeline:rendered", function () {
-        refreshAutoDraftStageSnapshot();
         var openKey = root.JobBoredFlowing
           && root.JobBoredFlowing.openRole
           && root.JobBoredFlowing.openRole.get
@@ -4454,8 +4124,6 @@
     getServerState: getServerState,
     retryServer: retryServer,
     getResumeSummary: getResumeSummary,
-    isAutoDraftEnabled: isAutoDraftEnabled,
-    AUTO_DRAFT_STORAGE_KEY: AUTO_DRAFT_STORAGE_KEY,
     /* C16: the return prompt, callable directly in tests. */
     noteViewPosting: noteViewPosting,
     answerReturnPrompt: answerReturnPrompt,

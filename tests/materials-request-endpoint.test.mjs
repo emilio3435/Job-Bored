@@ -175,7 +175,7 @@ describe("normalizeRequestBody — template family (slice 3b)", () => {
       assert.throws(
         () => normalizeRequestBody(body),
         (e) => e.statusCode === 400 && e.code === "unknown_template"
-          && Array.isArray(e.validTemplates) && e.validTemplates.join() === "signal,dossier,editorial",
+          && Array.isArray(e.validTemplates) && e.validTemplates.join() === "editorial,dossier,signal",
       );
     }
   });

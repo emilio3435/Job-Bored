@@ -24,7 +24,7 @@ import {
 } from "../server/materials-templates.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const FAMILIES = ["signal", "dossier", "editorial"];
+const FAMILIES = ["editorial", "dossier", "signal"];
 
 /** @param {string} id */
 function familyJson(id) {
@@ -32,9 +32,9 @@ function familyJson(id) {
 }
 
 describe("template registry", () => {
-  it("should list signal, dossier and editorial, default first", () => {
+  it("should list editorial, dossier and signal, default first", () => {
     assert.deepEqual(familyIds(), FAMILIES);
-    assert.equal(DEFAULT_FAMILY, "signal");
+    assert.equal(DEFAULT_FAMILY, "editorial");
     const list = listFamilies();
     assert.deepEqual(list.map((f) => f.id), FAMILIES);
     assert.deepEqual(list.map((f) => f.default), [true, false, false]);
@@ -57,7 +57,7 @@ describe("template registry", () => {
         assert.equal(err.statusCode, 400);
         assert.equal(err.code, "unknown_template");
         assert.deepEqual(err.validTemplates, FAMILIES);
-        assert.match(err.message, /signal, dossier, editorial/);
+        assert.match(err.message, /editorial, dossier, signal/);
         return true;
       },
     );
@@ -75,7 +75,7 @@ describe("template registry", () => {
     assert.equal(pref.family.id, "dossier");
     assert.equal(pref.source, "preference");
     const def = resolveRunFamily({});
-    assert.equal(def.family.id, "signal");
+    assert.equal(def.family.id, "editorial");
     assert.equal(def.source, "default");
     assert.throws(() => resolveRunFamily({ template: "nope" }), { code: "unknown_template" });
   });
@@ -149,8 +149,8 @@ describe("vendored fonts (rule 5)", () => {
 
   it("should not point any template or stylesheet at a network font", () => {
     for (const id of FAMILIES) {
-      for (const file of readdirSync(join(TEMPLATES_ROOT, id))) {
-        const text = readFileSync(join(TEMPLATES_ROOT, id, file), "utf8");
+      for (const file of readdirSync(join(TEMPLATES_ROOT, id), { withFileTypes: true }).filter(file => file.isFile())) {
+        const text = readFileSync(join(TEMPLATES_ROOT, id, file.name), "utf8");
         assert.doesNotMatch(text, /fonts\.(googleapis|gstatic)\.com|@import|https?:\/\//, `${id}/${file}`);
       }
     }

@@ -15,6 +15,9 @@ import { getBrandLogosTemplateRoot, loadEmployerMarks, loadTargetMark, readResol
 import { geminiGroundedSearch, intelRootDir } from "./materials-intel.mjs";
 import { newRunId } from "./materials-package.mjs";
 import { runPipeline } from "./materials-pipeline.mjs";
+import { OFFICE_STYLE_ID, loadOfficeStyle } from "./workflow-office-style.mjs";
+
+/** @typedef {import("./workflow-office-style.mjs").OfficeStyle} OfficeStyle */
 import { recordRepairOutcome } from "./materials-history.mjs";
 import { resolveRunFamily } from "./materials-templates.mjs";
 import { ensureLedger, LEDGER_BUILDER_VERSION } from "./materials-ledger-build.mjs";
@@ -227,6 +230,8 @@ export async function reconcileOrphanedPending(options = {}) {
  * @property {"snapshot"} [resumeFrom] F8: a repair re-enters at the draft
  *   stage with the stored draft JSON plus notes as editor instructions
  * @property {{ feature: "resume" | "cover_letter", instruction: string, issues: Record<string, unknown>[], issueIds: string[], parentRunId: string, sourceText: string, sourceDraft: Record<string, unknown>, requestId?: string }} [repair]
+ * @property {"office-v3" | "legacy"} [styleId]
+ * @property {import("./workflow-office-style.mjs").WorkflowAudience} [audience]
  * @property {string} [template] a registry family named by this request
  * @property {string} [preferredTemplate] the user's saved materialsTemplate
  * @property {"cover_letter"} [then] U-5: the document to queue
@@ -604,7 +609,7 @@ export function createMaterialsDrafter(deps = {}) {
     typeof deps.readSavedResume === "function" ? deps.readSavedResume : () => readDraftCanonicalResume();
   const pipeline = typeof deps.pipeline === "function" ? deps.pipeline : runPipeline;
 
-  /** @type {Array<{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord }>} */
+  /** @type {Array<{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord, officeStyle?: OfficeStyle }>} */
   const queue = [];
   // Reservations cover enqueue's asynchronous reads and filesystem setup.
   let pendingAdmissions = 0;
@@ -613,7 +618,7 @@ export function createMaterialsDrafter(deps = {}) {
   /** @type {Array<() => void>} */
   const idleWaiters = [];
   let running = false;
-  /** @type {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord } | null} */
+  /** @type {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord, officeStyle?: OfficeStyle } | null} */
   let activeJob = null;
   /** @type {ReturnType<typeof setInterval> | null} */
   let heartbeatTimer = null;
@@ -808,7 +813,7 @@ export function createMaterialsDrafter(deps = {}) {
   }
 
   /**
-   * @param {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord }} job
+   * @param {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord, officeStyle?: OfficeStyle }} job
    * @param {unknown} err
    */
   async function failJob(job, err) {
@@ -827,7 +832,7 @@ export function createMaterialsDrafter(deps = {}) {
   }
 
   /**
-   * @param {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord }} job
+   * @param {{ payload: MaterialsRequestPayload, pin: object, dir: string, pendingPath: string, record: PendingRecord, officeStyle?: OfficeStyle }} job
    */
   async function runJob(job) {
     const { payload, pin, dir, pendingPath } = job;
@@ -997,6 +1002,7 @@ export function createMaterialsDrafter(deps = {}) {
     const pipelineResult = await pipeline({
       dir,
       payload,
+      officeStyle: job.officeStyle,
       pin: resolved,
       fetchImpl,
       jdText,
@@ -1081,7 +1087,7 @@ export function createMaterialsDrafter(deps = {}) {
 
   /**
    * @param {MaterialsRequestPayload} payload
-   * @param {{ followUp?: boolean }} [options] followUp: a "Draft both" letter,
+   * @param {{ followUp?: boolean, officeStyle?: OfficeStyle }} [options] followUp: a "Draft both" letter,
    *   which the queue cap never refuses
    */
   async function enqueue(payload, options = {}) {
@@ -1149,6 +1155,7 @@ export function createMaterialsDrafter(deps = {}) {
 
     try {
       /* Reserve before any await: concurrent reads cannot oversubscribe. */
+      const officeStyle = payload.styleId === OFFICE_STYLE_ID ? (options.officeStyle || await loadOfficeStyle()) : undefined;
       const saved = await readSavedResume().catch(() => null);
       const { resume: resumeSource, choice: resumeChoice } = chooseResumeSource({ requested: requestedResume, saved });
       record.resume = resumeChoice.message
@@ -1158,6 +1165,7 @@ export function createMaterialsDrafter(deps = {}) {
       await writePending(pendingPath, record);
       queue.push({
         payload: { ...payload, resume: resumeSource, resumeChoice },
+        officeStyle,
         pin: /** @type {object} */ (pin),
         dir,
         pendingPath,
@@ -1181,13 +1189,13 @@ export function createMaterialsDrafter(deps = {}) {
   }
 
   /**
-   * @param {{ payload: MaterialsRequestPayload }} job
+   * @param {{ payload: MaterialsRequestPayload, officeStyle?: OfficeStyle }} job
    */
   async function enqueueFollowUp(job) {
     const { then, thenExtras, resumeChoice: _choice, ...rest } = /** @type {MaterialsRequestPayload & { resumeChoice?: unknown }} */ (job.payload);
     if (then !== "cover_letter") return;
     try {
-      await enqueue({ ...rest, feature: then, ...(Array.isArray(thenExtras) && thenExtras.length ? { extras: [...thenExtras] } : {}) }, { followUp: true });
+      await enqueue({ ...rest, feature: then, ...(Array.isArray(thenExtras) && thenExtras.length ? { extras: [...thenExtras] } : {}) }, { followUp: true, officeStyle: job.officeStyle });
     } catch (err) {
       // eslint-disable-next-line no-console
       console.error(`[materials] slug=${job.payload.slug} follow-up ${then} not queued:`, redactSecrets(err instanceof Error ? err.stack || err.message : String(/** @type {{ message?: unknown } | null | undefined} */ (err)?.message ?? err)));

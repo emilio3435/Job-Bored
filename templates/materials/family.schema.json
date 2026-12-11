@@ -39,7 +39,7 @@
     }
   },
   "properties": {
-    "id": { "enum": ["signal", "dossier", "editorial"] },
+    "id": { "enum": ["editorial", "dossier", "signal"] },
     "label": { "type": "string", "minLength": 1 },
     "description": { "type": "string", "minLength": 1, "maxLength": 140 },
     "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$" },
@@ -138,7 +138,7 @@
     "reads": {
       "description": "Optional render-model fields the family reads; it must render acceptably without each of them (§8).",
       "type": "array",
-      "items": { "enum": ["logo", "readouts", "ventures", "toolkit", "credentials", "intro", "headline", "pullQuote", "letterReadouts"] }
+      "items": { "enum": ["logo", "readouts", "ventures", "toolkit", "credentials", "intro", "headline", "pullQuote", "letterReadouts", "projects", "recognition", "languages"] }
     },
     "signatureMoves": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "type": "string", "minLength": 1 } }
   }

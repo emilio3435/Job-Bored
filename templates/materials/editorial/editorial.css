@@ -1,6 +1,15 @@
 /* editorial 1.0 — "magazine profile" (visual spec §9.3). Ported from the
    reference fixture docs/materials-v3/mocks/3e-ai-marketing-analytics-manager/editorial/.
    Faces: Bodoni Moda (roman + italic) and Source Sans 3, both vendored. */
+/* The vendored Latin subsets omit horizontal arrows. Choose a static local
+   face for those glyphs so employer excerpts stay searchable in the PDF. It
+   follows the vendored face in each stack, which stays the primary face. */
+@font-face {
+  font-family: "Editorial Arrows";
+  src: local("Arial"), local("Liberation Sans"), local("DejaVu Sans");
+  unicode-range: U+2190-2194;
+}
+
 :root {
   --paper: #ffffff;
   --ink: #15142a;
@@ -8,8 +17,8 @@
   --ink-3: #6a6980;
   --hair: #dddce8;
   --volt: #4a24ff;
-  --display: "Bodoni Moda", "Bodoni 72", Didot, Georgia, serif;
-  --text: "Source Sans 3", "Helvetica Neue", Arial, sans-serif;
+  --display: "Bodoni Moda", "Editorial Arrows", "Bodoni 72", Didot, Georgia, serif;
+  --text: "Source Sans 3", "Editorial Arrows", "Helvetica Neue", Arial, sans-serif;
   --gutter: 0.98in;
 }
 .sheet[data-accent="ink"] { --volt: #15142a; }
@@ -217,7 +226,7 @@ a { color: inherit; text-decoration: none; }
   gap: 0.1in;
   flex-wrap: wrap;
 }
-.org h2 {
+.org h2, .org .project-name {
   font-family: var(--display);
   font-weight: 700;
   font-size: 13pt;
@@ -277,6 +286,21 @@ li::before {
 .back p b { font-weight: 600; color: var(--ink); }
 .cc { display: block; margin: 0.03in 0 0.06in; }
 .sheet[data-doc="resume"] .career { margin-bottom: 0.12in; }
+.back { row-gap: 0.14in; }
+/* Recognition and languages stack beside education, in the narrow column,
+   so a third credential adds no row below the skills. */
+.back > [data-section="skills"] { grid-row: span 3; }
+.back:has(> [data-section="skills"]) > :is([data-section="education"], [data-section="recognition"], [data-section="languages"]) { grid-column: 2; }
+/* Page two of a continued résumé keeps its back matter after the content,
+   not pinned to the foot of an otherwise short page. */
+.continuation .back { margin-top: 0.22in; }
+.continuation { break-before: page; }
+.continuation-name { margin-bottom: 0.13in; color: var(--ink-2); font: 600 13pt var(--display); }
+.sheet[data-fit~="resume-tight"] .opener { margin-bottom: 0.1in; }
+.sheet[data-fit~="resume-tight"] .head { margin-top: 0.13in; }
+.sheet[data-fit~="resume-tight"] .stop { padding-bottom: 0.07in; }
+.sheet[data-fit~="resume-tight"] .story li { margin-top: 0.025in; }
+.sheet[data-fit~="resume-tight"] .back { row-gap: 0.08in; }
 
 /* ---------- letter ---------- */
 .sheet[data-doc="cover-letter"] { padding: 0.5in 0.7in 0.45in; font-size: 11pt; line-height: 1.56; }
@@ -342,7 +366,8 @@ li::before {
   line-height: 1.34;
   color: var(--ink);
 }
-.standfirst .salute { font-style: normal; font-weight: 700; color: var(--volt); }
+.standfirst.salute { font-style: normal; font-weight: 700; color: var(--volt); }
+.standfirst.lede { margin-top: 0.04in; }
 .standfirst .n { font-style: normal; }
 .feature {
   margin-top: 0.28in;
@@ -420,3 +445,28 @@ li::before {
 
 /* Project links in a letter (the user's hyperlink convention). */
 a.proj { color: inherit; text-decoration: underline; text-decoration-thickness: 0.06em; text-underline-offset: 0.15em; }
+
+@media screen and (max-width: 816px) {
+  article.page.sheet { width: 100%; height: auto !important; min-height: 0; overflow: visible !important; }
+  article.page.sheet, article.page.sheet[data-doc="cover-letter"] { margin: 0 auto; padding: clamp(0.2in, 5vw, 0.48in); }
+  .opener, .masthead { display: block; }
+  .masthead .contact-r { margin-top: 0.1in; text-align: left; }
+  .opener .name, .masthead h1 { font-size: clamp(23pt, 7vw, 34pt) !important; white-space: normal; overflow-wrap: anywhere; }
+  .opener .name .l1, .opener .name .l2 { white-space: normal; }
+  .opener .pull { margin-top: 0.14in; }
+  .feature { grid-template-columns: 1fr; gap: 0.14in; }
+  .stop { grid-template-columns: minmax(0, 0.75in) minmax(0, 1fr); }
+  .career::before { left: 0.75in; }
+  .contact, .contact-r, .byline, .story, .back { overflow-wrap: anywhere; }
+}
+
+@media screen and (max-width: 450px) {
+  .back { grid-template-columns: 1fr; }
+  .back > * { grid-column: auto; grid-row: auto; }
+}
+
+@media print {
+  .sheet[data-doc="cover-letter"] .feature { grid-template-columns: 1fr; }
+  .sheet[data-doc="cover-letter"] .margin { display: none; }
+  .sheet[data-doc="cover-letter"] .prose p:first-child::first-letter { all: unset; }
+}

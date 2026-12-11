@@ -99,6 +99,7 @@ function makeHarness({ jobs, accessToken = "test-token", writeOk = true } = {}) 
     "console",
     "writeTarget",
     "liveJob",
+    "hasWriteAccess",
     `${editFieldBlock}\nreturn editJobField;`,
   );
 
@@ -114,6 +115,8 @@ function makeHarness({ jobs, accessToken = "test-token", writeOk = true } = {}) 
     // reload happens here, so the live job is the one the call started with.
     (idx) => ({ job: jobs[idx] }),
     (target) => target.job,
+    // Signed in (or the workflow fixture) is what lets a write start.
+    () => !!accessToken,
   );
 
   return { editJobField, jobs, updateCalls, renderCalls, toasts, gateCalls };

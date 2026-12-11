@@ -16,8 +16,24 @@
   }
 
   function sheetId() {
+    const fixture = workflowFixture();
+    if (fixture) return fixture.sheetId;
     const h = host();
     return (h.getActiveSheetId && h.getActiveSheetId()) || h.getSheetId() || "";
+  }
+
+  function workflowFixture() {
+    const fixture = window.JBRoleWorkflowFixture;
+    return fixture && fixture.enabled() ? fixture : null;
+  }
+
+  function hasWriteAccess() {
+    return !!(workflowFixture() || host().getAccessToken());
+  }
+
+  function fetchSheets(url, options) {
+    const fixture = workflowFixture();
+    return fixture ? fixture.fetch(url, options) : fetch(url, options);
   }
 
 // ============================================
@@ -44,6 +60,7 @@ function identityText(value) {
 /** The key a job is found by after any await (A15): its Link, else Title + Company. */
 function jobKeyOf(job) {
   if (!job) return "";
+  if (job._workflowRoleId) return job._workflowRoleId;
   const link = normalizeLeadUrlClient(job.link || "");
   if (link) return `link::${link}`;
   const title = identityText(job.title);
@@ -61,6 +78,7 @@ function targetForJob(job) {
     sid: sheetId(),
     key: jobKeyOf(job),
     row: job._rawIndex + 2,
+    roleId: job._workflowRoleId || "",
     link: normalizeLeadUrlClient(job.link || ""),
     title: identityText(job.title),
     company: identityText(job.company),
@@ -80,7 +98,8 @@ function liveJob(target) {
   const data = host().getPipelineData() || [];
   if (data.indexOf(target.job) !== -1) return target.job;
   if (!target.key) return null;
-  return data.find((job) => jobKeyOf(job) === target.key) || null;
+  const matches = data.filter((job) => jobKeyOf(job) === target.key);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function liveIndex(target) {
@@ -116,12 +135,30 @@ function rowMatchesTarget(cells, target) {
 
 /** found {row, cells} | missing | ambiguous {rows}, one per target. */
 async function resolveTargets(targets, sid) {
+  if (targets.some((target) => target.roleId)) {
+    const gridId = await workflowGridId(sid);
+    const metadata = await workflowMetadata(sid, WORKFLOW_ROLE_METADATA);
+    for (const target of targets) {
+      if (!target.roleId) continue;
+      const locations = metadata.filter((item) => item.metadataValue === target.roleId &&
+        item.location?.dimensionRange?.sheetId === gridId);
+      target.expectedRow = locations.length === 1 ? locations[0].location.dimensionRange.startIndex + 1 : null;
+    }
+  }
   const fresh = await sheetsValuesBatchGet(
-    targets.map((t) => `Pipeline!A${t.row}:${PIPELINE_LAST_COLUMN}${t.row}`),
+    targets.map((t) => {
+      const row = t.expectedRow || t.row;
+      return `Pipeline!A${row}:${PIPELINE_LAST_COLUMN}${row}`;
+    }),
     sid,
   );
   const results = targets.map((t, i) => {
     const cells = (fresh[i] && fresh[i][0]) || [];
+    if (t.roleId) {
+      return t.expectedRow && cells.length
+        ? { status: "found", row: t.expectedRow, cells }
+        : { status: "missing" };
+    }
     return rowMatchesTarget(cells, t) ? { status: "found", row: t.row, cells } : null;
   });
   const moved = [];
@@ -275,7 +312,7 @@ function recordNotesWritten(notes) {
 }
 
 async function updateSheetCell(range, value, isRetry, opts) {
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return false;
   }
@@ -299,7 +336,7 @@ async function updateSheetCell(range, value, isRetry, opts) {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;
 
   try {
-    const resp = await fetch(url, {
+    const resp = await fetchSheets(url, {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${host().getAccessToken()}`,
@@ -346,7 +383,7 @@ async function updateMultipleCells(updates, isRetry, opts) {
   // do not also toast here. Session-expired still toasts — it needs Sign in.
   const silent = !!(opts && opts.silent);
   // updates: Array of { range, value }
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return false;
   }
@@ -377,7 +414,7 @@ async function updateMultipleCells(updates, isRetry, opts) {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchUpdate`;
 
   try {
-    const resp = await fetch(url, {
+    const resp = await fetchSheets(url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${host().getAccessToken()}`,
@@ -505,7 +542,7 @@ function providerKeyForUrl(raw) {
 
 async function sheetsBatchUpdate(body, sid = sheetId(), isRetry = false) {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}:batchUpdate`;
-  const resp = await fetch(url, {
+  const resp = await fetchSheets(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${host().getAccessToken()}`,
@@ -520,7 +557,9 @@ async function sheetsBatchUpdate(body, sid = sheetId(), isRetry = false) {
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
     const msg = err.error?.message || `HTTP ${resp.status}`;
-    throw new Error(msg);
+    const error = new Error(msg);
+    error.status = resp.status;
+    throw error;
   }
   return resp.json();
 }
@@ -529,7 +568,7 @@ async function sheetsValuesAppend(range, values, sid = sheetId(), isRetry = fals
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
-  const resp = await fetch(url, {
+  const resp = await fetchSheets(url, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${host().getAccessToken()}`,
@@ -555,7 +594,7 @@ async function sheetsValuesGet(range, sid = sheetId(), isRetry = false) {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}`;
-  const resp = await fetch(url, {
+  const resp = await fetchSheets(url, {
     headers: { Authorization: `Bearer ${host().getAccessToken()}` },
   });
   if (resp.status === 401 && !isRetry) {
@@ -575,7 +614,7 @@ async function sheetsValuesGet(range, sid = sheetId(), isRetry = false) {
 async function sheetsValuesBatchGet(ranges, sid = sheetId(), isRetry = false) {
   const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join("&");
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchGet?${query}`;
-  const resp = await fetch(url, {
+  const resp = await fetchSheets(url, {
     headers: { Authorization: `Bearer ${host().getAccessToken()}` },
   });
   if (resp.status === 401 && !isRetry) {
@@ -596,7 +635,7 @@ async function sheetsValuesUpdate(range, values, sid = sheetId(), isRetry = fals
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}?valueInputOption=RAW`;
-  const resp = await fetch(url, {
+  const resp = await fetchSheets(url, {
     method: "PUT",
     headers: {
       Authorization: `Bearer ${host().getAccessToken()}`,
@@ -615,6 +654,278 @@ async function sheetsValuesUpdate(range, values, sid = sheetId(), isRetry = fals
   return resp.json();
 }
 
+const WORKFLOW_ROLE_METADATA = "jobBored.workflow.role.v1";
+const WORKFLOW_RECEIPT_METADATA = "jobBored.workflow.write.v1";
+const workflowGrids = new Map();
+
+function activeWorkflow() {
+  return window.JBRoleWorkflow?.enabled() ? window.JBRoleWorkflow : null;
+}
+
+async function workflowSheetRequest(sid, suffix, body, retry = false) {
+  if (!hasWriteAccess()) throw new Error("Sign in to verify the role in your Sheet.");
+  const headers = { Authorization: `Bearer ${host().getAccessToken()}` };
+  const options = body
+    ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) }
+    : { headers };
+  const response = await fetchSheets(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sid)}${suffix}`, options);
+  if (response.status === 401 && !retry && await host().refreshAccessTokenSilently()) {
+    return workflowSheetRequest(sid, suffix, body, true);
+  }
+  if (!response.ok) throw new Error("Could not verify the Sheet (HTTP " + response.status + ").");
+  return response.json();
+}
+
+async function workflowTabs(sid) {
+  if (!workflowGrids.has(sid)) {
+    const data = await workflowSheetRequest(sid, "?fields=sheets(properties(sheetId,title))");
+    workflowGrids.set(sid, new Map((data.sheets || []).flatMap(({ properties }) =>
+      properties?.title ? [[properties.title, properties.sheetId]] : [])));
+  }
+  return workflowGrids.get(sid);
+}
+
+async function workflowGridId(sid) {
+  const gridId = (await workflowTabs(sid)).get("Pipeline");
+  if (!Number.isInteger(gridId)) throw new Error("The Pipeline tab was not found.");
+  return gridId;
+}
+
+async function workflowMetadata(sid, metadataKey, metadataValue) {
+  const data = await workflowSheetRequest(sid, "/developerMetadata:search", {
+    dataFilters: [{ developerMetadataLookup: { metadataKey, metadataValue } }],
+  });
+  return (data.matchedDeveloperMetadata || []).map((item) => item.developerMetadata).filter(Boolean);
+}
+
+async function hydrateWorkflowRoleIds(jobs, sid) {
+  if (!activeWorkflow() || !sid || !jobs.length) return;
+  jobs.forEach((job) => { job._workflowSheetId = sid; });
+  if (!hasWriteAccess()) return;
+  const [gridId, metadata] = await Promise.all([workflowGridId(sid), workflowMetadata(sid, WORKFLOW_ROLE_METADATA)]);
+  const ids = new Map();
+  for (const item of metadata) {
+    const dimension = item.location?.dimensionRange;
+    if (dimension?.sheetId !== gridId || !/^manual:[a-zA-Z0-9-]+$/.test(item.metadataValue)) continue;
+    // A row with conflicting metadata is intentionally left unresolved.
+    const key = dimension.startIndex;
+    ids.set(key, ids.has(key) ? "" : item.metadataValue);
+  }
+  for (const job of jobs) {
+    const id = ids.get(job._rawIndex + 1);
+    if (id) job._workflowRoleId = id;
+  }
+}
+
+async function hasWorkflowReceipt(sid, actionId) {
+  if (sid !== sheetId()) return false;
+  const receipts = await workflowMetadata(sid, WORKFLOW_RECEIPT_METADATA, actionId);
+  return receipts.some((item) => item.metadataValue === actionId && item.location?.spreadsheet === true);
+}
+
+async function removeWorkflowReceipt(sid, actionId) {
+  if (sid !== sheetId() || !hasWriteAccess()) return;
+  // Remove only after the API has durably accepted the action.
+  await sheetsBatchUpdate({ requests: [{ deleteDeveloperMetadata: { dataFilter: {
+    developerMetadataLookup: { metadataKey: WORKFLOW_RECEIPT_METADATA, metadataValue: actionId },
+  } } }] }, sid);
+}
+
+function createMetadata(metadataKey, metadataValue, location) {
+  return { createDeveloperMetadata: { developerMetadata: {
+    metadataKey, metadataValue, location, visibility: "DOCUMENT",
+  } } };
+}
+
+function createRoleMetadata(roleId, gridId, row) {
+  return createMetadata(WORKFLOW_ROLE_METADATA, roleId, {
+    dimensionRange: { sheetId: gridId, dimension: "ROWS", startIndex: row - 1, endIndex: row },
+  });
+}
+
+// Before assigning a persistent ID to an older linkless row, prove the
+// legacy locator identifies exactly one row. All subsequent reads use the ID.
+async function workflowTarget(ref, wf) {
+  const job = liveJob(ref);
+  if (!job) return null;
+  const target = targetForJob(job);
+  if (!target) return null;
+  const sid = target.sid;
+  const [found] = await resolveTargets([target], sid);
+  if (found.status !== "found") return null;
+  let roleId = wf.roleIdFor(job);
+  let needsRoleId = false;
+  if (!roleId) {
+    const entries = (await sheetsValuesGet("Pipeline!B2:E", sid)).values || [];
+    const matches = entries.filter((cells) => rowMatchesTarget([""].concat(cells), target));
+    if (matches.length !== 1) return null;
+    const [gridId, metadata] = await Promise.all([workflowGridId(sid), workflowMetadata(sid, WORKFLOW_ROLE_METADATA)]);
+    const ids = metadata.filter((item) => {
+      const dimension = item.location?.dimensionRange;
+      return dimension?.sheetId === gridId && dimension.startIndex === found.row - 1;
+    });
+    if (ids.length > 1) return null;
+    roleId = ids.length === 1 ? ids[0].metadataValue : "manual:" + wf.id();
+    if (!/^manual:[a-zA-Z0-9-]+$/.test(roleId)) return null;
+    needsRoleId = !ids.length;
+  }
+  return { job, target, found, roleId, needsRoleId };
+}
+
+function saveRoleId(ctx, ref) {
+  if (!ctx.roleId.startsWith("manual:")) return;
+  const live = liveJob(ref);
+  if (live) live._workflowRoleId = ctx.roleId;
+  ctx.job._workflowRoleId = ctx.roleId;
+  ref.roleId = ctx.roleId;
+  ref.key = ctx.roleId;
+}
+
+async function ensureWorkflowRoleId(job) {
+  const wf = activeWorkflow();
+  const ref = wf && targetForJob(job);
+  if (!ref || !hasWriteAccess()) return "";
+  return wf.withLock(ref.sid + ":" + ref.key, async () => {
+    const ctx = await workflowTarget(ref, wf);
+    if (!ctx || sheetId() !== ref.sid) return "";
+    if (ctx.needsRoleId) {
+      const gridId = await workflowGridId(ref.sid);
+      if (sheetId() !== ref.sid) return "";
+      await sheetsBatchUpdate({ requests: [createRoleMetadata(ctx.roleId, gridId, ctx.found.row)] }, ref.sid);
+    }
+    saveRoleId(ctx, ref);
+    return ctx.roleId;
+  });
+}
+
+function plannerRowFromSheet(found) {
+  const cells = found.cells;
+  return {
+    sheetRow: found.row,
+    status: cells[12] || "",
+    appliedDate: cells[13] || "",
+    notes: cells[14] || "",
+    followUpDate: cells[15] || "",
+    lastContact: cells[17] || "",
+    dismissedAt: cells[22] || "",
+  };
+}
+
+function effectiveStage(wf, row) {
+  return row.dismissedAt ? "Dismissed" : wf.stageOf(row.status);
+}
+
+function workflowPatchRequest(patch, gridId, row) {
+  const columnIndex = patch.column.charCodeAt(0) - 65;
+  const date = /^[NP]$/.test(patch.column) && /^\d{4}-\d{2}-\d{2}$/.test(patch.value)
+    ? Date.parse(patch.value + "T00:00:00Z")
+    : NaN;
+  const dated = Number.isFinite(date);
+  const value = patch.value === "" ? {} : {
+    userEnteredValue: dated ? { numberValue: date / 86400000 + 25569 } : { stringValue: patch.value },
+  };
+  if (dated) value.userEnteredFormat = { numberFormat: { type: "DATE", pattern: "yyyy-mm-dd" } };
+  return { updateCells: {
+    start: { sheetId: gridId, rowIndex: row - 1, columnIndex },
+    rows: [{ values: [value] }],
+    fields: dated ? "userEnteredValue,userEnteredFormat.numberFormat" : "userEnteredValue",
+  } };
+}
+
+function workflowFailure(code, message) {
+  return { ok: false, code, message, patches: [] };
+}
+
+async function verifyWorkflowResearching(ref) {
+  const wf = activeWorkflow();
+  const target = wf && liveJob(ref) && targetForJob(liveJob(ref));
+  if (!target || !hasWriteAccess()) return false;
+  const [found] = await resolveTargets([target], ref.sid);
+  return found.status === "found" && ref.sid === sheetId() &&
+    effectiveStage(wf, plannerRowFromSheet(found)) === "Researching";
+}
+
+async function applyWorkflowTransition(payload, ref, rollback) {
+  const wf = activeWorkflow();
+  const planner = window.JobBoredPipelineTransitions;
+  if (!wf || !planner || !ref) return workflowFailure("stale_role", "The role is no longer available.");
+  if (!hasWriteAccess()) {
+    host().showSheetAccessGate("signin");
+    return workflowFailure("write_failed", "Sign in to update the Sheet.");
+  }
+  const key = wf.roleIdFor(ref.job) || ref.key;
+  return wf.withLock(ref.sid + ":" + key, async () => {
+    if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
+    if (wf.statusFor(ref.job).uncertain) {
+      return workflowFailure("write_uncertain", "JobBored is still checking the previous Sheet write for this role.");
+    }
+    const ctx = await workflowTarget(ref, wf);
+    if (!ctx || ref.sid !== sheetId()) return workflowFailure("stale_role", "The role moved or appears more than once in the Sheet.");
+    const row = plannerRowFromSheet(ctx.found);
+    const from = effectiveStage(wf, row);
+    const expected = payload.fromStage == null ? "" : wf.stageOf(payload.fromStage);
+    const desired = payload.toStage == null ? "" : wf.stageOf(payload.toStage);
+    if (!desired && !payload.action && !rollback) return workflowFailure("unknown_stage", "Choose a valid pipeline stage.");
+    const expectedSheetStage = expected === "Applying" ? "Researching" : expected;
+    if (!from || (expectedSheetStage && expectedSheetStage !== from && from !== desired)) {
+      return workflowFailure("stale_stage", "The stage changed in the Sheet. Refresh the role and try again.");
+    }
+    const normalized = { ...payload, toStage: desired || payload.toStage, row };
+    const planned = rollback
+      ? { ok: true, action: "undo", rollback, patches: rollback.patches.map((patch) => ({
+        ...patch, range: `Pipeline!${patch.column}${row.sheetRow}`,
+      })) }
+      : planner.planTransition(normalized);
+    if (!planned.ok) return planned;
+    const to = desired || from;
+    const changed = from !== to;
+    planned.fromStage = from;
+    planned.toStage = to;
+    planned.roleId = ctx.roleId;
+    if (!planned.patches.length) {
+      // Repair a stale UI row after a genuine no-op without claiming a write.
+      planned.currentStatus = row.status;
+      return planned;
+    }
+    if (changed && (payload.receiptId || from === "Researching" || to === "Researching" ||
+        wf.getRole(ctx.job) || wf.statusFor(ctx.job).queued)) {
+      const gridId = await workflowGridId(ref.sid);
+      if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
+      const role = wf.snapshot({ ...ctx.job, title: ctx.found.cells[1], company: ctx.found.cells[2],
+        location: ctx.found.cells[3], link: ctx.found.cells[4], source: ctx.found.cells[5], salary: ctx.found.cells[6] }, to);
+      const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "transition", role, {
+        from, to, input: { undo: Boolean(rollback), receiptId: payload.receiptId },
+      });
+      if (!entry) return workflowFailure("outbox_unavailable", "Local storage could not save the workflow action.");
+      const requests = planned.patches.map((patch) => workflowPatchRequest(patch, gridId, row.sheetRow));
+      if (ctx.needsRoleId) requests.push(createRoleMetadata(ctx.roleId, gridId, row.sheetRow));
+      requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, { spreadsheet: true }));
+      try {
+        await sheetsBatchUpdate({ requests }, ref.sid);
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+          wf.settleSheetAction(entry, "rejected");
+          return workflowFailure("write_failed", error.message);
+        }
+        // A lost response cannot prove a Sheet write. Replay verifies the
+        // operation-specific marker before delivering it to the API.
+        wf.settleSheetAction(entry, "uncertain");
+        return workflowFailure("write_uncertain", "The Sheet response was interrupted. JobBored is checking the exact write before starting work.");
+      }
+      saveRoleId(ctx, ref);
+      wf.settleSheetAction(entry, "committed");
+    } else {
+      const updates = planned.patches.map((patch) => ({ range: patch.range, value: patch.value }));
+      if (ref.sid !== sheetId() || !await updateMultipleCells(updates, false, { silent: true, sid: ref.sid })) {
+        return workflowFailure("write_failed", "The Sheet did not accept the change.");
+      }
+    }
+    const note = planned.patches.find((patch) => patch.column === NOTES_COLUMN);
+    if (note) recordNotesWritten([{ target: ref, value: note.value, intended: note.value }]);
+    return planned;
+  });
+}
+
 async function ensureBlacklistTab(sid) {
   // Create the Blacklist tab + header row. Called only on the
   // "Unable to parse range" failure path, so we know the tab is missing.
@@ -627,7 +938,7 @@ async function ensureBlacklistTab(sid) {
 }
 
 async function appendBlacklistRow({ url, dismissedAt, title, company }, pinnedSid) {
-  if (!host().getAccessToken()) throw new Error("Not signed in");
+  if (!hasWriteAccess()) throw new Error("Not signed in");
   const sid = pinnedSid || sheetId();
   const normalized = normalizeLeadUrlClient(url || "");
   const row = [
@@ -662,7 +973,7 @@ function blacklistRowProviderKey(cells) {
  *  re-canonicalized Link leaves its old URL behind, and one survivor keeps
  *  the role blocked. Resolves whether anything was removed. */
 async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
-  if (!host().getAccessToken()) throw new Error("Not signed in");
+  if (!hasWriteAccess()) throw new Error("Not signed in");
   const sid = pinnedSid || sheetId();
   const wantUrls = (urls || []).map((u) => normalizeLeadUrlClient(u || "")).filter(Boolean);
   const wantKeys = (providerKeys || []).filter(Boolean);
@@ -685,7 +996,7 @@ async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
   }
   if (!rows.length) return false;
   // Look up the sheetId for "Blacklist"
-  const metaResp = await fetch(
+  const metaResp = await fetchSheets(
     `https://sheets.googleapis.com/v4/spreadsheets/${sid}?fields=sheets.properties`,
     { headers: { Authorization: `Bearer ${host().getAccessToken()}` } },
   );
@@ -774,7 +1085,7 @@ async function listBlockedRoles() {
  *  success per row; one summary toast at the end. */
 async function flushPendingFavorites() {
   const read = sheetsRead();
-  if (!read || !host().getAccessToken()) return 0;
+  if (!read || !hasWriteAccess()) return 0;
   let map = {};
   try {
     map = JSON.parse(localStorage.getItem("jobbored.favorites.pending") || "{}") || {};
@@ -819,7 +1130,7 @@ async function toggleFavorite(stableKey) {
   if (cacheKey) read.setPendingFavorite(cacheKey, next);
   host().renderPipeline();
 
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     // Surface the sign-in gate for context, but keep the local intent.
     // On sign-in, applyFavoriteCache will reconcile against the Sheet.
     host().showSheetAccessGate("signin");
@@ -907,6 +1218,50 @@ async function persistDismiss(target, at, prevW) {
   }
 }
 
+async function persistWorkflowDismiss(wf, ref, at) {
+  return wf.withLock(ref.sid + ":" + (wf.roleIdFor(ref.job) || ref.key), async () => {
+    const ctx = await workflowTarget(ref, wf);
+    if (!ctx || ref.sid !== sheetId()) return false;
+    const row = plannerRowFromSheet(ctx.found);
+    if (row.dismissedAt) return true;
+    const from = effectiveStage(wf, row);
+    const gridId = await workflowGridId(ref.sid);
+    const requests = [workflowPatchRequest({ column: "W", value: at }, gridId, row.sheetRow)];
+    if (ctx.target.link) {
+      let blacklistId = (await workflowTabs(ref.sid)).get("Blacklist");
+      if (!Number.isInteger(blacklistId)) {
+        if (ref.sid !== sheetId()) return false;
+        await ensureBlacklistTab(ref.sid);
+        workflowGrids.delete(ref.sid);
+        blacklistId = (await workflowTabs(ref.sid)).get("Blacklist");
+      }
+      if (!Number.isInteger(blacklistId)) return false;
+      const values = [ctx.target.link, at, ctx.found.cells[1], ctx.found.cells[2], "", providerKeyForUrl(ctx.target.link)];
+      requests.push({ appendCells: { sheetId: blacklistId, rows: [{ values: values.map((value) => ({
+        userEnteredValue: { stringValue: String(value || "") },
+      })) }], fields: "userEnteredValue" } });
+    }
+    if (ref.sid !== sheetId()) return false;
+    const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "dismiss", wf.snapshot(ctx.job, "Dismissed"), {
+      from, to: "Dismissed",
+    });
+    if (!entry) return false;
+    if (ctx.needsRoleId) requests.push(createRoleMetadata(ctx.roleId, gridId, row.sheetRow));
+    requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, { spreadsheet: true }));
+    try {
+      await sheetsBatchUpdate({ requests }, ref.sid);
+      saveRoleId(ctx, ref);
+      wf.settleSheetAction(entry, "committed");
+      return true;
+    } catch (error) {
+      const rejected = error.status >= 400 && error.status < 500 && error.status !== 408;
+      wf.settleSheetAction(entry, rejected ? "rejected" : "uncertain");
+      if (!rejected) host().showToast("Checking whether your Sheet saved the dismissal.", "warning");
+      return false;
+    }
+  });
+}
+
 /** Clear W on every row in `targets` (one role, one spreadsheet), then lift
  *  its blocks; a failed lift puts back each row's W as the guard read it. */
 async function persistRestore(targets, also) {
@@ -943,7 +1298,7 @@ function setDismissedAt(target, value) {
 async function dismissJob(stableKey) {
   const job = host().getPipelineData()[stableKey];
   if (!job) return false;
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return false;
   }
@@ -957,7 +1312,10 @@ async function dismissJob(stableKey) {
   // Written now, not after a 10 s window: Undo reverses what already landed.
   // Undo runs once: a second click would delete the Blacklist row index it
   // read before the first delete, i.e. another role's block.
-  const persisted = persistDismiss(target, now, prev);
+  const wf = activeWorkflow();
+  const persisted = (wf
+    ? persistWorkflowDismiss(wf, target, now)
+    : persistDismiss(target, now, prev)).catch(() => false);
   let undoing = null;
   const closeToast = host().showToast(
     `Dismissed "${job.title || "role"}"`,
@@ -984,6 +1342,7 @@ async function dismissJob(stableKey) {
 async function undoDismiss(target, dismissedAt) {
   setDismissedAt(target, null);
   if (await persistRestore([target])) {
+    recordWorkflowRestore(target);
     host().showToast("Restored", "success");
     return true;
   }
@@ -995,7 +1354,7 @@ async function undoDismiss(target, dismissedAt) {
 async function restoreJob(stableKey) {
   const job = host().getPipelineData()[stableKey];
   if (!job) return false;
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return false;
   }
@@ -1006,6 +1365,7 @@ async function restoreJob(stableKey) {
   host().renderPipeline();
   if (await persistRestore([target])) {
     setDismissedAt(target, null);
+    recordWorkflowRestore(target);
     host().showToast("Restored", "success");
     return true;
   }
@@ -1014,11 +1374,25 @@ async function restoreJob(stableKey) {
   return false;
 }
 
+function recordWorkflowRestore(target) {
+  const wf = activeWorkflow();
+  const cells = target.found?.cells;
+  if (!wf || !cells?.[W_INDEX] || target.sid !== sheetId()) return;
+  const job = liveJob(target) || target.job;
+  const stage = wf.stageOf(cells[12]);
+  const roleId = wf.roleIdFor(job);
+  if (stage && roleId) {
+    wf.captureCommittedAction(target.sid, roleId, "transition", wf.snapshot(job, stage), {
+      from: "Dismissed", to: stage, input: { undo: true },
+    });
+  }
+}
+
 /** R13: lift a block from the Dismissed & blocked manager. When the role
  *  is still a dismissed Pipeline row, it is un-dismissed too, with the same
  *  two halves and rollback as restoreJob. Resolves true or false. */
 async function restoreBlockedRole(entry) {
-  if (!entry || !host().getAccessToken()) return false;
+  if (!entry || !hasWriteAccess()) return false;
   const urls = entry.url ? [entry.url] : [];
   const providerKeys = entry.providerKey ? [entry.providerKey] : [];
   const sid = sheetId();
@@ -1051,7 +1425,10 @@ async function restoreBlockedRole(entry) {
   }
   const prevs = targets.map((t) => t.job.dismissedAt || null);
   targets.forEach((t) => setDismissedAt(t, null));
-  if (await persistRestore(targets, { urls, providerKeys })) return true;
+  if (await persistRestore(targets, { urls, providerKeys })) {
+    targets.forEach(recordWorkflowRestore);
+    return true;
+  }
   targets.forEach((t, i) => setDismissedAt(t, prevs[i]));
   return false;
 }
@@ -1062,9 +1439,12 @@ async function restoreBlockedRole(entry) {
  * action. Optimistic — reverts the in-memory status if the writeback fails.
  */
 async function markStatusExpired(stableKey) {
+  if (activeWorkflow() && window.JobBoredPipelineTransitionAdapter) {
+    return window.JobBoredPipelineTransitionAdapter.move({ jobKey: stableKey, toStage: "expired", source: "mark-expired" });
+  }
   const job = host().getPipelineData()[stableKey];
   if (!job) return;
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return;
   }
@@ -1127,7 +1507,7 @@ async function editJobField(stableKey, field, value) {
   if (!col) return;
   const next = String(value).trim(); // compare trimmed: a whitespace-only change is a no-op
   if ((job[field] || "") === next) return; // no-op on unchanged value
-  if (!host().getAccessToken()) {
+  if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return;
   }
@@ -1361,6 +1741,17 @@ async function updateJobStatus(dataIndex, newStatus, prevStatusOverride, evidenc
   if (!target) {
     return false;
   }
+  const adapter = window.JobBoredPipelineTransitionAdapter;
+  if (activeWorkflow() && adapter) {
+    const confirmation = evidence && newStatus === "Applied" ? {
+      submitted: true, date: evidence.appliedDate, source: evidence.source, followUpDate: evidence.followUpDate,
+    } : undefined;
+    const result = await adapter.move({
+      jobKey: dataIndex, jobRef: target, fromStage: prevStatusOverride, toStage: newStatus,
+      source: "sheets-writeback", confirmation,
+    });
+    return !!result?.ok;
+  }
   const sheetRow = target.row;
   const job = target.job;
   // Callers that optimistically mutate job.status before invoking this
@@ -1560,6 +1951,14 @@ async function updateJobResponseFlag(dataIndex, value) {
     getSheetRow,
     jobRefAt: writeTarget,
     indexOfJobRef: liveIndex,
+    getWorkflowSheetId: sheetId,
+    applyWorkflowTransition,
+    verifyWorkflowResearching,
+    hydrateWorkflowRoleIds,
+    ensureWorkflowRoleId,
+    hasWorkflowReceipt,
+    removeWorkflowReceipt,
+    refreshWorkflowSheet: refreshFromSheet,
     todayStr,
     futureDateStr,
     getStatusSideEffects,

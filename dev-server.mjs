@@ -2436,7 +2436,7 @@ export function buildPingBody(env = process.env, version = readPackageVersion())
     ok: true,
     version,
     runtime: desktop ? "desktop" : "source",
-    routes: [...PING_ROUTES],
+    routes: env?.JOBBORED_PREVIEW === "1" ? ["ping"] : [...PING_ROUTES],
     ...(desktopVersion ? { desktopVersion } : {}),
   };
 }
@@ -3601,6 +3601,7 @@ function createRequestHandler({
   // CNAME nor the build's version changes while the process lives.
   const pagesOrigin = pagesHostedOriginFromCnameText(readPagesCnameFile());
   const pingBody = buildPingBody();
+  const workflowPreview = process.env.JOBBORED_PREVIEW === "1";
   return (req, res) => {
     bindTailnetStatusResolver(req, tailnetStatusResolver);
     // BEAUDIT E1/G2/G3: one Host gate for every route. A DNS-rebound page
@@ -3660,6 +3661,12 @@ function createRequestHandler({
         return;
       }
       handlePing(req, res, pagesOrigin, pingBody);
+      return;
+    }
+
+    if (workflowPreview && (pathname.startsWith("/__proxy/") || isProfileApiPath(pathname) || pathname === "/discovery-local-bootstrap.json")) {
+      res.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: false, code: "preview_only", error: "This local preview uses sample jobs and the workflow service." }));
       return;
     }
 

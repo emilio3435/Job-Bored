@@ -9,6 +9,7 @@ import {
   fetchAtsJobPosting,
   fetchGenericCareerFeed,
   looksLikeSpaShellHtml,
+  parseAtsJobIdentity,
 } from "./ats-job-fetchers.mjs";
 import { scrapeViaGeminiUrlContext } from "./gemini-url-context-scrape.mjs";
 import {
@@ -1102,7 +1103,7 @@ function textFromJobPostingLd(j) {
   else if (qual && typeof qual === "object") {
     extra += "\n\n" + normalizeSpace(JSON.stringify(qual));
   }
-  return { title: title ? String(title) : null, text: normalizeSpace(desc + extra) };
+  return { title: title ? String(title) : null, text: normalizeSpace(desc + extra), description: desc };
 }
 
 /**
@@ -1478,9 +1479,10 @@ export async function scrapeJobPosting(url, options = {}) {
   }
 
   const fetchImpl = options.fetchImpl || globalThis.fetch;
+  const directSource = options.directSource === true;
 
   if (isKnownCompanyJobsIndex(target.url)) {
-    const recovery = await trySerpFallback(target.url, {
+    const recovery = directSource ? { result: null, fallback: null } : await trySerpFallback(target.url, {
       ...options,
       fetchImpl,
     });
@@ -1502,7 +1504,7 @@ export async function scrapeJobPosting(url, options = {}) {
   const toAtsResult = (hit) =>
     finalizeTextScrape(target.url, {
       title: hit.title,
-      company: String(options.company || "").trim() || hit.company,
+      company: directSource ? hit.company : String(options.company || "").trim() || hit.company,
       location: hit.location,
       description: hit.description,
       method: "ats-api",
@@ -1512,6 +1514,8 @@ export async function scrapeJobPosting(url, options = {}) {
         originalUrl: target.url,
       },
       warnings: [],
+      directSource,
+      requisition: directSource ? parseAtsJobIdentity(target.url)?.jobId : undefined,
     });
   if (atsHit && String(atsHit.description || "").trim().length >= 80) {
     return toAtsResult(atsHit);
@@ -1519,10 +1523,13 @@ export async function scrapeJobPosting(url, options = {}) {
 
   const controller = new AbortController();
   const t = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
   let html;
+  let sourceUrl = target.url;
   try {
-    const page = await fetchJobPage(target.url, controller.signal, fetchImpl);
+    const page = await fetchJobPage(target.url, signal, fetchImpl);
     const res = page.response;
+    sourceUrl = res.url || target.url;
     if (!res.ok) {
       const error = /** @type {Error & { upstreamStatus?: number }} */ (
         new Error(`HTTP ${res.status}`)
@@ -1541,7 +1548,7 @@ export async function scrapeJobPosting(url, options = {}) {
     // An alternate reader can recover blocked or unclassified responses
     // (including LinkedIn's 999), but should not repeat a transient failure
     // or a page that exceeded the safety limit.
-    if (failure.code !== "source_blocked" && failure.code !== "scrape_failed") {
+    if (directSource || (failure.code !== "source_blocked" && failure.code !== "scrape_failed")) {
       throw failure;
     }
     const recovery = await recoverWithLastLanes(target.url, {
@@ -1558,7 +1565,7 @@ export async function scrapeJobPosting(url, options = {}) {
   // only when the HTML looks like an SPA shell (no more 4x speculative
   // GETs for every non-ATS career URL).
   if (looksLikeSpaShellHtml(html)) {
-    const feedHit = await fetchGenericCareerFeed(target.url, fetchImpl).catch(() => null);
+    const feedHit = await fetchGenericCareerFeed(sourceUrl, fetchImpl).catch(() => null);
     if (feedHit && String(feedHit.description || "").trim().length >= 80) {
       return toAtsResult(feedHit);
     }
@@ -1585,7 +1592,7 @@ export async function scrapeJobPosting(url, options = {}) {
   let ldText = "";
   if (bestJp) {
     const ld = textFromJobPostingLd(bestJp);
-    ldText = ld.text;
+    ldText = directSource ? ld.description : ld.text;
     ldTitle = ld.title;
   }
 
@@ -1695,11 +1702,11 @@ export async function scrapeJobPosting(url, options = {}) {
 
   const skills = extractSkillsFromText(description, requirements);
 
-  description = description.slice(0, 25000);
+  if (!directSource) description = description.slice(0, 25000);
 
-  const listingPage = looksLikeCareersListing(title, description);
+  const listingPage = looksLikeCareersListing(title, description) || (directSource && isKnownCompanyJobsIndex(sourceUrl));
   if (description.length < 160 || listingPage) {
-    const recovery = await recoverWithLastLanes(target.url, {
+    const recovery = directSource ? { result: null, fallback: null } : await recoverWithLastLanes(target.url, {
       ...options,
       fetchImpl,
     });
@@ -1727,15 +1734,26 @@ export async function scrapeJobPosting(url, options = {}) {
   );
   const location =
     (bestJp && locationFromJobPostingLd(bestJp)) || locationFromDom($) || "";
+  const employmentType = Array.isArray(bestJp?.employmentType)
+    ? bestJp.employmentType.filter((value) => typeof value === "string").join(", ")
+    : (typeof bestJp?.employmentType === "string" ? bestJp.employmentType : "");
+  const remoteLocation = typeof bestJp?.jobLocationType === "string" ? bestJp.jobLocationType : "";
+  const identifier = bestJp?.identifier;
+  const identifierValue = identifier && typeof identifier === "object" && "value" in identifier ? identifier.value : identifier;
+  const requisition = typeof identifierValue === "number" || typeof identifierValue === "string" ? normalizeSpace(String(identifierValue)) : "";
 
   return {
     url: target.url,
+    sourceUrl,
     title: title || null,
     company: company || undefined,
     location: location || undefined,
     postedAt,
     closesAt,
     postingSalary,
+    employmentType,
+    remoteLocation,
+    requisition,
     description,
     requirements,
     skills,
@@ -1784,10 +1802,11 @@ async function recoverWithLastLanes(url, options) {
 
 /**
  * @param {string} url
- * @param {{ title: string, company?: string, location?: string, description: string, method: string, scraping: Record<string, unknown>, warnings: string[] }} fields
+ * @param {{ title: string, company?: string, location?: string, description: string, method: string, scraping: Record<string, unknown>, warnings: string[], directSource?: boolean, requisition?: string }} fields
  */
 function finalizeTextScrape(url, fields) {
-  const description = String(fields.description || "").slice(0, 25000);
+  const text = String(fields.description || "");
+  const description = fields.directSource ? text : text.slice(0, 25000);
   const requirements = filterJunkBullets(guessRequirementsFromText(description)).slice(
     0,
     35,
@@ -1801,6 +1820,7 @@ function finalizeTextScrape(url, fields) {
     postedAt: "",
     closesAt: "",
     postingSalary: "",
+    requisition: fields.requisition,
     description,
     requirements,
     skills,

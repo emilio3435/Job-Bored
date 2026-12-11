@@ -407,3 +407,31 @@ describe("BRIEF-MOVES · renderer", () => {
     assert.match(dawnRendererSrc, /if \(next === "loaded"\) saveArmed = true;/);
   });
 });
+
+describe("BRIEF-MOVES · a role the board filters out still opens its dossier (PR172-B3)", () => {
+  it("should resolve a key missing from the filtered board from the full pipeline", () => {
+    const rows = [{ status: "Applied", title: "Ops Lead", company: "Globex", link: "https://x.test/g" }];
+    const win = {
+      JobBored: { getPipelineJobs: () => rows },
+      JobBoredApp: {
+        pipelineRender: {
+          getBoardCardModels: () => [], // Favorites on: nothing on the board
+          kanbanCardModel: (job, i) => ({
+            className: "kanban-card kanban-card--stage-applied",
+            attrs: { "data-stable-key": String(i), "data-index": String(i), "data-job-url": job.link },
+            title: job.title,
+            company: job.company,
+            tags: [],
+          }),
+        },
+      },
+    };
+    const doc = docOf([]);
+    const ctx = { window: win, document: doc, Date, Number, Object, String, parseInt, console };
+    vm.runInNewContext(dawnDataSrc, ctx);
+    const role = win.JobBoredDawn.data.getRoleViewModel("0");
+    assert.equal(role.job.company, "Globex");
+    assert.equal(role.job.role, "Ops Lead");
+    assert.equal(win.JobBoredDawn.data.getRoleViewModel("7").job.company, "", "an unknown key stays empty");
+  });
+});

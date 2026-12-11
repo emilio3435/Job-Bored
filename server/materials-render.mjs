@@ -40,11 +40,12 @@ const RENDER_MODEL_SCHEMA = resolvePath(__dirname, "..", "schemas", "materials-r
 /** @typedef {{ t?: string, n?: string, hl?: string }} Run */
 /** @typedef {{ src: string, alt: string, shape?: "mark" | "wordmark" | "lockup", source?: string }} Logo */
 /** @typedef {{ n: string, caption: string, claimId: string, employerId?: string }} Readout */
-/** @typedef {{ claimId: string, runs: Run[] }} Bullet */
+/** @typedef {{ claimId: string, supportClaimIds?: string[], runs: Run[] }} Bullet */
 
 /**
  * @typedef {object} Entry
  * @property {string} employerId
+ * @property {string} [scope]
  * @property {string} [claimId]
  * @property {Logo} [logo]
  * @property {string[]} meta
@@ -73,7 +74,7 @@ const RENDER_MODEL_SCHEMA = resolvePath(__dirname, "..", "schemas", "materials-r
 /**
  * @typedef {object} ResumeDoc
  * @property {string} templateId
- * @property {{ runs: Run[], words?: number }} statement
+ * @property {{ runs: Run[], words?: number, claimIds?: string[] }} statement
  * @property {{ runs: Run[], claimIds: string[] }} [intro]
  * @property {Section[]} sections
  * @property {Record<string, string>} [foot]
@@ -104,6 +105,7 @@ const RENDER_MODEL_SCHEMA = resolvePath(__dirname, "..", "schemas", "materials-r
  * @property {LetterParagraph[]} paragraphs
  * @property {number} [bodyWords]
  * @property {string} [signoff]
+ * @property {string} [signature]
  * @property {Record<string, string>} [foot]
  */
 
@@ -133,6 +135,8 @@ const RENDER_MODEL_SCHEMA = resolvePath(__dirname, "..", "schemas", "materials-r
  *   input (the brand-logo resolver), never part of the render model.
  * @property {string} [header] a header variant the family lists in
  *   family.json `headers`; unknown ids fall back to `defaultHeader`
+ * @property {Section[][]} [resumePages] explicit section groups for a multi-page Editorial résumé
+ * @property {number} [resumePageNumber] page number for a single Editorial résumé preview
  */
 
 /* ------------------------------------------------------------------ *
@@ -778,6 +782,7 @@ function entryView(entry, family, nodeIds, options = {}) {
     const lead = runs.length > 1 && typeof runs[0].n === "string" ? runs[0].n : "";
     return {
       claimId: bullet.claimId,
+      supportClaimIds: (bullet.supportClaimIds || []).join(" "),
       nodeId: nodeIds.bullets.get(bullet) || "",
       html: safe(runsToHtml(runs)),
       text: runsToText(runs),
@@ -800,6 +805,7 @@ function entryView(entry, family, nodeIds, options = {}) {
   });
   return {
     employerId: entry.employerId,
+    scope: entry.scope || "",
     claimId: entry.claimId || "",
     seatNodeId: nodeIds.seats.get(entry) || "",
     lineNodeId: nodeIds.lines.get(entry) || "",
@@ -1015,6 +1021,8 @@ function resumeView(model, family, nodeIds) {
 
   const experience = firstOf("experience");
   const experienceEntries = (experience?.entries || []).map((e) => entryView(e, family, nodeIds));
+  const projectSection = firstOf("projects");
+  const projectEntries = (projectSection?.entries || []).map((e) => entryView(e, family, nodeIds));
   const earlierSection = firstOf("earlier");
   const earlierEntries = (earlierSection?.entries || []).map((e) => entryView(e, family, nodeIds));
   const venturesSection = firstOf("ventures");
@@ -1045,17 +1053,24 @@ function resumeView(model, family, nodeIds) {
   const skills = skillTokenSections.map((s) => ({ label: s.label, items: s.tokens || [], itemsText: (s.tokens || []).join(", ") }));
 
   const credentialsSection = firstOf("credentials");
+  /** @param {NonNullable<Section["lines"]>[number]} line */
+  const detailLine = (line) => ({
+    html: safe(runsToHtml(line.runs)),
+    text: runsToText(line.runs),
+    claimId: line.claimId || "",
+    nodeId: nodeIds.credentials.get(line) || "",
+    logo: logoView(line.logo, family),
+  });
+  /** @param {string} kind */
+  const details = (kind) => {
+    const section = firstOf(kind);
+    if (!section?.lines?.length) return null;
+    const lines = section.lines.map(detailLine);
+    const inline = kind === "skills" && lines.every(line => line.text.length <= 48 && !/[.!?]$/.test(line.text.trim()));
+    return { label: section.label, lines, inline };
+  };
   /** @type {{ html: SafeHtml, text: string, claimId: string, nodeId: string, logo: ReturnType<typeof logoView> }[]} */
-  const educationLines = [];
-  for (const line of credentialsSection?.lines || []) {
-    educationLines.push({
-      html: safe(runsToHtml(line.runs)),
-      text: runsToText(line.runs),
-      claimId: line.claimId || "",
-      nodeId: nodeIds.credentials.get(line) || "",
-      logo: logoView(line.logo, family),
-    });
-  }
+  const educationLines = (credentialsSection?.lines || []).map(detailLine);
   for (const s of educationTokenSections) {
     for (const token of s.tokens || []) {
       educationLines.push({ html: safe(escapeHtml(token)), text: token, claimId: "", nodeId: "", logo: null });
@@ -1073,16 +1088,18 @@ function resumeView(model, family, nodeIds) {
   return {
     statement: {
       nodeId: nodeIds.statement,
+      claimIds: (resume.statement.claimIds || []).join(" "),
       html: safe(runsToHtml(resume.statement?.runs)),
       text: statementText,
       /* A degraded draft falls back to the headline for its summary; the
          header already says it, so the sheet prints no summary at all. */
-      show: !repeatsHeadline(statementText, model.identity.target),
+      show: Boolean(statementText) && !repeatsHeadline(statementText, model.identity.target),
     },
     intro: resume.intro && Array.isArray(resume.intro.runs)
       ? { html: safe(runsToHtml(resume.intro.runs)), claimIds: resume.intro.claimIds.join(" "), nodeId: nodeIds.intro }
       : null,
     experience: experienceEntries.length ? { label: experience?.label || "Experience", entries: experienceEntries } : null,
+    projects: projectEntries.length ? { label: projectSection?.label || "Projects", entries: projectEntries } : null,
     earlier: earlierEntries.length
       ? {
         label: earlierSection?.label || "Earlier",
@@ -1103,6 +1120,9 @@ function resumeView(model, family, nodeIds) {
     skillsLabel: toolkit ? toolkit.label : skills[0]?.label || "Skills",
     showSkillLabels: Boolean(toolkit) || skills.length > 1,
     education,
+    additionalSkills: details("skills"),
+    recognition: details("recognition"),
+    languages: details("languages"),
     foot: resume.foot && typeof resume.foot === "object" ? { left: resume.foot.left || "", right: resume.foot.right || "" } : null,
   };
 }
@@ -1146,6 +1166,7 @@ function letterView(model, family, entriesById, nodeIds) {
       nodeId: nodeIds.paragraphs.get(p) || "",
       beat: p.beat,
       claimId: p.claimId || "",
+      supportClaimIds: (p.supportClaimIds || []).join(" "),
       html: safe(linkify(tagTokensInText(p.text, tokens), p.links || [])),
       text: p.text,
       k: isProof && firstToken ? firstToken.t : "",
@@ -1179,6 +1200,7 @@ function letterView(model, family, entriesById, nodeIds) {
     readouts,
     ticker: tickerItems(readouts),
     signoff: letter.signoff || "Best,",
+    signature: letter.signature || model.identity.name,
     foot: letter.foot && typeof letter.foot === "object" ? { left: letter.foot.left || "", right: letter.foot.right || "" } : null,
   };
 }
@@ -1237,6 +1259,8 @@ export function buildView(model, family, doc, options = {}) {
     title: `${identity.name}: ${docLabel}`,
     nodeIdsEnabled: nodeIds.enabled,
     family: { id: family.id, label: family.label, version: family.version },
+    pageNumber: options.resumePageNumber || 1,
+    continuation: doc === "resume" && (options.resumePageNumber || 1) > 1,
     sheetAttrs: safe(sheetAttrs),
     target: targetCompany ? { company: targetCompany, logo: targetMark } : null,
     identity: {
@@ -1274,11 +1298,22 @@ export function renderDocument(model, doc, options = {}) {
     throw new Error("renderDocument needs a materials.render-model.v1");
   }
   if (!model.documents[doc]) throw new Error(`the render model has no ${doc}`);
-  const family = resolveFamily(model.template.family);
-  const view = buildView(model, family, doc, options);
+  const family = resolveFamily(model.template.family, model.template.version);
   const template = readFamilyFile(family, doc === "resume" ? family.documents.resume : family.documents.coverLetter);
-  const body = renderTemplate(template, view);
-  let annotatedBody = view.nodeIdsEnabled ? body : body.replace(/ data-node="[^"]*"/g, "");
+  /** @param {RenderModel} pageModel @param {number} pageNumber */
+  const renderPage = (pageModel, pageNumber) => {
+    const view = buildView(pageModel, family, doc, { ...options, resumePageNumber: pageNumber });
+    const body = renderTemplate(template, view);
+    return view.nodeIdsEnabled ? body : body.replace(/ data-node="[^"]*"/g, "");
+  };
+  const resume = model.documents.resume;
+  const pageSections = options.resumePages;
+  let annotatedBody = doc === "resume" && resume && pageSections?.length
+    ? pageSections.map((sections, index) => renderPage({
+      ...model,
+      documents: { ...model.documents, resume: { ...resume, sections } },
+    }, index + 1)).join("\n")
+    : renderPage(model, options.resumePageNumber || 1);
   if (model.provenance?.engine === "lean" && family.logos.monogramFallback) {
     const fallbacks = new Map();
     for (const section of model.documents.resume?.sections || []) for (const entry of section.entries || []) {
@@ -1298,7 +1333,7 @@ export function renderDocument(model, doc, options = {}) {
     "<head>",
     '<meta charset="utf-8" />',
     '<meta name="viewport" content="width=device-width, initial-scale=1" />',
-    `<title>${escapeHtml(view.title)}</title>`,
+    `<title>${escapeHtml(model.identity.name)}: ${doc === "resume" ? "Resume" : "Cover letter"}</title>`,
     `<meta name="materials-template" content="${escapeHtml(`${family.id}@${family.version}`)}" />`,
     /* materials-quality counts a template letter's body (its data-paragraph
        elements) against this band instead of the legacy whole-page 325–475. */

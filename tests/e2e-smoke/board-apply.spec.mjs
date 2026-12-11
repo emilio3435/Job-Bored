@@ -108,8 +108,63 @@ test("should show a readable list under 760 px with a Board toggle (TR-08, MP-09
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow, "no horizontal page scroll at 375").toBeLessThanOrEqual(1);
 
+  // AX-19: the list keeps its 44 px Move target, on a fine pointer too.
+  await card.hover();
+  const move = await card.locator('[data-action="move-to-stage"]').boundingBox();
+  expect(Math.min(move.width, move.height), "the list's Move target is at least 44 px").toBeGreaterThanOrEqual(44);
+
   await page.locator(`${REGION} [data-pipeline-view="board"]`).click();
   await expect(page.locator(REGION)).toHaveAttribute("data-view", "board");
+});
+
+test("should keep the list's 44 px Move target clear of a long title at 375 (AX-19)", async ({ page }) => {
+  const rows = jobs();
+  rows[0].title = "Senior Staff Platform Reliability and Developer Experience Engineer";
+  await bootBoard(page, { width: 375, height: 812, rows });
+  await expect(page.locator(REGION)).toHaveAttribute("data-view", "list");
+  const card = page.locator(`${REGION} .pipe-sticker`).filter({ hasText: "Senior Staff Platform" }).first();
+  await card.scrollIntoViewIfNeeded();
+  await card.hover();
+  const open = card.locator(".pipe-sticker__open");
+  const move = card.locator('[data-action="move-to-stage"]');
+  await expect(move).toBeVisible();
+  const title = await open.boundingBox();
+  const target = await move.boundingBox();
+  expect(Math.min(target.width, target.height), "the list's Move target is at least 44 px").toBeGreaterThanOrEqual(44);
+  const apart =
+    title.x + title.width <= target.x || target.x + target.width <= title.x ||
+    title.y + title.height <= target.y || target.y + target.height <= title.y;
+  expect(apart, "the Move target must not cover the Open dossier button").toBe(true);
+
+  // Each control is the element under its own centre, and the title is still
+  // the element under the end of its last line.
+  const under = (locator, fx, fy) => locator.evaluate((el, [x, y]) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+    return !!top && (top === el || el.contains(top));
+  }, [fx, fy]);
+  expect(await under(open, 0.5, 0.5), "Open dossier receives a click at its centre").toBe(true);
+  expect(await under(open, 0.97, 0.8), "Open dossier receives a click at the end of its last line").toBe(true);
+  expect(await under(move, 0.5, 0.5), "Move receives a click at its centre").toBe(true);
+
+  // The 44 px star sits beside the pencil, not over it: a click anywhere on
+  // the pencil edits the role and never toggles the favorite.
+  const edit = card.locator(".pipe-sticker__edit");
+  const star = card.locator(".pipe-sticker__favorite");
+  const pencil = await edit.boundingBox();
+  const fav = await star.boundingBox();
+  const beside = pencil.x + pencil.width <= fav.x || fav.x + fav.width <= pencil.x;
+  expect(beside, "the star must not cover the pencil").toBe(true);
+  expect(pencil.x, "the pencil sits right of the Move target").toBeGreaterThanOrEqual(target.x + target.width);
+  expect(await under(edit, 0.5, 0.5), "the pencil receives a click at its centre").toBe(true);
+  expect(await under(edit, 0.93, 0.5), "the pencil receives a click at its right edge").toBe(true);
+  expect(await under(star, 0.07, 0.5), "the star receives a click at its left edge").toBe(true);
+
+  // The stage menu opens from the target; nothing is moved.
+  await move.click();
+  await expect(move).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(move).toHaveAttribute("aria-expanded", "false");
 });
 
 test("should paint the stage menu above the next card (TR-07, AX-02)", async ({ page }) => {

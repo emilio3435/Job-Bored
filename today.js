@@ -435,11 +435,18 @@
       runWrites(item.jobKey, [{ event: action.event, detail: action.detail }].concat(action.also || []));
       return;
     }
-    var claimed = dispatchIntent(action.event, withStringKey(action.detail));
+    var detail = withStringKey(action.detail);
+    var writer = root.JobBoredApp?.sheetsWrite;
+    if (action.event === "jb:role:open" && detail.jobRef && writer?.indexOfJobRef) {
+      var key = writer.indexOfJobRef(detail.jobRef);
+      if (key < 0) return;
+      detail.jobKey = String(key);
+    }
+    var claimed = dispatchIntent(action.event, detail);
     // jb:role:open is this surface's own intent and has no handler yet; the
     // other intents ride existing bridges (flowing-writes.js).
     if (!claimed && action.event === "jb:role:open") {
-      openRoleFallback(action.detail.jobKey);
+      openRoleFallback(detail.jobKey);
     }
   }
 

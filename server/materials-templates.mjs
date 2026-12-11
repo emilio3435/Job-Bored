@@ -21,7 +21,7 @@ import { MATERIALS_BUDGETS } from "./materials-fit-budget.mjs";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export const TEMPLATES_ROOT = resolvePath(__dirname, "..", "templates", "materials");
-export const DEFAULT_FAMILY = "signal";
+export const DEFAULT_FAMILY = "editorial";
 
 /** Template choice sources, as materials.run.v1 records them. */
 export const TEMPLATE_SOURCES = Object.freeze(["default", "preference", "request", "regenerate"]);
@@ -152,38 +152,35 @@ export function validateFamily(json) {
   return errors.length ? { ok: false, errors } : { ok: true, family };
 }
 
-/**
- * @param {string} root
- * @returns {Map<string, TemplateFamily>}
- */
+/** @param {string} dir @param {string} id */
+function loadFamily(dir, id) {
+  const raw = JSON.parse(readFileSync(join(dir, "family.json"), "utf8"));
+  const result = validateFamily(raw);
+  if (!result.ok) throw new Error(`${dir}/family.json is invalid: ${result.errors.join("; ")}`);
+  if (result.family.id !== id) throw new Error(`${dir}/family.json declares id "${result.family.id}"`);
+  for (const file of [result.family.documents.resume, result.family.documents.coverLetter, result.family.stylesheet]) {
+    if (!existsSync(join(dir, file))) throw new Error(`${dir}/${file} is missing`);
+  }
+  return { ...result.family, dir };
+}
+
+/** @param {string} root */
 function loadFamilies(root) {
   /** @type {Map<string, TemplateFamily>} */
   const families = new Map();
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const dir = join(root, entry.name);
-    const jsonPath = join(dir, "family.json");
-    if (!existsSync(jsonPath)) continue;
-    const raw = JSON.parse(readFileSync(jsonPath, "utf8"));
-    const result = validateFamily(raw);
-    if (!result.ok) {
-      throw new Error(`templates/materials/${entry.name}/family.json is invalid: ${result.errors.join("; ")}`);
-    }
-    if (result.family.id !== entry.name) {
-      throw new Error(`templates/materials/${entry.name}/family.json declares id "${result.family.id}"`);
-    }
-    for (const file of [result.family.documents.resume, result.family.documents.coverLetter, result.family.stylesheet]) {
-      if (!existsSync(join(dir, file))) {
-        throw new Error(`templates/materials/${entry.name}/${file} is missing`);
-      }
-    }
-    families.set(result.family.id, { ...result.family, dir });
+    if (!existsSync(join(dir, "family.json"))) continue;
+    families.set(entry.name, loadFamily(dir, entry.name));
   }
   return families;
 }
 
 /** @type {Map<string, TemplateFamily> | null} */
 let registry = null;
+/** @type {Map<string, TemplateFamily>} */
+const archivedFamilies = new Map();
 
 function families() {
   if (!registry) {
@@ -240,11 +237,24 @@ export function isFamilyId(id) {
 
 /**
  * @param {unknown} id
+ * @param {unknown} [version] a version pinned by a saved render model
  * @returns {TemplateFamily}
  */
-export function resolveFamily(id) {
+export function resolveFamily(id, version) {
   if (!isFamilyId(id)) throw unknownTemplateError(id);
-  return /** @type {TemplateFamily} */ (families().get(id));
+  const current = /** @type {TemplateFamily} */ (families().get(id));
+  if (version === current.version || typeof version !== "string" || !/^\d+\.\d+(\.\d+)?$/.test(version)) return current;
+  const key = `${current.id}@${version}`;
+  const cached = archivedFamilies.get(key);
+  if (cached) return cached;
+  const dir = join(current.dir, "versions", version);
+  /* Older deployments did not archive prior versions. Keep their existing
+     same-family fallback for preview and leave stored provenance intact. */
+  if (!existsSync(join(dir, "family.json"))) return current;
+  const archived = loadFamily(dir, current.id);
+  if (archived.version !== version) throw new Error(`${dir}/family.json declares version "${archived.version}"`);
+  archivedFamilies.set(key, archived);
+  return archived;
 }
 
 /**
@@ -302,4 +312,5 @@ export function readFamilyFile(family, file) {
 /** Test hook: drop the cached registry. */
 export function resetRegistryForTests() {
   registry = null;
+  archivedFamilies.clear();
 }
