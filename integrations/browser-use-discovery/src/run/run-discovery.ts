@@ -4160,7 +4160,7 @@ function determineSurfaceTypeFromSourceId(sourceId: string): CareerSurfaceType {
  * 8. unknown — unclassified
  * 9. none — successful completion
  */
-function classifyFailureReason(
+export function classifyFailureReason(
   lifecycleState: DiscoveryLifecycleState,
   writeResult: PipelineWriteResult,
   loopCounters: LoopCounters,
@@ -4188,6 +4188,27 @@ function classifyFailureReason(
       reasonCode: "write_failure",
       reasonMessage: `Sheet write failed during ${writeResult.writeError.phase} phase: ${writeResult.writeError.message}`,
       failureClass: "write_failure",
+    };
+  }
+
+  // 1b. Saved leads: a run that wrote rows did its job. Any partial state
+  //     comes from warnings (a failed query, a skipped source), not from seed
+  //     quality, so say what was saved and what went wrong instead of
+  //     blaming the seeds (Stage 2f, docs/DISCOVERY-STREAMLINE-PLAN.md).
+  const saved = (writeResult.appended || 0) + (writeResult.updated || 0);
+  if (saved > 0) {
+    const parts = [
+      `Saved ${saved} lead${saved === 1 ? "" : "s"} (${writeResult.appended || 0} new, ${writeResult.updated || 0} updated).`,
+    ];
+    if (warnings.length > 0) {
+      parts.push(
+        `${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings.slice(0, 2).join("; ")}`,
+      );
+    }
+    return {
+      reasonCode: "saved_with_warnings",
+      reasonMessage: parts.join(" "),
+      failureClass: "source_degraded",
     };
   }
 
