@@ -310,6 +310,8 @@
       uncertain: recent.some((e) => e.status === "verifying"),
       preparing,
       error: failed ? failed.error : "",
+      errorId: failed ? failed.action.actionId : "",
+      errorHasEdit: Boolean(failed && failed.action.input && failed.action.input.revision),
       pendingType: recent.find((e) => e.status === "ready")?.action.type || "",
     };
   }
@@ -329,20 +331,24 @@
      of the same slot (the same retried job, the same edited document). */
   function slotOf(entry) {
     if (entry.slot) return String(entry.slot);
+    /* A draft saved before slots existed can't be matched to any later
+       action, so it gets a slot of its own and stays until dismissed. */
+    if (entry.action.type === "draft") return "draft:unknown:" + entry.action.actionId;
     const input = entry.action.input || {};
     return entry.action.type + (input.job ? ":" + input.job : "");
   }
 
-  /* The owner's way to clear failures this page can't attribute to one
-     later action, such as a draft failure saved before outbox slots existed.
-     It removes only failed entries for this role; queued work is untouched. */
-  function clearFailures(value) {
+  /* The owner's way to clear a failure this page can't attribute to a
+     later action, such as a draft failure saved before outbox slots
+     existed. It removes only the one failed entry that was shown; other
+     failures and queued work are untouched. */
+  function clearFailures(value, actionId) {
     const sid = sheetId();
     const roleId = roleIdFor(value);
-    if (!enabled() || !roleId) return { ok: false, code: "missing_role" };
+    if (!enabled() || !roleId || !actionId) return { ok: false, code: "missing_role" };
     let cleared = 0;
     for (const entry of readEntries(sid)) {
-      if (entry.action.roleId === roleId && entry.status === "failed") { remove(entry); cleared++; }
+      if (entry.action.roleId === roleId && entry.status === "failed" && entry.action.actionId === actionId) { remove(entry); cleared++; }
     }
     emit(sid, roleId);
     return { ok: true, cleared };
@@ -387,7 +393,8 @@
         return { ok: true, queued: false, role: current };
       }
       try {
-        write({ action: action(sid, roleId, type, role, { input }), status: "ready", createdAt: nextActionTime(sid), ...(options.slot ? { slot: String(options.slot) } : {}) });
+        const slot = options.slot || (type === "draft" ? "draft:new" : "");
+        write({ action: action(sid, roleId, type, role, { input }), status: "ready", createdAt: nextActionTime(sid), ...(slot ? { slot: String(slot) } : {}) });
       } catch (_) {
         return { ok: false, code: "outbox_unavailable" };
       }

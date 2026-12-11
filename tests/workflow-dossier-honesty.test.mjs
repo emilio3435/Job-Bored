@@ -374,11 +374,13 @@ describe("workflow dossier says only what its data establishes", () => {
   });
 
   it("B37 (s3 r2): an outbox error offers Dismiss, which clears the role's failures", () => {
-    const html = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Old edit refused." } }));
-    assert.match(html, /Old edit refused\. <button[^>]*data-action="workflow-clear-failed"[^>]*>Dismiss<\/button>/);
+    const html = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Old edit refused.", errorId: "a-1" } }));
+    assert.match(html, /Old edit refused\. <button[^>]*data-action="workflow-clear-failed"[^>]*data-action-id="a-1"[^>]*>Dismiss<\/button>/);
+    const edit = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Letter edit refused.", errorId: "a-2", errorHasEdit: true } }));
+    assert.match(edit, />Discard this edit<\/button>/, "B45: a failure holding an edit says dismissing discards it");
     let cleared = null;
-    WIN.JBRoleWorkflow = { clearFailures: (key) => { cleared = key; return { ok: true, cleared: 1 }; } };
-    Case.handleWorkflowClick({ querySelector: () => null }, { getAttribute: () => null, closest: () => null, disabled: false }, "clear-failed", "job-1");
-    assert.equal(cleared, "job-1");
+    WIN.JBRoleWorkflow = { clearFailures: (key, id) => { cleared = [key, id]; return { ok: true, cleared: 1 }; } };
+    Case.handleWorkflowClick({ querySelector: () => null }, { getAttribute: (name) => name === "data-action-id" ? "a-1" : null, closest: () => null, disabled: false }, "clear-failed", "job-1");
+    assert.deepEqual(cleared, ["job-1", "a-1"], "B45: only the shown failure is dismissed");
   });
 });

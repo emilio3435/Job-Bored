@@ -321,6 +321,13 @@ test("B37/B39/B44 (s3 r2): a draft failure saved before slots existed stays unti
   };
   await h.runtime.request(jobs[2], "draft", { tag: "legacy", revision: { resume: { claimIds: ["c-1"] } } });
   await h.runtime.sync();
+  // Make the stored failure look like one saved before slots existed.
+  for (let index = 0; index < h.storage.length; index++) {
+    const key = h.storage.key(index);
+    if (!key || !key.startsWith("jobBored:workflowAction:v1:")) continue;
+    const entry = JSON.parse(h.storage.getItem(key));
+    if (entry.status === "failed") { delete entry.slot; h.storage.setItem(key, JSON.stringify(entry)); }
+  }
   assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/);
   // Nothing later can prove which document it was: no edit or retry clears it.
   await h.runtime.request(jobs[2], "draft", { tag: "resume", revision: { resume: { claimIds: ["c-1"] } } }, { slot: "draft:resume" });
@@ -328,8 +335,15 @@ test("B37/B39/B44 (s3 r2): a draft failure saved before slots existed stays unti
   await h.runtime.request(jobs[2], "retry", { job: "draft" });
   await h.runtime.sync();
   assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/);
-  const queued = h.runtime.statusFor(jobs[2]).queued;
-  assert.equal(h.runtime.clearFailures(jobs[2]).cleared, 1);
+  // B44 (s3 r3): creating updated documents doesn't clear it either.
+  await h.runtime.request(jobs[2], "draft", { tag: "update" });
+  await h.runtime.sync();
+  const shown = h.runtime.statusFor(jobs[2]);
+  assert.match(shown.error, /Legacy letter edit refused/);
+  assert.equal(shown.errorHasEdit, true);
+  const queued = shown.queued;
+  assert.equal(h.runtime.clearFailures(jobs[2], "someone-else").cleared, 0, "only the shown failure can be dismissed");
+  assert.equal(h.runtime.clearFailures(jobs[2], shown.errorId).cleared, 1);
   assert.equal(h.runtime.statusFor(jobs[2]).error, "", "Dismiss clears it");
   assert.equal(h.runtime.statusFor(jobs[2]).queued, queued, "queued work is untouched");
 });

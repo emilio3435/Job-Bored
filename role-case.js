@@ -1231,7 +1231,12 @@
     html += '<p class="case__workflow-state" role="status" data-tone="' + state[0] + '">' + esc(state[1]) + "</p></div></div>";
     if (transport.offline) html += '<p class="case__notice" role="status">' + (transport.queued ? "Saved locally. Queued work resumes when the workflow API is reachable." : "Workflow API offline. Previously loaded materials remain here.") + "</p>";
     else if (transport.uncertain) html += '<p class="case__notice" role="status">Checking that the stage move was saved.</p>';
-    else if (transport.error) html += '<p class="case__notice" role="status">' + esc(transport.error) + " " + workflowButton("clear-failed", "Dismiss", ' aria-label="Dismiss this error"') + "</p>";
+    else if (transport.error) {
+      /* Dismiss removes only this failure. One that holds an unsaved edit
+         says so, because dismissing it discards that edit. */
+      var dismiss = transport.errorHasEdit ? ["Discard this edit", "Discard the edit that failed to save"] : ["Dismiss", "Dismiss this error"];
+      html += '<p class="case__notice" role="status">' + esc(transport.error) + (transport.errorId ? " " + workflowButton("clear-failed", dismiss[0], ' data-action-id="' + attr(transport.errorId) + '" aria-label="' + attr(dismiss[1]) + '"') : "") + "</p>";
+    }
     if (draft.error) html += '<p class="case__notice">' + esc(draft.error.message || draft.error) + "</p>";
     if (!s.ready && !s.drafting && !m.stage.terminal) {
       html += '<div class="case__empty"><p class="case__empty-h">Drafting starts from the posting</p><p>Once the dossier has the job description, one action creates both documents.</p>' +
@@ -1420,7 +1425,7 @@
       request = workflowRequest(jobKey, "draft", payload, { slot: "draft:" + doc });
     } else if (action === "clear-failed") {
       var runtime = root.JBRoleWorkflow;
-      if (runtime && typeof runtime.clearFailures === "function") runtime.clearFailures(jobKey);
+      if (runtime && typeof runtime.clearFailures === "function") runtime.clearFailures(jobKey, button.getAttribute("data-action-id"));
       return;
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
