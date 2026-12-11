@@ -83,6 +83,9 @@ import { resolveWorkerIdentityFields } from "./worker-identity.ts";
 // BEAUDIT G7: checkout identity, resolved once — launchers reuse or kill only
 // a worker whose repoRoot equals their own checkout.
 const workerIdentity = resolveWorkerIdentityFields(import.meta.url, process.env);
+// W3-S1: the desktop app attaches only to a worker that echoes its build.
+// Absent outside the app, so a source /health body is unchanged.
+const desktopBuild = String(process.env.JOBBORED_DESKTOP_BUILD || "").trim();
 
 const runtimeConfig = loadRuntimeConfig(process.env);
 const sessionManager = createBrowserUseSessionManager(runtimeConfig);
@@ -769,6 +772,7 @@ async function buildHealthPayload() {
     repoRoot: workerIdentity.repoRoot,
     version: workerIdentity.version,
     envSources: workerIdentity.envSources,
+    ...(desktopBuild ? { desktopBuild } : {}),
     mode: runtimeConfig.runMode,
     asyncAckByDefault: runtimeConfig.asyncAckByDefault,
     routes: {

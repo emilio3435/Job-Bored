@@ -354,6 +354,14 @@ if (WORKFLOW_PREVIEW) {
   });
 }
 
+/* W3-S1: the desktop app attaches only to an API that echoes its build and
+ * reports the dossier (workflow) service mounted. Both fields are absent in
+ * source mode, so a source /health body is unchanged. Set once the workflow
+ * service mounts, below. */
+const DESKTOP_RUNTIME = process.env.JOBBORED_DESKTOP === "1";
+const DESKTOP_BUILD = String(process.env.JOBBORED_DESKTOP_BUILD || "").trim();
+let workflowMounted = false;
+
 app.get("/health", (req, res, next) => {
   const ats = getAtsConfigStatus();
   const shallow = {
@@ -362,6 +370,8 @@ app.get("/health", (req, res, next) => {
     atsProvider: ats.provider,
     atsConfigured: ats.configured,
     ...(ats.configured ? {} : { atsConfigError: ats.reason }),
+    ...(DESKTOP_BUILD ? { desktopBuild: DESKTOP_BUILD } : {}),
+    ...(DESKTOP_RUNTIME ? { workflow: workflowMounted } : {}),
   };
   if (String(req.query.deep || "") !== "1") return res.json(shallow);
   /* HOLES: readiness names what this host has installed, so a hosted
@@ -401,6 +411,7 @@ app.use(
 const workflowService = process.env.JOBBORED_WORKFLOW === "1"
   ? await (await import("./workflow-api.mjs")).registerWorkflowApi(app, { host: HOST, port: PORT })
   : null;
+workflowMounted = Boolean(workflowService);
 
 // Opt-in static file serving for local dev and e2e tests. Off by default so
 // production deployments don't accidentally expose the repo root.

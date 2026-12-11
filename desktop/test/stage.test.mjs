@@ -92,3 +92,28 @@ test("R24: the import scan finds the worker's bare imports and ignores strings a
   for (const name of found) assert.match(name, /^(@[a-z0-9._~-]+\/)?[a-z0-9._~-]+$/);
   assert.ok(![...found].some((n) => n === "fs" || n.startsWith("node:")));
 });
+
+test("W3-S1: the stage writes a build-id.json the app reads as its fingerprint, and fails without one", async () => {
+  const { BUILD_ID_FILE, buildIdRecord, checkBuildId } = await import("../scripts/stage.mjs");
+  const { BUILD_ID_FILE: identityFile, readBuildFingerprint } = await import("../identity.mjs");
+  assert.equal(BUILD_ID_FILE, identityFile, "stage and identity name the same file");
+  const record = buildIdRecord({ gitSha: "ABCDEF0123456789abcdef0123456789abcdef01", now: new Date(1_700_000_000_000) });
+  assert.deepEqual(record, {
+    buildId: `abcdef012345-${(1_700_000_000_000).toString(36)}`,
+    gitSha: "abcdef0123456789abcdef0123456789abcdef01",
+    stagedAt: new Date(1_700_000_000_000).toISOString(),
+  });
+  assert.throws(() => buildIdRecord({ gitSha: "not-a-sha" }), /not a git sha/);
+  const root = mkdtempSync(join(tmpdir(), "jb-stage-id-"));
+  try {
+    assert.deepEqual(checkBuildId(root), ["build-id.json is missing"]);
+    writeFileSync(join(root, BUILD_ID_FILE), "{");
+    assert.deepEqual(checkBuildId(root), ["build-id.json is not JSON"]);
+    writeFileSync(join(root, BUILD_ID_FILE), JSON.stringify(record));
+    assert.deepEqual(checkBuildId(root), []);
+    assert.deepEqual(selfCheckStage(root), [], "build-id.json is not a banned path");
+    assert.equal(readBuildFingerprint(root, "0.2.0"), `0.2.0+${record.buildId}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

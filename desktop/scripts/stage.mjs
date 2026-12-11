@@ -10,7 +10,8 @@
  * `npm ci`/`install --omit=dev --ignore-scripts` into the stage, from the
  * repo's lockfiles. A self-check then
  * fails the stage if any test, doc, cache, env file, config.js or key file
- * made it in.
+ * made it in, or if build-id.json (this build's fingerprint, W3-S1) is
+ * missing.
  */
 
 import { spawnSync } from "node:child_process";
@@ -22,6 +23,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const DESKTOP_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = join(DESKTOP_DIR, "..");
 export const STAGE_DIR = join(DESKTOP_DIR, "app-bundle");
+/* Kept in step with desktop/identity.mjs BUILD_ID_FILE; stage.mjs stays
+   importable without the Electron main modules. */
+export const BUILD_ID_FILE = "build-id.json";
 
 const ROOT_FILE = /^[^/]+\.(html|js|css|svg)$/;
 const ROOT_EXTRA = new Set(["dev-server.mjs", "package.json", "package-lock.json", "CNAME", "LICENSE"]);
@@ -173,6 +177,44 @@ export function planRuntimeDependencies(pkg, imports) {
 /** Runtime files outside server/ (which has its own package.json). */
 const ROOT_RUNTIME_CODE = /^(dev-server\.mjs|scripts\/.*\.mjs|integrations\/browser-use-discovery\/(src|bin)\/.*\.(m?js|ts))$/;
 
+/**
+ * The build-id.json record: "<12-char git sha>-<stage time, base36>". Each
+ * stage gets its own id, so two builds of one commit still tell themselves
+ * apart from each other's orphaned servers.
+ * @param {{ gitSha: string, now?: Date }} input
+ */
+export function buildIdRecord({ gitSha, now = new Date() }) {
+  const sha = String(gitSha || "").trim().toLowerCase();
+  if (!/^[0-9a-f]{12,40}$/.test(sha)) throw new Error(`[stage] not a git sha: ${JSON.stringify(gitSha)}`);
+  const short = sha.slice(0, 12);
+  return { buildId: `${short}-${now.getTime().toString(36)}`, gitSha: sha, stagedAt: now.toISOString() };
+}
+
+/**
+ * Problems with the staged build-id.json ([] when it is fine).
+ * @param {string} root
+ */
+export function checkBuildId(root) {
+  const path = join(root, BUILD_ID_FILE);
+  if (!existsSync(path)) return [`${BUILD_ID_FILE} is missing`];
+  try {
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof record?.buildId !== "string" || !/^[0-9a-f]{12}-[0-9a-z]+$/.test(record.buildId)) {
+      return [`${BUILD_ID_FILE} has no valid buildId`];
+    }
+  } catch {
+    return [`${BUILD_ID_FILE} is not JSON`];
+  }
+  return [];
+}
+
+/** @param {string} repoRoot */
+function gitHeadSha(repoRoot) {
+  const out = spawnSync("git", ["-C", repoRoot, "rev-parse", "HEAD"], { encoding: "utf8" });
+  if (out.status !== 0) throw new Error(`git rev-parse HEAD failed: ${out.stderr}`);
+  return out.stdout.trim();
+}
+
 /** @param {string} repoRoot */
 function gitLsFiles(repoRoot) {
   const out = spawnSync("git", ["-C", repoRoot, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -258,10 +300,15 @@ export function stage({ repoRoot = REPO_ROOT, dest = STAGE_DIR, log = console.er
   npmProduction(dest, "install");
   npmProduction(join(dest, "server"), "ci");
   pruneNodeModules(dest);
+  const record = buildIdRecord({ gitSha: gitHeadSha(repoRoot) });
+  writeFileSync(join(dest, BUILD_ID_FILE), `${JSON.stringify(record, null, 2)}\n`);
+  log(`[stage] build id ${record.buildId}`);
   const bad = selfCheckStage(dest);
   if (bad.length) {
     throw new Error(`[stage] self-check failed; excluded paths present:\n  ${bad.join("\n  ")}`);
   }
+  const idProblems = checkBuildId(dest);
+  if (idProblems.length) throw new Error(`[stage] self-check failed: ${idProblems.join("; ")}`);
   log(`[stage] self-check ok: no tests, docs, caches, env files, config.js or keys in ${relative(repoRoot, dest)}`);
   return { files: files.length, scripts: [...scripts].sort() };
 }

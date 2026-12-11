@@ -69,13 +69,25 @@ test("children inherit a curated env: no secrets, no Electron or Node knobs from
 });
 
 test("evaluateSmoke needs all three spawned by us and a desktop ping with our version", () => {
-  const running = { state: "running", detail: "", port: 1, pid: 1, restarts: 0 };
+  const running = { state: "running", detail: "", port: 1, pid: 1, restarts: 0, own: true };
   const snap = { dashboard: running, api: running, worker: running };
-  const ping = { ok: true, runtime: "desktop", desktopVersion: "0.1.0", routes: ["ping"] };
+  const ping = { ok: true, runtime: "desktop", desktopVersion: "0.1.0", desktopBuild: "0.1.0+abc", routes: ["ping"] };
   assert.deepEqual(evaluateSmoke(snap, ping, "0.1.0"), { ok: true, failures: [] });
   const attached = { ...snap, api: { ...running, state: "attached" } };
   assert.equal(evaluateSmoke(attached, ping, "0.1.0").ok, false);
   assert.equal(evaluateSmoke(snap, { ...ping, runtime: "source" }, "0.1.0").ok, false);
   assert.equal(evaluateSmoke(snap, { ...ping, desktopVersion: "0.0.9" }, "0.1.0").ok, false);
   assert.equal(evaluateSmoke(snap, null, "0.1.0").ok, false);
+});
+
+test("W3-S1: evaluateSmoke fails a ping without this build's fingerprint, or a server that is not ours", () => {
+  const running = { state: "running", detail: "", port: 1, pid: 1, restarts: 0, own: true };
+  const snap = { dashboard: running, api: running, worker: running };
+  const ping = { ok: true, runtime: "desktop", desktopVersion: "0.1.0", desktopBuild: "0.1.0+abc", routes: ["ping"] };
+  const { desktopBuild: _drop, ...bare } = ping;
+  assert.deepEqual(evaluateSmoke(snap, bare, "0.1.0").failures, ["ping carries no desktopBuild fingerprint"]);
+  assert.equal(evaluateSmoke(snap, ping, "0.1.0", "0.1.0+abc").ok, true);
+  assert.deepEqual(evaluateSmoke(snap, ping, "0.1.0", "0.1.0+zzz").failures, ["ping desktopBuild 0.1.0+abc != 0.1.0+zzz"]);
+  const stranger = { ...snap, worker: { ...running, own: false } };
+  assert.deepEqual(evaluateSmoke(stranger, ping, "0.1.0").failures, ["worker is not this build's server"]);
 });

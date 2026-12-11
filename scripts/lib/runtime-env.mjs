@@ -23,6 +23,11 @@
  *   `baseEnv.JOBBORED_DESKTOP === "1"`.
  * @property {string} [desktopVersion] The app's version, surfaced by the
  *   dashboard's /__proxy/ping as `desktopVersion`.
+ * @property {string} [desktopBuild] Desktop mode: this build's fingerprint
+ *   (desktop/identity.mjs). Every server echoes it in its health answer as
+ *   `desktopBuild`, so the app attaches only to its own servers.
+ * @property {boolean} [desktopWindow] Desktop mode: the app shows the
+ *   dashboard in its own window. The ping answers `desktopWindow: true`.
  * @property {RuntimePorts} [ports] Port overrides; distinct, 1-65535.
  * @property {Record<string, string | undefined>} [baseEnv] Environment the
  *   child inherits. Default `process.env`.
@@ -38,9 +43,15 @@
  * @property {string} cwd Working directory.
  *
  * Desktop mode sets, on every child: ELECTRON_RUN_AS_NODE=1,
- * JOBBORED_DESKTOP=1, JOBBORED_DESKTOP_VERSION (when given),
- * JOBBORED_REPO=<appRoot>, HOME, JOBBORED_HOME, JOBBORED_BOOTSTRAP_STATE_PATH,
- * JOBBORED_DASHBOARD_CONFIG_PATH, and a PATH that includes /usr/sbin (F2).
+ * JOBBORED_DESKTOP=1, JOBBORED_DESKTOP_VERSION, JOBBORED_DESKTOP_BUILD and
+ * JOBBORED_DESKTOP_WINDOW (each only when given; an inherited value is
+ * dropped), JOBBORED_REPO=<appRoot>, HOME, JOBBORED_HOME,
+ * JOBBORED_BOOTSTRAP_STATE_PATH, JOBBORED_DASHBOARD_CONFIG_PATH,
+ * JOBBORED_WORKFLOW=1 and JOBBORED_WORKFLOW_DIR=<JOBBORED_HOME>/workflow
+ * (never inherited: the build decides that the dossier is on), and a PATH
+ * that includes /usr/sbin (F2). On a non-default dashboard port the API
+ * child also trusts that port's two loopback origins
+ * (COMMAND_CENTER_ALLOWED_ORIGINS) unless the environment already names some.
  * Invalid options throw TypeError: nothing is spawned on a guess.
  */
 
@@ -60,6 +71,9 @@ export const WORKER_ENTRY = "integrations/browser-use-discovery/src/server.ts";
 export const BOOTSTRAP_STATE_FILENAME = "discovery-local-bootstrap.json";
 const SYSTEM_PATH_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const DESKTOP_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
+/* "<version>+<buildId>" or "<version>+src:<absolute appRoot>": printable,
+   no control characters, bounded. It is an env value, never a shell word. */
+const DESKTOP_BUILD_PATTERN = /^[0-9A-Za-z][\x20-\x7e]{0,1023}$/;
 const BROWSER_COMMAND_ENV_KEYS = [
   "BROWSER_USE_DISCOVERY_BROWSER_COMMAND",
   "BROWSER_USE_COMMAND",
@@ -126,7 +140,7 @@ function normalizeOptions(opts) {
   if (!desktop) {
     const home = opts.home ? requireAbsolutePath("home", opts.home) : "";
     const execPath = opts.execPath ? requireAbsolutePath("execPath", opts.execPath) : "";
-    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "" };
+    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "", desktopBuild: "", desktopWindow: false };
   }
 
   const home = requireAbsolutePath("home", opts.home);
@@ -137,7 +151,15 @@ function normalizeOptions(opts) {
   if (desktopVersion && !DESKTOP_VERSION_PATTERN.test(desktopVersion)) {
     throw new TypeError("runtime-env: desktopVersion must look like a version (1.2.3)");
   }
-  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion };
+  const desktopBuild = opts.desktopBuild === undefined || opts.desktopBuild === null ? "" : String(opts.desktopBuild);
+  if (desktopBuild && !DESKTOP_BUILD_PATTERN.test(desktopBuild)) {
+    throw new TypeError("runtime-env: desktopBuild must be printable text");
+  }
+  if (opts.desktopWindow !== undefined && typeof opts.desktopWindow !== "boolean") {
+    throw new TypeError("runtime-env: desktopWindow must be true or false");
+  }
+  const desktopWindow = opts.desktopWindow === true;
+  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion, desktopBuild, desktopWindow };
 }
 
 /** @param {Record<string, unknown>} env */
@@ -177,15 +199,18 @@ function desktopBaseEnv(o) {
     ELECTRON_RUN_AS_NODE: "1",
     JOBBORED_DESKTOP: "1",
     JOBBORED_DESKTOP_VERSION: o.desktopVersion || undefined,
+    JOBBORED_DESKTOP_BUILD: o.desktopBuild || undefined,
+    JOBBORED_DESKTOP_WINDOW: o.desktopWindow ? "1" : undefined,
     JOBBORED_REPO: o.appRoot,
     JOBBORED_HOME: jobBoredHome,
     JOBBORED_BOOTSTRAP_STATE_PATH: join(jobBoredHome, BOOTSTRAP_STATE_FILENAME),
     JOBBORED_DASHBOARD_CONFIG_PATH: join(jobBoredHome, "desktop", "config.js"),
-    /* The desktop app runs the role workflow (the tabbed dossier): the API
-       mounts it only with JOBBORED_WORKFLOW=1 and an absolute state folder.
-       An explicit value from the environment wins. */
-    JOBBORED_WORKFLOW: clean(o.baseEnv.JOBBORED_WORKFLOW) || "1",
-    JOBBORED_WORKFLOW_DIR: clean(o.baseEnv.JOBBORED_WORKFLOW_DIR) || join(jobBoredHome, "workflow"),
+    /* The desktop app always runs the role workflow (the tabbed dossier):
+       the API mounts it only with JOBBORED_WORKFLOW=1 and an absolute state
+       folder. The build decides, not the environment (W3 3.7, safe default
+       S-2), and the supervisor refuses an API that reports it missing. */
+    JOBBORED_WORKFLOW: "1",
+    JOBBORED_WORKFLOW_DIR: join(jobBoredHome, "workflow"),
   };
   return env;
 }
@@ -292,6 +317,13 @@ export function resolveScraperEnv(opts) {
   if (!clean(env.ATS_GEMINI_API_KEY) && fallbackGemini) env.ATS_GEMINI_API_KEY = fallbackGemini;
   if (!clean(env.GEMINI_API_KEY) && fallbackGemini) env.GEMINI_API_KEY = fallbackGemini;
   applyPorts(o, env, { PORT: "api" });
+  const dashboardPort = o.ports.dashboard;
+  if (o.desktop && dashboardPort !== undefined && dashboardPort !== DEFAULT_RUNTIME_PORTS.dashboard
+      && !clean(env.COMMAND_CENTER_ALLOWED_ORIGINS)) {
+    // The API trusts only :8080's origins by default; a dashboard on another
+    // port (a smoke or check run) must still reach its own API.
+    env.COMMAND_CENTER_ALLOWED_ORIGINS = `http://localhost:${dashboardPort},http://127.0.0.1:${dashboardPort}`;
+  }
   const aliased = applyAtsProviderAliases(env);
 
   if (!o.desktop) {
