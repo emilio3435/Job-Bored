@@ -236,7 +236,8 @@
       let entry = stored;
       if (entry.status === "verifying") {
         let found = false;
-        try { found = await writer.hasWorkflowReceipt(sid, item.actionId); } catch (_) {}
+        // The action rides along so the receipt's row can be checked (F14).
+        try { found = await writer.hasWorkflowReceipt(sid, item.actionId, item); } catch (_) {}
         if (!found) {
           behind.add(item.roleId);
           continue;

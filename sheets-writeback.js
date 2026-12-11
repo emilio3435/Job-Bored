@@ -50,6 +50,8 @@
 const PIPELINE_ROW_RANGE = /^Pipeline!([A-Z]+)(\d+)$/;
 const W_INDEX = 22; // Pipeline column W (Dismissed At), 0-based
 const PIPELINE_LAST_COLUMN = "Z";
+const PIPELINE_ALL = `Pipeline!A1:${PIPELINE_LAST_COLUMN}`;
+const PIPELINE_WIDTH = 26;
 const IDENTITY_COL = { title: 1, company: 2, link: 4, notes: 14 };
 const NOTES_COLUMN = "O";
 
@@ -121,19 +123,37 @@ function targetsForUpdates(updates) {
   });
 }
 
+/* F1: a row is the role only when its Link AND its Title and Company match
+   what the page loaded (Title + Company alone for a link-less row). A Link
+   alone is not enough: two roles can share one posting URL, and a row that
+   now holds another role at the same URL must not take this role's save. */
 function rowMatchesTarget(cells, target) {
   if (!target.job) return false;
   const row = cells || [];
   const link = normalizeLeadUrlClient(row[IDENTITY_COL.link] || "");
-  if (target.link) return link === target.link;
+  if (link !== (target.link || "")) return false;
   return (
-    !link &&
     identityText(row[IDENTITY_COL.title]) === target.title &&
     identityText(row[IDENTITY_COL.company]) === target.company
   );
 }
 
-/** found {row, cells} | missing | ambiguous {rows}, one per target. */
+/** Rows (1-based) that claim the target's key: its Link, else Title + Company. */
+function rowsSharingKey(rows, target) {
+  const out = [];
+  for (let i = 1; i < rows.length; i++) {
+    const cells = rows[i] || [];
+    const link = normalizeLeadUrlClient(cells[IDENTITY_COL.link] || "");
+    if (target.link ? link === target.link : !link && rowMatchesTarget(cells, target)) out.push(i + 1);
+  }
+  return out;
+}
+
+/** found {row, cells} | missing | ambiguous {rows}, one per target.
+ *  One read of the whole Pipeline tab: it shows the row and also whether
+ *  any other row claims the same key, so a duplicate is refused BEFORE the
+ *  write even when the role still sits on its loaded row (F1). A dossier
+ *  role is found by its row metadata, which moves with the row. */
 async function resolveTargets(targets, sid) {
   if (targets.some((target) => target.roleId)) {
     const gridId = await workflowGridId(sid);
@@ -145,49 +165,37 @@ async function resolveTargets(targets, sid) {
       target.expectedRow = locations.length === 1 ? locations[0].location.dimensionRange.startIndex + 1 : null;
     }
   }
-  const fresh = await sheetsValuesBatchGet(
-    targets.map((t) => {
-      const row = t.expectedRow || t.row;
-      return `Pipeline!A${row}:${PIPELINE_LAST_COLUMN}${row}`;
-    }),
-    sid,
-  );
-  const results = targets.map((t, i) => {
-    const cells = (fresh[i] && fresh[i][0]) || [];
-    if (t.roleId) {
-      return t.expectedRow && cells.length
-        ? { status: "found", row: t.expectedRow, cells }
-        : { status: "missing" };
+  const rows = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
+  const results = targets.map((t) => {
+    if (!t.roleId) return null;
+    const cells = t.expectedRow ? rows[t.expectedRow - 1] || [] : [];
+    return cells.length ? { status: "found", row: t.expectedRow, cells } : { status: "missing" };
+  });
+  /* Targets that share a key are one save over that many rows (a Restore
+     clears W on each copy of a role). The Sheet must show exactly that many
+     rows for the key; any more is a duplicate nobody asked about. */
+  const groups = new Map();
+  targets.forEach((t, i) => {
+    if (results[i]) return;
+    if (!t.job) {
+      results[i] = { status: "missing" };
+      return;
     }
-    return rowMatchesTarget(cells, t) ? { status: "found", row: t.row, cells } : null;
+    const key = t.link ? "link::" + t.link : "synthetic::" + t.company + "::" + t.title;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(i);
   });
-  const moved = [];
-  results.forEach((r, i) => {
-    if (!r) moved.push(i);
-  });
-  if (!moved.length) return results;
-
-  // Title..Link for every row; the identity columns, read once.
-  const scan = (await sheetsValuesGet("Pipeline!B2:E", sid)).values || [];
-  const refetch = [];
-  for (const i of moved) {
-    const candidates = [];
-    scan.forEach((cells, offset) => {
-      if (rowMatchesTarget([""].concat(cells || []), targets[i])) candidates.push(offset + 2);
-    });
-    if (!candidates.length) results[i] = { status: "missing" };
-    else if (candidates.length > 1) results[i] = { status: "ambiguous", rows: candidates };
-    else refetch.push({ i, row: candidates[0] });
-  }
-  if (refetch.length) {
-    const again = await sheetsValuesBatchGet(
-      refetch.map((r) => `Pipeline!A${r.row}:${PIPELINE_LAST_COLUMN}${r.row}`),
-      sid,
-    );
-    refetch.forEach((r, k) => {
-      const cells = (again[k] && again[k][0]) || [];
-      results[r.i] = rowMatchesTarget(cells, targets[r.i])
-        ? { status: "found", row: r.row, cells }
+  for (const members of groups.values()) {
+    const claimed = rowsSharingKey(rows, targets[members[0]]);
+    if (claimed.length !== members.length) {
+      const status = claimed.length > members.length ? { status: "ambiguous", rows: claimed } : { status: "missing" };
+      members.forEach((i) => { results[i] = status; });
+      continue;
+    }
+    members.slice().sort((a, b) => targets[a].row - targets[b].row).forEach((i, k) => {
+      const cells = rows[claimed[k] - 1] || [];
+      results[i] = rowMatchesTarget(cells, targets[i])
+        ? { status: "found", row: claimed[k], cells }
         : { status: "missing" };
     });
   }
@@ -236,65 +244,549 @@ function sessionEnded() {
   });
 }
 
-/**
- * Re-point each guarded update at the row its job holds NOW and merge notes.
- * Rewrites update.range / update.value in place, so the caller's local copy
- * matches what the Sheet receives. Resolves the notes cells it will write
- * ([{ target, value, intended }]), or null after telling the person why
- * nothing was.
- */
-async function guardUpdates(updates, targets, silent, sid) {
-  if (!targets.length) return [];
-  let resolved;
+// ============================================
+// Verified save (W1-S0)
+// ============================================
+/* Google Sheets has no "write only if this row still holds this role", so a
+   row can shift in the instant between the check above and the write. A
+   save therefore writes its row range (null cells are skipped) with
+   includeValuesInResponse, and the write's own response says which role the
+   cells landed on. A save that landed on another role is never undone by
+   itself: the page's copy of that role may be stale, and a guessed undo
+   could overwrite newer work. The owner gets an incident naming the row,
+   the cells and the last values the page saw, and "Put back" is his tap.
+
+   Rows are addressed by number. Addressing them by their row metadata
+   (values:batchUpdateByDataFilter) would close the instant itself; that
+   needs a spike against a live Sheet first (W1-7), and only
+   rowWriteRequest() and resolveTargets() would change. */
+
+const SAVE_MESSAGES = {
+  missing: "Couldn’t save — that role moved or was removed in your Sheet. Refresh, then try again.",
+  ambiguous: "Couldn’t save — that role now appears more than once in your Sheet. Refresh, then try again.",
+  changed: "It changed in your Sheet, so nothing was saved. Refresh, then try again.",
+  sheetChanged: "The active Sheet changed, so nothing was saved.",
+  unverified: "Your Sheet took the change, but JobBored could not confirm which row. Refresh to check.",
+};
+const COLUMN_NAMES = {
+  B: "Title", C: "Company", D: "Location", G: "Salary", L: "Contact", M: "Status",
+  N: "Applied Date", O: "Notes", P: "Follow-up Date", R: "Last contact", S: "Did they reply?",
+  V: "Favorite", W: "Dismissed At", Y: "Edit Lock",
+};
+/* The page's own copy of each cell a save can touch (sheets-read-load.js
+   parsePipelineCSV), so an incident can say what the page last saw. */
+const JOB_FIELD_BY_COLUMN = {
+  B: "title", C: "company", D: "location", G: "salary", L: "contact", M: "status",
+  N: "appliedDate", O: "_rawNotes", P: "followUpDate", R: "lastHeardFrom", S: "responseFlag",
+  V: "favorite", W: "dismissedAt", Y: "_editLock",
+};
+/* The cells a person's work lives in (status, dates, notes, contact). */
+const TRACKED_COLUMNS = ["M", "N", "O", "P", "R", "S", "W"];
+const WRITE_INCIDENT_KEY = "jobBored:writeIncident:v1";
+const WRITE_INCIDENT_LIMIT = 20;
+
+function columnIndexOf(letter) {
+  return /^[A-Z]$/.test(letter) ? letter.charCodeAt(0) - 65 : -1;
+}
+
+function cellText(value) {
+  return String(value == null ? "" : value).trim();
+}
+
+/** The identity cells (Title, Company, Link) the row should show after `set`. */
+function identityAfter(cells, set) {
+  const out = [];
+  for (const i of [IDENTITY_COL.title, IDENTITY_COL.company, IDENTITY_COL.link]) {
+    const letter = String.fromCharCode(65 + i);
+    out[i] = set && Object.prototype.hasOwnProperty.call(set, letter) ? set[letter] : (cells || [])[i];
+  }
+  return out;
+}
+
+function sameIdentity(cells, expected) {
+  const row = cells || [];
+  return (
+    normalizeLeadUrlClient(row[IDENTITY_COL.link] || "") === normalizeLeadUrlClient(expected[IDENTITY_COL.link] || "") &&
+    identityText(row[IDENTITY_COL.title]) === identityText(expected[IDENTITY_COL.title]) &&
+    identityText(row[IDENTITY_COL.company]) === identityText(expected[IDENTITY_COL.company])
+  );
+}
+
+function expectMismatch(cells, expect) {
+  for (const column of Object.keys(expect || {})) {
+    const i = columnIndexOf(column);
+    if (i < 0 || cellText((cells || [])[i]) !== cellText(expect[column])) return column;
+  }
+  return "";
+}
+
+function rowRange(row) {
+  return `Pipeline!A${row}:${PIPELINE_LAST_COLUMN}${row}`;
+}
+
+function rowWriteRequest(entry) {
+  const values = new Array(PIPELINE_WIDTH).fill(null);
+  for (const column of Object.keys(entry.set)) {
+    const value = entry.set[column];
+    values[columnIndexOf(column)] = value == null ? "" : value;
+  }
+  return { range: rowRange(entry.target.found.row), majorDimension: "ROWS", values: [values] };
+}
+
+/** The value the page holds for `column` of a loaded job, as Sheet text. */
+function lastSeenValue(job, column) {
+  const field = JOB_FIELD_BY_COLUMN[column];
+  if (!job || !field) return null;
+  if (column === "V") return job.favorite ? "★" : "";
+  const value = job[field];
+  return value == null ? "" : String(value);
+}
+
+/** The one loaded job whose identity matches `cells`, else null. */
+function loadedJobFor(cells) {
+  const matches = (host().getPipelineData() || []).filter((job) => job &&
+    sameIdentity(cells, [, job.title, job.company, , job.link]));
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function incidentStorage() {
+  return typeof localStorage !== "undefined" ? localStorage : window.localStorage;
+}
+
+function readWriteIncidents() {
   try {
-    resolved = await resolveTargets(targets, sid);
-  } catch (err) {
-    if (err && err.status === 401) {
-      sessionEnded();
-    } else if (!silent) {
-      host().showToast(
-        err && err.status
-          ? `Update failed: ${err.message}`
-          : "Update failed — check your connection",
-        "error",
-      );
+    const list = JSON.parse(incidentStorage().getItem(WRITE_INCIDENT_KEY) || "[]");
+    return Array.isArray(list) ? list : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveWriteIncidents(list) {
+  try {
+    incidentStorage().setItem(WRITE_INCIDENT_KEY, JSON.stringify(list.slice(-WRITE_INCIDENT_LIMIT)));
+  } catch (_) {
+    // The toast and the event still name the row; only the lasting copy is lost.
+  }
+}
+
+function emitIncidents(incident) {
+  try {
+    document.dispatchEvent(new CustomEvent("jb:write:incident", { detail: { incident } }));
+  } catch (_) {}
+}
+
+function describeLanded(landed) {
+  const who = [landed.company, landed.title].filter(Boolean).join(", ");
+  return who ? `row ${landed.row} (${who})` : `row ${landed.row}`;
+}
+
+function incidentMessage(incident) {
+  const meant = [incident.intended.company, incident.intended.title].filter(Boolean).join(", ") || "this role";
+  const cells = incident.cells
+    .map((c) => `${COLUMN_NAMES[c.column] || "column " + c.column} set to “${c.wrote}”`)
+    .join(", ");
+  const next = incident.canPutBack
+    ? "Nothing was undone; Put back restores what this page last saw there."
+    : "Nothing was undone. Open the Sheet to check that row.";
+  return `Your Sheet changed while saving. The change meant for ${meant} landed on ` +
+    `${describeLanded(incident.landed)}: ${cells}. ${next}`;
+}
+
+/** A save landed on another role's row: keep a lasting record, tell the
+ *  owner, and leave any repair to his tap. */
+function recordWriteIncident(entry, landedCells, sid, valueInputOption) {
+  const cells = landedCells || [];
+  const other = cells.length ? loadedJobFor(cells) : null;
+  const columns = Object.keys(entry.set);
+  const incident = {
+    id: "wi-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+    at: new Date().toISOString(),
+    sheetId: sid,
+    valueInputOption: valueInputOption || "USER_ENTERED",
+    intended: {
+      title: String((entry.target.job && entry.target.job.title) || ""),
+      company: String((entry.target.job && entry.target.job.company) || ""),
+    },
+    landed: {
+      row: entry.target.found.row,
+      title: String(cells[IDENTITY_COL.title] || ""),
+      company: String(cells[IDENTITY_COL.company] || ""),
+      link: String(cells[IDENTITY_COL.link] || ""),
+    },
+    cells: columns.map((column) => ({
+      column,
+      wrote: cellText(entry.set[column]),
+      lastSeen: lastSeenValue(other, column),
+    })),
+    status: "open",
+  };
+  /* "Put back" is offered only when the page's copy of that role is
+     provably current: every tracked cell the save did not touch still
+     equals what the page loaded. Otherwise the earlier values are not
+     known, and the owner is sent to the Sheet instead of a guess. */
+  const untouchedCurrent = !!other && TRACKED_COLUMNS
+    .filter((column) => columns.indexOf(column) === -1)
+    .every((column) => cellText(cells[columnIndexOf(column)]) === cellText(lastSeenValue(other, column)));
+  incident.pageCopyCurrent = untouchedCurrent;
+  incident.canPutBack = untouchedCurrent && incident.cells.every((c) => c.lastSeen !== null);
+  saveWriteIncidents(readWriteIncidents().concat(incident));
+  console.error("[JobBored] Sheet save landed on another role", incident);
+  host().showToast(
+    incidentMessage(incident),
+    "error",
+    true,
+    incident.canPutBack
+      ? { label: "Put back", onClick: () => { void putBackWriteIncident(incident.id); } }
+      : { label: "Refresh", onClick: refreshFromSheet },
+  );
+  emitIncidents(incident);
+  return incident;
+}
+
+async function postValuesBatch(sid, body, isRetry) {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchUpdate`;
+  const resp = await fetchSheets(url, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${host().getAccessToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (resp.status === 401 && !isRetry && (await host().refreshAccessTokenSilently())) {
+    return postValuesBatch(sid, body, true);
+  }
+  return resp;
+}
+
+async function putValuesCell(sid, range, value, valueInputOption, isRetry) {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(range)}` +
+    `?valueInputOption=${valueInputOption}&includeValuesInResponse=true&responseValueRenderOption=FORMATTED_VALUE`;
+  const resp = await fetchSheets(url, {
+    method: "PUT",
+    headers: { Authorization: `Bearer ${host().getAccessToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ range, majorDimension: "ROWS", values: [[value]] }),
+  });
+  if (resp.status === 401 && !isRetry && (await host().refreshAccessTokenSilently())) {
+    return putValuesCell(sid, range, value, valueInputOption, true);
+  }
+  return resp;
+}
+
+/**
+ * Check, write and prove one or more Pipeline rows.
+ *   entries: [{ target, set: { M: "Applied", … }, expect?: { P: "2026-12-01" } }]
+ *   opts: { sid, valueInputOption, silent, rollback, found, mergeNotes, cellRequest }
+ * Resolves { ok: true, results: [{ row, cells }], notes } or
+ * { ok: false, code, message, incident? }. Codes: signed_out, read_failed,
+ * missing, ambiguous, changed, sheet_changed, write_failed, unverified,
+ * wrong_row.
+ */
+async function commitRows(entries, opts) {
+  const o = opts || {};
+  const silent = !!o.silent;
+  const sid = o.sid || (entries[0] && entries[0].target && entries[0].target.sid) || sheetId();
+  const valueInputOption = o.valueInputOption === "RAW" ? "RAW" : "USER_ENTERED";
+  const fail = (code, message, toast) => {
+    if (!silent && toast) toast();
+    return { ok: false, code, message };
+  };
+  if (!entries.length) return { ok: true, results: [], notes: [] };
+  if (!hasWriteAccess()) {
+    host().showSheetAccessGate("signin");
+    return { ok: false, code: "signed_out", message: "Sign in to update the Sheet." };
+  }
+  for (const entry of entries) {
+    if (Object.keys(entry.set || {}).some((column) => columnIndexOf(column) < 0)) {
+      return { ok: false, code: "write_failed", message: "That save names a column JobBored does not write." };
     }
-    return null;
+  }
+
+  // 1. Check: find each row again by identity, and refuse a missing or
+  //    duplicated role (F1) before anything is written.
+  let resolved = o.found;
+  if (!resolved) {
+    try {
+      resolved = await resolveTargets(entries.map((e) => e.target), sid);
+    } catch (err) {
+      if (err && err.status === 401) {
+        sessionEnded();
+        return { ok: false, code: "signed_out", message: "Your Google session ended." };
+      }
+      const message = err && err.status ? `Update failed: ${err.message}` : "Update failed — check your connection";
+      return fail("read_failed", message, () => host().showToast(message, "error"));
+    }
   }
   const refused = resolved.find((r) => r.status !== "found");
   if (refused) {
     console.warn("[JobBored] Sheet write refused: target row", refused.status);
-    if (!silent) {
-      host().showToast(
-        refused.status === "ambiguous"
-          ? "Couldn’t save — that role now appears more than once in your Sheet. Refresh, then try again."
-          : "Couldn’t save — that role moved or was removed in your Sheet. Refresh, then try again.",
-        "error",
-        true,
-        { label: "Refresh", onClick: refreshFromSheet },
-      );
-    }
-    return null;
+    const message = SAVE_MESSAGES[refused.status] || SAVE_MESSAGES.missing;
+    return fail(refused.status, message, () =>
+      host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet }));
   }
-  // Each target keeps the row as the guard read it (a rollback restores
+  // Each target keeps the row as the check read it (a rollback restores
   // that, not this tab's older copy).
-  targets.forEach((t, i) => {
-    t.found = resolved[i];
+  entries.forEach((e, i) => {
+    e.target.found = resolved[i];
   });
-  const byRow = new Map(targets.map((t, i) => [t.row, { target: t, found: resolved[i] }]));
+
+  // 2. Compare: a caller that showed the owner a value can insist on it.
+  for (const e of entries) {
+    if (expectMismatch(e.target.found.cells, e.expect)) {
+      return fail("changed", SAVE_MESSAGES.changed, () =>
+        host().showToast(SAVE_MESSAGES.changed, "error", true, { label: "Refresh", onClick: refreshFromSheet }));
+    }
+  }
+  if (!o.rollback && sheetId() !== sid) {
+    // The person switched Sheets while the row was checked: the verified
+    // row belongs to the old Sheet, so write nowhere. A rollback still
+    // lands, on the spreadsheet its first half went to.
+    console.warn("[JobBored] Sheet write dropped: the active Sheet changed");
+    return { ok: false, code: "sheet_changed", message: SAVE_MESSAGES.sheetChanged };
+  }
+
+  // A9: notes merge, never overwrite from a stale copy.
   const notes = [];
+  if (o.mergeNotes !== false) {
+    for (const e of entries) {
+      if (!Object.prototype.hasOwnProperty.call(e.set, NOTES_COLUMN)) continue;
+      const intended = e.set[NOTES_COLUMN];
+      e.set[NOTES_COLUMN] = mergeNotes(e.target.notesBase, intended, e.target.found.cells[IDENTITY_COL.notes]);
+      notes.push({ target: e.target, value: e.set[NOTES_COLUMN], intended });
+    }
+  }
+
+  // 3. Write, and read the row back in the same request.
+  const single = o.cellRequest && entries.length === 1 && Object.keys(entries[0].set).length === 1;
+  let landed = entries.map(() => null);
+  let resp;
+  try {
+    if (single) {
+      /* A one-cell save from the page's intents keeps its cell-addressed
+         request (one request per cell, which Today's journey checks read).
+         Its reply holds only that cell, so the row is read back below. */
+      const column = Object.keys(entries[0].set)[0];
+      resp = await putValuesCell(sid, `Pipeline!${column}${entries[0].target.found.row}`,
+        entries[0].set[column] == null ? "" : entries[0].set[column], valueInputOption, false);
+    } else {
+      resp = await postValuesBatch(sid, {
+        valueInputOption,
+        includeValuesInResponse: true,
+        responseValueRenderOption: "FORMATTED_VALUE",
+        data: entries.map(rowWriteRequest),
+      }, false);
+    }
+  } catch (err) {
+    const message = "Update failed — check your connection";
+    return fail("write_failed", message, () => host().showToast(message, "error"));
+  }
+  if (resp.status === 401) {
+    sessionEnded();
+    return { ok: false, code: "signed_out", message: "Your Google session ended." };
+  }
+  if (!resp.ok) {
+    const errData = await resp.json().catch(() => ({}));
+    const message = "Update failed: " + (errData.error?.message || `HTTP ${resp.status}`);
+    console.error("[JobBored] Sheet update failed:", message);
+    return fail("write_failed", message, () => host().showToast(message, "error"));
+  }
+  const reply = await resp.json().catch(() => ({}));
+  if (!single) {
+    landed = entries.map((_, i) => {
+      const data = reply && reply.responses && reply.responses[i] && reply.responses[i].updatedData;
+      return data ? (data.values && data.values[0]) || [] : null;
+    });
+  }
+
+  // 4. Verify. A reply that did not echo the row (a one-cell request, or a
+  //    proxy that dropped it) is checked by reading the row right after.
+  if (landed.some((cells) => cells === null)) {
+    try {
+      const rows = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
+      landed = landed.map((cells, i) => cells || rows[entries[i].target.found.row - 1] || []);
+    } catch (_) {
+      return fail("unverified", SAVE_MESSAGES.unverified, () =>
+        host().showToast(SAVE_MESSAGES.unverified, "warning", true, { label: "Refresh", onClick: refreshFromSheet }));
+    }
+  }
+  const wrong = [];
+  entries.forEach((e, i) => {
+    if (!sameIdentity(landed[i], identityAfter(e.target.found.cells, e.set))) wrong.push(i);
+  });
+  if (wrong.length) {
+    // 5. Never retried and never undone by itself (W1-6): say exactly what
+    //    landed where, and offer "Put back" as the owner's tap.
+    const incidents = wrong.map((i) => recordWriteIncident(entries[i], landed[i], sid, valueInputOption));
+    return {
+      ok: false,
+      code: "wrong_row",
+      message: incidentMessage(incidents[0]),
+      incident: incidents[0],
+      incidents,
+    };
+  }
+  return {
+    ok: true,
+    results: entries.map((e, i) => ({ row: e.target.found.row, cells: landed[i] })),
+    notes,
+  };
+}
+
+/** Group single-cell `updates` by the target whose row each names. */
+function entriesForUpdates(updates, targets) {
+  const byRow = new Map(targets.map((t) => [t.row, { target: t, set: {}, placed: [] }]));
   for (const u of updates) {
     const m = PIPELINE_ROW_RANGE.exec((u && u.range) || "");
     const hit = m && byRow.get(Number(m[2]));
-    if (!hit) continue;
-    u.range = `Pipeline!${m[1]}${hit.found.row}`;
-    if (m[1] === NOTES_COLUMN) {
-      const intended = u.value;
-      u.value = mergeNotes(hit.target.notesBase, intended, hit.found.cells[IDENTITY_COL.notes]);
-      notes.push({ target: hit.target, value: u.value, intended });
+    if (!hit) return null;
+    hit.set[m[1]] = u.value;
+    hit.placed.push({ update: u, column: m[1] });
+  }
+  return [...byRow.values()].filter((e) => e.placed.length);
+}
+
+/**
+ * The guard paths of updateSheetCell / updateMultipleCells: re-point each
+ * update at the row its job holds NOW, merge notes, write, and prove the row.
+ * Rewrites update.range / update.value in place, so the caller's local copy
+ * matches what the Sheet received. Resolves true, or false after telling
+ * the person why nothing was saved.
+ */
+async function guardedWrite(updates, targets, opts) {
+  const entries = entriesForUpdates(updates, targets);
+  if (!entries) {
+    console.warn("[JobBored] Sheet write refused: a guarded update names no checked row");
+    return false;
+  }
+  const result = await commitRows(entries, opts);
+  if (!result.ok) return false;
+  for (const entry of entries) {
+    for (const p of entry.placed) {
+      p.update.range = `Pipeline!${p.column}${entry.target.found.row}`;
+      p.update.value = entry.set[p.column];
     }
   }
-  return notes;
+  recordNotesWritten(result.notes);
+  return true;
+}
+
+/** Copy saved cells onto the page's copy of the job (the Sheet is the truth). */
+function applySavedCells(target, set, cells) {
+  const job = liveJob(target);
+  if (!job) return;
+  for (const column of Object.keys(set)) {
+    const field = JOB_FIELD_BY_COLUMN[column];
+    if (!field) continue;
+    const i = columnIndexOf(column);
+    const raw = cells && cells[i] != null ? String(cells[i]) : cellText(set[column]);
+    if (column === "V") job.favorite = raw === "★";
+    else if (column === "O") {
+      job.notes = raw || null;
+      job._rawNotes = raw || null;
+    } else if (column === "Y") job._editLock = raw.trim();
+    else job[field] = raw.trim() ? raw.trim() : null;
+  }
+}
+
+/**
+ * Public verified save for one role.
+ *   ref: a job reference from jobRefAt(index) (captured when the card was drawn)
+ *   options: { set: { R: "2026-12-11", … }, expect?, valueInputOption?, silent? }
+ * Resolves { ok, code?, message?, row?, cells?, incident? }.
+ */
+async function commitRow(ref, options) {
+  const o = options || {};
+  if (!ref || !ref.job || ref.row == null) {
+    return { ok: false, code: "missing", message: SAVE_MESSAGES.missing };
+  }
+  const set = Object.assign({}, o.set || {});
+  if (!Object.keys(set).length) return { ok: true, row: ref.row, cells: null };
+  const result = await commitRows([{ target: ref, set, expect: o.expect || null }], {
+    sid: ref.sid,
+    valueInputOption: o.valueInputOption,
+    silent: !!o.silent,
+    mergeNotes: o.mergeNotes,
+    cellRequest: true,
+  });
+  if (!result.ok) return result;
+  applySavedCells(ref, set, result.results[0].cells);
+  recordNotesWritten(result.notes);
+  return { ok: true, row: result.results[0].row, cells: result.results[0].cells, set };
+}
+
+/** Read one role's row and compare it with `expect`; writes nothing. */
+async function checkRow(ref, expect) {
+  if (!ref || !ref.job || ref.row == null) return { ok: false, code: "missing", message: SAVE_MESSAGES.missing };
+  if (!hasWriteAccess()) return { ok: false, code: "signed_out", message: "Sign in to check the Sheet." };
+  let found;
+  try {
+    [found] = await resolveTargets([ref], ref.sid);
+  } catch (err) {
+    return { ok: false, code: "read_failed", message: err && err.status ? err.message : "Check your connection." };
+  }
+  if (found.status !== "found") {
+    return { ok: false, code: found.status, message: SAVE_MESSAGES[found.status] || SAVE_MESSAGES.missing };
+  }
+  if (expectMismatch(found.cells, expect)) {
+    return { ok: false, code: "changed", message: SAVE_MESSAGES.changed, row: found.row, cells: found.cells };
+  }
+  return { ok: true, row: found.row, cells: found.cells };
+}
+
+function listWriteIncidents() {
+  return readWriteIncidents().filter((incident) => incident.status === "open");
+}
+
+function settleWriteIncident(id, status) {
+  const list = readWriteIncidents();
+  const incident = list.find((item) => item.id === id);
+  if (!incident) return null;
+  incident.status = status;
+  incident.settledAt = new Date().toISOString();
+  saveWriteIncidents(list);
+  emitIncidents(incident);
+  return incident;
+}
+
+function dismissWriteIncident(id) {
+  return !!settleWriteIncident(id, "dismissed");
+}
+
+/** The owner's "Put back": write the values the page last saw onto the role
+ *  the save landed on, only if that row still holds what was written. */
+async function putBackWriteIncident(id) {
+  const incident = readWriteIncidents().find((item) => item.id === id);
+  if (!incident || incident.status !== "open") {
+    return { ok: false, code: "gone", message: "That problem was already handled." };
+  }
+  if (!incident.canPutBack) {
+    return { ok: false, code: "unknown_values", message: "JobBored does not know the earlier values. Open the Sheet to fix the row." };
+  }
+  if (incident.sheetId !== sheetId()) {
+    return { ok: false, code: "sheet_changed", message: "Open the Sheet this happened in, then try again." };
+  }
+  const job = loadedJobFor([, incident.landed.title, incident.landed.company, , incident.landed.link]);
+  const ref = job && targetForJob(job);
+  if (!ref) {
+    const message = `That role is no longer in the list. Check ${describeLanded(incident.landed)} in your Sheet.`;
+    host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
+    return { ok: false, code: "missing", message };
+  }
+  const set = {};
+  const expect = {};
+  for (const c of incident.cells) {
+    set[c.column] = c.lastSeen;
+    expect[c.column] = c.wrote;
+  }
+  const result = await commitRows([{ target: ref, set, expect }], {
+    sid: ref.sid,
+    valueInputOption: incident.valueInputOption,
+    mergeNotes: false,
+  });
+  if (!result.ok) return result;
+  applySavedCells(ref, set, result.results[0].cells);
+  settleWriteIncident(id, "put-back");
+  host().renderPipeline();
+  host().showToast(`Put back ${describeLanded(incident.landed)}.`);
+  return { ok: true };
 }
 
 /* After a guarded write lands, _rawNotes is the cell as the Sheet now holds
@@ -321,16 +813,7 @@ async function updateSheetCell(range, value, isRetry, opts) {
 
   if (opts && opts.guard && !isRetry) {
     const update = { range, value };
-    const targets = targetsForUpdates([update]);
-    const notes = await guardUpdates([update], targets, false, sid);
-    if (!notes) return false;
-    if (sheetId() !== sid) {
-      console.warn("[JobBored] Sheet write dropped: the active Sheet changed");
-      return false;
-    }
-    const ok = await updateSheetCell(update.range, update.value, false, { sid });
-    if (ok) recordNotesWritten(notes);
-    return ok;
+    return guardedWrite([update], targetsForUpdates([update]), { sid });
   }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;
@@ -397,18 +880,7 @@ async function updateMultipleCells(updates, isRetry, opts) {
   // await — a caller may edit the job optimistically right after this call.
   if (opts && opts.guard && !isRetry) {
     const targets = opts.targets || targetsForUpdates(updates);
-    const notes = await guardUpdates(updates, targets, silent, sid);
-    if (!notes) return false;
-    if (!opts.rollback && sheetId() !== sid) {
-      // The person switched Sheets while the row was checked: the verified
-      // row belongs to the old Sheet, so write nowhere. A rollback still
-      // lands, on the spreadsheet its first half went to.
-      console.warn("[JobBored] Sheet write dropped: the active Sheet changed");
-      return false;
-    }
-    const ok = await updateMultipleCells(updates, false, { silent, sid });
-    if (ok) recordNotesWritten(notes);
-    return ok;
+    return guardedWrite(updates, targets, { sid, silent, rollback: !!opts.rollback });
   }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchUpdate`;
@@ -610,27 +1082,6 @@ async function sheetsValuesGet(range, sid = sheetId(), isRetry = false) {
   return resp.json();
 }
 
-/** values:batchGet — one `values` array per range, in order. */
-async function sheetsValuesBatchGet(ranges, sid = sheetId(), isRetry = false) {
-  const query = ranges.map((r) => `ranges=${encodeURIComponent(r)}`).join("&");
-  const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchGet?${query}`;
-  const resp = await fetchSheets(url, {
-    headers: { Authorization: `Bearer ${host().getAccessToken()}` },
-  });
-  if (resp.status === 401 && !isRetry) {
-    const ok = await host().refreshAccessTokenSilently();
-    if (ok) return sheetsValuesBatchGet(ranges, sid, true);
-  }
-  if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}));
-    const e = new Error(err.error?.message || `HTTP ${resp.status}`);
-    e.status = resp.status;
-    throw e;
-  }
-  const data = await resp.json();
-  return (data.valueRanges || []).map((vr) => (vr && vr.values) || []);
-}
-
 async function sheetsValuesUpdate(range, values, sid = sheetId(), isRetry = false) {
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
@@ -717,10 +1168,95 @@ async function hydrateWorkflowRoleIds(jobs, sid) {
   }
 }
 
-async function hasWorkflowReceipt(sid, actionId) {
+/* F14: a receipt sits on the row the write changed (row metadata moves with
+   the row), so recovering a lost response proves which role was changed,
+   not only that some batch committed. The action is delivered only when
+   that row still holds the role and shows the change; otherwise it stays
+   unresolved until the owner reconciles it. A receipt written before
+   receipts were bound to rows is spreadsheet-wide and is accepted as
+   before, so an older pending action is not stranded. */
+function receiptRowMatches(cells, action) {
+  const role = (action && action.role) || {};
+  const expected = [, role.title, role.company, , role.url || ""];
+  if (!sameIdentity(cells, expected)) return false;
+  if (action.type === "dismiss") return !!cellText(cells[W_INDEX]);
+  const wf = activeWorkflow();
+  if (action.type === "transition" && wf && action.to) {
+    const want = wf.stageOf(action.to);
+    // Applying is a workflow stage; the Sheet keeps such a row Researching.
+    return effectiveStage(wf, plannerRowFromSheet({ row: 0, cells })) === (want === "Applying" ? "Researching" : want);
+  }
+  return true;
+}
+
+async function hasWorkflowReceipt(sid, actionId, action) {
   if (sid !== sheetId()) return false;
-  const receipts = await workflowMetadata(sid, WORKFLOW_RECEIPT_METADATA, actionId);
-  return receipts.some((item) => item.metadataValue === actionId && item.location?.spreadsheet === true);
+  const receipts = (await workflowMetadata(sid, WORKFLOW_RECEIPT_METADATA, actionId))
+    .filter((item) => item.metadataValue === actionId);
+  if (receipts.some((item) => item.location?.spreadsheet === true)) return true;
+  const onRows = receipts.filter((item) => item.location?.dimensionRange);
+  if (onRows.length !== 1 || !action) return false;
+  const dimension = onRows[0].location.dimensionRange;
+  if (dimension.sheetId !== await workflowGridId(sid)) return false;
+  const row = dimension.startIndex + 1;
+  const values = (await sheetsValuesGet(rowRange(row), sid)).values || [];
+  return receiptRowMatches(values[0] || [], action);
+}
+
+function rowLocation(gridId, row) {
+  return { dimensionRange: { sheetId: gridId, dimension: "ROWS", startIndex: row - 1, endIndex: row } };
+}
+
+function deleteMetadataRequest(metadataKey, metadataValue) {
+  return { deleteDeveloperMetadata: { dataFilter: { developerMetadataLookup: { metadataKey, metadataValue } } } };
+}
+
+/** The Pipeline row a :batchUpdate reply carries (includeSpreadsheetInResponse
+ *  with responseRanges), as formatted cells; null when it carries none. */
+function rowFromSpreadsheetReply(reply, gridId) {
+  const sheets = (reply && reply.updatedSpreadsheet && reply.updatedSpreadsheet.sheets) || [];
+  const sheet = sheets.find((item) => item.properties && item.properties.sheetId === gridId);
+  const data = sheet && sheet.data && sheet.data[0];
+  if (!data || !Array.isArray(data.rowData)) return null;
+  const values = (data.rowData[0] && data.rowData[0].values) || [];
+  return values.map((cell) => (cell && cell.formattedValue != null ? String(cell.formattedValue) : ""));
+}
+
+/** A spreadsheets.batchUpdate that changes one Pipeline row and returns it. */
+async function batchUpdateRow(requests, sid, row) {
+  return sheetsBatchUpdate({
+    requests,
+    includeSpreadsheetInResponse: true,
+    responseRanges: [rowRange(row)],
+    responseIncludeGridData: true,
+  }, sid);
+}
+
+/** Which role a row batch landed on: from its reply, else a read right after. */
+async function landedRowAfterBatch(reply, gridId, row, sid) {
+  const cells = rowFromSpreadsheetReply(reply, gridId);
+  if (cells) return cells;
+  try {
+    const rows = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
+    return rows[row - 1] || [];
+  } catch (_) {
+    return null;
+  }
+}
+
+/** A stage move or dismissal landed on another role: tell the outbox it
+ *  never happened, remove the markers the request created, report it. */
+async function settleWrongRowBatch(wf, entry, ctx, ref, set, landed) {
+  wf.settleSheetAction(entry, "rejected");
+  const cleanup = [deleteMetadataRequest(WORKFLOW_RECEIPT_METADATA, entry.action.actionId)];
+  if (ctx.needsRoleId) cleanup.push(deleteMetadataRequest(WORKFLOW_ROLE_METADATA, ctx.roleId));
+  try {
+    await sheetsBatchUpdate({ requests: cleanup }, ref.sid);
+  } catch (err) {
+    console.error("[JobBored] could not remove the markers of a misplaced save", err);
+  }
+  ctx.target.found = ctx.found;
+  return recordWriteIncident({ target: ctx.target, set }, landed, ref.sid, "USER_ENTERED");
 }
 
 async function removeWorkflowReceipt(sid, actionId) {
@@ -756,9 +1292,7 @@ async function workflowTarget(ref, wf) {
   let roleId = wf.roleIdFor(job);
   let needsRoleId = false;
   if (!roleId) {
-    const entries = (await sheetsValuesGet("Pipeline!B2:E", sid)).values || [];
-    const matches = entries.filter((cells) => rowMatchesTarget([""].concat(cells), target));
-    if (matches.length !== 1) return null;
+    // resolveTargets already proved no other row claims this key.
     const [gridId, metadata] = await Promise.all([workflowGridId(sid), workflowMetadata(sid, WORKFLOW_ROLE_METADATA)]);
     const ids = metadata.filter((item) => {
       const dimension = item.location?.dimensionRange;
@@ -832,6 +1366,12 @@ function workflowPatchRequest(patch, gridId, row) {
   } };
 }
 
+function patchesAsSet(patches) {
+  const set = {};
+  for (const patch of patches) set[patch.column] = patch.value;
+  return set;
+}
+
 function workflowFailure(code, message) {
   return { ok: false, code, message, patches: [] };
 }
@@ -899,9 +1439,10 @@ async function applyWorkflowTransition(payload, ref, rollback) {
       if (!entry) return workflowFailure("outbox_unavailable", "Local storage could not save the workflow action.");
       const requests = planned.patches.map((patch) => workflowPatchRequest(patch, gridId, row.sheetRow));
       if (ctx.needsRoleId) requests.push(createRoleMetadata(ctx.roleId, gridId, row.sheetRow));
-      requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, { spreadsheet: true }));
+      requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, rowLocation(gridId, row.sheetRow)));
+      let reply;
       try {
-        await sheetsBatchUpdate({ requests }, ref.sid);
+        reply = await batchUpdateRow(requests, ref.sid, row.sheetRow);
       } catch (error) {
         if (error.status >= 400 && error.status < 500 && error.status !== 408) {
           wf.settleSheetAction(entry, "rejected");
@@ -912,12 +1453,27 @@ async function applyWorkflowTransition(payload, ref, rollback) {
         wf.settleSheetAction(entry, "uncertain");
         return workflowFailure("write_uncertain", "The Sheet response was interrupted. JobBored is checking the exact write before starting work.");
       }
+      const landed = await landedRowAfterBatch(reply, gridId, row.sheetRow, ref.sid);
+      if (!landed) {
+        // Committed, but which role it changed is not known yet: replay
+        // checks the row-bound receipt before the workflow hears of it.
+        wf.settleSheetAction(entry, "uncertain");
+        return workflowFailure("write_uncertain", "JobBored is checking which row your Sheet changed before starting work.");
+      }
+      if (!sameIdentity(landed, identityAfter(ctx.found.cells, {}))) {
+        const incident = await settleWrongRowBatch(wf, entry, ctx, ref, patchesAsSet(planned.patches), landed);
+        return workflowFailure("wrong_row", incidentMessage(incident));
+      }
       saveRoleId(ctx, ref);
       wf.settleSheetAction(entry, "committed");
     } else {
-      const updates = planned.patches.map((patch) => ({ range: patch.range, value: patch.value }));
-      if (ref.sid !== sheetId() || !await updateMultipleCells(updates, false, { silent: true, sid: ref.sid })) {
-        return workflowFailure("write_failed", "The Sheet did not accept the change.");
+      // Already checked by workflowTarget: write and prove that row.
+      const result = ref.sid === sheetId() ? await commitRows([{ target: ctx.target, set: patchesAsSet(planned.patches) }], {
+        sid: ref.sid, silent: true, found: [ctx.found], mergeNotes: false,
+      }) : { ok: false };
+      if (!result.ok) {
+        return workflowFailure(result.code === "wrong_row" ? "wrong_row" : "write_failed",
+          result.code === "wrong_row" ? result.message : "The Sheet did not accept the change.");
       }
     }
     const note = planned.patches.find((patch) => patch.column === NOTES_COLUMN);
@@ -1247,9 +1803,19 @@ async function persistWorkflowDismiss(wf, ref, at) {
     });
     if (!entry) return false;
     if (ctx.needsRoleId) requests.push(createRoleMetadata(ctx.roleId, gridId, row.sheetRow));
-    requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, { spreadsheet: true }));
+    requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, rowLocation(gridId, row.sheetRow)));
     try {
-      await sheetsBatchUpdate({ requests }, ref.sid);
+      const reply = await batchUpdateRow(requests, ref.sid, row.sheetRow);
+      const landed = await landedRowAfterBatch(reply, gridId, row.sheetRow, ref.sid);
+      if (!landed) {
+        wf.settleSheetAction(entry, "uncertain");
+        host().showToast("Checking whether your Sheet saved the dismissal.", "warning");
+        return false;
+      }
+      if (!sameIdentity(landed, identityAfter(ctx.found.cells, {}))) {
+        await settleWrongRowBatch(wf, entry, ctx, ref, { W: at }, landed);
+        return false;
+      }
       saveRoleId(ctx, ref);
       wf.settleSheetAction(entry, "committed");
       return true;
@@ -1959,6 +2525,11 @@ async function updateJobResponseFlag(dataIndex, value) {
     hasWorkflowReceipt,
     removeWorkflowReceipt,
     refreshWorkflowSheet: refreshFromSheet,
+    commitRow,
+    checkRow,
+    listWriteIncidents,
+    putBackWriteIncident,
+    dismissWriteIncident,
     todayStr,
     futureDateStr,
     getStatusSideEffects,
