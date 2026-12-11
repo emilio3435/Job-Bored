@@ -300,7 +300,8 @@
   color: var(--jb-navy);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  /* Shadow hierarchy: secondaries rest; only .fp-btn--primary pops. */
+  box-shadow: var(--jb-shadow-rest);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -323,12 +324,17 @@
 
 .fp-btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 .fp-btn--primary {
   background: var(--jb-action);
   color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.fp-btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .fp-btn--primary:hover:not(:disabled) {
@@ -422,10 +428,10 @@
   width: 100%;
   padding: 16px 18px;
   background: var(--jb-mint-soft);
-  /* The main action on step 1: an edged card with the pop shadow. */
+  /* A card: edged, resting; the mint fill marks it as the suggested start. */
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-md);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   text-align: left;
   color: inherit;
@@ -447,7 +453,7 @@
 
 .fp-resume-prefill-card[data-selected="true"] {
   background: var(--jb-mint-soft);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .fp-resume-prefill-card[data-state="loading"] {
@@ -520,7 +526,7 @@
 
 .fp-template-card[data-selected="true"] {
   background: var(--jb-mint-soft);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .fp-template-card__name {
