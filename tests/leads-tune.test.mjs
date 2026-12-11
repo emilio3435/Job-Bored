@@ -108,7 +108,7 @@ function sheet() {
 function makeHost(core, over) {
   const o = over || {};
   const calls = { getProfile: 0, sync: [], saveDiscovery: [], setView: [], published: [], toasts: [] };
-  let stored = discoveryProfile();
+  let stored = o.discoveryProfile || discoveryProfile();
   let doc = userProfile();
   let view = core.normalizeView(null);
   const host = {
@@ -167,6 +167,15 @@ describe("leads-tune: settings from the profile", () => {
     assert.equal(s.groundedWebEnabled, true);
     assert.equal(s.maxLeadsPerRun, 15);
     assert.equal(tune.getState().status, "ready");
+  });
+
+  it("Stage 2a: a missing grounded-web setting means on; only an explicit false turns it off", async () => {
+    const missing = discoveryProfile();
+    delete missing.groundedWebEnabled;
+    const on = await ready({ discoveryProfile: missing });
+    assert.equal(on.tune.getState().settings.groundedWebEnabled, true);
+    const off = await ready({ discoveryProfile: { ...discoveryProfile(), groundedWebEnabled: false } });
+    assert.equal(off.tune.getState().settings.groundedWebEnabled, false);
   });
 
   it("offers no favoured-companies field and no enabledSources (D5, LT-HIDE)", () => {

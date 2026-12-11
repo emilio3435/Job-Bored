@@ -120,7 +120,7 @@ Changes to request fields are tracked in **[docs/CONTRACT-CHANGELOG.md](docs/CON
 | `keywordsInclude` | string | Comma-separated or free text to bias toward.   |
 | `keywordsExclude` | string | Terms to avoid. Each matches the title, company, location and tags; prefix one with `anywhere:` (e.g. `anywhere: security clearance`) to match the description too. |
 | `maxLeadsPerRun`  | string | Suggested cap as decimal string (e.g. `"15"`). |
-| `groundedWebEnabled` | boolean | Optional per-run grounded-web opt-out. `false` is authoritative in effective-source resolution and excludes `grounded_web` even when the source preset would include it. |
+| `groundedWebEnabled` | boolean | Optional per-run grounded-web opt-out. `false` is authoritative in effective-source resolution and excludes `grounded_web` even when the source preset would include it; the run's skip warning then says it "was turned off for this run" rather than blaming the preset. Absent means on: the dashboard sends `false` only when the user turned grounded search off. |
 | `profileSnapshot` | object | Optional non-secret metadata proving the current profile/resume/preferences/schedule snapshot used for the run. Raw resume text is not included. |
 | `searchPlan`      | object | Optional deterministic daily query/facet bundle. When `searchPlan.query` is present, the worker uses those query fields for this run while preserving the broader profile for observability. Counts as intent for blank-intent guards. |
 

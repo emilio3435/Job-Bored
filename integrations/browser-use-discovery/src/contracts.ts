@@ -1049,6 +1049,16 @@ export type LoopFailureClass =
    */
   | "write_failure"
   /**
+   * Leads were saved, but some sources reported problems (a failed query, a
+   * skipped lane). The run did its job; the warnings say what degraded.
+   */
+  | "source_degraded"
+  /**
+   * Leads were saved and every source ran; the Sheet writer only flagged
+   * rows to review (for example a possible duplicate of an existing row).
+   */
+  | "sheet_review"
+  /**
    * Unknown/unclassified failure.
    */
   | "unknown";
