@@ -553,28 +553,43 @@
   width: 100%;
 }
 
+/* PAINT X: the drawer close control is the same inked square as the
+   modal close (css/overlay.css) — the .jb-btn--icon look. */
 .detail-drawer__close {
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  box-sizing: border-box;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--text-muted);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-ink-2);
+  box-shadow: var(--jb-shadow-pop);
   cursor: pointer;
-  transition:
-    color var(--transition),
-    background var(--transition),
-    border-color var(--transition);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 
 .detail-drawer__close:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-  border-color: var(--border-bright);
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.detail-drawer__close:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .detail-drawer__close:hover,
+  .detail-drawer__close:active {
+    transform: none;
+  }
 }
 
 .detail-drawer__actions {
