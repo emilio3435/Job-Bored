@@ -52,3 +52,57 @@ describe("A2 the voice upload flushes its draft", () => {
     assert.ok(flush > 0 && flush < loaded, "flush runs before the Loaded note");
   });
 });
+
+describe("B2 .jb-empty centres its parts, not its container", () => {
+  it("the container carries no justify-items; bean and action justify-self", () => {
+    const css = read("jb-ui.css");
+    const box = block(css, ".jb-empty");
+    assert.ok(box);
+    assert.doesNotMatch(box, /justify-items/);
+    assert.match(css, /\.jb-empty > :where\([^)]*\.jb-empty__bean[^)]*\) \{ justify-self: center; \}/);
+  });
+});
+
+describe("B3 tokens", () => {
+  const tokens = read("tokens-v2.css");
+  it("defines --jb-doc-sheet, --jb-shadow-none and a solid --jb-line-strong in both themes", () => {
+    assert.match(tokens, /--jb-doc-sheet:\s*#FFFFFF;/);
+    assert.match(tokens, /--jb-shadow-none:\s*0 0 0 0 transparent;/);
+    const lines = [...tokens.matchAll(/--jb-line-strong:\s*([^;]+);/g)].map((m) => m[1].trim());
+    assert.equal(lines.length, 2);
+    for (const v of lines) assert.match(v, /^#[0-9A-F]{6}/i);
+  });
+  it("no materials sheet paints a document preview with the system Canvas", () => {
+    for (const p of ["scribe-v2.css", "css/materials.css"]) assert.doesNotMatch(read(p), /\bCanvas\b/);
+  });
+  it("no sheet carries a fallback for --jb-line-strong or --jb-info-bg", () => {
+    for (const p of ["role-case.css", "css/profile-voice.css", "css/profile-identity.css", "css/oneflow.css"]) {
+      assert.doesNotMatch(read(p), /var\(--jb-(line-strong|info-bg),/);
+    }
+  });
+});
+
+describe("B4 the sync strip is on the kit", () => {
+  it("sits in the regions' column with a status dot and small secondary buttons", () => {
+    const css = read("settings-tabs.css");
+    assert.match(block(css, ".jb-sync"), /width: var\(--jb-flow-content-width/);
+    assert.match(css, /\.jb-sync \.jb-sync__label::before \{[^}]*background: var\(--jb-ok\)/);
+    assert.match(css, /\.jb-sync\[data-state="failed"\] \.jb-sync__label::before \{ background: var\(--jb-err\); \}/);
+    assert.match(block(css, ".jb-sync .jb-sync__refresh"), /box-shadow: var\(--jb-shadow-rest\)/);
+  });
+});
+
+describe("B5 script-built empty and waiting states use .jb-empty with the bean", () => {
+  const cases = [
+    ["expired-review-ui.js", /class="expired-review-empty jb-empty"><jb-bean class="jb-empty__bean" mood="sleepy"/],
+    ["blacklist-manager.js", /classList\.add\("jb-empty"\);\s*view\.status\.prepend\(bean\("sleepy"\)\)/],
+    ["oneflow-beat-payoff.js", /"oneflow-payoff__empty jb-empty"[\s\S]{0,400}setAttribute\("mood", "curious"\)/],
+    ["fit-profile-editor.js", /class: "fp-brand-logos__empty jb-empty" \}, \[emptyBean\("sleepy"\), "Loading logo marks/],
+    ["resume-generation.js", /st\.classList\.toggle\("jb-empty", !!statusText\)/],
+    ["role-materials.js", /'<p class="mat-hist__empty jb-empty"><jb-bean class="jb-empty__bean" mood="' \+ mood/],
+  ];
+  for (const [path, re] of cases) it(path, () => assert.match(read(path), re));
+  it("role-materials.js has no bare mat-hist__empty line left", () => {
+    assert.doesNotMatch(read("role-materials.js"), /'<p class="mat-hist__empty">/);
+  });
+});

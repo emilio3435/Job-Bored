@@ -89,7 +89,7 @@ function renderExpiredReviewModal() {
   }
   if (!items.length) {
     list.innerHTML =
-      '<p class="expired-review-empty">All clear. Aging New and Researching roles will appear here next time the cleanup pass flags them.</p>';
+      '<p class="expired-review-empty jb-empty"><jb-bean class="jb-empty__bean" mood="sleepy" size="md" decorative></jb-bean>All clear. Aging New and Researching roles will appear here next time the cleanup pass flags them.</p>';
     updateExpiredReviewBulkUi(items);
     return;
   }

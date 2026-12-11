@@ -683,6 +683,17 @@ async function openResumeGenerateModal(
 
   if (st) {
     st.textContent = statusText || "";
+    // A waiting or failed draft reads as the kit's empty state: the bean
+    // (sleepy while it drafts, curious when it needs a fix) above the line.
+    st.classList.toggle("jb-empty", !!statusText);
+    if (statusText && typeof st.prepend === "function") {
+      const bean = document.createElement("jb-bean");
+      bean.className = "jb-empty__bean";
+      bean.setAttribute("mood", isError ? "curious" : "sleepy");
+      bean.setAttribute("size", "sm");
+      bean.setAttribute("decorative", "");
+      st.prepend(bean);
+    }
     st.style.display = statusText ? "block" : "none";
     st.classList.toggle("doc-output-status--error", isError);
     st.classList.toggle(
