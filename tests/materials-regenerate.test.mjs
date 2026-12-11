@@ -119,7 +119,7 @@ describe("each package records its template", () => {
     await draft(drafter, "acme-request", { template: "editorial", preferredTemplate: "dossier" });
 
     const cases = [
-      ["acme-default", "signal", "default"],
+      ["acme-default", "editorial", "default"],
       ["acme-pref", "dossier", "preference"],
       ["acme-request", "editorial", "request"],
     ];
@@ -263,7 +263,7 @@ describe("regenerate in another template", () => {
   });
 
   it("should re-render in editorial, mark unconfigured changes not-rescored, and leave the original byte-identical", async () => {
-    await draft(drafterFor(dir), "acme-regen");
+    await draft(drafterFor(dir), "acme-regen", { template: "signal" });
     const original = await readJson(join(dir, "acme-regen", "run.json"));
     const originalDir = join(dir, "acme-regen", "runs", original.runId);
     const before = {};
@@ -418,7 +418,7 @@ describe("regenerate in another template", () => {
   });
 
   it("GRADE-B G8: unchanged text carries its verdict with provenance", async () => {
-    await draft(drafterFor(dir), "acme-v2-same", { feature: "resume" });
+    await draft(drafterFor(dir), "acme-v2-same", { feature: "resume", template: "signal" });
     const app = join(dir, "acme-v2-same");
     const qa = await readJson(join(app, "qa.resume.json"));
     const noJudge = () => { throw new Error("unchanged body should reuse QA"); };
@@ -438,7 +438,7 @@ describe("regenerate in another template", () => {
   });
 
   it("G4: judges a changed v2 body before saving its new QA", async () => {
-    await draft(drafterFor(dir), "acme-v2-changed", { feature: "resume" });
+    await draft(drafterFor(dir), "acme-v2-changed", { feature: "resume", template: "signal" });
     const app = join(dir, "acme-v2-changed");
     const model = await readJson(join(app, "render-model.json"));
     model.documents.resume.statement.runs = [{ t: "Built a $ 10 M + reporting book." }];

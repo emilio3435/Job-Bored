@@ -190,6 +190,21 @@ describe("GFX-DESK-B dev-server desktop mode", () => {
     assert.equal(evalConfig(res.text).jobBoredRuntime, "source", "an explicit value is left alone");
   });
 
+  it("turns on the tabbed dossier (role workflow) in the desktop app unless the user set it", async () => {
+    const seeded = join(home, ".jobbored", "desktop", "config.js");
+    const evalConfig = (text) => {
+      const win = {};
+      vm.runInNewContext(text, { window: win });
+      return win.COMMAND_CENTER_CONFIG;
+    };
+    writeFileSync(seeded, 'window.COMMAND_CENTER_CONFIG = { title: "desk-b" };\n');
+    let res = await httpCall(port, "/config.js");
+    assert.equal(evalConfig(res.text).roleWorkflowEnabled, true);
+    writeFileSync(seeded, 'window.COMMAND_CENTER_CONFIG = { roleWorkflowEnabled: false };\n');
+    res = await httpCall(port, "/config.js");
+    assert.equal(evalConfig(res.text).roleWorkflowEnabled, false, "an explicit off stays off");
+  });
+
   it("R23 a missing config.js is a 404 script, not 403 text/plain", async () => {
     unlinkSync(join(home, ".jobbored", "desktop", "config.js"));
     const res = await httpCall(port, "/config.js");

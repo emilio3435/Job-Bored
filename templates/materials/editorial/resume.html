@@ -1,6 +1,9 @@
 {{! editorial.resume — slot-only template over materials.render-model.v1. No facts live here. }}
-<article class="sheet page" data-page="1" {{sheetAttrs}}>
+<article class="sheet page{{#if continuation}} continuation{{/if}}" data-page="{{pageNumber}}" {{sheetAttrs}}>
 
+  {{#if continuation}}
+  <header class="continuation-name"><p>{{identity.name}}</p></header>
+  {{else}}
   <header class="opener">
     <div>
       {{! The two name lines keep a real text space (a preserved trailing space on line one), so extraction reads "First Last", never "FirstLast" (rule 7). }}
@@ -8,7 +11,7 @@
       <p class="deck">{{identity.target}}</p>
     </div>
     {{#if resume.statement.show}}<section class="pull-wrap" data-section="summary">
-      <blockquote class="pull" data-node="{{resume.statement.nodeId}}">{{resume.statement.html}}</blockquote>
+      <blockquote class="pull" data-node="{{resume.statement.nodeId}}"{{#if resume.statement.claimIds}} data-claims="{{resume.statement.claimIds}}"{{/if}}>{{resume.statement.html}}</blockquote>
     </section>{{else}}<section data-section="summary" data-omitted="repeats-headline" hidden></section>{{/if}}
   </header>
 
@@ -18,12 +21,13 @@
   </p>
 
   {{#if resume.intro}}<p class="intro" data-claims="{{resume.intro.claimIds}}" data-node="{{resume.intro.nodeId}}">{{resume.intro.html}}</p>{{/if}}
+  {{/if}}
 
   {{#if resume.experience}}
   <h2 class="head">{{resume.experience.label}}</h2>
   <section class="career" data-section="experience">
     {{#each resume.experience.entries}}
-    <article class="stop" data-claim-group="{{employerId}}">
+    <article class="stop" data-claim-group="{{employerId}}"{{#if scope}} data-scope="{{scope}}"{{/if}}>
       <div class="mark">
         {{#if logo}}<img src="{{logo.src}}" alt="{{logo.alt}}" style="{{logo.style}}" />{{/if}}
         <p class="years">{{dates}}{{#if place}}<small>{{place}}</small>{{/if}}</p>
@@ -38,7 +42,7 @@
         <p class="subrole"><span class="role">{{seatHtml}}</span>{{#if dates}} <span class="subrole-when">{{dates}}</span>{{/if}}</p>
         {{#if hasBullets}}
         <ul>
-          {{#each bullets}}<li data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</li>
+          {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>
           {{/each}}
         </ul>
         {{/if}}
@@ -46,7 +50,7 @@
         {{else}}
         {{#if hasBullets}}
         <ul>
-          {{#each bullets}}<li data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</li>
+          {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>
           {{/each}}
         </ul>
         {{else}}
@@ -87,7 +91,41 @@
   </section>
   {{/if}}
 
+  {{#if resume.projects}}
+  <h2 class="head">{{resume.projects.label}}</h2>
+  <section class="career" data-section="projects">
+    {{#each resume.projects.entries}}
+    <article class="stop" data-claim-group="{{employerId}}"{{#if scope}} data-scope="{{scope}}"{{/if}}>
+      <div class="mark">
+        {{#if logo}}<img src="{{logo.src}}" alt="{{logo.alt}}" style="{{logo.style}}" />{{/if}}
+        <p class="years">{{dates}}{{#if place}}<small>{{place}}</small>{{/if}}</p>
+      </div>
+      <div class="story">
+        <div class="org">
+          <h3 class="project-name">{{org}}</h3>
+          {{#if hasSeat}}<span class="role" data-node="{{seatNodeId}}">{{seatHtml}}</span>{{/if}}
+        </div>
+        {{#if hasBullets}}<ul>
+          {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>{{/each}}
+        </ul>{{/if}}
+        {{#if line}}<p data-claim="{{claimId}}" data-node="{{lineNodeId}}">{{line}}</p>{{/if}}
+      </div>
+    </article>
+    {{/each}}
+  </section>
+  {{/if}}
+
   <footer class="back">
+    {{#if resume.additionalSkills}}
+    <section data-section="skills">
+      <h3>{{resume.additionalSkills.label}}</h3>
+      {{#if resume.additionalSkills.inline}}
+      <p>{{#each resume.additionalSkills.lines}}<span data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</span>{{#unless @last}}, {{/unless}}{{/each}}</p>
+      {{else}}
+      {{#each resume.additionalSkills.lines}}<p data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</p>{{/each}}
+      {{/if}}
+    </section>
+    {{/if}}
     {{#if resume.hasSkills}}
     <section data-section="skills">
       <h3>{{resume.skillsLabel}}</h3>
@@ -97,12 +135,24 @@
       {{/each}}
     </section>
     {{/if}}
+    {{#if resume.recognition}}
+    <section data-section="recognition">
+      <h3>{{resume.recognition.label}}</h3>
+      {{#each resume.recognition.lines}}<p data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</p>{{/each}}
+    </section>
+    {{/if}}
     {{#if resume.education}}
     <section data-section="education">
       <h3>{{resume.education.label}}</h3>
       {{#if resume.education.logo}}<img class="cc" src="{{resume.education.logo.src}}" alt="{{resume.education.logo.alt}}" style="{{resume.education.logo.style}}" />{{/if}}
       {{#each resume.education.lines}}<p{{#if claimId}} data-claim="{{claimId}}"{{/if}}{{#if nodeId}} data-node="{{nodeId}}"{{/if}}>{{html}}</p>
       {{/each}}
+    </section>
+    {{/if}}
+    {{#if resume.languages}}
+    <section data-section="languages">
+      <h3>{{resume.languages.label}}</h3>
+      {{#each resume.languages.lines}}<p data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</p>{{/each}}
     </section>
     {{/if}}
   </footer>

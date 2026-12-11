@@ -83,7 +83,10 @@ describe("favorite toggle persists across refresh", () => {
     );
     assert.match(
       sheetsReadJs,
-      /parsePipelineCSV\(pipelineRows\);\s*\n\s*h\.applyEnrichmentCache\(pipelineData\);\s*\n\s*applyFavoriteCache\(pipelineData\);/,
+      // The workflow may read role identities between the parse and the
+      // cache layers; the caches still apply, in this order, before the
+      // parsed rows become the live pipelineData.
+      /parsePipelineCSV\(pipelineRows\);(?:(?!setPipelineData)[\s\S])*?\n\s*h\.applyEnrichmentCache\(pipelineData\);\s*\n\s*applyFavoriteCache\(pipelineData\);\s*\n\s*h\.setPipelineData\(pipelineData\);/,
     );
   });
 
@@ -93,7 +96,7 @@ describe("favorite toggle persists across refresh", () => {
     assert.match(fn, /job\.favorite\s*=\s*next;/);
     assert.match(fn, /if\s*\(cacheKey\)\s*read\.setPendingFavorite\(cacheKey,\s*next\);/);
     const cacheWriteIdx = fn.search(/setPendingFavorite\(cacheKey,\s*next\)/);
-    const authCheckIdx = fn.search(/if\s*\(!host\(\)\.getAccessToken\(\)\)/);
+    const authCheckIdx = fn.search(/if\s*\(!hasWriteAccess\(\)\)/);
     assert.ok(
       cacheWriteIdx >= 0 && authCheckIdx > cacheWriteIdx,
       "favorite cache must be written before the auth gate so the user's " +

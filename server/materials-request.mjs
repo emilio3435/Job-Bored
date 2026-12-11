@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { getApplicationsRoot } from "./application-materials.mjs";
 import { createMaterialsDrafter } from "./materials-drafter.mjs";
 import { resolveFamily } from "./materials-templates.mjs";
+import { normalizeOfficeStyleId, normalizeWorkflowAudience } from "./workflow-office-style.mjs";
 import {
   normalizeResumeSource,
   readResumeSnapshot,
@@ -42,6 +43,8 @@ const MAX_JD_LEN = 60_000;
  * @property {"snapshot"} [resumeFrom]
  *   Set by the repair path: redraft from the resume the role's last
  *   draft used (resume-source.json). Still 422s when there is none.
+ * @property {"office-v3" | "legacy"} [styleId] voice selection, legacy when omitted
+ * @property {import("./workflow-office-style.mjs").WorkflowAudience} [audience]
  * @property {string} [template] a template registry family named by this
  *   request (source "request")
  * @property {string} [preferredTemplate] the user's saved materialsTemplate
@@ -191,6 +194,8 @@ export function normalizeRequestBody(body) {
   const jobDescription =
     trimString(body && body.jobDescription, MAX_JD_LEN) ||
     trimString(body && body.jdText, MAX_JD_LEN);
+  const styleId = normalizeOfficeStyleId(body?.styleId);
+  const audience = normalizeWorkflowAudience(body?.audience);
   const template = optionalFamily(body && body.template);
   const preferredTemplate = optionalFamily(body && body.preferredTemplate);
   const resume = normalizeResumeSource(body && body.resume);
@@ -204,6 +209,8 @@ export function normalizeRequestBody(body) {
   if (engine === "lean" || engine === "legacy") payload.engine = engine;
   if (jobDescription) payload.jobDescription = jobDescription;
   if (resumeFrom && !resume) payload.resumeFrom = resumeFrom;
+  if (styleId) payload.styleId = styleId;
+  if (audience) payload.audience = audience;
   if (template) payload.template = template;
   if (preferredTemplate) payload.preferredTemplate = preferredTemplate;
   const enrichment = normalizeEnrichment(body);

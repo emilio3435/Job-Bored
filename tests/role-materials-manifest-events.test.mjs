@@ -159,13 +159,15 @@ const MANIFEST = {
  *   DOM order — ["brief"] is the legacy dossier, ["materials", "brief"]
  *   is the Case rendering its own mount alongside the old one.
  */
-function bootMaterials({ mounts = ["brief"], manifest = MANIFEST } = {}) {
+function bootMaterials({ mounts = ["brief"], manifest = MANIFEST, fixture = false, workflowCase = false } = {}) {
   const events = [];
+  const requests = [];
   const documentBus = makeEventTarget(events);
   const windowBus = makeEventTarget(events);
   const mountEls = new Map(mounts.map((name) => [name, makeNode("div", { "data-mount": name })]));
   const region = makeNode("section");
   region.querySelector = (sel) => {
+    if (sel === ".case--workflow" && workflowCase) return makeNode("div");
     const m = /^\[data-mount="([^"]+)"\]$/.exec(sel);
     if (m) return mountEls.get(m[1]) || null;
     return null;
@@ -189,6 +191,7 @@ function bootMaterials({ mounts = ["brief"], manifest = MANIFEST } = {}) {
   const windowEl = {
     ...windowBus,
     document: documentEl,
+    COMMAND_CENTER_CONFIG: { roleWorkflowFixture: fixture },
     CustomEvent: TestCustomEvent,
     location: { hostname: "localhost", hash: "" },
     localStorage: {
@@ -213,6 +216,7 @@ function bootMaterials({ mounts = ["brief"], manifest = MANIFEST } = {}) {
     clearInterval,
     encodeURIComponent,
     fetch: async (url) => {
+      requests.push(url);
       if (/\/api\/applications$/.test(url)) {
         return jsonResponse({ applications: [{ slug: manifest.slug }] });
       }
@@ -250,12 +254,23 @@ function bootMaterials({ mounts = ["brief"], manifest = MANIFEST } = {}) {
     region,
     mountEls,
     events,
+    requests,
     openRole,
     closeRole,
   };
 }
 
 describe("materials manifest ownership", () => {
+  it("does not load or paint legacy materials in the fixture preview or workflow dossier", async () => {
+    for (const mode of [{ fixture: true }, { workflowCase: true }]) {
+      const { api, openRole, requests, mountEls } = bootMaterials(mode);
+      await openRole("job-1");
+      api.rehydrateOpenRole();
+      assert.deepEqual(requests, []);
+      assert.equal(renderedHtml(mountEls.get("brief")), "");
+    }
+  });
+
   it("dispatches jb:materials:manifest and exposes getCurrentManifest after a render", async () => {
     const { api, events, openRole } = bootMaterials();
     await openRole("job-1");

@@ -539,6 +539,7 @@ function registerBridgeHosts() {
 }
 
 registerBridgeHosts();
+if (typeof window !== "undefined" && window.JBRoleWorkflow) window.JBRoleWorkflow.start();
 
 // Discovery wizard and setup-modal forwarders live in app-compat.js.
 

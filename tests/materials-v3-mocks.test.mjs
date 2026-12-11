@@ -301,8 +301,8 @@ test("the run ledger stays inside the per-run LLM budget", () => {
 // ---------------------------------------------------------------------------
 
 /** Registry families, default first. Keep in sync with the render-model enum. */
-const FAMILIES = ["signal", "dossier", "editorial"];
-const DEFAULT_FAMILY = "signal";
+const FAMILIES = ["editorial", "dossier", "signal"];
+const DEFAULT_FAMILY = "editorial";
 const FAMILY_FILES = ["resume.html", "resume.pdf", "cover-letter.html", "cover-letter.pdf", "DESIGN.md"];
 const LOGO_DIR = join(repoRoot, "docs/materials-v3/mocks/assets/logos");
 
@@ -341,7 +341,7 @@ test("the render-model fixture names a registry family and matching template IDs
   assert.equal(schema.properties.template.properties.family.default, DEFAULT_FAMILY);
 
   const model = readMockJson("render-model.json");
-  assert.equal(model.template.family, DEFAULT_FAMILY);
+  assert.equal(model.template.family, "signal", "the saved reference keeps its recorded family");
   assert.equal(model.documents.resume.templateId, `${model.template.family}.resume`);
   assert.equal(model.documents.coverLetter.templateId, `${model.template.family}.letter`);
 

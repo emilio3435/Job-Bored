@@ -723,6 +723,8 @@
   }
 
   async function fetchSheetCSV(sheetName) {
+    const fixture = window.JBRoleWorkflowFixture;
+    if (fixture?.enabled()) return fixture.rows(sheetName);
     const h = host();
     const accessToken = h.getAccessToken();
     const sheetId = normalizeActiveSheetId(h.getActiveSheetId());
@@ -954,6 +956,7 @@
 
   async function runLoad(generation) {
     const h = host();
+    const fixture = window.JBRoleWorkflowFixture?.enabled();
     const superseded = () => generation !== loadGeneration;
     lastReadFailure = null;
     startupLog("sheets-read:load:start", {
@@ -964,7 +967,7 @@
         : "missing",
       initialAccessResolved: !!h.getInitialSheetAccessResolved(),
     });
-    if (h.getOAuthClientId() && !h.getAccessToken()) {
+    if (!fixture && h.getOAuthClientId() && !h.getAccessToken()) {
       startupLog("sheets-read:load:signed-out", {
         hasOAuthClientId: true,
       }, "warn");
@@ -1041,6 +1044,15 @@
 
       h.setPipelineRawRows(pipelineRows);
       const pipelineData = parsePipelineCSV(pipelineRows);
+      if (window.JBRoleWorkflow?.enabled()) {
+        const writer = window.JobBoredApp.sheetsWrite;
+        try {
+          await writer.hydrateWorkflowRoleIds(pipelineData, writer.getWorkflowSheetId());
+        } catch (error) {
+          console.warn("[JobBored] Could not read persistent role identities:", error.message);
+        }
+        if (superseded()) return false;
+      }
       h.applyEnrichmentCache(pipelineData);
       applyFavoriteCache(pipelineData);
       h.setPipelineData(pipelineData);
@@ -1056,7 +1068,7 @@
       h.updateLastRefresh();
       h.maybeAutoOpenExpiredReviewModal();
       if (!h.getInitialSheetAccessResolved()) {
-        if (h.getOAuthClientId() && !h.getAccessToken()) {
+        if (!fixture && h.getOAuthClientId() && !h.getAccessToken()) {
           h.setPipelineRawRows(null);
           h.setPipelineData([]);
           h.setDashboardDataHydrated(false);
@@ -1067,7 +1079,7 @@
         }
         h.setInitialSheetAccessResolved(true);
         h.revealDashboardShell();
-        h.runPostAccessBootstrapOnce();
+        if (!fixture) h.runPostAccessBootstrapOnce();
       }
       recordLoadSuccess(pipelineData, generation);
       startupLog("sheets-read:load:complete", {

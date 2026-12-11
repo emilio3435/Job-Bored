@@ -32,6 +32,8 @@ export const CACHE_BUDGET_VERSION = MATERIALS_BUDGETS.version;
  * @param {"legacy" | "lean"} [input.engine]
  * @param {string} [input.leanPromptVersion]
  * @param {string} [input.notesHash] hash of the editor instructions, when any
+ * @param {string} [input.styleHash] hash of the pinned optional style
+ * @param {string} [input.audience] intended audience
  */
 export function pipelineCacheKey({
   jdHash,
@@ -43,11 +45,15 @@ export function pipelineCacheKey({
   feature,
   model = "none",
   notesHash = "",
+  styleHash = "",
+  audience = "",
   engine = "legacy",
   leanPromptVersion = "",
 }) {
   return [jdHash, ledgerHash, `${templateFamily}@${templateVersion}`, promptVersion, budgetVersion, feature, model,
     ...(notesHash ? [`notes:${notesHash}`] : []),
+    ...(styleHash ? [`style:${styleHash}`] : []),
+    ...(audience ? [`audience:${audience}`] : []),
     ...(engine === "lean" ? [`engine:lean`, `leanPrompt:${leanPromptVersion}`] : [])].join("|");
 }
 

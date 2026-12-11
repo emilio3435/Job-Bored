@@ -42,7 +42,40 @@
 
   var state = {
     jobKey: null,
+    identity: null,
   };
+
+  function workflowIdentity(jobKey) {
+    var wf = root.JBRoleWorkflow;
+    var writer = root.JobBoredApp?.sheetsWrite;
+    if (!wf?.enabled() || !writer?.getWorkflowSheetId || jobKey == null) return null;
+    var roleId = wf.roleIdFor(jobKey);
+    var sheetId = writer.getWorkflowSheetId();
+    return roleId && sheetId ? { sheetId: sheetId, roleId: roleId } : null;
+  }
+
+  function indexForIdentity(identity) {
+    var wf = root.JBRoleWorkflow;
+    var writer = root.JobBoredApp?.sheetsWrite;
+    if (!identity || !wf?.enabled() || writer?.getWorkflowSheetId() !== identity.sheetId) return null;
+    var jobs = root.JobBored?.getPipelineJobs() || [];
+    var indexes = [];
+    jobs.forEach(function (job, i) {
+      if ((!job._workflowSheetId || job._workflowSheetId === identity.sheetId) &&
+          wf.roleIdFor(job) === identity.roleId) indexes.push(i);
+    });
+    return indexes.length === 1 ? String(indexes[0]) : null;
+  }
+
+  function readHashIdentity() {
+    var value = parseHash(root.location?.hash).opportunity;
+    if (!value) return null;
+    try {
+      var parsed = JSON.parse(value);
+      if (typeof parsed.sheetId === "string" && typeof parsed.roleId === "string") return parsed;
+    } catch (_) {}
+    return null;
+  }
 
   /* -------------------- hash helpers -------------------- */
 
@@ -114,9 +147,12 @@
     var parts = parseHash(root.location.hash);
     if (jobKey == null) {
       delete parts[HASH_KEY];
+      delete parts.opportunity;
       delete parts.letter; // clean up legacy
     } else {
       parts[HASH_KEY] = jobKey;
+      if (state.identity) parts.opportunity = JSON.stringify(state.identity);
+      else delete parts.opportunity;
       delete parts.letter;
     }
     var next = serializeHash(parts);
@@ -182,14 +218,28 @@
     if (!entry || !entry.jobKey) return;
     var list = readRecents();
     var key = String(entry.jobKey);
-    var without = list.filter(function (r) { return r.jobKey !== key; });
+    var identity = workflowIdentity(key);
+    var without = list.filter(function (r) {
+      if (identity) return r.identity?.sheetId !== identity.sheetId || r.identity?.roleId !== identity.roleId;
+      return r.jobKey !== key;
+    });
     without.unshift({
       jobKey: key,
       role: String(entry.role || ""),
       company: String(entry.company || ""),
       ts: Date.now(),
+      ...(identity ? { identity: identity } : {}),
     });
     writeRecents(without);
+  }
+
+  function listRecents() {
+    if (!root.JBRoleWorkflow?.enabled()) return readRecents();
+    return readRecents().flatMap(function (recent) {
+      // Old index-only recents cannot be trusted after the Sheet is reordered.
+      var key = indexForIdentity(recent.identity);
+      return key == null ? [] : [{ ...recent, jobKey: key }];
+    });
   }
 
   function clearRecents() {
@@ -239,12 +289,14 @@
 
   function setOpen(jobKey) {
     var key = jobKey == null ? null : String(jobKey);
-    if (key === state.jobKey) {
+    var was = getOpen();
+    if (key === was && (key != null || !state.identity)) {
       writeHashJobKey(key);
       return;
     }
-    var mode = state.jobKey == null ? "open" : key == null ? "close" : null;
+    var mode = state.jobKey == null && !state.identity ? "open" : key == null ? "close" : null;
     state.jobKey = key;
+    state.identity = workflowIdentity(key);
     writeHashJobKey(key, mode);
     if (key) {
       var meta = lookupJobMeta(key);
@@ -256,16 +308,31 @@
   }
 
   function clearOpen() {
-    if (state.jobKey == null) {
+    if (state.jobKey == null && !state.identity) {
       writeHashJobKey(null);
       return;
     }
     state.jobKey = null;
+    state.identity = null;
     writeHashJobKey(null, "close");
     dispatch("jb:role:closed", {});
   }
 
   function getOpen() {
+    if (state.identity) {
+      var live = indexForIdentity(state.identity);
+      if (live != null && live !== state.jobKey) {
+        state.jobKey = live;
+        writeHashJobKey(live);
+      }
+      return live;
+    }
+    // Upgrade index-only bookmarks when the current card is first available.
+    var identity = workflowIdentity(state.jobKey);
+    if (identity) {
+      state.identity = identity;
+      writeHashJobKey(state.jobKey);
+    }
     return state.jobKey;
   }
 
@@ -273,12 +340,15 @@
 
   function onHashChange() {
     var hk = readHashJobKey();
-    if (hk === state.jobKey) return;
+    var identity = readHashIdentity();
+    if (hk === state.jobKey && JSON.stringify(identity) === JSON.stringify(state.identity)) return;
     if (hk) {
       state.jobKey = hk;
-      dispatch("jb:role:opened", { jobKey: hk });
-    } else if (state.jobKey != null) {
+      state.identity = identity;
+      dispatch("jb:role:opened", { jobKey: getOpen() });
+    } else if (state.jobKey != null || state.identity) {
       state.jobKey = null;
+      state.identity = null;
       dispatch("jb:role:closed", {});
     }
   }
@@ -287,8 +357,9 @@
     var hk = readHashJobKey();
     if (hk) {
       state.jobKey = hk;
+      state.identity = readHashIdentity();
       // Defer the dispatch until listeners are attached.
-      var fire = function () { dispatch("jb:role:opened", { jobKey: hk }); };
+      var fire = function () { dispatch("jb:role:opened", { jobKey: getOpen() }); };
       if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", fire, { once: true });
       } else {
@@ -312,9 +383,10 @@
     get: getOpen,
     set: setOpen,
     clear: clearOpen,
+    hasIdentity: function () { return !!state.identity; },
   };
   ns.recents = {
-    list: readRecents,
+    list: listRecents,
     record: recordRecent,
     clear: clearRecents,
   };

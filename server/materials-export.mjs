@@ -5,11 +5,8 @@
  * format says the same words.
  *
  * Word (.docx) is hand-rolled OOXML in a tiny zip writer instead of a
- * dependency. Why: the document needs five parts and three paragraph
- * styles; the `docx` package would add ~2 MB and a transitive tree to a
- * repo whose CI gates on `npm audit --omit=dev`, for features (tables,
- * images, numbering) an ATS-safe resume must not use anyway. Node 24 ships
- * zlib.crc32 and deflateRawSync, which is all a zip needs.
+ * dependency. Node 24 ships zlib.crc32 and deflateRawSync, which is
+ * all the package needs for native paragraphs, lists and hyperlinks.
  */
 
 import { deflateRawSync, crc32 } from "node:zlib";
@@ -19,11 +16,12 @@ import { join } from "node:path";
 import { resolveApplicationDir } from "./application-materials.mjs";
 import { listRuns } from "./materials-history.mjs";
 import { RUNS_DIR } from "./materials-package.mjs";
-import { runsToText } from "./materials-render.mjs";
+import { contactLink, runsToText } from "./materials-render.mjs";
 
 /** @typedef {import("./materials-render.mjs").RenderModel} RenderModel */
 /** @typedef {import("./materials-render.mjs").Run} Run */
 /** @typedef {"resume" | "cover_letter"} ExportDoc */
+/** @typedef {Map<string, string>} Hyperlinks */
 
 /**
  * @param {string} message
@@ -131,6 +129,45 @@ function wPara(body, style) {
   return `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}${body}</w:p>`;
 }
 
+/** @param {string} text @param {string} href @param {Hyperlinks} links */
+function wLink(text, href, links) {
+  if (!text || !/^(https?:\/\/|mailto:|tel:)/i.test(href)) return wRun(text);
+  const id = links.get(href) || `Link${links.size + 1}`;
+  links.set(href, id);
+  return `<w:hyperlink r:id="${id}"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t xml:space="preserve">${xml(text)}</w:t></w:r></w:hyperlink>`;
+}
+
+/** @param {string} text @param {{text:string,href:string}[]} links @param {Hyperlinks} relationships */
+function linkedRuns(text, links, relationships) {
+  const spans = links.map(link => ({ ...link, start: text.indexOf(link.text) }))
+    .filter(link => link.text && link.start >= 0)
+    .sort((a, b) => a.start - b.start || b.text.length - a.text.length);
+  let cursor = 0;
+  let out = "";
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    out += wRun(text.slice(cursor, span.start)) + wLink(span.text, span.href, relationships);
+    cursor = span.start + span.text.length;
+  }
+  return out + wRun(text.slice(cursor));
+}
+
+/** @param {string} runs */
+function wBullet(runs) {
+  return `<w:p><w:pPr><w:pStyle w:val="ListBullet"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${runs}</w:p>`;
+}
+
+const PAGE_BREAK = "<w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>";
+const WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+const REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const NUMBERING_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering xmlns:w="${WORD_NS}">
+<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/>
+<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/><w:lvlJc w:val="left"/>
+<w:pPr><w:tabs><w:tab w:val="num" w:pos="360"/></w:tabs><w:ind w:left="360" w:hanging="220"/></w:pPr></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>`;
+
 const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="21"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="80" w:line="264" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
@@ -138,24 +175,30 @@ const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:basedOn w:val="Normal"/><w:pPr><w:spacing w:after="40"/></w:pPr><w:rPr><w:b/><w:sz w:val="36"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/><w:spacing w:before="200" w:after="60"/><w:outlineLvl w:val="0"/></w:pPr><w:rPr><w:b/><w:caps/><w:sz w:val="22"/></w:rPr></w:style>
 <w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="360" w:hanging="220"/></w:pPr></w:style>
+<w:style w:type="paragraph" w:styleId="Entry"><w:name w:val="Entry"/><w:basedOn w:val="Normal"/><w:pPr><w:keepNext/></w:pPr></w:style>
+<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="174F81"/><w:u w:val="single"/></w:rPr></w:style>
 </w:styles>`;
 
 /** @param {string} bodyXml */
 function documentXml(bodyXml) {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${bodyXml}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1008" w:right="1080" w:bottom="1008" w:left="1080" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+<w:document xmlns:w="${WORD_NS}" xmlns:r="${REL_NS}"><w:body>${bodyXml}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1008" w:right="1080" w:bottom="1008" w:left="1080" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
 }
 
 /**
  * @param {string} bodyXml
  * @param {string} title
+ * @param {Hyperlinks} links
+ * @param {boolean} compact
  */
-function packageParts(bodyXml, title) {
+function packageParts(bodyXml, title, links, compact) {
+  const hyperlinks = Array.from(links, ([href, id]) =>
+    `<Relationship Id="${id}" Type="${REL_NS}/hyperlink" Target="${xml(href)}" TargetMode="External"/>`).join("");
   return [
     {
       name: "[Content_Types].xml",
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>`,
     },
     {
       name: "_rels/.rels",
@@ -170,20 +213,22 @@ function packageParts(bodyXml, title) {
     {
       name: "word/_rels/document.xml.rels",
       data: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`,
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL_NS}/styles" Target="styles.xml"/><Relationship Id="rId2" Type="${REL_NS}/numbering" Target="numbering.xml"/>${hyperlinks}</Relationships>`,
     },
-    { name: "word/styles.xml", data: STYLES_XML },
+    { name: "word/styles.xml", data: compact ? STYLES_XML.replace('w:after="80" w:line="264"', 'w:after="55" w:line="240"') : STYLES_XML },
+    { name: "word/numbering.xml", data: NUMBERING_XML },
     { name: "word/document.xml", data: documentXml(bodyXml) },
   ];
 }
 
-/** @param {RenderModel} model */
-function headerParas(model) {
-  const contact = (model.identity.contact || []).map((c) => c.text).filter(Boolean).join(" | ");
+/** @param {RenderModel} model @param {Hyperlinks} links */
+function headerParas(model, links) {
+  const contact = (model.identity.contact || []).filter((c) => c.text)
+    .map((c) => wLink(c.text, contactLink(c), links)).join(wRun(" | "));
   return [
     wPara(wRun(model.identity.name), "Title"),
     model.identity.target ? wPara(wRun(model.identity.target)) : "",
-    contact ? wPara(wRun(contact)) : "",
+    contact ? wPara(contact) : "",
   ].join("");
 }
 
@@ -191,26 +236,29 @@ function headerParas(model) {
  * The resume as Word paragraphs: the same sections, order and words as
  * resume.txt, with metrics in bold.
  * @param {RenderModel} model
+ * @param {{links?: Hyperlinks, pageBreakBeforeSection?: number}} [options]
  */
-export function resumeDocumentXml(model) {
+export function resumeDocumentXml(model, { links = new Map(), pageBreakBeforeSection } = {}) {
   const resume = model.documents.resume;
   if (!resume) return "";
   /** @type {string[]} */
-  const parts = [headerParas(model)];
+  const parts = [headerParas(model, links)];
   const statement = resume.statement && resume.statement.runs;
   if (runsToText(statement)) parts.push(wPara(wRun("Summary"), "Heading1"), wPara(wRuns(statement)));
   if (resume.intro && Array.isArray(resume.intro.runs)) {
     parts.push(wPara(wRun("Profile"), "Heading1"), wPara(wRuns(resume.intro.runs)));
   }
-  for (const section of resume.sections || []) {
+  for (const [index, section] of (resume.sections || []).entries()) {
     if (section.kind === "readouts") continue;
     /** @type {string[]} */
     const body = [];
     for (const entry of section.entries || []) {
       const seat = runsToText(entry.seat);
       const meta = (entry.meta || []).filter(Boolean).join(" ");
-      body.push(wPara(wRun([entry.org, seat].filter(Boolean).join(", "), { bold: true }) + (meta ? wRun(`  ${meta}`) : "")));
-      const bullet = (/** @type {{ runs: Run[] }} */ b) => wPara(wRun("•\t") + wRuns(b.runs), "ListBullet");
+      const bullets = entry.bullets || [];
+      body.push(wPara(wRun([entry.org, seat].filter(Boolean).join(", "), { bold: true }) + (meta ? wRun(`  ${meta}`) : ""),
+        bullets.length || entry.line ? "Entry" : undefined));
+      const bullet = (/** @type {{ runs: Run[] }} */ b) => wBullet(wRuns(b.runs));
       if (Array.isArray(entry.roles) && entry.roles.length) {
         for (const role of entry.roles) {
           const ids = new Set(role.claimIds || []);
@@ -220,43 +268,52 @@ export function resumeDocumentXml(model) {
       } else {
         for (const b of entry.bullets || []) body.push(bullet(b));
       }
-      if (!(entry.bullets || []).length && entry.line) body.push(wPara(wRun(`•\t${entry.line}`), "ListBullet"));
+      if (!bullets.length && entry.line) body.push(wBullet(wRun(entry.line)));
     }
     for (const group of section.groups || []) body.push(wPara(wRun(`${group.label}: `, { bold: true }) + wRun(group.items.join(", "))));
     if (section.tokens && section.tokens.length) body.push(wPara(wRun(section.tokens.join(", "))));
     for (const line of section.lines || []) body.push(wPara(wRuns(line.runs)));
-    if (body.length) parts.push(wPara(wRun(section.label), "Heading1"), ...body);
+    if (body.length) {
+      if (index === pageBreakBeforeSection) parts.push(PAGE_BREAK);
+      parts.push(wPara(wRun(section.label), "Heading1"), ...body);
+    }
   }
   return parts.join("");
 }
 
 /**
  * @param {RenderModel} model
+ * @param {Hyperlinks} [links]
  */
-export function letterDocumentXml(model) {
+export function letterDocumentXml(model, links = new Map()) {
   const letter = model.documents.coverLetter;
   if (!letter) return "";
   /** @type {string[]} */
-  const parts = [headerParas(model)];
+  const parts = [headerParas(model, links)];
   for (const group of letter.rail || []) {
     if (group.lines && group.lines.length) parts.push(wPara(wRun(`${group.label}: `, { bold: true }) + wRun(group.lines.join(", "))));
   }
   parts.push(wPara(wRun(letter.salutation || "")));
-  for (const p of letter.paragraphs || []) parts.push(wPara(wRun(p.text)));
-  parts.push(wPara(wRun(letter.signoff || "Best,")), wPara(wRun(model.identity.name)));
+  for (const p of letter.paragraphs || []) parts.push(wPara(linkedRuns(p.text, p.links || [], links)));
+  parts.push(wPara(wRun(letter.signoff || "Best,")), wPara(wRun(letter.signature || model.identity.name)));
   return parts.join("");
 }
 
 /**
  * @param {RenderModel} model
  * @param {ExportDoc} doc
+ * @param {{compact?:boolean,pageBreakBeforeSection?:number}} [options]
  * @returns {Buffer}
  */
-export function buildDocx(model, doc) {
-  const body = doc === "resume" ? resumeDocumentXml(model) : letterDocumentXml(model);
+export function buildDocx(model, doc, { compact = false, pageBreakBeforeSection } = {}) {
+  /** @type {Hyperlinks} */
+  const links = new Map();
+  const body = doc === "resume"
+    ? resumeDocumentXml(model, { links, pageBreakBeforeSection })
+    : letterDocumentXml(model, links);
   if (!body) throw httpError(`This version has no ${doc === "resume" ? "resume" : "cover letter"} to export.`, 404, "doc_missing");
   const title = `${model.identity.name} — ${doc === "resume" ? "Resume" : "Cover letter"}`;
-  return zipFiles(packageParts(body, title));
+  return zipFiles(packageParts(body, title, links, compact));
 }
 
 /**

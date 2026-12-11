@@ -986,7 +986,10 @@ async function serveDashboardConfig(req, res, dashboardConfigPath) {
  * it leaves an explicit user value alone. local-server.js reads it.
  */
 const DESKTOP_RUNTIME_MARKER =
-  '\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (c && !c.jobBoredRuntime) c.jobBoredRuntime = "desktop"; })();\n';
+  '\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (c && !c.jobBoredRuntime) c.jobBoredRuntime = "desktop";' +
+  /* The desktop API runs the role workflow (runtime-env JOBBORED_WORKFLOW),
+     so its dashboard shows the tabbed dossier unless the user turned it off. */
+  ' if (c && c.roleWorkflowEnabled === undefined) c.roleWorkflowEnabled = true; })();\n';
 
 async function serveStatic(urlPath, res, { req, dashboardConfigPath } = {}) {
   if (urlPath === "/config.js") {
@@ -2436,7 +2439,7 @@ export function buildPingBody(env = process.env, version = readPackageVersion())
     ok: true,
     version,
     runtime: desktop ? "desktop" : "source",
-    routes: [...PING_ROUTES],
+    routes: env?.JOBBORED_PREVIEW === "1" ? ["ping"] : [...PING_ROUTES],
     ...(desktopVersion ? { desktopVersion } : {}),
   };
 }
@@ -3601,6 +3604,7 @@ function createRequestHandler({
   // CNAME nor the build's version changes while the process lives.
   const pagesOrigin = pagesHostedOriginFromCnameText(readPagesCnameFile());
   const pingBody = buildPingBody();
+  const workflowPreview = process.env.JOBBORED_PREVIEW === "1";
   return (req, res) => {
     bindTailnetStatusResolver(req, tailnetStatusResolver);
     // BEAUDIT E1/G2/G3: one Host gate for every route. A DNS-rebound page
@@ -3660,6 +3664,12 @@ function createRequestHandler({
         return;
       }
       handlePing(req, res, pagesOrigin, pingBody);
+      return;
+    }
+
+    if (workflowPreview && (pathname.startsWith("/__proxy/") || isProfileApiPath(pathname) || pathname === "/discovery-local-bootstrap.json")) {
+      res.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: false, code: "preview_only", error: "This local preview uses sample jobs and the workflow service." }));
       return;
     }
 

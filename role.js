@@ -152,9 +152,64 @@
     } catch (e) { return vm; }
   }
 
+  function restoreReview(region, review) {
+    var tabs = Array.from(region.querySelectorAll("[data-doc-tab]"));
+    if (review.tab && tabs.some(function (b) { return b.getAttribute("data-doc-tab") === review.tab; })) {
+      tabs.forEach(function (b) { b.setAttribute("aria-pressed", b.getAttribute("data-doc-tab") === review.tab ? "true" : "false"); });
+      Array.from(region.querySelectorAll("[data-doc-review]")).forEach(function (panel) { panel.hidden = panel.getAttribute("data-doc-review") !== review.tab; });
+    }
+    Array.from(region.querySelectorAll("[data-doc-review]")).forEach(function (panel) {
+      var kind = panel.getAttribute("data-doc-review");
+      var version = panel.getAttribute("data-packet-version") || "";
+      var editor = panel.querySelector("[data-doc-editor]");
+      var toggle = panel.querySelector("[data-doc-edit]");
+      if (editor && toggle && review.open[kind + "@" + version]) {
+        editor.hidden = false;
+        toggle.hidden = true;
+        toggle.setAttribute("aria-expanded", "true");
+      }
+      Array.from(panel.querySelectorAll("[data-revise-paragraph]")).forEach(function (area, index) {
+        var saved = review.paragraphs[version + ":" + index];
+        if (typeof saved === "string") area.value = saved;
+      });
+      Array.from(panel.querySelectorAll("[data-revise-claim]")).forEach(function (input) {
+        var saved = review.claims[version + ":" + input.value];
+        if (typeof saved === "boolean") input.checked = saved;
+      });
+    });
+  }
+
   function renderDossier(region, rawVm) {
     var vm = reviewedVm(rawVm);
     var job = (vm && vm.job) || {};
+    var key = job.jobKey || getCurrentJobKey();
+    var draftInputs = {};
+    var disclosures = {};
+    /* Document review state survives a re-render of the same packet: the
+       chosen document, an open editor and its unsaved changes. */
+    var review = null;
+    if (region.__jbDossierKey === key && typeof region.querySelectorAll === "function") {
+      var reviewPanels = Array.from(region.querySelectorAll("[data-doc-review]"));
+      if (reviewPanels.length) {
+        review = { tab: "", open: {}, paragraphs: {}, claims: {} };
+        reviewPanels.forEach(function (panel) {
+          var kind = panel.getAttribute("data-doc-review");
+          var version = panel.getAttribute("data-packet-version") || "";
+          if (!panel.hidden) review.tab = kind;
+          var editor = panel.querySelector("[data-doc-editor]");
+          review.open[kind + "@" + version] = Boolean(editor && !editor.hidden);
+          Array.from(panel.querySelectorAll("[data-revise-paragraph]")).forEach(function (area, index) { review.paragraphs[version + ":" + index] = area.value; });
+          Array.from(panel.querySelectorAll("[data-revise-claim]")).forEach(function (input) { review.claims[version + ":" + input.value] = input.checked; });
+        });
+      }
+      Array.from(region.querySelectorAll("[data-workflow-input]")).forEach(function (control) {
+        draftInputs[control.getAttribute("data-workflow-input")] = control.value;
+      });
+      Array.from(region.querySelectorAll("[data-case-disclosure]")).forEach(function (details) {
+        disclosures[details.getAttribute("data-case-disclosure")] = details.open;
+      });
+    }
+    region.__jbDossierKey = key;
 
     region.innerHTML = '' +
       '<div class="dossier">' +
@@ -167,10 +222,20 @@
     var mount = region.querySelector('[data-mount="brief"]');
     var Case = root.JobBoredCase;
     if (mount && Case && Case.model && typeof Case.render === "function") {
-      var key = job.jobKey || getCurrentJobKey();
       var deps = Case.model.collectDeps(key);
       deps.vm = vm;
       Case.render(mount, Case.model.buildCaseModel(key, deps));
+      if (typeof region.querySelectorAll === "function") {
+        Array.from(region.querySelectorAll("[data-workflow-input]")).forEach(function (control) {
+          var name = control.getAttribute("data-workflow-input");
+          if (Object.hasOwn(draftInputs, name)) control.value = draftInputs[name];
+        });
+        Array.from(region.querySelectorAll("[data-case-disclosure]")).forEach(function (details) {
+          var name = details.getAttribute("data-case-disclosure");
+          if (Object.hasOwn(disclosures, name)) details.open = disclosures[name];
+        });
+        if (review) restoreReview(region, review);
+      }
       /* A render replaces the People rows, so a saved mark that is still
          inside its 1.6s window is re-painted rather than lost (ground rule:
          anything painted outside the renderer must survive a re-render). */
@@ -283,6 +348,10 @@
       while (t && t !== region) {
         var action = t.getAttribute && t.getAttribute("data-action");
         if (action === "close-role") { closeRole(); return; }
+        if (action && action.indexOf("workflow-") === 0 && root.JobBoredCase && root.JobBoredCase.handleWorkflowClick) {
+          root.JobBoredCase.handleWorkflowClick(region, t, action.slice(9), getCurrentJobKey());
+          return;
+        }
         /* Stage stepper (spec §5): the rendered "now" step is the only
            source of the from-stage, so a step that is already current
            is a no-op rather than a self-move. */
@@ -370,6 +439,9 @@
       var original = input.getAttribute("data-original") || "";
       var value = input.value.trim();
       if (value === original) return;
+      /* A date the input couldn't show (data-unparsed) reads as "", so an
+         untouched field must not clear it in the Sheet. */
+      if (!value && input.getAttribute("data-unparsed")) return;
       dispatch("jb:role:writeback", { jobKey: jobKey, field: field, value: value });
       /* Re-seed the baseline so a date input's change + blur pair — or any
          second commit before the next render — cannot write twice. */
@@ -472,7 +544,7 @@
   // the swallowed render is QUEUED, not dropped: it flushes on focusout so the
   // dossier never sits stale after the user stops typing. Scoped to ONLY an
   // edit-surface activeElement so genuine updates (e.g. enrichment) still land.
-  var EDIT_SURFACE_SELECTOR = '[data-action="edit-field"], [data-action="notes"]';
+  var EDIT_SURFACE_SELECTOR = '[data-action="edit-field"], [data-action="notes"], [data-workflow-input], [data-revise-paragraph], [data-revise-claim]';
   var hasPendingRender = false;
   var pendingRenderKey = null;
 
@@ -488,7 +560,7 @@
      and focus falls to <body>, ejecting a keyboard user to the top of the
      document mid-task. So record what had focus by identity (the attributes
      the renderer re-emits, never the node) and re-focus its replacement. */
-  var FOCUS_IDENTITY_ATTRS = ["data-action", "data-stage", "data-field", "data-value", "data-doc", "data-feature"];
+  var FOCUS_IDENTITY_ATTRS = ["data-action", "data-stage", "data-field", "data-value", "data-doc", "data-feature", "data-case-disclosure"];
 
   function focusIdentity(region) {
     var ae = document.activeElement;
@@ -498,7 +570,7 @@
        replace it after the opening focus hand-off just like any control. */
     if (ae.matches && ae.matches(".case__title-h")) return ".case__title-h";
     var action = ae.getAttribute("data-action");
-    if (!action) return null;
+    if (!action && !ae.getAttribute("data-case-disclosure")) return null;
     var selector = "";
     for (var i = 0; i < FOCUS_IDENTITY_ATTRS.length; i++) {
       var name = FOCUS_IDENTITY_ATTRS[i];
@@ -521,13 +593,14 @@
     if (!shouldRun()) return;
     var region = getRegion();
     if (!region) return;
-    if (editSurfaceFocusedIn(region)) {
+    if (String(region.__jbDossierKey) === String(jobKey) && editSurfaceFocusedIn(region)) {
       hasPendingRender = true;
       pendingRenderKey = jobKey;
       return;
     }
     var focused = focusIdentity(region);
     if (!jobKey) {
+      region.__jbDossierKey = null;
       renderEmpty(region);
       return;
     }
@@ -567,6 +640,7 @@
   function onOpened(e) {
     var key = e && e.detail && e.detail.jobKey;
     renderForKey(key);
+    if (key != null && root.JBRoleWorkflow) root.JBRoleWorkflow.refresh(key).catch(function () {});
     root.setTimeout(focusHeading, 0);
   }
   function onClosed() {
@@ -574,10 +648,11 @@
   }
 
   function rerenderOpenRole() {
-    var key = root.JobBoredFlowing
-      && root.JobBoredFlowing.openRole
-      && root.JobBoredFlowing.openRole.get();
-    if (key) renderForKey(key);
+    var open = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
+    if (!open) return;
+    var key = open.get();
+    if (key != null && key !== "") renderForKey(key);
+    else if (typeof open.hasIdentity === "function" && open.hasIdentity()) renderForKey(null);
   }
 
   function init() {
@@ -601,6 +676,7 @@
     if (document && document.addEventListener) {
       document.addEventListener("jb:pipeline:rendered", rerenderOpenRole);
       document.addEventListener("jb:write:succeeded", onWriteSucceeded);
+      document.addEventListener("jb:workflow:changed", rerenderOpenRole);
     }
     /* When app.js finishes scrape + Gemini enrichment for a role, the row
        gains the new fields and the pipeline re-renders; re-render the

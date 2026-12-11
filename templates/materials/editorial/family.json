@@ -2,7 +2,7 @@
   "id": "editorial",
   "label": "Editorial",
   "description": "A magazine profile. Bodoni display type, the statement as a pull quote, and a logo-anchored timeline.",
-  "version": "1.4",
+  "version": "1.5",
   "documents": { "resume": "resume.html", "coverLetter": "cover-letter.html" },
   "stylesheet": "editorial.css",
   "fonts": ["Bodoni Moda", "Source Sans 3"],
@@ -23,7 +23,7 @@
     "letterLadder": ["css:tight-1", "drop_pull_quote", "css:tight-2", "css:tight-3"]
   },
   "budgets": { "visibleWords": [340, 500], "featuredEmployers": 3, "bulletsPerFeatured": [2, 5], "letterWords": [120, 200] },
-  "reads": ["logo", "intro", "headline", "pullQuote", "ventures", "toolkit", "credentials"],
+  "reads": ["logo", "intro", "headline", "pullQuote", "ventures", "toolkit", "credentials", "projects", "recognition", "languages"],
   "signatureMoves": [
     "Bodoni Moda display type against Source Sans 3 text; every figure stays in the text face.",
     "The positioning statement as a pull quote beside the name.",

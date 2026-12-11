@@ -2,10 +2,8 @@
  * "Your voice": the voice guide the materials pipeline reads, stored as
  * Markdown at ~/.jobbored/profile/voice.md.
  *
- * The path is the one server/materials-pipeline.mjs readVoiceOverride()
- * reads (homedir() + .jobbored/profile/voice.md), so a guide saved here is
- * the guide drafting uses. This module only captures and stores it; how a
- * draft uses it lives in the pipeline.
+ * The editor and materials writer share the same profile path in the
+ * configured JobBored home. This module captures and stores the legacy guide.
  *
  * Writes never lose a guide:
  *   - a save goes to a temp file beside the target and is renamed over it
@@ -18,8 +16,8 @@
  */
 import { existsSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname } from "node:path";
+import { voiceProfilePath } from "./materials-voice-profile.mjs";
 
 import "./profile-voice-shared.js";
 
@@ -41,7 +39,7 @@ export const { normalizeVoiceText, countWords, voiceProblem } = shared;
 
 /** Where the guide lives: the path the materials pipeline reads. */
 export function resolveVoicePath() {
-  return join(homedir(), ".jobbored", "profile", "voice.md");
+  return voiceProfilePath();
 }
 
 /**
