@@ -1,7 +1,8 @@
 /* ── Fit Profile overlay (Task #5) ──────────────────────────────────────── */
 .fit-profile-empty-banner {
-  background: var(--surface-warning, #fff4e0);
-  border-radius: var(--radius-md, 8px);
+  /* PAINT O: a .jb-banner[data-tone="warn"] look — tint fill, hairline. */
+  background: var(--jb-warn-tint);
+  border-radius: var(--jb-radius-sm);
   padding: 12px 16px;
   margin-bottom: 12px;
   display: flex;
@@ -9,26 +10,48 @@
   justify-content: space-between;
   gap: 12px;
   font-size: var(--text-sm);
-  border: 1px solid rgba(201, 122, 0, 0.18);
+  border: 1px solid color-mix(in srgb, var(--jb-amber) 40%, transparent);
 }
 
 .fit-profile-empty-banner__text {
-  color: var(--text, #2a2a2a);
+  color: var(--jb-ink);
 }
 
 .fit-profile-empty-banner__cta {
   flex-shrink: 0;
-  padding: 6px 12px;
-  border-radius: var(--radius-sm, 6px);
-  background: var(--accent, #c97a00);
-  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  /* The kit secondary button (.jb-btn--secondary.jb-btn--sm). */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
   font-weight: 600;
   text-decoration: none;
   font-size: var(--text-xs);
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .fit-profile-empty-banner__cta:hover {
-  filter: brightness(1.08);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.fit-profile-empty-banner__cta:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fit-profile-empty-banner__cta:hover,
+  .fit-profile-empty-banner__cta:active {
+    transform: none;
+  }
 }
 
 .fit-profile-run-override-row {
@@ -41,20 +64,20 @@
 
 .fit-profile-run-override-badge {
   font-size: 11px;
-  color: var(--text-muted, #888);
+  color: var(--text-muted, var(--jb-ink-3));
   margin-left: 0;
   visibility: hidden;
 }
 
 .fit-profile-run-override-badge.is-modified {
   visibility: visible;
-  color: var(--accent, #c97a00);
+  color: var(--jb-amber-ink);
 }
 
 .fit-profile-run-override-reset {
   background: none;
   border: none;
-  color: var(--text-muted, #888);
+  color: var(--text-muted, var(--jb-ink-3));
   font-size: 11px;
   cursor: pointer;
   padding: 0;
@@ -62,22 +85,23 @@
 }
 
 .fit-profile-run-override-reset:hover {
-  color: var(--text, #2a2a2a);
+  color: var(--text, var(--jb-navy));
 }
 
 .fit-profile-tuning-section {
-  border: 1px solid var(--border, #e8e8e8);
-  border-radius: var(--radius-md, 8px);
+  /* A nested group: hairline and desk fill (edge budget). */
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
   padding: 12px;
   margin-top: 12px;
-  background: var(--surface, #fff);
+  background: var(--jb-paper-2);
 }
 
 .fit-profile-tuning-section > summary {
   cursor: pointer;
   font-weight: 600;
   font-size: 13px;
-  color: var(--text, #2a2a2a);
+  color: var(--text, var(--jb-navy));
   list-style: none;
 }
 
@@ -88,7 +112,7 @@
 .fit-profile-tuning-section > summary::before {
   content: "▸ ";
   font-size: 10px;
-  color: var(--text-muted, #888);
+  color: var(--text-muted, var(--jb-ink-3));
 }
 
 .fit-profile-tuning-section[open] > summary::before {
@@ -98,7 +122,7 @@
 .fit-profile-tuning-section__lede {
   margin: 8px 0 12px;
   font-size: var(--text-xs);
-  color: var(--text-muted, #888);
+  color: var(--text-muted, var(--jb-ink-3));
   line-height: 1.4;
 }
 
@@ -110,7 +134,7 @@
   justify-content: flex-end;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  background: rgba(255, 255, 255, 0.96);
+  background: color-mix(in srgb, var(--jb-paper) 96%, transparent);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border-top: 1px solid var(--border);
