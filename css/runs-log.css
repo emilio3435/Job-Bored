@@ -4,6 +4,16 @@
    Tokens: --space-*, --text-*, --radius-*, --status-{ok,warn,err,info}
    ============================================ */
 
+/* PAINT: the runs log is a floating layer — ink edge plus float shadow.
+   Scoped on the panel's own class so the shared modal chassis is untouched. */
+.modal-card.runs-modal {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-float);
+}
+
 .runs-modal {
   width: min(1080px, calc(100vw - 2rem));
   max-width: min(1080px, calc(100vw - 2rem));
@@ -18,6 +28,15 @@
 .runs-modal .runs-filters,
 .runs-modal .runs-status {
   flex-shrink: 0;
+}
+
+/* PAINT: the two header actions get breathing room from the filters (they
+   touched the Trigger legend), and space for their solid shadows. */
+#runsModal .runs-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-4);
 }
 
 /* Filter bar: trigger + status chip groups, reload on the right */
@@ -44,7 +63,8 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   text-transform: uppercase;
-  color: var(--text-faint);
+  font-family: var(--jb-font-mono);
+  color: var(--jb-ink-3);
   padding: 0;
   margin-bottom: var(--space-1);
 }
@@ -62,22 +82,30 @@
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: 1.3;
-  color: var(--text-muted);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 9999px;
+  /* PAINT: a pressable chip — ink edge, pop shadow, lift and press. */
+  color: var(--jb-ink-2);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-pill);
+  box-shadow: var(--jb-shadow-pop);
   cursor: pointer;
   transition:
-    color var(--transition),
-    background var(--transition),
-    border-color var(--transition),
-    box-shadow var(--transition);
+    color 120ms var(--jb-ease),
+    background-color 120ms var(--jb-ease),
+    transform 120ms var(--jb-ease),
+    box-shadow 120ms var(--jb-ease);
 }
 
 .runs-filter-chip:hover {
-  color: var(--text);
-  background: var(--surface-hover);
-  border-color: var(--border-bright);
+  color: var(--jb-ink);
+  background: var(--jb-paper-2);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.runs-filter-chip:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .runs-filter-chip:focus-visible {
@@ -85,16 +113,16 @@
   outline-offset: 2px;
 }
 
+/* The chosen filter fills with the action colour, like aria-pressed on .jb-chip. */
 .runs-filter-chip.is-active {
-  color: var(--jb-on-accent);
-  background: var(--accent);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(89, 203, 137, 0.18);
+  color: var(--jb-on-action);
+  background: var(--jb-action);
+  font-weight: 600;
 }
 
 .runs-filter-chip.is-active:hover {
-  background: var(--accent-hover);
-  border-color: var(--accent-hover);
+  color: var(--jb-on-action);
+  background: var(--jb-action);
 }
 
 .runs-refresh-btn {
@@ -106,20 +134,29 @@
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  /* PAINT: same coat as .jb-btn--secondary. */
+  min-height: 36px;
+  color: var(--jb-navy);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-pop);
   cursor: pointer;
   transition:
-    color var(--transition),
-    background var(--transition),
-    border-color var(--transition);
+    background-color 120ms var(--jb-ease),
+    transform 120ms var(--jb-ease),
+    box-shadow 120ms var(--jb-ease);
 }
 
 .runs-refresh-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--border-bright);
+  background: var(--jb-paper-2);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.runs-refresh-btn:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .runs-refresh-btn:focus-visible {
@@ -131,7 +168,7 @@
    snug against the filters. */
 .runs-status {
   font-size: var(--text-sm);
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
   margin-bottom: var(--space-2);
   min-height: 0;
   line-height: 1.5;
@@ -142,15 +179,15 @@
 }
 
 .runs-status--warn {
-  color: var(--status-warn);
+  color: var(--jb-warn);
 }
 
 .runs-status--error {
-  color: var(--status-err);
+  color: var(--jb-err);
 }
 
 .runs-status--ok {
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
 }
 
 /* The scroll region — the header is sticky against this wrap, not the
@@ -158,9 +195,10 @@
 .runs-table-wrap {
   flex: 1 1 auto;
   overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
+  /* PAINT: a table inside a floating layer sits on a hairline (edge budget). */
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
   min-height: 0;
 }
 
@@ -177,12 +215,13 @@
   z-index: 1;
   text-align: left;
   padding: var(--space-3);
-  background: var(--surface-2);
-  border-bottom: 1px solid var(--border);
-  color: var(--text-muted);
+  background: var(--jb-paper-2);
+  border-bottom: 1px solid var(--jb-line);
+  color: var(--jb-ink-3);
+  font-family: var(--jb-font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
   cursor: pointer;
@@ -191,8 +230,8 @@
 }
 
 .runs-table thead th:hover {
-  color: var(--text);
-  background: var(--surface-hover);
+  color: var(--jb-ink);
+  background: var(--jb-paper-3);
 }
 
 .runs-table thead th:focus-visible {
@@ -202,9 +241,9 @@
 
 .runs-table tbody td {
   padding: var(--space-3);
-  border-bottom: 1px solid var(--divider);
+  border-bottom: 1px solid var(--jb-line-soft);
   vertical-align: middle;
-  color: var(--text);
+  color: var(--jb-ink);
   line-height: 1.45;
 }
 
@@ -213,15 +252,15 @@
 }
 
 .runs-table tbody tr:hover td {
-  background: var(--surface-hover);
+  background: var(--jb-paper-2);
 }
 
 .runs-table tbody tr:nth-child(even) td {
-  background: rgba(241, 245, 249, 0.45);
+  background: color-mix(in srgb, var(--jb-paper-2) 55%, transparent);
 }
 
 .runs-table tbody tr:nth-child(even):hover td {
-  background: var(--surface-hover);
+  background: var(--jb-paper-2);
 }
 
 /* Column-scoped hierarchy:
@@ -229,13 +268,13 @@
    - cols 4-7 are metrics (duration, companies, leads, updated).
    - col 8 Source + col 9 Variation Key are secondary (muted, mono where relevant). */
 .runs-table tbody td:nth-child(1) {
-  color: var(--text);
+  color: var(--jb-ink);
   font-weight: 500;
   white-space: nowrap;
 }
 
 .runs-table tbody td:nth-child(2) {
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
 }
 
 .runs-table tbody td:nth-child(4),
@@ -245,33 +284,33 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum";
-  color: var(--text);
+  color: var(--jb-ink);
 }
 
 .runs-table tbody td:nth-child(8),
 .runs-table tbody td:nth-child(9) {
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs);
 }
 
 .runs-table tbody td:nth-child(9) code {
   font-family: var(--font-mono);
   font-size: 0.95em;
-  color: var(--text-muted);
-  background: var(--surface-2);
+  color: var(--jb-ink-2);
+  background: var(--jb-paper-2);
   padding: 2px var(--space-1);
-  border-radius: var(--radius-sm);
+  border-radius: var(--jb-radius-xs);
 }
 
 /* Failure rows get a subtle red wash that survives zebra striping. */
 .runs-row--failure td,
 .runs-table tbody tr.runs-row--failure:nth-child(even) td {
-  background: rgba(220, 38, 38, 0.06);
+  background: color-mix(in srgb, var(--jb-err-tint) 55%, var(--jb-paper));
 }
 
 .runs-row--failure:hover td,
 .runs-table tbody tr.runs-row--failure:nth-child(even):hover td {
-  background: rgba(220, 38, 38, 0.1);
+  background: var(--jb-err-tint);
 }
 
 /* Status badges — one pill per enum value. Colors come from the
@@ -283,33 +322,31 @@
   font-weight: 600;
   line-height: 1.4;
   letter-spacing: 0.01em;
-  border-radius: 9999px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-pill);
   text-transform: capitalize;
   white-space: nowrap;
 }
 
+/* Opaque *-tint fills keep the label at 4.5:1 in Paper and Night. */
 .runs-status-badge--success {
-  color: var(--status-ok);
-  background: var(--status-ok-bg);
-  border: 1px solid var(--status-ok-border);
+  color: var(--jb-ok);
+  background: var(--jb-ok-tint);
 }
 
 .runs-status-badge--partial {
-  color: var(--status-warn);
-  background: var(--status-warn-bg);
-  border: 1px solid var(--status-warn-border);
+  color: var(--jb-warn);
+  background: var(--jb-warn-tint);
 }
 
 .runs-status-badge--failure {
-  color: var(--status-err);
-  background: var(--status-err-bg);
-  border: 1px solid var(--status-err-border);
+  color: var(--jb-err);
+  background: var(--jb-err-tint);
 }
 
 .runs-status-badge--in_progress {
-  color: var(--status-info);
-  background: var(--status-info-bg);
-  border: 1px solid var(--status-info-border);
+  color: var(--jb-info);
+  background: var(--jb-info-tint);
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -329,7 +366,7 @@
 .runs-error-cell {
   max-width: 22rem;
   font-size: var(--text-xs);
-  color: var(--status-err);
+  color: var(--jb-err);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -337,25 +374,25 @@
 
 .runs-error-cell:empty::before {
   content: "—";
-  color: var(--text-faint);
+  color: var(--jb-ink-3);
 }
 
 /* Ghost row for an in-flight manual run (Job 2). Lives client-side only,
    removed once the real row lands from Sheets. */
 .runs-row--in-progress td {
-  background: rgba(0, 100, 130, 0.06) !important;
+  background: var(--jb-info-tint) !important;
   font-style: italic;
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
 }
 
 .runs-row--in-progress td:nth-child(1) {
-  color: var(--text);
+  color: var(--jb-ink);
   font-style: normal;
   font-weight: 500;
 }
 
 .runs-row--in-progress .runs-dash {
-  color: var(--text-faint);
+  color: var(--jb-ink-3);
 }
 
 /* Skeleton rows for the first fetch so the modal doesn't flash empty. */
@@ -366,8 +403,8 @@
 .runs-row--skeleton .runs-skeleton-bar {
   display: block;
   height: 0.75rem;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  border-radius: var(--jb-radius-xs);
+  background: var(--jb-paper-3);
   animation: skeletonPulse 1.4s ease-in-out infinite;
 }
 
@@ -391,35 +428,30 @@
   gap: var(--space-3);
   padding: var(--space-10) var(--space-5);
   text-align: center;
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
 }
 
+/* PAINT: the icon slot now holds the bean (.jb-empty__bean). */
 .runs-empty__icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  background: var(--accent-dim);
-  color: var(--accent);
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  line-height: 0;
 }
 
 .runs-empty__icon svg {
-  width: 22px;
-  height: 22px;
+  display: block;
 }
 
-.runs-empty__title {
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: var(--text);
+#runsModal .runs-empty__title {
+  font: 700 var(--jb-type-title)/1.1 var(--jb-font-display);
+  color: var(--jb-navy);
   margin: 0;
 }
 
-.runs-empty__hint {
+#runsModal .runs-empty__hint {
   font-size: var(--text-sm);
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
   margin: 0;
   max-width: 36ch;
   line-height: 1.5;
@@ -1251,5 +1283,75 @@
 @media (prefers-reduced-motion: reduce) {
   #runsModal .runs-story[data-reveal] :is(.runs-funnel__bar, .runs-timeline__bar, .runs-fit__bin) {
     animation: none;
+  }
+}
+
+/* PAINT: the legacy button families inside #runsModal wear the .jb-btn coat
+   (same tokens), scoped here so the shared chassis sheets stay untouched.
+   Primary actions here are positive side actions ("Run discovery"): the
+   .jb-btn--accent look, dark text on mint. */
+#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--jb-space-2);
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 14px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  font-family: var(--jb-font-body);
+  font-size: var(--jb-type-small);
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 1;
+  cursor: pointer;
+  transition:
+    transform 120ms var(--jb-ease),
+    box-shadow 120ms var(--jb-ease),
+    background-color 120ms var(--jb-ease);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)) {
+  background: var(--jb-accent);
+  color: var(--jb-on-accent);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):hover:not(:disabled) {
+  opacity: 1;
+  transform: translate(-2px, -2px);
+  box-shadow: var(--jb-shadow-lift);
+}
+
+#runsModal :is(.btn-modal-secondary, .btn-discovery-setup--secondary):hover:not(:disabled) {
+  background: var(--jb-paper-2);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)):hover:not(:disabled) {
+  background: var(--jb-mint-hover);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: var(--jb-shadow-rest);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):is(:hover, :active) {
+    transform: none;
   }
 }
