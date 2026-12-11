@@ -310,7 +310,7 @@
       renderRung(
         "download",
         "On a Mac",
-        "Download the app, open it, then come back and press Open JobBored.",
+        "Download the app and open it. It runs from the briefcase in your menu bar; if JobBored doesn\u2019t open in your browser, come back and press Open JobBored.",
         download,
       ),
     );
