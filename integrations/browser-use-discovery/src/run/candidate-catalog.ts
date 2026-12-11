@@ -13,7 +13,7 @@ import {
   normalizeLeadUrl,
 } from "../normalize/lead-normalizer.ts";
 import { runPreFilter } from "../normalize/profile-aware-scorer.ts";
-import { compareNormalizedLeads, isRemoteNotStated, tagRemoteNotStated } from "./lead-ranking.ts";
+import { compareNormalizedLeads } from "./lead-ranking.ts";
 import { normalizeCompanyKey } from "../discovery/company-keys.ts";
 import {
   computeListingFingerprint,
@@ -338,11 +338,7 @@ export async function selectBacklogPromotions(input: {
     // examined) until the slots fill, the backlog runs out, or the cap hits.
     const pageSize = Math.max(input.slots * 3, 1);
     let considered = 0;
-    // "Remote not stated" leads rank after confirmed-remote ones, so they do
-    // not end the paging: a confirmed-remote row further down still gets
-    // its chance at the slots (r2 B5). The examined-row cap bounds the read.
-    const confirmedCount = () => eligible.filter((entry) => !isRemoteNotStated(entry.lead)).length;
-    while (confirmedCount() < input.slots && considered < BACKLOG_MAX_EXAMINED_ROWS) {
+    while (eligible.length < input.slots && considered < BACKLOG_MAX_EXAMINED_ROWS) {
       const limit = Math.min(pageSize, BACKLOG_MAX_EXAMINED_ROWS - considered);
       const rows = await listBacklog({
         sheetId: input.sheetId,
@@ -388,9 +384,6 @@ export async function selectBacklogPromotions(input: {
             skip(preFilter.reason);
             continue;
           }
-          // Stage 2c: a promoted lead carries the same flag and rank as a
-          // fresh one, so it sorts after confirmed-remote leads below.
-          if (preFilter.flags?.includes("remote_not_stated")) tagRemoteNotStated(lead);
         }
         if (isDeadLink && (await isDeadLink(lead.url, input.now))) {
           skip("dead_link");

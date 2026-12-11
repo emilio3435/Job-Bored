@@ -162,49 +162,23 @@ export function inferRemoteBucket(input) {
   const explicit = normalizeRemoteBucket(input.remoteBucket);
   if (explicit !== "unknown") return explicit;
 
-  const haystack = remoteHaystack(input);
-  if (!haystack) return "unknown";
-  const unnegated = stripDeniedRemoteSignals(haystack);
-  if (REMOTE_LOCATION_PATTERN.test(unnegated)) return "remote";
-  if (HYBRID_LOCATION_PATTERN.test(unnegated)) return "hybrid";
-  if (ONSITE_LOCATION_PATTERN.test(unnegated)) return "onsite";
-  return "unknown";
-}
-
-/**
- * True when the listing mentions remote work only to deny it ("This is not a
- * remote position"). inferRemoteBucket reports such a listing as "unknown";
- * remote-only gates use this to reject it rather than flag it "remote not
- * stated" (Stage 2c).
- * @param {{ remoteBucket?: string, location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input
- */
-export function deniesRemote(input) {
-  if (normalizeRemoteBucket(input.remoteBucket) !== "unknown") return false;
-  // "work-from-home" and "work from home" read the same here (r2 B4).
-  const haystack = remoteHaystack(input).replace(/(?<=[a-z])-(?=[a-z])/g, " ");
-  if (!haystack || !REMOTE_LOCATION_PATTERN.test(haystack)) return false;
-  return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
-}
-
-/** @param {{ location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input */
-function remoteHaystack(input) {
-  return normalizeLocationText(
+  const haystack = normalizeLocationText(
     [input.location, input.descriptionText, input.fitAssessment, input.title]
       .map((value) => stripHtml(value || ""))
       .filter(Boolean)
       .join(" "),
   );
-}
 
-/**
- * Remove denied remote signals without hiding a separate positive remote clause.
- * @param {string} haystack
- */
-function stripDeniedRemoteSignals(haystack) {
+  if (!haystack) return "unknown";
+  // Remove denied signals without hiding a separate positive remote clause.
   const remoteSignal = REMOTE_LOCATION_PATTERN.source;
-  return haystack
+  const unnegated = haystack
     .replace(new RegExp(`\\b(?:no|not(?!\\s+only\\b)|never|without|cannot|\\w+n['’]t|non)(?:\\s+(?:eligible\\s+for|(?:currently\\s+)?be|offer)|\\s*(?:…|\\.{3}))?(?:\\s+(?:a|an))?(?:\\s+fully)?[\\s-]+${remoteSignal}`, "gi"), " ")
     .replace(new RegExp(`${remoteSignal}(?:\\s+(?:work|working|position|role))?\\s+(?:(?:is|are)\\s+(?:not|never)|(?:is|are)n['’]t)\\s+(?:available|offered|allowed|an?\\s+option)\\b`, "gi"), " ");
+  if (REMOTE_LOCATION_PATTERN.test(unnegated)) return "remote";
+  if (HYBRID_LOCATION_PATTERN.test(unnegated)) return "hybrid";
+  if (ONSITE_LOCATION_PATTERN.test(unnegated)) return "onsite";
+  return "unknown";
 }
 
 /**
@@ -311,13 +285,7 @@ const SPONSORSHIP_DENY_PHRASES = [
  */
 
 /**
- * A pass that the profile wants marked: `remote_not_stated` when a
- * remote_only profile keeps a listing that does not say whether it is remote.
- * @typedef {"remote_not_stated"} PreFilterFlag
- */
-
-/**
- * @typedef {{ pass: true, flags?: PreFilterFlag[] } | {
+ * @typedef {{ pass: true } | {
  *   pass: false,
  *   reason: "skip_title_match" | "work_mode_mismatch" | "location_outside_acceptable" | "work_auth_mismatch" | "salary_below_floor" | "salary_missing_but_required",
  *   detail: string,
@@ -350,17 +318,11 @@ export function runPreFilter(rawListing, profile) {
     }
   }
 
-  // 2. remote_only rejects a listing that says it is hybrid or on-site. A
-  //    listing that does not say ("unknown") is kept and flagged
-  //    `remote_not_stated` (Stage 2c, owner decision 2026-12-10) instead of
-  //    dropped; ranking puts flagged leads after confirmed-remote ones.
-  /** @type {PreFilterFlag[]} */
-  const flags = [];
+  // 2. remote_only needs an explicit or inferred "remote"; "unknown" fails
+  //    and says so rather than reading as "onsite".
   const remoteBucket = inferRemoteBucket(rawListing);
   if (hc.workMode === "remote_only") {
-    if (remoteBucket === "unknown" && !deniesRemote(rawListing)) {
-      flags.push("remote_not_stated");
-    } else if (remoteBucket !== "remote") {
+    if (remoteBucket !== "remote") {
       return {
         pass: false,
         reason: "work_mode_mismatch",
@@ -421,5 +383,5 @@ export function runPreFilter(rawListing, profile) {
     };
   }
 
-  return flags.length > 0 ? { pass: true, flags } : { pass: true };
+  return { pass: true };
 }

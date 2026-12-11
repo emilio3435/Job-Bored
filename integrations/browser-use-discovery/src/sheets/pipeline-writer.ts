@@ -15,7 +15,6 @@ import {
 } from "../normalize/intake-identity.ts";
 import { inferRemoteBucket, normalizeLeadUrl } from "../normalize/lead-normalizer.ts";
 import { PIPELINE_COLUMNS } from "./pipeline-columns.generated.ts";
-import { REMOTE_NOT_STATED_TAG } from "../run/lead-ranking.ts";
 import {
   DEFAULT_SHEET_NAME,
   DEFAULT_TOKEN_SCOPE,
@@ -211,65 +210,7 @@ function localCalendarDay(value: string | Date): string {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-const SOURCE_NAMES: Record<string, string> = {
-  serpapi_google_jobs: "Google Jobs",
-  grounded_web: "web search",
-  greenhouse: "the company's Greenhouse board",
-  lever: "the company's Lever board",
-  ashby: "the company's Ashby board",
-};
-const SEARCH_SOURCES = new Set(["serpapi_google_jobs", "grounded_web"]);
-
-/**
- * Stage 2e (owner decision 2026-12-10): one plain line in Notes saying why a
- * new row was picked. Written on append only; Notes stays `preserve` on
- * re-discovery, so the user's own notes are never touched. It deliberately
- * carries no "[JobBored YYYY-MM-DD]" stamp: expired-job cleanup reads that
- * stamp as a recent check.
- */
-export function buildWhyPickedLine(
-  lead: NormalizedLead,
-  remoteBucket: string,
-  options: { hasTargetRoles?: boolean } = {},
-): string {
-  const parts: string[] = [];
-  const searchMatch =
-    lead.matchScore != null && Number.isFinite(lead.matchScore)
-      ? `Search Match ${Math.round(lead.matchScore)}/10`
-      : "";
-  // Only claim a role match when the run had target roles to match (r2 B19).
-  if (options.hasTargetRoles) {
-    parts.push(searchMatch ? `matches your target roles (${searchMatch})` : "matches your target roles");
-  } else if (searchMatch) {
-    parts.push(searchMatch);
-  }
-  if (lead.fitScore != null && Number.isFinite(lead.fitScore)) {
-    parts.push(`profile fit ${Math.round(lead.fitScore)}/10`);
-  }
-  const remote =
-    remoteBucket === "remote"
-      ? "remote"
-      : remoteBucket === "hybrid"
-        ? "hybrid"
-        : remoteBucket === "onsite"
-          ? "on-site"
-          : "remote not stated";
-  parts.push(remote);
-  const source = SOURCE_NAMES[lead.sourceId] || lead.sourceLabel || lead.sourceId || "discovery";
-  // Only search sources ran a query; a company board's sourceQuery is the
-  // board URL, not a search (r2 B19).
-  const query = SEARCH_SOURCES.has(lead.sourceId)
-    ? String(lead.metadata?.sourceQuery || "").replace(/\s+/g, " ").trim()
-    : "";
-  parts.push(
-    query && query.length <= 120 && !/^https?:\/\//i.test(query)
-      ? `found via ${source} searching "${query}"`
-      : `found via ${source}`,
-  );
-  return `Why picked: ${parts.join("; ")}.`;
-}
-
-export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
+function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
   const dateFound = localCalendarDay(lead.discoveredAt || now);
   const fitScore = clampScore(lead.fitScore);
   // Search Match is already 0–10 from finalizeMatchDecision; clampScore treats
@@ -281,6 +222,7 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
   const remoteBucket = inferRemoteBucket({
     remoteBucket: lead.metadata?.remoteBucket,
     location: lead.location,
+    fitAssessment: lead.fitAssessment,
     title: lead.title,
   });
   return [
@@ -293,21 +235,12 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     lead.compensationText || "",
     fitScore,
     lead.priority || "",
-    // The "Remote not stated" marker ranks leads inside a run only; the
-    // Sheet shows it as a blank Work Mode (Z) and in the Notes line, so a
-    // user's Tags (J) cell is never rewritten for it (r2 B15, B6).
-    Array.isArray(lead.tags)
-      ? lead.tags.filter((tag) => Boolean(tag) && tag !== REMOTE_NOT_STATED_TAG).join(", ")
-      : "",
+    Array.isArray(lead.tags) ? lead.tags.filter(Boolean).join(", ") : "",
     fitScore ? lead.fitAssessment || "" : "",
     lead.contact || "",
     "New",
     "",
-    // O Notes: the why-picked line on new rows a discovery run selected
-    // (Stage 2e); `preserve` on re-discovery, so this never overwrites the
-    // user's notes. Manually added jobs get no invented explanation.
-    lead.notes ||
-      String(lead.metadata?.whyPicked || ""),
+    "",
     "",
     lead.talkingPoints || "",
     "",

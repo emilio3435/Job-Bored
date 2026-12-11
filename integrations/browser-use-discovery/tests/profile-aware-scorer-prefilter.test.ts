@@ -88,7 +88,7 @@ describe("runPreFilter", () => {
     assert.equal(result.pass, true);
   });
 
-  test("Stage 2c: workMode=remote_only keeps a city-only listing that does not state remote, flagged", () => {
+  test("workMode=remote_only rejects listings with unknown remoteBucket when location is clearly onsite", () => {
     const result = runPreFilter(
       makeListing({
         remoteBucket: "unknown",
@@ -98,17 +98,10 @@ describe("runPreFilter", () => {
       }),
       makeProfile({ workMode: "remote_only" }),
     );
-    assert.equal(result.pass, true);
-    if (result.pass) assert.deepEqual(result.flags, ["remote_not_stated"]);
-  });
-
-  test("workMode=remote_only still rejects a listing that says it is on-site", () => {
-    const result = runPreFilter(
-      makeListing({ remoteBucket: "onsite", location: "New York, NY", descriptionText: "On-site in Manhattan." }),
-      makeProfile({ workMode: "remote_only" }),
-    );
     assert.equal(result.pass, false);
-    if (!result.pass) assert.equal(result.reason, "work_mode_mismatch");
+    if (!result.pass) {
+      assert.equal(result.reason, "work_mode_mismatch");
+    }
   });
 
   test("ONEFLOW-L2 §5 B4: workMode=any never hard-rejects a saved location mismatch", () => {

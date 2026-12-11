@@ -19,7 +19,6 @@ import {
 // HOLES R2: remote inference lives in the pre-filter module the server's
 // rescore imports too, so both paths read a job's work mode the same way.
 import {
-  deniesRemote,
   HYBRID_LOCATION_PATTERN,
   inferRemoteBucket,
   normalizeLocationText,
@@ -311,16 +310,7 @@ export async function normalizeLeadWithDiagnostics(
       },
     };
   }
-  if (
-    enforceRelevanceFilters &&
-    run.config.remotePolicy &&
-    !remoteMatch &&
-    !remoteNotStatedPasses(run.config.remotePolicy, {
-      location,
-      descriptionText,
-      title,
-    })
-  ) {
+  if (enforceRelevanceFilters && run.config.remotePolicy && !remoteMatch) {
     return {
       lead: null,
       rejection: {
@@ -504,17 +494,7 @@ export async function normalizeLeadWithDiagnostics(
           rawListing.surfaceId || metadataString(rawListing.metadata, "surfaceId") || undefined,
         fingerprintKey: listingFingerprint.fingerprintKey || undefined,
         semanticKey: listingFingerprint.semanticKey || undefined,
-        // The posting's own words decide Work Mode (Z), ranking and the
-        // "remote not stated" flag. Generated fit-assessment prose is left
-        // out ("verify whether this role is remote" is not a remote job).
-        // The fingerprint above keeps its own inputs so dedupe keys hold.
-        remoteBucket: inferRemoteBucket({
-          remoteBucket:
-            rawListing.remoteBucket || metadataString(rawListing.metadata, "remoteBucket"),
-          location,
-          descriptionText,
-          title,
-        }),
+        remoteBucket: listingFingerprint.remoteBucket,
         employmentType: listingFingerprint.employmentType || undefined,
         companyKey: listingFingerprint.companyKey || undefined,
       },
@@ -769,27 +749,6 @@ function locationSignalMatches(
     return REMOTE_LOCATION_PATTERN.test(normalizedLocation);
   }
   return normalizedLocation.includes(normalizedSignal);
-}
-
-const REMOTE_POLICIES = new Set(["remote", "remote-first", "remote first", "fully remote"]);
-
-/**
- * Stage 2c (owner decision 2026-12-10): under a remote policy, a listing
- * whose location, description and title never say how it works is kept —
- * ranking tags it "Remote not stated" and puts it after confirmed-remote
- * leads. A listing that says hybrid or on-site, or denies remote, is still
- * rejected. Before, only the location field was read, so a listing located
- * "New York, NY" whose description said "fully remote" was dropped too.
- */
-export function remoteNotStatedPasses(
-  remotePolicy: string,
-  listing: { location?: string; descriptionText?: string; title?: string },
-): boolean {
-  const policy = normalizeWhitespace(remotePolicy).toLowerCase();
-  if (!REMOTE_POLICIES.has(policy)) return false;
-  const bucket = inferRemoteBucket(listing);
-  if (bucket === "remote") return true;
-  return bucket === "unknown" && !deniesRemote(listing);
 }
 
 function matchesRemotePolicy(

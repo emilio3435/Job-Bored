@@ -738,12 +738,6 @@ export type NormalizedLead = {
     remoteBucket?: RemoteBucket;
     employmentType?: string;
     companyKey?: string;
-    /**
-     * The "Why picked: ..." Notes line, set by a discovery run on the leads
-     * it selected for the Sheet. A manually added job (ingest URL, manual
-     * fill) has none: there was no search behind it to explain.
-     */
-    whyPicked?: string;
   };
 };
 

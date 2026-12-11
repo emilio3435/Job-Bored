@@ -31,29 +31,11 @@ test("2d: a trailing segment is dropped only when it reads as a place or work mo
   }
 });
 
-test("2d: on-target titles the Oct 3 run rejected now pass the title gate", () => {
-  for (const title of [
-    "Senior Director - Performance Marketing (Remote)",
-    "Director, Paid Social",
-    "Senior Director, Paid Social B2B",
-    "Associate Director, Paid Search B2B",
-    "Director of Paid Social | Bankrate",
-    "Head of Growth",
-    "Director, User Acquisition",
-  ]) {
-    assert.notEqual(decide(title), "reject", title);
-  }
-});
-
-test("2d: a title-only adjacent phrase in the description does not make an unrelated job a growth role (r1 B7)", () => {
-  const withDescription = (title: string, descriptionText: string) =>
-    scoreListingMatch(
-      { title, company: "acme", location: "Remote", url: "", sourceId: "greenhouse", tags: [], descriptionText } as any,
-      { ...run, config: { ...run.config, targetRoles: ["Director of Performance Marketing"] } },
-    ).decision;
-  assert.equal(withDescription("Senior Legal Counsel", "You will advise the digital marketing team."), "reject");
-  assert.equal(withDescription("Night Warehouse Associate", "Support customer acquisition goals."), "reject");
-  assert.equal(withDescription("Account Executive", "Partner with our paid social team."), "reject");
+// The adjacent growth-title list (Paid Social, User Acquisition...) is
+// deferred to feat/discovery-search-quality-followup (Sol r3 B18); this
+// release ships the title cleaner only.
+test("2d: an on-target title the Oct 3 run cut down now passes the title gate", () => {
+  assert.notEqual(decide("Senior Director - Performance Marketing (Remote)"), "reject");
 });
 
 test("2d: role words after a dash are kept even with 'global' or a comma (r1 B8)", () => {
@@ -62,17 +44,6 @@ test("2d: role words after a dash are kept even with 'global' or a comma (r1 B8)
     "Senior Director - Performance Marketing, Paid Media",
   ]) {
     assert.notEqual(decide(title), "reject", title);
-  }
-});
-
-test("2d: finance and intern titles do not join through a growth adjacent (r2 B18)", () => {
-  const performanceOnly = { ...run, config: { ...run.config, targetRoles: ["Director of Performance Marketing"] } };
-  for (const title of ["Director of Growth Equity", "Paid Social Intern"]) {
-    const decision = scoreListingMatch(
-      { title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
-      performanceOnly,
-    ).decision;
-    assert.equal(decision, "reject", title);
   }
 });
 

@@ -148,15 +148,7 @@ export type UserProfile = {
  * Enforces hardConstraints. Rejects here never reach the LLM.
  */
 export type PreFilterResult =
-  | {
-      pass: true;
-      /**
-       * Stage 2c: `remote_not_stated` when a remote_only profile keeps a
-       * listing that does not say whether it is remote (kept, flagged, and
-       * ranked after confirmed-remote leads).
-       */
-      flags?: "remote_not_stated"[];
-    }
+  | { pass: true }
   | {
       pass: false;
       reason:

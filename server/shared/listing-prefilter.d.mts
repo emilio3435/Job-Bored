@@ -45,13 +45,6 @@ export function inferRemoteBucket(input: {
   fitAssessment?: string;
   title?: string;
 }): RemoteBucket;
-export function deniesRemote(input: {
-  remoteBucket?: string;
-  location?: string;
-  descriptionText?: string;
-  fitAssessment?: string;
-  title?: string;
-}): boolean;
 export function matchesPhrase(text: string, phrase: string, suffix?: string): boolean;
 export function parseSalaryMax(text: string): number | null;
 export function runPreFilter(

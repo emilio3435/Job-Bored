@@ -150,8 +150,7 @@ describe("leads-core: profile layer mirrors runPreFilter", () => {
     const { core } = loadCore();
     const remoteOnly = profileWith({ workMode: "remote_only" });
     assert.equal(core.hideReason(row({ location: "Hybrid - Austin" }), remoteOnly).reason, "work_mode_mismatch");
-    // Stage 2c: remote not stated is kept (discovery tags it), not hidden.
-    assert.equal(core.hideReason(row({ location: "Chicago, IL" }), remoteOnly), null);
+    assert.equal(core.hideReason(row({ location: "Chicago, IL" }), remoteOnly).remoteBucket, "unknown");
     assert.equal(core.hideReason(row({ location: "Remote" }), remoteOnly), null);
     // hybrid_ok and onsite_ok never reject on the remote bucket.
     assert.equal(core.hideReason(row({ location: "On-site, NYC" }), profileWith({ workMode: "hybrid_ok" })), null);

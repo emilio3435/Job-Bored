@@ -40,8 +40,6 @@ type RoleFamilyRule = {
   id: string;
   /** Matched against titles and target roles only (see inferRoleFamilies). */
   titleOnly?: boolean;
-  /** A title matching this is never in the family through this rule. */
-  excludeTitle?: RegExp;
   patterns: string[];
 };
 
@@ -60,33 +58,6 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
       "marketing lead",
       "marketing manager",
       "marketing operations",
-    ],
-  },
-  {
-    // Stage 2d: adjacent growth/acquisition titles a performance-marketing
-    // director also fits. Title-only: phrases like "digital marketing" or
-    // "customer acquisition" appear in descriptions of unrelated jobs
-    // (legal, sales, warehouse) and must not make them growth roles.
-    id: "growth_marketing",
-    titleOnly: true,
-    // r2 B18: "Director of Growth Equity" is finance and "Paid Social
-    // Intern" is not a director's role; neither joins through an adjacent.
-    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets)\b/,
-    patterns: [
-      "head of growth",
-      "vp of growth",
-      "vp growth",
-      "director of growth",
-      "growth lead",
-      "user acquisition",
-      "acquisition marketing",
-      "customer acquisition",
-      "paid social",
-      "paid search",
-      "digital marketing",
-      "media buying",
-      "director of marketing",
-      "marketing director",
     ],
   },
   {
@@ -841,8 +812,7 @@ export function inferRoleFamilies(
   const out: string[] = [];
   for (const rule of ROLE_FAMILY_RULES) {
     const text = rule.titleOnly ? titleHaystack : haystack;
-    if (rule.excludeTitle && rule.excludeTitle.test(titleHaystack)) continue;
-    if (!out.includes(rule.id) && rule.patterns.some((pattern) => text.includes(pattern))) {
+    if (rule.patterns.some((pattern) => text.includes(pattern))) {
       out.push(rule.id);
     }
   }
@@ -868,14 +838,14 @@ function extractLocationFromTitle(title: string): string {
   return "";
 }
 
+const ROLE_WORD_PATTERN =
+  /\b(marketing|growth|media|sales|director|manager|lead|head|vp|chief|officer|engineer(?:ing)?|product|paid|performance|acquisition|brand|content|data|design|operations|strategy|analytics|demand|social|search|partnerships?|account|customer|lifecycle|retention|campaigns?|advertising)\b/i;
+
 /**
  * True when a trailing title segment reads as a place or work mode
  * ("Remote", "New York, NY", "US", "EMEA"), not part of the role
  * ("Performance Marketing", "Paid Social").
  */
-const ROLE_WORD_PATTERN =
-  /\b(marketing|growth|media|sales|director|manager|lead|head|vp|chief|officer|engineer(?:ing)?|product|paid|performance|acquisition|brand|content|data|design|operations|strategy|analytics|demand|social|search|partnerships?|account|customer|lifecycle|retention|campaigns?|advertising)\b/i;
-
 export function isLocationLikeTitleSegment(segment: string): boolean {
   const text = cleanText(segment);
   if (!text) return false;
