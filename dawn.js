@@ -38,19 +38,6 @@
       .replace(/'/g, "&#39;");
   }
 
-  /** Cap the per-row tick count so a runaway pipeline can't blow up the DOM. */
-  var FUNNEL_TICK_CAP = 50;
-
-  /** Stage kind → tick CSS modifier. Mirrors the mockup color comment block. */
-  var TICK_KIND_MOD = {
-    "discovered":   "",                       /* navy (default) */
-    "researched":   " brief-funnel__tick--violet",
-    "applied":      " brief-funnel__tick--amber",
-    "phone_screen": " brief-funnel__tick--cyan",
-    "interview":    " brief-funnel__tick--mint",
-    "offer":        " brief-funnel__tick--green",
-  };
-
   function leadFactsHtml(facts) {
     return (facts || []).map(function (f) {
       var toneClass = f.tone === "mint"
@@ -108,6 +95,12 @@
     return escapeHtml(m[1]) + '<span class="underline">' + escapeHtml(m[2]) + '</span>';
   }
 
+  function freshChipHtml(f) {
+    if (!f || !f.chip) return "";
+    return '<span class="brief-fresh brief-fresh--' + escapeHtml(f.bucket) + '">' +
+      escapeHtml(f.chip) + ' · ' + escapeHtml(f.label) + '</span>';
+  }
+
   function leadCardHtml(lead) {
     var fit = Number.isFinite(lead.fitScore) ? lead.fitScore : null;
     /* Sticker (top-right of the lead card) replaces the old flat
@@ -121,6 +114,7 @@
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
+      freshChipHtml(lead.freshness),
       '  </div>',
       '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
@@ -199,7 +193,7 @@
     if (!leads.length) {
       return [
         '<section class="brief-leads-section brief-leads-section--empty">',
-        '  <p class="brief-leads-empty">No active roles to lead with today.</p>',
+        '  <p class="brief-leads-empty">No untouched roles waiting. Everything new has been triaged.</p>',
         '  <div class="brief-leads-empty__acts">',
         '    <button type="button" class="brief-btn brief-btn--primary" data-brief-empty="url">Add a job from a link</button>',
         '    <button type="button" class="brief-btn" data-brief-empty="discovery">Run discovery</button>',
@@ -246,7 +240,7 @@
     return [
       '<section class="brief-leads-section" data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
       '  <div class="brief-leads-head">',
-      '    <h2 class="brief-leads-title">Lead with these <span class="brief-leads-title__after">— next step first, then fit</span></h2>',
+      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
       '      <button type="button" class="brief-leads-nav__btn brief-leads-nav__btn--prev" data-leads-step="prev" aria-label="Previous lead">‹</button>',
       '      <span class="brief-leads-nav__counter" data-leads-counter aria-live="polite">', counterLabel, '</span>',
@@ -269,81 +263,530 @@
     ].join("");
   }
 
-  function statHtml(s) {
-    var toneClass = s.tone === "mint"
-      ? " brief-stat__n--mint"
-      : s.tone === "amber"
-        ? " brief-stat__n--amber"
-        : "";
+  /* ---------------- BRIEF-MOVES sections ---------------- */
+
+  var SEEN_KEY = "jb-brief-seen";
+  var GOALS_KEY = "jb-brief-goals";
+  var SEEN_MAX_ROWS = 3000;
+
+  function storageGet(key) {
+    try { return root.localStorage ? root.localStorage.getItem(key) : null; } catch (_) { return null; }
+  }
+  function storageSet(key, value) {
+    try { if (root.localStorage) root.localStorage.setItem(key, value); } catch (_) {}
+  }
+
+  /* The recap compares against what the PREVIOUS visit saw. Read that
+     snapshot once per page load; save a new one only after a successful
+     Sheet read, so a failed load never advances the baseline. */
+  var sessionSeen;
+  /* Armed by each jb:data:loaded and spent by the first render after it, so
+     only a fresh Sheet read becomes a baseline; sign-out disarms it. */
+  var saveArmed = false;
+  function seenForSession() {
+    if (sessionSeen !== undefined) return sessionSeen;
+    try {
+      var parsed = JSON.parse(storageGet(SEEN_KEY) || "null");
+      sessionSeen = parsed && parsed.v === 2 && parsed.rows && Number.isFinite(parsed.at) ? parsed : null;
+    } catch (_) {
+      sessionSeen = null;
+    }
+    return sessionSeen;
+  }
+
+  function saveSeen(snapshot) {
+    if (!snapshot || !snapshot.rows) return;
+    if (Object.keys(snapshot.rows).length > SEEN_MAX_ROWS) return;
+    storageSet(SEEN_KEY, JSON.stringify(snapshot));
+  }
+
+  function readGoals() {
+    try { return JSON.parse(storageGet(GOALS_KEY) || "null"); } catch (_) { return null; }
+  }
+
+  /* Reads the stored goals first, so two clicks before the next render
+     both count. */
+  function stepGoal(which, delta) {
+    var vm = root.JobBoredDawn && root.JobBoredDawn._lastVM;
+    var current = readGoals() || (vm && vm.momentum && vm.momentum.goals) || {};
+    var next = {
+      applied: Number(current.applied) || 5,
+      followUps: Number(current.followUps) || 3,
+    };
+    if (!Object.prototype.hasOwnProperty.call(next, which)) return;
+    next[which] = Math.max(1, Math.min(50, next[which] + delta));
+    storageSet(GOALS_KEY, JSON.stringify(next));
+  }
+
+  function openRole(key) {
+    if (!key) return;
+    dispatchLeadAction("open-dossier", key);
+  }
+
+  /* Row identity that survives a refresh: pipeline position is not one
+     (rows move when the Sheet changes), so writes that settle later find
+     their row again through sheets-writeback's job refs. */
+  function sheetsWrite() {
+    var app = root.JobBoredApp;
+    return (app && app.sheetsWrite) || null;
+  }
+  function refAt(key) {
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.jobRefAt !== "function") return null;
+    try { return sw.jobRefAt(Number(key)) || null; } catch (_) { return null; }
+  }
+  function keyOfRef(ref, fallback) {
+    var sw = sheetsWrite();
+    if (!ref || !sw || typeof sw.indexOfJobRef !== "function") return fallback;
+    var idx = sw.indexOfJobRef(ref);
+    return idx === -1 ? null : String(idx);
+  }
+
+  function isoDayFromNow(days) {
+    var d = new Date();
+    d.setDate(d.getDate() + days);
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function recapHtml(recap) {
+    if (!recap || recap.isEmpty) return "";
+    var bits = [];
+    if (recap.newCount > 0) {
+      bits.push('<strong>' + recap.newCount + '</strong> new ' + (recap.newCount === 1 ? 'role' : 'roles') +
+        (recap.strongCount > 0 ? ', <strong>' + recap.strongCount + '</strong> strong fit' + (recap.strongCount === 1 ? '' : 's') : ''));
+    }
+    if (recap.replyCount > 0) {
+      bits.push('<strong>' + recap.replyCount + '</strong> new ' + (recap.replyCount === 1 ? 'reply' : 'replies'));
+    }
+    var chips = recap.replies.map(function (r) {
+      return '<button type="button" class="brief-recap__chip brief-recap__chip--reply" data-brief-open="' + escapeHtml(r.key) + '">' +
+        '<span class="brief-recap__chip-tag">Reply</span>' + escapeHtml(r.company) + '</button>';
+    }).concat(recap.top.map(function (r) {
+      var fit = Number.isFinite(r.fitScore) ? '<span class="brief-recap__chip-fit">' + r.fitScore + '/10</span>' : '';
+      return '<button type="button" class="brief-recap__chip" data-brief-open="' + escapeHtml(r.key) + '">' +
+        '<span class="brief-recap__chip-co">' + escapeHtml(r.company) + '</span>' + escapeHtml(r.title) + fit + '</button>';
+    }));
+    var since = recap.sinceLabel || "";
     return [
-      '<div class="brief-stat">',
-      '  <div class="brief-stat__n', toneClass, '">', escapeHtml(String(s.value)), '</div>',
-      '  <div class="brief-stat__label">', escapeHtml(s.label || ""), '</div>',
-      '  <div class="brief-stat__delta">', escapeHtml(s.delta || ""), '</div>',
+      '<section class="brief-recap" aria-label="Since you last looked">',
+      '  <div class="brief-recap__eyebrow">', escapeHtml(since.charAt(0).toUpperCase() + since.slice(1)), '</div>',
+      '  <p class="brief-recap__line">', bits.join(' · '), '</p>',
+      '  <div class="brief-recap__chips">', chips.join(''), '</div>',
+      '</section>',
+    ].join("");
+  }
+
+  function momentumHtml(m) {
+    if (!m) return "";
+    var head = '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>';
+    /* No measured zeroes before the pipeline has loaded. */
+    if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
+      return [
+        '<div class="brief-card brief-momentum-card">', head,
+        '  <p class="brief-momentum__msg">', dataState === "loading" ? "Counting your week once the pipeline loads." : "Your week can't be counted until the pipeline loads.", '</p>',
+        '</div>',
+      ].join("");
+    }
+    var rows = (m.items || []).map(function (it) {
+      var pct = Math.max(0, Math.min(100, Math.round((it.done / Math.max(1, it.goal)) * 100)));
+      var met = it.done >= it.goal;
+      var vs = it.lastWeek != null && (it.lastWeek > 0 || it.done > 0) ? 'last week ' + it.lastWeek : '';
+      var key = escapeHtml(it.key);
+      return [
+        '<div class="brief-goal', met ? ' brief-goal--met' : '', '">',
+        '  <div class="brief-goal__top">',
+        '    <span class="brief-goal__n">', escapeHtml(String(it.done)), '<span class="brief-goal__of"> / ', escapeHtml(String(it.goal)), '</span></span>',
+        '    <span class="brief-goal__step" role="group" aria-label="Weekly goal for ', escapeHtml(it.label), '">',
+        '      <button type="button" class="brief-goal__btn" data-goal-id="', key, ':-1" aria-label="Lower goal">−</button>',
+        '      <button type="button" class="brief-goal__btn" data-goal-id="', key, ':1" aria-label="Raise goal">+</button>',
+        '    </span>',
+        '  </div>',
+        '  <div class="brief-goal__bar" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', Math.min(it.done, it.goal), '"',
+        ' aria-valuetext="', escapeHtml(it.done + " of " + it.goal), '" aria-label="', escapeHtml(it.label), '"><span style="width:', pct, '%"></span></div>',
+        '  <div class="brief-goal__label">', escapeHtml(it.label), vs ? ' <span class="brief-goal__vs">· ' + escapeHtml(vs) + '</span>' : '', '</div>',
+        '</div>',
+      ].join("");
+    }).join("");
+    return [
+      '<div class="brief-card brief-momentum-card">', head,
+      rows,
+      '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
       '</div>',
     ].join("");
   }
 
-  function funnelTicksHtml(count, kind) {
-    var mod = TICK_KIND_MOD[kind] || "";
-    var capped = Math.max(0, Math.min(FUNNEL_TICK_CAP, count | 0));
-    if (capped === 0) return "";
-    var span = '<span class="brief-funnel__tick' + mod + '"></span>';
-    // Pre-allocate to avoid a 50-iteration concat.
-    var ticks = new Array(capped + 1).join(span);
-    return ticks;
+  /* ---- Read-before-write. The loaded rows can be behind the Sheet, so
+     every let-go write first reads the live Pipeline tab and goes ahead
+     only when exactly ONE row has the job's identity (sheets-writeback's
+     jobKeyOf: link, else company + title) and that row is still in the
+     state the action assumes. A wrong-row or stale write is refused with a
+     reason instead of guessed. Columns: B title, C company, E link,
+     M status, P follow-up date. */
+  var SHEET_COL = { title: 1, company: 2, link: 4, status: 12, followUp: 15 };
+
+  function sheetRowIdentity(cells, sw) {
+    var rawLink = String(cells[SHEET_COL.link] || "").trim();
+    var link = "";
+    if (rawLink) {
+      try {
+        link = sw && typeof sw.normalizeLeadUrlClient === "function" ? sw.normalizeLeadUrlClient(rawLink) : rawLink.toLowerCase();
+      } catch (_) {
+        link = rawLink.toLowerCase();
+      }
+    }
+    if (link) return "link::" + link;
+    var title = String(cells[SHEET_COL.title] || "").trim().toLowerCase();
+    var company = String(cells[SHEET_COL.company] || "").trim().toLowerCase();
+    return title || company ? "synthetic::" + company + "::" + title : "";
   }
 
-  function funnelRowBriefHtml(row) {
-    var stageAttr = row.kind === "phone_screen" ? "phone-screen" : (row.kind === "interview" ? "interviewing" : row.kind);
-    var ariaLabel = (row.label || "") + " " + (row.count || 0) + " in stage now";
+  function stageKeyOfStatus(status) {
+    var reg = root.JobBoredStages;
+    var s = String(status == null ? "" : status);
+    return reg && typeof reg.toKey === "function" ? (reg.toKey(s) || "new") : (s.trim().toLowerCase().replace(/\s+/g, "-") || "new");
+  }
+
+  function stageLabelOfKey(key) {
+    var reg = root.JobBoredStages;
+    return reg && typeof reg.toLabel === "function" ? (reg.toLabel(key) || key) : key;
+  }
+
+  /** expect: { stage: "applied" | "passed", noFollowUp: bool }.
+   *  Resolves { ok: true } or { ok: false, reason }. */
+  function checkSheetRow(ref, expect) {
+    var sw = sheetsWrite();
+    if (!ref || !ref.key) return Promise.resolve({ ok: false, reason: "Couldn't identify the role. Use the board." });
+    if (!sw || typeof sw.sheetsValuesGet !== "function") return Promise.resolve({ ok: false, reason: "Couldn't check your Sheet. Use the board." });
+    return Promise.resolve()
+      .then(function () { return sw.sheetsValuesGet("Pipeline!A2:P", ref.sid); })
+      .then(function (res) {
+        var rows = (res && res.values) || [];
+        var hits = [];
+        rows.forEach(function (cells) {
+          if (sheetRowIdentity(cells || [], sw) === ref.key) hits.push(cells || []);
+        });
+        if (hits.length === 0) return { ok: false, reason: "It's no longer in your Sheet. Refresh, then try again." };
+        if (hits.length > 1) return { ok: false, reason: "It's listed twice in your Sheet, so nothing changed. Use the board." };
+        var cells = hits[0];
+        var stage = stageKeyOfStatus(cells[SHEET_COL.status]);
+        if (expect.stage && stage !== expect.stage) {
+          return { ok: false, stale: true, reason: "It's " + stageLabelOfKey(stage) + " in your Sheet now, so nothing changed." };
+        }
+        if (expect.noFollowUp && String(cells[SHEET_COL.followUp] || "").trim()) {
+          return { ok: false, stale: true, reason: "It has a follow-up date in your Sheet now, so nothing changed." };
+        }
+        return { ok: true };
+      }, function () {
+        return { ok: false, reason: "Couldn't read your Sheet. Try again." };
+      });
+  }
+
+  /* ---- Let these go: every write targets a job captured AT RENDER, never a
+     position read at click time. The list and these refs come from the same
+     rows in the same tick (scheduleRender), so a Sheet sort or refresh
+     between render and click can't retarget a button. sheets-writeback's
+     guarded writes then re-check the row's identity on the Sheet itself.
+     "Let it go" is the canonical Passed transition
+     (pipeline-transition-adapter.js); Undo replays that transition's own
+     rollback, and only while the role is still Passed. */
+  var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var letGoEntries = [];              // { id, ref, company, status, planned, error }
+  var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
+  var waitErrors = Object.create(null);
+
+  function refId(ref, fallback) {
+    return (ref && ref.key) || ("idx:" + fallback);
+  }
+
+  function captureRowRefs(vm) {
+    var next = Object.create(null);
+    var items = (vm && vm.letGo && vm.letGo.items) || [];
+    items.forEach(function (it) {
+      if (!it.duplicate) next[String(it.key)] = refAt(it.key);
+    });
+    rowRefs = next;
+  }
+
+  function entryById(id) {
+    for (var i = 0; i < letGoEntries.length; i++) {
+      if (letGoEntries[i].id === id) return letGoEntries[i];
+    }
+    return null;
+  }
+
+  function failEntry(entry, message) {
+    entry.status = "failed";
+    entry.error = message;
+    scheduleRender();
+  }
+
+  function startClose(entry) {
+    entry.status = "saving";
+    entry.error = "";
+    scheduleRender();
+    var adapter = root.JobBoredPipelineTransitionAdapter;
+    if (!adapter || typeof adapter.move !== "function") return failEntry(entry, "Couldn't move it here. Use the board.");
+    checkSheetRow(entry.ref, { stage: "applied", noFollowUp: true })
+      .then(function (check) {
+        if (!check.ok) return { ok: false, reason: check.reason, stale: !!check.stale };
+        var cur = keyOfRef(entry.ref, null);
+        if (cur == null) return { ok: false, reason: "It moved or changed in your Sheet. Refresh, then try again." };
+        return adapter.move({ jobKey: String(cur), fromStage: "applied", toStage: "passed", source: "brief", announce: false });
+      })
+      .then(function (res) {
+        if (res && res.ok && typeof res.undo === "function") {
+          entry.status = "done";
+          entry.planned = res;
+          scheduleRender();
+        } else if (res && res.ok && res.fellBack) {
+          entry.status = "sent"; // the event-channel writer owns it and reports its own result
+          scheduleRender();
+        } else if (res && res.stale) {
+          entry.status = "blocked"; // the role moved on in the Sheet: nothing to retry
+          entry.error = res.reason;
+          scheduleRender();
+        } else {
+          failEntry(entry, (res && res.reason) || "Couldn't save to the Sheet.");
+        }
+      }, function () {
+        failEntry(entry, "Couldn't save to the Sheet.");
+      });
+  }
+
+  function closeRole(itemKey, company) {
+    var ref = rowRefs[String(itemKey)];
+    if (!ref) return;
+    var id = refId(ref, itemKey);
+    var existing = entryById(id);
+    if (existing && existing.status !== "failed") return;
+    var entry = existing || { id: id, ref: ref, company: company || "This role", status: "saving", planned: null, error: "" };
+    if (!existing) letGoEntries = [entry].concat(letGoEntries).slice(0, 5);
+    startClose(entry);
+  }
+
+  /** Try again reuses the entry's own ref: the same job, wherever it is now. */
+  function retryClose(id) {
+    var entry = entryById(id);
+    if (!entry || entry.status !== "failed") return;
+    startClose(entry);
+  }
+
+  function currentStageOf(ref) {
+    var cur = keyOfRef(ref, null);
+    if (cur == null) return null;
+    var api = root.JobBored;
+    var rows = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() || [] : [];
+    var row = rows[Number(cur)];
+    if (!row) return null;
+    var reg = root.JobBoredStages;
+    var status = String(row.status == null ? "" : row.status);
+    return reg && typeof reg.toKey === "function" ? reg.toKey(status) : status.trim().toLowerCase();
+  }
+
+  function undoClose(id) {
+    var entry = entryById(id);
+    if (!entry || entry.status !== "done" || !entry.planned) return;
+    /* An old Undo must not overwrite a later change: roll back only while
+       the role is still Passed where the page last read it. */
+    if (currentStageOf(entry.ref) !== "passed") {
+      entry.status = "stale";
+      entry.error = "";
+      scheduleRender();
+      return;
+    }
+    entry.status = "undoing";
+    entry.error = "";
+    scheduleRender();
+    checkSheetRow(entry.ref, { stage: "passed" })
+      .then(function (check) {
+        if (!check.ok) return { ok: false, refused: true, reason: check.reason };
+        return entry.planned.undo();
+      })
+      .then(function (res) {
+        if (res && res.refused) {
+          entry.status = "stale";
+          entry.error = res.reason;
+        } else if (res && res.ok) {
+          letGoEntries = letGoEntries.filter(function (e) { return e !== entry; });
+        } else {
+          entry.status = "done";
+          entry.error = "Couldn't undo. The Sheet did not accept the change.";
+        }
+        scheduleRender();
+      }, function () {
+        entry.status = "done";
+        entry.error = "Couldn't undo. The Sheet did not accept the change.";
+        scheduleRender();
+      });
+  }
+
+  /** Keep waiting: one guarded follow-up write for the captured job, then
+   *  the same date in the loaded row so the role leaves this list and Today
+   *  schedules it. Repeats are blocked per job, not per position. */
+  function keepWaiting(itemKey) {
+    var ref = rowRefs[String(itemKey)];
+    if (!ref) return;
+    var id = refId(ref, itemKey);
+    if (waiting[id]) return;
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.applyCells !== "function") {
+      waitErrors[id] = "Couldn't save the follow-up date here. Use the board.";
+      scheduleRender();
+      return;
+    }
+    var value = isoDayFromNow(14);
+    waiting[id] = true;
+    delete waitErrors[id];
+    scheduleRender();
+    checkSheetRow(ref, { stage: "applied", noFollowUp: true })
+      .then(function (check) {
+        if (!check.ok) return { refused: check.reason };
+        return sw.applyCells([{ column: "P", value: value }], { jobRef: ref });
+      })
+      .then(function (ok) {
+        delete waiting[id];
+        if (ok && ok.refused) {
+          waitErrors[id] = ok.refused;
+        } else if (ok === false) {
+          waitErrors[id] = "Couldn't save the follow-up date.";
+        } else {
+          var cur = keyOfRef(ref, null);
+          var app = root.JobBoredApp;
+          var ctrl = app && app.pipelineController;
+          if (cur != null && ctrl && typeof ctrl.applyPipelineCellPatches === "function") {
+            try { ctrl.applyPipelineCellPatches(cur, [{ column: "P", value: value }]); } catch (_) {}
+          }
+        }
+        scheduleRender();
+      }, function () {
+        delete waiting[id];
+        waitErrors[id] = "Couldn't save the follow-up date.";
+        scheduleRender();
+      });
+  }
+
+  function letGoRowHtml(it) {
+    var key = escapeHtml(String(it.key));
+    var ref = rowRefs[String(it.key)];
+    var id = ref ? refId(ref, it.key) : "";
+    var busy = !!(id && waiting[id]);
+    var err = id ? waitErrors[id] : "";
+    var acts = it.duplicate || !ref
+      ? '<span class="brief-letgo__note">' + (it.duplicate ? "Listed twice in your Sheet. Close it from the board." : "Open it to update.") + '</span>'
+      : [
+          '<button type="button" class="brief-btn brief-btn--small" data-letgo-id="close:', key, '" data-company="', escapeHtml(it.company), '"', busy ? ' disabled' : '', '>Let it go</button>',
+          '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
+        ].join("");
     return [
-      '<button type="button" class="brief-funnel__row" data-stage="', escapeHtml(stageAttr), '" data-kind="', escapeHtml(row.kind), '" aria-label="', escapeHtml(ariaLabel), '">',
-      '  <div class="brief-funnel__label">', escapeHtml(row.label || ""), '</div>',
-      '  <div class="brief-funnel__bar">', funnelTicksHtml(row.count, row.kind), '</div>',
-      '  <div class="brief-funnel__count">', escapeHtml(String(row.count || 0)), '</div>',
-      '</button>',
+      '<div class="brief-letgo__row">',
+      '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
+      '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
+      '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
+      '    <span class="brief-letgo__detail">', escapeHtml(err || it.detail), '</span>',
+      '  </button>',
+      '  <div class="brief-letgo__acts">', acts, '</div>',
+      '</div>',
     ].join("");
   }
 
-  /** Compose the newspaper-brief layout. The lead carousel renders up to 5
-   *  active roles ranked by data-fit; each card hooks into the existing
-   *  JobBoredFlowing.openRole.set / jb:role:action contracts. */
-  function buildHtml(vm) {
-    var stats = Array.isArray(vm.byTheNumbers) ? vm.byTheNumbers : [];
-    var funnel30 = Array.isArray(vm.funnel30d) ? vm.funnel30d : [];
-    var leads = Array.isArray(vm.leads) ? vm.leads : [];
+  function letGoEntryHtml(e) {
+    var who = escapeHtml(e.company);
+    var id = escapeHtml(e.id);
+    var text;
+    var act = "";
+    if (e.status === "saving") text = "Moving " + who + " to Passed…";
+    else if (e.status === "sent") text = "Moving " + who + " to Passed.";
+    else if (e.status === "undoing") text = "Putting " + who + " back in Applied…";
+    else if (e.status === "blocked") text = who + " was left as is. " + escapeHtml(e.error);
+    else if (e.status === "stale") text = who + ": Undo is off. " + escapeHtml(e.error || "It changed since you closed it. Use the board.");
+    else if (e.status === "failed") {
+      text = who + " is still in Applied. " + escapeHtml(e.error);
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="retry:' + id + '">Try again</button>';
+    } else {
+      text = who + " moved to Passed." + (e.error ? " " + escapeHtml(e.error) : "");
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="undo:' + id + '">Undo</button>';
+    }
+    return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
+  }
 
+  function letGoHtml(letGo) {
+    var all = (letGo && letGo.items) || [];
+    var hidden = Object.create(null);
+    letGoEntries.forEach(function (e) { hidden[e.id] = true; });
+    var items = all.filter(function (it) {
+      var ref = rowRefs[String(it.key)];
+      return !(ref && hidden[refId(ref, it.key)]);
+    });
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
+    var body;
+    if (!items.length && !letGoEntries.length) {
+      body = '<p class="brief-letgo__empty">Nothing to let go. No application has sat ' +
+        escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + '+ days without a reply, a contact or a follow-up date.</p>';
+    } else {
+      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
+    }
     return [
-      // 1. Masthead row: edition stamp + read time
+      '<div class="brief-card brief-letgo-card">',
+      '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
+      items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
+      body,
+      more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
+      '</div>',
+    ].join("");
+  }
+
+  function handleLetGo(id, company) {
+    var m = String(id || "").match(/^(close|wait|undo|retry):(.+)$/);
+    if (!m) return;
+    if (m[1] === "close") closeRole(m[2], company);
+    else if (m[1] === "wait") keepWaiting(m[2]);
+    else if (m[1] === "retry") retryClose(m[2]);
+    else undoClose(m[2]);
+  }
+
+  /** Sign-out (auth-session.js) drops what this surface keeps about the
+   *  Sheet: the recap snapshot and any pending let-go state. */
+  function clearPrivateState() {
+    try { if (root.localStorage) root.localStorage.removeItem(SEEN_KEY); } catch (_) {}
+    sessionSeen = null;
+    saveArmed = false;
+    rowRefs = Object.create(null);
+    letGoEntries = [];
+    waiting = Object.create(null);
+    waitErrors = Object.create(null);
+  }
+
+  /** Compose the brief: masthead, what changed since the last visit, then
+   *  fresh roles on the left and this week's moves plus the let-go list on
+   *  the right. Today (the region above) owns replies, prep and
+   *  follow-ups; nothing here repeats it. */
+  /* A failed or pending read is not an empty pipeline. */
+  function deckLine(vm) {
+    if (dataState === "loading" && !pipelineSize()) return "Loading your pipeline…";
+    if (dataState === "failed" && !pipelineSize()) return "Your pipeline didn't load, so there's no brief yet.";
+    return vm.deckCopy || "";
+  }
+
+  function buildHtml(vm) {
+    var leads = Array.isArray(vm.leads) ? vm.leads : [];
+    return [
       '<div class="brief-masthead-row">',
       '  <div class="brief-edition">', escapeHtml(vm.edition || ""), '</div>',
       '  <div class="brief-read-time">', escapeHtml(vm.readTime || ""), '</div>',
       '</div>',
-
-      // 2. Masthead: big newspaper-style title + italic deck
       '<div class="brief-masthead">',
       '  <h1 class="brief-title">', escapeHtml(vm.title || "The Daily Brief"), '</h1>',
-      '  <div class="brief-deck">', escapeHtml(vm.deckCopy || ""), '</div>',
+      '  <div class="brief-deck">', escapeHtml(deckLine(vm)), '</div>',
       '</div>',
-
-      // 3. Main two-column area: leads stepper on the left, stats stack
-      //    on the right. Collapses to single-column below 1024px.
+      recapHtml(vm.recap),
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
       leadsStepperHtml(leads),
       '  </div>',
       '  <aside class="brief-main__right">',
-      '    <div class="brief-card brief-stats-card">',
-      '      <div class="brief-stats-card__eyebrow">BY THE NUMBERS</div>',
-      '      <div class="brief-stats-grid">',
-      stats.map(statHtml).join(""),
-      '      </div>',
-      '    </div>',
-      '    <div class="brief-card brief-funnel-card">',
-      '      <div class="brief-funnel-card__title">PIPELINE · IN STAGE NOW</div>',
-      funnel30.map(funnelRowBriefHtml).join(""),
-      '    </div>',
+      momentumHtml(vm.momentum),
+      (vm.pipelineEmpty != null ? vm.pipelineEmpty : vm.isEmpty) ? '' : letGoHtml(vm.letGo),
       '  </aside>',
       '</div>',
     ].join("");
@@ -477,6 +920,28 @@
         return;
       }
 
+      var openBtn = e.target.closest('[data-brief-open]');
+      if (openBtn) {
+        e.preventDefault();
+        openRole(openBtn.getAttribute('data-brief-open'));
+        return;
+      }
+      var goalBtn = e.target.closest('[data-goal-id]');
+      if (goalBtn) {
+        e.preventDefault();
+        var gm = String(goalBtn.getAttribute('data-goal-id') || '').match(/^(\w+):(-?1)$/);
+        if (gm) stepGoal(gm[1], Number(gm[2]));
+        scheduleRender();
+        return;
+      }
+      var letGoBtn = e.target.closest('[data-letgo-id]');
+      if (letGoBtn) {
+        e.preventDefault();
+        if (letGoBtn.disabled) return;
+        handleLetGo(letGoBtn.getAttribute('data-letgo-id'), letGoBtn.getAttribute('data-company'));
+        return;
+      }
+
       // Lead-card actions (open-dossier / draft-cover / mark-expired).
       var actor = e.target.closest('[data-lead-action]');
       if (actor) {
@@ -518,7 +983,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
@@ -597,7 +1062,15 @@
         if (!shouldRun()) return; // flag may have flipped while idle
         var dataApi = root.JobBoredDawn && root.JobBoredDawn.data;
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
-        var vm = dataApi.getDawnViewModel();
+        var sheet = "";
+        try { sheet = (root.JobBored && typeof root.JobBored.getSheetId === "function" && root.JobBored.getSheetId()) || ""; } catch (_) { sheet = ""; }
+        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet });
+        captureRowRefs(vm);
+        /* Only a successful read becomes the next visit's baseline. */
+        if (saveArmed && dataState === "loaded" && vm && vm.snapshot) {
+          saveArmed = false;
+          saveSeen(vm.snapshot);
+        }
         var html = buildHtml(vm);
         var keep = null;
         if (region.__dawnHtml !== html) {
@@ -624,6 +1097,9 @@
    *  legacy #briefStats / #briefHeadline; a write lands as
    *  jb:write:succeeded (flowing-writes.js) and a pipeline change as
    *  jb:pipeline:rendered. */
+  root.JobBoredDawn = root.JobBoredDawn || {};
+  root.JobBoredDawn.clearPrivateState = clearPrivateState;
+
   function observeLegacy() {
     // TR-20: pipeline changes arrive as jb:pipeline:rendered (pipeline-render.js
     // dispatches it at the end of every render), not as mutations of the
@@ -678,6 +1154,7 @@
     if (gen != null && dataGeneration != null && gen < dataGeneration) return;
     if (gen != null) dataGeneration = gen;
     dataState = next;
+    if (next === "loaded") saveArmed = true;
     scheduleRender();
   }
 

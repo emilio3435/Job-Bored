@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectSerpApiGoogleJobsListings } from "../../src/sources/serpapi-google-jobs.ts";
+import { collectSerpApiGoogleJobsListings, expandRoleGroups } from "../../src/sources/serpapi-google-jobs.ts";
 import type { WorkerRuntimeConfig } from "../../src/config.ts";
 
 function makeRuntimeConfig(
@@ -105,7 +105,7 @@ test("collectSerpApiGoogleJobsListings happy path returns 3 listings with mapped
   assert.equal(result.rawListings.length, 3);
   assert.equal(result.warnings.length, 0);
   assert.ok(result.stats.queryCount >= 1);
-  assert.ok(result.stats.queryCount <= 5);
+  assert.ok(result.stats.queryCount <= 8, "default per-run query budget (Stage 2a: 5 -> 8)");
   assert.equal(result.stats.httpFailureCount, 0);
   assert.equal(result.stats.listingCount, 3);
 
@@ -405,7 +405,7 @@ test("collectSerpApiGoogleJobsListings dedupes identical URLs across queries", a
     fetchImpl: fetchReturning(duplicatedJob),
   });
   assert.ok(result.stats.queryCount >= 2);
-  assert.ok(result.stats.queryCount <= 5);
+  assert.ok(result.stats.queryCount <= 8, "default per-run query budget (Stage 2a: 5 -> 8)");
   assert.equal(result.listings.length, 1);
   assert.equal(result.rawListings.length, 1);
 });
@@ -545,4 +545,119 @@ test("collectSerpApiGoogleJobsListings returns no_queries when targetRoles is em
   assert.equal(fetchCallCount, 0);
   assert.deepEqual(result.warnings, ["no_queries"]);
   assert.equal(result.stats.queryCount, 0);
+});
+
+test("Stage 2a: a director growth profile searches every target title, and adjacents stay at director level", async () => {
+  const roles = ["Director of Performance Marketing", "Head of Growth", "Director of Growth Marketing"];
+  const groups = expandRoleGroups(roles, "director");
+  assert.deepEqual(groups.map((g) => g[0]), roles, "each target title leads its own group");
+  const adjacents = groups.flatMap((g) => g.slice(1));
+  assert.ok(adjacents.length > 0);
+  assert.ok(adjacents.every((title) => !/\bmanager\b/i.test(title)), adjacents.join(" | "));
+
+  const observed: string[] = [];
+  const result = await collectSerpApiGoogleJobsListings({
+    profile: { targetRoles: roles, locations: [], remotePolicy: "remote", seniority: "director" },
+    runtimeConfig: makeRuntimeConfig(),
+    fetchImpl: async (url: string | URL) => {
+      const q = new URL(typeof url === "string" ? url : url.toString()).searchParams.get("q");
+      if (q) observed.push(q);
+      return { ok: true, status: 200, json: async () => ({ jobs_results: [] }) } as Response;
+    },
+  });
+  assert.equal(result.stats.queryCount, 8, "default budget");
+  for (const role of roles) {
+    assert.ok(observed.some((q) => q.toLowerCase().startsWith(role.toLowerCase())), `searched: ${role}`);
+  }
+  assert.ok(observed.every((q) => !/^director director/i.test(q)), "no doubled level word");
+});
+
+const queriesFor = async (profile: Record<string, unknown>, querySeed?: string) => {
+  const observed: string[] = [];
+  await collectSerpApiGoogleJobsListings({
+    profile: { locations: [], remotePolicy: "remote", ...profile } as any,
+    runtimeConfig: makeRuntimeConfig(),
+    ...(querySeed ? { querySeed } : {}),
+    fetchImpl: async (url: string | URL) => {
+      const q = new URL(typeof url === "string" ? url : url.toString()).searchParams.get("q");
+      if (q) observed.push(q);
+      return { ok: true, status: 200, json: async () => ({ jobs_results: [] }) } as Response;
+    },
+  } as any);
+  return observed;
+};
+
+test("Stage 2a: whatever the daily seed, each target title's own query is sent (r1 B9)", async () => {
+  const roles = ["Director of Performance Marketing", "Director of Growth Marketing"];
+  for (const seed of ["2026-12-10", "2026-12-11", "2026-12-12", "x"]) {
+    const observed = (await queriesFor({ targetRoles: roles, seniority: "director" }, seed)).map((q) => q.toLowerCase());
+    for (const role of roles) {
+      assert.ok(observed.includes(`${role.toLowerCase()} remote`), `${seed}: ${role} | ${observed.join(" | ")}`);
+    }
+  }
+});
+
+test("Stage 2a: overlapping titles each send their own query (r2 B9)", async () => {
+  const roles = [
+    "Principal Software Engineer",
+    "Software Engineer",
+    "Staff Software Engineer",
+    "Backend Engineer",
+    "Platform Engineer",
+    "Data Engineer",
+    "Site Reliability Engineer",
+    "Infrastructure Engineer",
+  ];
+  const observed = (await queriesFor({ targetRoles: roles, seniority: "director" }, "2026-12-10")).map((q) => q.toLowerCase());
+  for (const role of roles) {
+    assert.ok(observed.includes(`${role.toLowerCase()} remote`), `${role} | ${observed.join(" | ")}`);
+  }
+  assert.equal(new Set(observed).size, observed.length, "no query is sent twice");
+});
+
+test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers (r1 B10)", async () => {
+  for (const role of [
+    "VP of Talent Acquisition",
+    "Director of Mergers & Acquisitions",
+    "VP of Growth Equity",
+    "Director of Growth Finance",
+    "Director of Growth - Real Estate",
+    // verify B10: hyphen, spaced and FP&A spellings.
+    "Director of Growth - Real-Estate",
+    "Director of Growth - M & A",
+    "Director of Growth - FP&A",
+  ]) {
+    const observed = await queriesFor({ targetRoles: [role], seniority: "director" });
+    assert.ok(observed.length > 0);
+    // The leadership growth adjacents (Stage 2a) are not added. The older
+    // lane variations (directional-prompting.ts) are unchanged here.
+    assert.ok(
+      observed.every((q) => !/head of growth|director of performance marketing|demand generation|user acquisition/i.test(q)),
+      `${role}: ${observed.join(" | ")}`,
+    );
+    assert.ok(observed.every((q) => !/^director (vp|director)\b/i.test(q)), `no doubled level: ${observed.join(" | ")}`);
+    // Verify-round B10: with no location or remote preference, the title's
+    // own ladder (bare title) is sent, as on main.
+    const noPreference = await queriesFor({ targetRoles: [role], seniority: "director", remotePolicy: "" }, "2026-12-10");
+    assert.ok(
+      noPreference.some((q) => q.toLowerCase() === role.toLowerCase()),
+      `bare title sent: ${noPreference.join(" | ")}`,
+    );
+    assert.ok(
+      noPreference.every((q) => !/head of growth|performance marketing|demand generation|user acquisition|paid social|paid search/i.test(q)),
+      `no growth adjacents without a location either: ${noPreference.join(" | ")}`,
+    );
+  }
+});
+
+test("2a: a VP target's own searches come before adjacent director titles (r1 B22)", async () => {
+  const observed = await queriesFor({ targetRoles: ["VP of Growth"], seniority: "", remotePolicy: "" }, "2026-12-10");
+  const lower = observed.map((q) => q.toLowerCase());
+  for (const own of ["vp of growth", "vp of growth remote", "vp of growth united states"]) {
+    assert.ok(lower.includes(own), `${own} sent: ${observed.join(" | ")}`);
+  }
+  const isOwn = (q: string) => q.startsWith("vp of growth") || q.startsWith("vp growth");
+  const firstAdjacent = lower.findIndex((q) => !isOwn(q));
+  const lastOwn = Math.max(...lower.map((q, i) => (isOwn(q) ? i : -1)));
+  assert.ok(firstAdjacent === -1 || firstAdjacent > lastOwn, observed.join(" | "));
 });

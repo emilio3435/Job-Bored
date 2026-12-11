@@ -242,6 +242,23 @@
     return startOfLocalDay(followUpMs) > startOfLocalDay(afterMs);
   }
 
+  function isColdForBrief(job, stageKey, nowMs) {
+    var dawn = root.JobBoredDawn && root.JobBoredDawn.data;
+    if (!dawn || typeof dawn.isColdApplication !== "function") return false;
+    try {
+      return dawn.isColdApplication({
+        stage: stageKey,
+        appliedDate: job.appliedDate,
+        followUpDate: job.followUpDate,
+        lastContact: job.lastHeardFrom,
+        responseFlag: responseFlag(job) === "yes" ? "Yes" : "",
+        dismissedAt: job.dismissedAt,
+      }, new Date(nowMs));
+    } catch (_) {
+      return false;
+    }
+  }
+
   function classify(job, stageKey, nowMs) {
     var rec = toFlagRecord(job, stageKey);
     var answered = rec.replied && replyAnswered(job, nowMs);
@@ -329,6 +346,10 @@
        handled: the row comes back in the "due" band when the date nears.
        This is what lets Done clear a quiet application (TR-12). */
     var scheduled = followUpMs != null && startOfLocalDay(followUpMs) >= todayMs;
+    /* BRIEF-MOVES: an application cold past the Brief's threshold (one rule,
+       dawn-data.js isColdApplication) is the Brief's "Let these go" item, not
+       a stale row here, so no role is queued on both surfaces. */
+    if (!scheduled && isColdForBrief(job, stageKey, nowMs)) return null;
     if (!scheduled && (flag === "stale" || isWaitingOnReply(job, stageKey, nowMs))) {
       var quietDays = appliedMs == null ? null : daysBetween(appliedMs, nowMs);
       return {
@@ -639,5 +660,7 @@
     nextStepFor: nextStepFor,
     buildIcs: buildIcs,
     BANDS: BANDS.slice(),
+    /* How many items today.js draws; the Brief skips exactly these. */
+    VISIBLE_ITEMS: 7,
   };
 })(typeof window !== "undefined" ? window : globalThis);

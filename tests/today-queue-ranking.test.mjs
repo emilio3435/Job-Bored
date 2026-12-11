@@ -120,10 +120,10 @@ describe("Today attention queue — ranking (UX-01)", () => {
   it("orders within the staleness band by how long it has been quiet", () => {
     const jobs = [
       { title: "Quiet 15d", company: "Q15", status: "Applied", fitScore: 9, appliedDate: iso(-15) },
-      { title: "Quiet 40d", company: "Q40", status: "Applied", fitScore: 1, appliedDate: iso(-40) },
+      { title: "Quiet 25d", company: "Q25", status: "Applied", fitScore: 1, appliedDate: iso(-25) },
     ];
     const model = queue({ jobs });
-    assert.deepEqual(Array.from(model.items, (i) => i.company), ["Q40", "Q15"]);
+    assert.deepEqual(Array.from(model.items, (i) => i.company), ["Q25", "Q15"]);
   });
 
   it("keeps an unscored role unscored instead of scoring it zero", () => {
@@ -176,7 +176,16 @@ describe("Today attention queue — ranking (UX-01)", () => {
 });
 
 describe("Today attention queue — renderer", () => {
-  function renderToday(jobs = JOBS) {
+  /* today.js classifies against the real clock, so its fixtures are the
+     same rows moved to today: a role "quiet 21 days" stays 21 days quiet
+     rather than drifting past the Brief's 30-day let-go line. */
+  function relativeToRealNow(rows) {
+    const shift = Math.round((Date.now() - NOW) / day) * day;
+    const move = (v) => (v ? new Date(Date.parse(v + "T12:00:00Z") + shift).toISOString().slice(0, 10) : v);
+    return rows.map((r) => ({ ...r, appliedDate: move(r.appliedDate), followUpDate: move(r.followUpDate), dismissedAt: move(r.dismissedAt) }));
+  }
+
+  function renderToday(jobs = relativeToRealNow(JOBS)) {
     const env = makeEnv({
       bodyClass: "jb-v2",
       regions: ["today"],

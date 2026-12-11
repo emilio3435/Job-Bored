@@ -223,6 +223,9 @@
         appliedDate: card.getAttribute("data-applied-at") || "",
         followUpDate: card.getAttribute("data-follow-up") || "",
         responseFlag: card.getAttribute("data-replied") || "",
+        postedAt: card.getAttribute("data-posted-at") || "",
+        lastContact: card.getAttribute("data-last-contact") || "",
+        source: card.getAttribute("data-source") || "",
       });
     });
     return out;
@@ -415,140 +418,152 @@
     return n + " min read";
   }
 
-  /** Short italic deck/subtitle. Reads the same tiles "By the numbers"
-   *  shows, so the headline and the card can never disagree (TR-18). */
-  function buildDeck(numbers) {
-    var rows = Array.isArray(numbers) ? numbers : [];
-    var surfaced = rows[0] ? rows[0].value : 0;
-    var inLoop = rows[2] ? rows[2].value : 0;
-    var offers = rows[3] ? rows[3].value : 0;
+  /** Short italic deck under the masthead: what changed and where the
+   *  week stands, in one line. Reads the same recap/momentum/leads the
+   *  sections below render, so the line and the cards can't disagree. */
+  function buildDeck(recap, momentum, leads) {
     var parts = [];
-    if (surfaced > 0) parts.push(surfaced + (surfaced === 1 ? " new role" : " new roles") + " in the last 30 days");
-    if (inLoop > 0) parts.push(inLoop + " interview" + (inLoop === 1 ? "" : "s") + " in play");
-    if (offers > 0) parts.push(offers + " offer" + (offers === 1 ? "" : "s") + " live");
-    if (parts.length === 0) return "One big thing, three small things, and the numbers behind them.";
-    return parts.join(", ") + ".";
+    if (recap && recap.newCount > 0) {
+      parts.push(recap.newCount + (recap.newCount === 1 ? " new role " : " new roles ") + recap.sinceLabel);
+    }
+    if (recap && recap.replyCount > 0) {
+      parts.push(recap.replyCount + (recap.replyCount === 1 ? " new reply" : " new replies"));
+    }
+    var fresh = (leads || []).filter(function (l) { return l.freshness && l.freshness.bucket === "fresh"; }).length;
+    if (fresh > 0) parts.push(fresh + " still inside the apply-early window");
+    if (momentum && momentum.items && momentum.items[0]) {
+      var a = momentum.items[0];
+      parts.push(a.done + " of " + a.goal + " applications this week");
+    }
+    if (parts.length === 0) return "Fresh roles first, your week at a glance, and what to let go.";
+    var line = parts.join(" · ") + ".";
+    return line.charAt(0).toUpperCase() + line.slice(1);
   }
 
-  /** Highest-fit job in the pipeline (skips "new" — those are untriaged). */
-  /** Lead-story candidates: active stages only. New + Researching + Applied
-   *  + Phone Screen + Interviewing — anything still in play. Offers/Rejected/
-   *  Passed/Expired are excluded so the carousel stays focused on roles the
-   *  user can act on today. */
-  var ACTIVE_LEAD_STAGES = {
-    "new": true,
-    "researching": true,
-    "applied": true,
-    "phone-screen": true,
-    "interviewing": true,
-  };
+  /* ------------------------------------------------------------------
+     BRIEF-MOVES: the Brief stops repeating Today. Today owns "what is
+     waiting on you" (replies, prep, follow-ups). The Brief owns four
+     things Today does not show:
+       leads     — untouched roles, freshest first (apply early)
+       recap     — what changed since you last opened the page
+       momentum  — actions you took this week against your own goals
+       letGo     — applications that have gone cold, to close in one tap
+     Dates in the Sheet are often date-only ("2026-12-09"); those parse as
+     LOCAL midnight here, not UTC, so "today" means the user's today.
+     ------------------------------------------------------------------ */
+  var DAY_MS = 24 * 60 * 60 * 1000;
+  var FRESH_DAYS = 3;   // apply-early window
+  var AGING_DAYS = 7;   // after this a posting is late
+  var LET_GO_DAYS = 30; // silence after which an application is cold
+  var DEFAULT_GOALS = { applied: 5, followUps: 3 };
 
-  /** Stage CSS-key → human-readable label for per-card facts. */
-  var STAGE_FACT_LABEL = (function () {
-    var out = {};
-    STAGE_ORDER.forEach(function (s) { out[s.key] = s.label; });
-    return out;
-  })();
-
-  function daysAgoFromIso(value, now) {
-    if (!value) return null;
-    var parsed = new Date(String(value));
-    if (Number.isNaN(parsed.getTime())) return null;
-    var MS_PER_DAY = 24 * 60 * 60 * 1000;
-    var refNow = now instanceof Date ? now : new Date();
-    var delta = Math.floor((refNow.getTime() - parsed.getTime()) / MS_PER_DAY);
-    return delta >= 0 ? delta : 0;
+  /** Parse a Sheet date. Date-only strings are local midnight. Returns
+   *  { ms, hasTime } or null. */
+  function parseSheetDate(value) {
+    if (value == null || value === "") return null;
+    if (value instanceof Date) {
+      return isNaN(value.getTime()) ? null : { ms: value.getTime(), hasTime: true };
+    }
+    var s = String(value).trim();
+    var m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (m) {
+      var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+      return { ms: d.getTime(), hasTime: false };
+    }
+    var parsed = new Date(s);
+    if (isNaN(parsed.getTime())) return null;
+    return { ms: parsed.getTime(), hasTime: /\d:\d/.test(s) };
   }
 
-  function buildLeadFacts(job, nowDate) {
-    var facts = [];
-    var stageLabel = STAGE_FACT_LABEL[job.stage] || "Active";
-    facts.push({ label: "STAGE", value: stageLabel });
-    if (Number.isFinite(job.fitScore) && job.fitScore > 0) {
-      facts.push({
-        label: "FIT",
-        value: String(job.fitScore) + "/10",
-        /* Same zones and tokens as the pipeline card ring (pipeline.js fitColorVar). */
-        tone: job.fitScore >= 8 ? "fit-high" : job.fitScore >= 5 ? "fit-mid" : "fit-low",
-      });
-    }
-    var days = daysAgoFromIso(job.foundAt, nowDate);
-    if (days != null) {
-      facts.push({
-        label: "FOUND",
-        value: days === 0 ? "today" : days === 1 ? "1 day ago" : days + " days ago",
-      });
-    }
-    if (job.salary && job.salary.trim()) {
-      facts.push({ label: "SALARY", value: job.salary.trim() });
-    }
-    return facts;
+  function localDayStart(ms) {
+    var d = new Date(ms);
+    d.setHours(0, 0, 0, 0);
+    return d.getTime();
   }
 
-  /** The engine's answer for a card, read from the live pipeline row when
-   *  the app exposes it (data-index is the pipeline index), else from the
-   *  card's own attributes. Null when today-data.js is not in the page. */
-  function nextStepOf(job, nowDate) {
-    var todayData = root.JobBoredToday && root.JobBoredToday.data;
-    if (!todayData || typeof todayData.nextStepFor !== "function") return null;
-    var row = null;
-    var api = root.JobBored;
-    if (api && typeof api.getPipelineJobs === "function" && job.index >= 0) {
-      try { row = (api.getPipelineJobs() || [])[job.index] || null; } catch (_) { row = null; }
-    }
-    if (!row) {
-      row = {
-        title: job.title,
-        company: job.company,
-        status: STAGE_TO_STATUS_LEAD[job.stage] || job.stage,
-        appliedDate: job.appliedDate || "",
-        followUpDate: job.followUpDate || "",
-        responseFlag: job.responseFlag || "",
-        fitScore: job.fitScore,
-      };
-    }
-    try { return todayData.nextStepFor(row, { now: nowDate }); } catch (_) { return null; }
+  /** Whole local calendar days from `value` to `nowDate`; null if unknown. */
+  function calendarDaysAgo(value, nowDate) {
+    var p = parseSheetDate(value);
+    if (!p) return null;
+    var now = nowDate instanceof Date ? nowDate : new Date();
+    var diff = Math.round((localDayStart(now.getTime()) - localDayStart(p.ms)) / DAY_MS);
+    return diff < 0 ? 0 : diff;
   }
 
-  var STAGE_TO_STATUS_LEAD = (function () {
-    var out = {};
-    STAGE_ORDER.forEach(function (s) { out[s.key] = s.label; });
-    return out;
-  })();
+  function agoText(days) {
+    if (days === 0) return "today";
+    if (days === 1) return "yesterday";
+    return days + " days ago";
+  }
 
-  /** Build the lead-story carousel — top-N active jobs, next step first. */
+  /** How fresh a role is. Prefers the posting date; falls back to the day
+   *  JobBored found it, and says which one it used. */
+  function freshnessOf(job, nowDate) {
+    var basis = "posted";
+    var days = calendarDaysAgo(job.postedAt, nowDate);
+    if (days == null) {
+      basis = "found";
+      days = calendarDaysAgo(job.foundAt, nowDate);
+    }
+    if (days == null) {
+      return { bucket: "unknown", rank: 3, days: null, basis: null, label: "Age unknown", tone: null };
+    }
+    var verb = basis === "posted" ? "Posted " : "Found ";
+    if (days <= FRESH_DAYS) {
+      return { bucket: "fresh", rank: 0, days: days, basis: basis, label: verb + agoText(days), chip: "Fresh", tone: "mint" };
+    }
+    if (days <= AGING_DAYS) {
+      return { bucket: "aging", rank: 1, days: days, basis: basis, label: verb + agoText(days), chip: "Apply soon", tone: "amber" };
+    }
+    return { bucket: "late", rank: 2, days: days, basis: basis, label: verb + agoText(days), chip: "Late", tone: null };
+  }
+
+  /** Stages the fresh-leads carousel draws from: roles you have not
+   *  applied to yet. Everything later is Today's job. */
+  var FRESH_LEAD_STAGES = { "new": true, "researching": true };
+
+  /** Build the lead carousel — untouched roles, freshest first. A known
+   *  low fit (under 5, the pipeline's low zone) sinks below every other role, so a fresh poor match
+   *  never leads; inside a freshness band the better fit wins. */
   function buildLeads(jobs, nowDate, maxLeads) {
     var max = Number.isFinite(maxLeads) && maxLeads > 0 ? Math.floor(maxLeads) : 5;
     if (!Array.isArray(jobs) || jobs.length === 0) return [];
-    var active = jobs.filter(function (j) {
-      return ACTIVE_LEAD_STAGES[j.stage];
-    });
-    // Sort by fit desc; jobs without a fit score still appear but at the end.
-    /* TR-14: the lead follows the one next-step engine. A role Today says
-       you owe an answer on outranks a better-fit role nobody is waiting on;
-       fit only orders roles inside the same band. */
-    var steps = Object.create(null);
-    active.forEach(function (j) { steps[j.key] = nextStepOf(j, nowDate); });
-    function bandRank(j) {
-      var st = steps[j.key];
-      return st ? st.rank : Infinity;
-    }
-    active.sort(function (a, b) {
-      var ar = bandRank(a);
-      var br = bandRank(b);
+    var pool = jobs.filter(function (j) { return FRESH_LEAD_STAGES[j.stage]; });
+    var fresh = Object.create(null);
+    pool.forEach(function (j) { fresh[j.key] = freshnessOf(j, nowDate); });
+    function lowFit(j) { return Number.isFinite(j.fitScore) && j.fitScore < 5; }
+    pool.sort(function (a, b) {
+      var al = lowFit(a) ? 1 : 0;
+      var bl = lowFit(b) ? 1 : 0;
+      if (al !== bl) return al - bl;
+      var ar = fresh[a.key].rank;
+      var br = fresh[b.key].rank;
       if (ar !== br) return ar - br;
       var af = Number.isFinite(a.fitScore) ? a.fitScore : -Infinity;
       var bf = Number.isFinite(b.fitScore) ? b.fitScore : -Infinity;
       if (af !== bf) return bf - af;
-      // Tie-break: newer roles first (higher data-index).
+      var ad = fresh[a.key].days == null ? Infinity : fresh[a.key].days;
+      var bd = fresh[b.key].days == null ? Infinity : fresh[b.key].days;
+      if (ad !== bd) return ad - bd;
       return (b.index || 0) - (a.index || 0);
     });
-    return active.slice(0, max).map(function (job) {
-      var step = steps[job.key];
-      var facts = buildLeadFacts(job, nowDate);
-      if (step && step.headline) facts.unshift({ label: "NEXT", value: step.headline, tone: step.rank <= 2 ? "amber" : null });
+    return pool.slice(0, max).map(function (job) {
+      var f = fresh[job.key];
+      var facts = [];
+      facts.push({ label: f.basis === "found" ? "FOUND" : "POSTED", value: f.days == null ? "unknown" : agoText(f.days), tone: f.tone });
+      if (Number.isFinite(job.fitScore) && job.fitScore > 0) {
+        facts.push({
+          label: "FIT",
+          value: String(job.fitScore) + "/10",
+          /* Same zones and tokens as the pipeline card ring (pipeline.js fitColorVar). */
+          tone: job.fitScore >= 8 ? "fit-high" : job.fitScore >= 5 ? "fit-mid" : "fit-low",
+        });
+      }
+      if (job.salary && job.salary.trim()) facts.push({ label: "SALARY", value: job.salary.trim() });
+      if (job.source && job.source.trim()) facts.push({ label: "SOURCE", value: job.source.trim() });
       return {
-        nextStep: step || null,
+        nextStep: null,
+        freshness: f,
         key: job.key,
         index: job.index,
         title: job.title || "Untitled role",
@@ -561,48 +576,328 @@
     });
   }
 
-  function _funnelCount(rows, kind) {
-    return ((rows || []).find(function (s) { return s.kind === kind; }) || {}).count || 0;
+  /** Local midnight `days` calendar days after `ms`. Calendar arithmetic,
+   *  not 24h multiples, so a daylight-saving change never shifts a bound. */
+  function addLocalDays(ms, days) {
+    var d = new Date(localDayStart(ms));
+    d.setDate(d.getDate() + days);
+    return d.getTime();
   }
 
-  /* TR-18: "last 30 days" has to mean last 30 days. The funnel counts where
-     roles sit NOW, so it is labelled "in stage now"; the two flow numbers
-     below are counted from the dates the Sheet records (Date Found, Applied
-     Date), and a row with no date is not guessed into the window. */
-  var WINDOW_DAYS = 30;
-
-  function withinDays(value, nowDate, days) {
-    var ago = daysAgoFromIso(value, nowDate);
-    if (ago == null) return false;
-    var parsed = new Date(String(value));
-    var refNow = nowDate instanceof Date ? nowDate : new Date();
-    if (parsed.getTime() > refNow.getTime() + 24 * 60 * 60 * 1000) return false;
-    return ago <= days;
+  /** Monday 00:00 local of the week containing `nowDate`. */
+  function weekStartMs(nowDate) {
+    var d = new Date(localDayStart(nowDate.getTime()));
+    var dow = d.getDay(); // 0 Sun .. 6 Sat
+    d.setDate(d.getDate() - (dow === 0 ? 6 : dow - 1));
+    return d.getTime();
   }
 
-  function countWithin(jobs, field, nowDate) {
-    var n = 0;
-    (jobs || []).forEach(function (j) { if (withinDays(j[field], nowDate, WINDOW_DAYS)) n += 1; });
-    return n;
+  function inRange(value, startMs, endMs) {
+    var p = parseSheetDate(value);
+    if (!p) return false;
+    var day = localDayStart(p.ms);
+    return day >= startMs && day < endMs;
   }
 
-  function plural(n, one, many) {
-    return n === 1 ? one : many;
+  function normalizeGoals(goals) {
+    var out = { applied: DEFAULT_GOALS.applied, followUps: DEFAULT_GOALS.followUps };
+    if (goals && typeof goals === "object") {
+      ["applied", "followUps"].forEach(function (k) {
+        var n = Number(goals[k]);
+        if (Number.isFinite(n) && n >= 1 && n <= 50) out[k] = Math.round(n);
+      });
+    }
+    return out;
   }
 
-  /** "By the numbers": two flow counts over the last 30 days, two stock
-   *  counts of where things stand now. Each tile says which it is. */
-  function buildByTheNumbers(funnel30d, jobs, nowDate) {
-    var surfaced = countWithin(jobs, "foundAt", nowDate);
-    var applied = countWithin(jobs, "appliedDate", nowDate);
-    var inLoop = _funnelCount(funnel30d, "phone_screen") + _funnelCount(funnel30d, "interview");
-    var offers = _funnelCount(funnel30d, "offer");
-    return [
-      { value: surfaced, label: plural(surfaced, "role surfaced", "roles surfaced"), delta: "last 30 days", tone: surfaced > 0 ? "mint" : null },
-      { value: applied,  label: plural(applied, "application", "applications"),       delta: "last 30 days", tone: applied > 0 ? "amber" : null },
-      { value: inLoop,   label: plural(inLoop, "interview", "interviews"),             delta: "in play now", tone: inLoop > 0 ? "mint" : null },
-      { value: offers,   label: plural(offers, "offer", "offers") + " live",          delta: "open now", tone: offers > 0 ? "amber" : null },
+  /** This week's actions against the user's own goals. Counts things the
+   *  user did and never outcomes, so a rejection can't erase progress. No
+   *  streaks.
+   *
+   *  What the Sheet can tell us, honestly:
+   *    applications  one Applied Date per row: an exact count, this week
+   *                  and last.
+   *    contacts      Last contact is ONE date per row, overwritten on each
+   *                  contact, so this counts roles touched this week (not
+   *                  messages), and last week's figure is unrecoverable.
+   *  Dates after today never count toward progress so far. */
+  function buildMomentum(jobs, nowDate, goals) {
+    var g = normalizeGoals(goals);
+    var nowMs = nowDate.getTime();
+    var start = weekStartMs(nowDate);
+    var end = Math.min(addLocalDays(start, 7), addLocalDays(nowMs, 1));
+    var prevStart = addLocalDays(start, -7);
+    var list = Array.isArray(jobs) ? jobs : [];
+    var activeDays = Object.create(null);
+    function count(field, s, e, markDays) {
+      var n = 0;
+      list.forEach(function (j) {
+        if (inRange(j[field], s, e)) {
+          n += 1;
+          if (markDays) activeDays[localDayStart(parseSheetDate(j[field]).ms)] = true;
+        }
+      });
+      return n;
+    }
+    var applied = count("appliedDate", start, end, true);
+    var followUps = count("lastContact", start, end, true);
+    var appliedPrev = count("appliedDate", prevStart, start, false);
+    var items = [
+      { key: "applied", label: applied === 1 ? "application sent" : "applications sent", done: applied, goal: g.applied, lastWeek: appliedPrev },
+      { key: "followUps", label: followUps === 1 ? "role with a contact logged" : "roles with a contact logged", done: followUps, goal: g.followUps, lastWeek: null },
     ];
+    var total = applied + followUps;
+    var allMet = applied >= g.applied && followUps >= g.followUps;
+    var message;
+    if (allMet) message = "Weekly goals met. Anything more is a bonus.";
+    else if (total === 0) message = "A fresh week. One application gets it moving.";
+    else {
+      var left = Math.max(0, g.applied - applied);
+      message = total + (total === 1 ? " move" : " moves") + " this week" +
+        (left > 0 ? " · " + left + " more " + (left === 1 ? "application" : "applications") + " to your goal." : " · applications goal met.");
+    }
+    return {
+      weekStart: new Date(start).toISOString(),
+      items: items,
+      activeDays: Object.keys(activeDays).length,
+      goals: g,
+      allMet: allMet,
+      message: message,
+    };
+  }
+
+  /** The one rule for "this application has gone cold", shared with Today
+   *  (today-data.js asks it before ranking a row as stale), so exactly one
+   *  surface owns each row:
+   *    Applied, no reply logged, applied LET_GO_DAYS+ ago, no contact
+   *    logged inside that window, and NO follow-up date at all. A future
+   *    follow-up means the silence is handled; an overdue one is Today's
+   *    "follow-up slipped" item. */
+  function isColdApplication(job, nowDate) {
+    if (!job || job.dismissedAt) return false;
+    if (job.stage !== "applied") return false;
+    if (String(job.responseFlag || "").toLowerCase() === "yes") return false;
+    var days = calendarDaysAgo(job.appliedDate, nowDate);
+    if (days == null || days < LET_GO_DAYS) return false;
+    var contactDays = calendarDaysAgo(job.lastContact, nowDate);
+    if (contactDays != null && contactDays < LET_GO_DAYS) return false;
+    if (parseSheetDate(job.followUpDate)) return false;
+    return true;
+  }
+
+  /** Cold applications, oldest first: a list to close in one tap. */
+  function buildLetGo(jobs, nowDate, max, allJobs) {
+    var cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : 5;
+    var idCount = Object.create(null);
+    (Array.isArray(allJobs) ? allJobs : (Array.isArray(jobs) ? jobs : [])).forEach(function (j) {
+      var id = identityOf(j);
+      if (id) idCount[id] = (idCount[id] || 0) + 1;
+    });
+    var cold = (Array.isArray(jobs) ? jobs : []).filter(function (j) {
+      return isColdApplication(j, nowDate);
+    }).map(function (j) {
+      var days = calendarDaysAgo(j.appliedDate, nowDate);
+      return {
+        key: j.key,
+        index: j.index,
+        title: j.title || "Untitled role",
+        company: j.company || "Unknown company",
+        days: days,
+        detail: "Applied " + days + " days ago · no reply",
+        /* Two rows with one identity can't be told apart by any write, so
+           the Brief offers no one-tap action on them. */
+        duplicate: (idCount[identityOf(j)] || 0) > 1,
+      };
+    });
+    cold.sort(function (a, b) { return b.days - a.days; });
+    return { items: cold.slice(0, cap), total: cold.length, thresholdDays: LET_GO_DAYS };
+  }
+
+  /** A row's identity across reloads, the same key sheets-writeback.js
+   *  finds a job by (jobKeyOf): its normalized Link, else company + title.
+   *  Row position is not an identity — rows move when the Sheet changes. */
+  function identityOf(job) {
+    var sw = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    var rawLink = String((job && job.jobUrl) || "").trim();
+    var link = "";
+    if (rawLink) {
+      try {
+        link = sw && typeof sw.normalizeLeadUrlClient === "function" ? sw.normalizeLeadUrlClient(rawLink) : rawLink.toLowerCase();
+      } catch (_) {
+        link = rawLink.toLowerCase();
+      }
+    }
+    if (link) return "link::" + link;
+    var title = String((job && job.title) || "").trim().toLowerCase();
+    var company = String((job && job.company) || "").trim().toLowerCase();
+    return title || company ? "synthetic::" + company + "::" + title : "";
+  }
+
+  /** cyrb53: a fast 53-bit string hash. The recap snapshot stores only these,
+   *  never a posting URL, title or company. */
+  function hashText(str) {
+    var h1 = 0xdeadbeef;
+    var h2 = 0x41c6ce57;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
+  function seenKeyOf(job) {
+    var id = identityOf(job);
+    return id ? hashText(id) : "";
+  }
+
+  function isReplied(job) {
+    return String((job && job.responseFlag) || "").toLowerCase() === "yes";
+  }
+
+  /** What the user has seen: every row's identity and whether it showed a
+   *  reply. dawn.js saves one after each successful Sheet read and passes
+   *  the previous one back as `seen`. */
+  function snapshotOf(jobs, nowDate, sheet) {
+    var rows = {};
+    (Array.isArray(jobs) ? jobs : []).forEach(function (j) {
+      var k = seenKeyOf(j);
+      if (!k) return;
+      /* Two rows with one identity can't be told apart later: mark it
+         ambiguous (-1) so neither can fake a "new reply". */
+      rows[k] = Object.prototype.hasOwnProperty.call(rows, k) ? -1 : (isReplied(j) ? 1 : 0);
+    });
+    return { v: 2, at: nowDate.getTime(), sheet: sheet ? hashText(String(sheet)) : "", rows: rows };
+  }
+
+  /** What changed since the last visit, compared row by row with the
+   *  snapshot of what that visit saw:
+   *    new roles  untouched rows the last visit did not have
+   *    replies    rows that now show a reply and did not then
+   *  With no snapshot (first visit) it falls back to roles found in the
+   *  last day and claims no replies. */
+  function buildRecap(jobs, nowDate, seen, sheet, hideKeys) {
+    var nowMs = nowDate.getTime();
+    var list = (Array.isArray(jobs) ? jobs : []).filter(function (j) { return !j.dismissedAt; });
+    var keyCount = Object.create(null);
+    list.forEach(function (j) {
+      var k = seenKeyOf(j);
+      if (k) keyCount[k] = (keyCount[k] || 0) + 1;
+    });
+    /* A snapshot of a different Sheet says nothing about this one. */
+    var sameSheet = !seen || !seen.sheet || !sheet || seen.sheet === hashText(String(sheet));
+    var hasSeen = !!(sameSheet && seen && seen.v === 2 && seen.rows && typeof seen.rows === "object" && Number.isFinite(seen.at));
+    var fresh;
+    var replies = [];
+    if (hasSeen) {
+      fresh = list.filter(function (j) {
+        var k = seenKeyOf(j);
+        return FRESH_LEAD_STAGES[j.stage] && !!k && !Object.prototype.hasOwnProperty.call(seen.rows, k);
+      });
+      replies = list.filter(function (j) {
+        var k = seenKeyOf(j);
+        return isReplied(j) && keyCount[k] === 1 && seen.rows[k] === 0;
+      });
+    } else {
+      fresh = list.filter(function (j) {
+        var days = calendarDaysAgo(j.foundAt, nowDate);
+        return FRESH_LEAD_STAGES[j.stage] && days != null && days <= 1;
+      });
+    }
+    fresh.sort(function (a, b) {
+      var af = Number.isFinite(a.fitScore) ? a.fitScore : -Infinity;
+      var bf = Number.isFinite(b.fitScore) ? b.fitScore : -Infinity;
+      return bf - af;
+    });
+    var strong = fresh.filter(function (j) { return Number.isFinite(j.fitScore) && j.fitScore >= 8; }).length;
+    var sinceDays = hasSeen ? Math.round((localDayStart(nowMs) - localDayStart(seen.at)) / DAY_MS) : null;
+    var sinceLabel = !hasSeen ? "in the last day"
+      : sinceDays <= 0 ? "since earlier today"
+      : sinceDays === 1 ? "since yesterday"
+      : "since your last visit " + sinceDays + " days ago";
+    function notHidden(j) { return !(hideKeys && hideKeys[String(j.key)]); }
+    function pick(j) {
+      return { key: j.key, index: j.index, title: j.title || "Untitled role", company: j.company || "Unknown company", fitScore: j.fitScore };
+    }
+    return {
+      sinceLabel: sinceLabel,
+      newCount: fresh.length,
+      strongCount: strong,
+      /* Counts cover everything; the links skip rows Today is showing. */
+      top: fresh.filter(notHidden).slice(0, 3).map(pick),
+      replies: replies.filter(notHidden).slice(0, 3).map(pick),
+      replyCount: replies.length,
+      isEmpty: fresh.length === 0 && replies.length === 0,
+    };
+  }
+
+  /** The live pipeline rows (unfiltered: the board's search, Favorites and
+   *  Dismissed toggles are display choices, not the user's week), as the
+   *  records this brief reads. Key = pipeline index, the key Today and the
+   *  dossier use. Null in harnesses that pass a fake `doc`. */
+  function pipelineRecords(opts) {
+    if (opts && opts.doc) return null;
+    var api = root.JobBored;
+    if (!api || typeof api.getPipelineJobs !== "function") return null;
+    var rows;
+    try { rows = api.getPipelineJobs(); } catch (_) { return null; }
+    if (!Array.isArray(rows)) return null;
+    var reg = stageRegistry();
+    return rows.map(function (r, i) {
+      if (!r) return null;
+      var status = String(r.status == null ? "" : r.status);
+      var stage = reg && typeof reg.toKey === "function"
+        ? (reg.toKey(status) || "new")
+        : (status.trim().toLowerCase().replace(/\s+/g, "-") || "new");
+      var fit = normalizeFitUnits(r.fitScore);
+      var reply = String(r.responseFlag || "").trim();
+      var enr = r._postingEnrichment || null;
+      return {
+        key: String(i),
+        index: i,
+        stage: stage,
+        title: String(r.title || ""),
+        company: String(r.company || ""),
+        fitScore: fit.unknown ? null : fit.value,
+        foundAt: r.dateFoundRaw || r.dateFound || "",
+        postedAt: (enr && enr.postedAt) || "",
+        salary: String(r.salary || ""),
+        source: String(r.source || ""),
+        jobUrl: String(r.link || ""),
+        appliedDate: r.appliedDate || "",
+        followUpDate: r.followUpDate || "",
+        lastContact: r.lastHeardFrom || "",
+        responseFlag: /^(yes|replied|y)$/i.test(reply) ? "Yes" : reply,
+        dismissedAt: r.dismissedAt || "",
+      };
+    }).filter(Boolean);
+  }
+
+  /** Today's queue, built ONCE per view-model from the same rows today.js
+   *  reads, plus the keys of the items Today is showing right now. The
+   *  Brief never repeats one: Today owns what is waiting on you, the Brief
+   *  owns the rest. */
+  function todayQueueFor(records, nowDate, rawRows) {
+    var out = { items: [], visible: Object.create(null) };
+    var todayData = root.JobBoredToday && root.JobBoredToday.data;
+    if (!todayData || typeof todayData.getTodayQueue !== "function") return out;
+    try {
+      var queue = todayData.getTodayQueue({
+        jobs: rawRows || jobsToTodayRecords(records),
+        now: nowDate,
+      });
+      out.items = queue && Array.isArray(queue.items) ? queue.items : [];
+    } catch (_) {
+      return out;
+    }
+    out.items.slice(0, todayData.VISIBLE_ITEMS || 7).forEach(function (item) {
+      if (rawRows) { out.visible[String(item.jobKey)] = true; return; }
+      var rec = records[item.jobKey];
+      if (rec) out.visible[String(rec.key)] = true;
+    });
+    return out;
   }
 
   /* stage key -> Sheet column-M label. Derived from the one stage vocabulary
@@ -627,45 +922,14 @@
         appliedDate: j.appliedDate || "",
         followUpDate: j.followUpDate || "",
         responseFlag: j.responseFlag || "",
+        lastHeardFrom: j.lastContact || "",
+        fitScore: j.fitScore,
+        dismissedAt: j.dismissedAt || "",
       };
     });
   }
 
-  /* The Today queue has exactly one ranking engine: JobBoredToday.data
-     (today-data.js). The dawn VM keeps its `today` slot so nothing that reads
-     the VM has to change, but it no longer classifies anything itself — two
-     engines meant the brief could call a card "stale" while the Today section
-     called the same card "reply".
 
-     Guarded exactly like the selector guard it replaces: when today-data.js is
-     absent from the page the slot is [] and no surface renders a Today list. */
-  function buildToday(jobs, nowDate) {
-    var todayData = root.JobBoredToday && root.JobBoredToday.data;
-    if (!todayData || typeof todayData.getTodayQueue !== "function") return [];
-    var queue = todayData.getTodayQueue({
-      jobs: jobsToTodayRecords(jobs),
-      now: nowDate,
-    });
-    return queue && Array.isArray(queue.items) ? queue.items : [];
-  }
-
-  /** 6-row 30-day funnel for the brief — uses kanban-card counts. */
-  function buildFunnel30d(jobs) {
-    var byStage = { "new": 0, "researching": 0, "applied": 0, "phone-screen": 0, "interviewing": 0, "offer": 0, "expired": 0 };
-    jobs.forEach(function (j) {
-      // Treat any non-terminal stage as part of its kind.
-      if (Object.prototype.hasOwnProperty.call(byStage, j.stage)) byStage[j.stage] += 1;
-    });
-    return [
-      { kind: "discovered",   label: "Discovered",   count: byStage["new"]           },
-      { kind: "researched",   label: "Researched",   count: byStage["researching"]   },
-      { kind: "applied",      label: "Applied",      count: byStage["applied"]       },
-      { kind: "phone_screen", label: "Phone screen", count: byStage["phone-screen"]  },
-      { kind: "interview",    label: "Interview",    count: byStage["interviewing"]  },
-      { kind: "offer",        label: "Offer",        count: byStage["offer"]         },
-      { kind: "expired",      label: "Expired",      count: byStage["expired"]       },
-    ];
-  }
 
   /** Public API. */
   function getDawnViewModel(opts) {
@@ -684,10 +948,26 @@
     // Phase-2 editorial extensions (newspaper-brief layout). Derived data
     // only — no schema additions to legacy DOM.
     var nowDate = (opts && opts.now instanceof Date) ? opts.now : new Date();
-    var funnel30d = buildFunnel30d(jobs);
-    var leads = buildLeads(jobs, nowDate, 5);
-    var byTheNumbers = buildByTheNumbers(funnel30d, jobs, nowDate);
-    var today = buildToday(jobs, nowDate);
+    /* The brief's own sections read every live row, not the filtered board. */
+    var rawRows = null;
+    var records = pipelineRecords(opts);
+    if (records) {
+      try { rawRows = root.JobBored.getPipelineJobs(); } catch (_) { rawRows = null; }
+    } else {
+      records = jobs;
+    }
+    var live = records.filter(function (j) { return !j.dismissedAt; });
+    /* The Today queue has exactly one ranking engine: JobBoredToday.data
+       (today-data.js). The vm keeps its `today` slot; nothing here
+       classifies a row itself. Empty when today-data.js is absent. */
+    var todayQueue = todayQueueFor(records, nowDate, rawRows);
+    var today = todayQueue.items;
+    var notOnToday = live.filter(function (j) { return !todayQueue.visible[String(j.key)]; });
+    var leads = buildLeads(notOnToday, nowDate, 5);
+    var sheet = opts && opts.sheet ? String(opts.sheet) : "";
+    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet, todayQueue.visible);
+    var momentum = buildMomentum(records, nowDate, opts && opts.goals);
+    var letGo = buildLetGo(notOnToday, nowDate, 5, records);
 
     return {
       date: readDate(doc),
@@ -708,11 +988,15 @@
       edition: buildEdition(nowDate),
       readTime: buildReadTime(jobs.length),
       title: "The Daily Brief",
-      deckCopy: buildDeck(byTheNumbers),
+      deckCopy: live.length === 0 ? "An empty pipeline today. Start a discovery run, or add a role to start the day." : buildDeck(recap, momentum, leads),
       leads: leads,
-      byTheNumbers: byTheNumbers,
-      funnel30d: funnel30d,
       today: today,
+      recap: recap,
+      momentum: momentum,
+      letGo: letGo,
+      snapshot: snapshotOf(live, nowDate, sheet),
+      /* The brief's own emptiness: every live row, not the filtered board. */
+      pipelineEmpty: live.length === 0,
     };
   }
 
@@ -748,21 +1032,9 @@
       title: "The Daily Brief",
       deckCopy: "An empty pipeline today. Start a discovery run, or add a role to start the day.",
       leads: [],
-      byTheNumbers: [
-        { value: 0, label: "roles surfaced", delta: "last 30 days", tone: null },
-        { value: 0, label: "applications",   delta: "last 30 days", tone: null },
-        { value: 0, label: "interviews",     delta: "in play now", tone: null },
-        { value: 0, label: "offers live",    delta: "open now", tone: null },
-      ],
-      funnel30d: [
-        { kind: "discovered",   label: "Discovered",   count: 0 },
-        { kind: "researched",   label: "Researched",   count: 0 },
-        { kind: "applied",      label: "Applied",      count: 0 },
-        { kind: "phone_screen", label: "Phone screen", count: 0 },
-        { kind: "interview",    label: "Interview",    count: 0 },
-        { kind: "offer",        label: "Offer",        count: 0 },
-        { kind: "expired",      label: "Expired",      count: 0 },
-      ],
+      recap: { sinceLabel: "", newCount: 0, strongCount: 0, top: [], replies: [], replyCount: 0, isEmpty: true },
+      momentum: buildMomentum([], new Date(), null),
+      letGo: { items: [], total: 0, thresholdDays: LET_GO_DAYS },
       today: [],
     };
   }
@@ -1693,6 +1965,14 @@
 
   var api = {
     getDawnViewModel: getDawnViewModel,
+    buildLeads: buildLeads,
+    buildRecap: buildRecap,
+    buildMomentum: buildMomentum,
+    buildLetGo: buildLetGo,
+    isColdApplication: isColdApplication,
+    snapshotOf: snapshotOf,
+    freshnessOf: freshnessOf,
+    DEFAULT_GOALS: DEFAULT_GOALS,
     getPipelineViewModel: getPipelineViewModel,
     getRoleViewModel: getRoleViewModel,
     getLetterViewModel: getLetterViewModel,

@@ -227,7 +227,7 @@
       keywordsInclude: splitList(dp.keywordsInclude),
       keywordsExclude: splitList(dp.keywordsExclude),
       sourcePreset: PRESETS.indexOf(dp.sourcePreset) >= 0 ? dp.sourcePreset : DEFAULT_PRESET,
-      groundedWebEnabled: dp.groundedWebEnabled === true || dp.groundedWebEnabled === "true",
+      groundedWebEnabled: !(dp.groundedWebEnabled === false || dp.groundedWebEnabled === "false"),
       maxLeadsPerRun: intOrNull(dp.maxLeadsPerRun),
     };
   }
@@ -315,7 +315,7 @@
     Object.keys(want).forEach(function (k) {
       var had = c[k];
       if (k === "companyBlocklist") had = strs(had);
-      if (k === "groundedWebEnabled") had = had === true || had === "true";
+      if (k === "groundedWebEnabled") had = !(had === false || had === "false");
       if (k !== "companyBlocklist" && k !== "groundedWebEnabled") had = had == null ? "" : String(had);
       if (!same(had, want[k])) out[k] = want[k];
     });
