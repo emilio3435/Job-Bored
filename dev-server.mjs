@@ -986,7 +986,10 @@ async function serveDashboardConfig(req, res, dashboardConfigPath) {
  * it leaves an explicit user value alone. local-server.js reads it.
  */
 const DESKTOP_RUNTIME_MARKER =
-  '\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (c && !c.jobBoredRuntime) c.jobBoredRuntime = "desktop"; })();\n';
+  '\n;(function () { var c = window.COMMAND_CENTER_CONFIG; if (c && !c.jobBoredRuntime) c.jobBoredRuntime = "desktop";' +
+  /* The desktop API runs the role workflow (runtime-env JOBBORED_WORKFLOW),
+     so its dashboard shows the tabbed dossier unless the user turned it off. */
+  ' if (c && c.roleWorkflowEnabled === undefined) c.roleWorkflowEnabled = true; })();\n';
 
 async function serveStatic(urlPath, res, { req, dashboardConfigPath } = {}) {
   if (urlPath === "/config.js") {

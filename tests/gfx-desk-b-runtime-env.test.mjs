@@ -230,3 +230,17 @@ describe("GFX-DESK-B R14 runtime-env source mode reproduces the launchers", () =
     assert.equal(spec.env.ELECTRON_RUN_AS_NODE, "1");
   });
 });
+
+describe("desktop runs the role workflow (tabbed dossier)", () => {
+  it("should mount the workflow API with an absolute state folder under JOBBORED_HOME", () => {
+    const spec = resolveDevServerEnv(desktopOpts());
+    assert.equal(spec.env.JOBBORED_WORKFLOW, "1");
+    assert.equal(spec.env.JOBBORED_WORKFLOW_DIR, join(HOME, ".jobbored", "workflow"));
+  });
+
+  it("should leave explicit environment values alone", () => {
+    const spec = resolveDevServerEnv(desktopOpts({ baseEnv: { PATH: "/usr/bin", JOBBORED_WORKFLOW: "0", JOBBORED_WORKFLOW_DIR: "/tmp/wf" } }));
+    assert.equal(spec.env.JOBBORED_WORKFLOW, "0");
+    assert.equal(spec.env.JOBBORED_WORKFLOW_DIR, "/tmp/wf");
+  });
+});
