@@ -1,0 +1,52 @@
+// Stage 2d (docs/DISCOVERY-STREAMLINE-PLAN.md): the title gate stops cutting
+// role words off titles and counts adjacent growth titles. Cases are real
+// titles the Oct 3 run rejected for a performance-marketing director.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { isLocationLikeTitleSegment, scoreListingMatch } from "../../src/match/job-matcher.ts";
+
+const run = {
+  config: {
+    targetRoles: ["Director of Performance Marketing", "Head of Growth", "Director of Growth Marketing"],
+    includeKeywords: [],
+    excludeKeywords: [],
+    locations: [],
+    remotePolicy: "",
+    seniority: "",
+    companies: [],
+  },
+} as any;
+
+const decide = (title: string) =>
+  scoreListingMatch({ title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any, run)
+    .decision;
+
+test("2d: a trailing segment is dropped only when it reads as a place or work mode", () => {
+  for (const place of ["Remote", "Remote, US", "New York, NY", "US", "EMEA", "Hybrid", "London"]) {
+    assert.equal(isLocationLikeTitleSegment(place), true, place);
+  }
+  for (const role of ["Performance Marketing", "Paid Social", "Growth & Transformation", "B2B", "Accelerate"]) {
+    assert.equal(isLocationLikeTitleSegment(role), false, role);
+  }
+});
+
+test("2d: on-target titles the Oct 3 run rejected now pass the title gate", () => {
+  for (const title of [
+    "Senior Director - Performance Marketing (Remote)",
+    "Director, Paid Social",
+    "Senior Director, Paid Social B2B",
+    "Associate Director, Paid Search B2B",
+    "Director of Paid Social | Bankrate",
+    "Head of Growth",
+    "Director, User Acquisition",
+  ]) {
+    assert.notEqual(decide(title), "reject", title);
+  }
+});
+
+test("2d: off-target titles still fail", () => {
+  for (const title of ["Senior Software Engineer", "Data Acquisition Lead, Frontier Environments", "Account Executive"]) {
+    assert.equal(decide(title), "reject", title);
+  }
+});
