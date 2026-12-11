@@ -175,6 +175,23 @@ a test.
 | v2-B7 | Company-only run drops the profile block and its explicit Any | Runner keeps a profile-marked blank block; parser defers to the company preflight (contract updated) | open (repaired r1) |
 | v2-B8 | Mac walkthrough and card still point at the retired installer | Card hides the command and copy button on macOS; SETTINGS-SCHEDULE.md macOS note | open (repaired r1) |
 
+Round 2 on 1fd1dabc: BLOCK, 10. Fixed: v2-B2, v2-B5, v2-B7. Open and repaired
+again (r2), with new ids:
+
+| Id | Claim | Repair (r2) |
+|---|---|---|
+| v2-B1 | Supervisor replacement window reads `running` with no pid | Timer requires `running` and a live pid |
+| v2-B3 | CLI counted a blank-sheet beat; desktop beat returned the retired plist as artifact; beat written while the worker was unavailable | CLI requires a sheet; artifact is the desktop timer when it serves the sheet; heartbeat only while the app's own worker is serving |
+| v2-B4 | Stale-lock removal race let two owners in | Lock removed: each attempt is a new `<day>.<generation>.claim` created exclusively, so one takeover wins; files only touched by their creator |
+| v2-B6 | Overlapping local-on / GitHub-off saves | Guard re-runs inside the serialized config write (`mutate`) |
+| v2-B8 | Checkbox/uninstall copy and sleep wording | Neutral checkbox text; uninstall button hidden on macOS; walkthrough says macOS catches up |
+| v2-B9 | Grouped config with two enabled local sheets ran the old one | Enabling local on a sheet turns it off on the others (`exclusiveLocalSchedule`) |
+| v2-B10 | Sync worker 500 after the run started released the day | Only 4xx releases; 5xx keeps the day spent |
+| v2-B11 | A run spawned before midnight claimed tomorrow | Timer passes `--day`; runner claims that day |
+| v2-B12 | Upgrade day: old launchd run plus desktop run | Retiring the old job records today as sent (`recordSentDay`) |
+| v2-B13 | Snapshot / mergedUserProfile refilled marked empties | With `intentFromProfile`, only top-level and `searchPlan.query` count (contract updated) |
+| B14/B18 | Badge could stay "Not installed yet" after enabling | Card re-checks up to 3 times, 70 s apart, while enabled-local and not installed |
+
 ## Progress log
 
 - 2026-12-10: plan written; Stage 1 code for 1a, 1b, 1c landed on

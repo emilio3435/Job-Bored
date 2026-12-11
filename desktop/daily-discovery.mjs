@@ -78,6 +78,7 @@ function atomicWrite(pathname, text) {
  * @typedef {object} Claims scripts/lib/scheduled-claim.mjs
  * @property {(options: { env: Record<string, string | undefined>, cwd: string }) => string} scheduledDispatchDir
  * @property {(dir: string, now: Date) => "sent" | "busy" | "open"} scheduledDayState
+ * @property {(date: Date) => string} localDay
  */
 
 /**
@@ -124,7 +125,7 @@ export function createDailyDiscovery({
   if (!configShape || typeof configShape.scheduledTarget !== "function" || typeof configShape.resolveConfigPath !== "function") {
     throw new TypeError("daily-discovery: configShape (scripts/lib/worker-config-shape.mjs) is required");
   }
-  if (!claims || typeof claims.scheduledDayState !== "function" || typeof claims.scheduledDispatchDir !== "function") {
+  if (!claims || typeof claims.scheduledDayState !== "function" || typeof claims.scheduledDispatchDir !== "function" || typeof claims.localDay !== "function") {
     throw new TypeError("daily-discovery: claims (scripts/lib/scheduled-claim.mjs) is required");
   }
   const cwd = workerSpec.cwd || appRoot;
@@ -156,9 +157,14 @@ export function createDailyDiscovery({
     return configShape.scheduledTarget(raw);
   }
 
-  function beat(current) {
+  /**
+   * The heartbeat says "this timer will run that sheet's schedule": written
+   * only while the schedule is on, names a sheet, and the app's own worker
+   * is serving; otherwise removed, so nothing looks scheduled that is not.
+   */
+  function beat(current, ready) {
     try {
-      if (!current.enabled) {
+      if (!current.enabled || !current.sheetId || !ready) {
         removeFile(heartbeatPath);
         return;
       }
@@ -175,10 +181,12 @@ export function createDailyDiscovery({
     }
   }
 
-  function runNow(current = target()) {
+  function runNow(current = target(), day = claims.localDay(now())) {
     if (child || stopped) return false;
     const startedAt = now();
-    const args = [script, "--trigger", "scheduled-local", "--desktop-timer", "--no-start-worker"];
+    // --day: the runner claims the day this timer decided on, so a run
+    // started a moment before midnight never spends tomorrow's slot.
+    const args = [script, "--trigger", "scheduled-local", "--desktop-timer", "--no-start-worker", "--day", day];
     if (current.sheetId) args.push("--sheet-id", current.sheetId);
     log("daily discovery: starting");
     /** @type {any} */
@@ -236,13 +244,14 @@ export function createDailyDiscovery({
     if (stopped) return;
     try {
       const current = target();
-      beat(current);
-      if (child) return;
-      if (!isRunDue(current, claims.scheduledDayState(dispatchDir, now()), retryAfterMs, now())) return;
       // The runner would fall back to `npm` when no worker answers, and a
-      // packaged app has no npm; wait for the supervisor's worker instead.
-      if (!isWorkerReady()) return;
-      runNow(current);
+      // packaged app has no npm; wait for the supervisor's own worker.
+      const ready = isWorkerReady();
+      beat(current, ready);
+      if (child || !ready) return;
+      const at = now();
+      if (!isRunDue(current, claims.scheduledDayState(dispatchDir, at), retryAfterMs, at)) return;
+      runNow(current, claims.localDay(at));
     } catch (error) {
       log(`daily discovery: tick failed (${error instanceof Error ? error.message : String(error)})`);
     }

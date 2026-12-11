@@ -71,6 +71,9 @@ Options:
   --no-start-worker
                   Do not start a worker when none answers; exit ${EXIT_WORKER_UNAVAILABLE}
                   instead (the desktop app supervises its own worker).
+  --day YYYY-MM-DD
+                  The local day a scheduled-local run is for (the desktop
+                  timer passes it). Default: today.
   --desktop-timer Set by the JobBored desktop app's daily timer. On macOS a
                   scheduled-local run without it is refused: the desktop
                   app is the only local scheduler there.
@@ -88,6 +91,7 @@ export function parseArgs(argv) {
     dryRun: false,
     startWorker: true,
     desktopTimer: false,
+    day: "",
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -105,6 +109,14 @@ export function parseArgs(argv) {
       continue;
     }
     const next = argv[i + 1];
+    if (arg === "--day") {
+      if (!next || !/^\d{4}-\d{2}-\d{2}$/.test(next)) {
+        fail("--day must be YYYY-MM-DD");
+      }
+      out.day = next;
+      i += 1;
+      continue;
+    }
     if (
       arg === "--trigger" ||
       arg === "--sheet-id" ||
@@ -587,6 +599,9 @@ async function main() {
     const result = claimScheduledDay(
       scheduledDispatchDir({ env }),
       new Date(),
+      // The desktop timer passes the day it decided on, so a run it starts
+      // just before midnight never claims tomorrow's slot.
+      { day: args.day },
     );
     if (result.status === "sent") {
       console.log(
@@ -684,15 +699,19 @@ async function main() {
     process.exit(EXIT_WORKER_UNAVAILABLE);
   }
   if (!response.ok) {
-    // Non-2xx means the worker accepted nothing (AGENT_CONTRACT.md "Minimum
-    // response"), e.g. a missing Sheets credential (409) or a bad request.
-    // Give the day back so a fix later today still gets its run.
-    if (claim) {
+    // A 4xx is a refusal before any work (a bad request, a missing Sheets
+    // credential): give the day back so a fix later today still gets its run.
+    // A 5xx may come after the run started (a synchronous worker records the
+    // run, then fails), so the day stays spent to avoid a second run.
+    const refusedBeforeWork = response.status >= 400 && response.status < 500;
+    if (claim && refusedBeforeWork) {
       sent = false;
       claim.release();
     }
     fail(
-      `POST ${url} failed with HTTP ${response.status}; nothing was accepted: ${redactRunTokens(text)}`,
+      refusedBeforeWork
+        ? `POST ${url} was refused with HTTP ${response.status}; nothing was accepted: ${redactRunTokens(text)}`
+        : `POST ${url} failed with HTTP ${response.status}; the run may have started — check Runs before running it again: ${redactRunTokens(text)}`,
     );
   }
   console.log(`${FAIL_PREFIX}: accepted HTTP ${response.status}`);

@@ -1,30 +1,42 @@
 /**
- * The record of today's local scheduled discovery run, shared by
+ * The record of each day's local scheduled discovery run, shared by
  * scripts/run-scheduled-discovery.mjs (which writes it) and the desktop
- * app's daily timer (which reads it to decide whether today is done).
+ * app's daily timer (which reads it to decide whether a day is done).
  *
- * One file per local day under <worker home>/scheduled-dispatch/:
- *   <YYYY-MM-DD>.claim  { day, pid, state: "pending" | "sent", at }
+ * Files live under <worker home>/scheduled-dispatch/, one per attempt:
+ *   <YYYY-MM-DD>.<generation>.claim  { day, generation, pid, state, at, note? }
+ * state is "pending" (claimed, nothing sent yet) or "sent".
  *
- * - claim() creates today's file exclusively, so two runners can never both
- *   send. The file is written whole in one call; if that write fails, the
- *   partial file is removed before the error surfaces (no stuck day).
- * - markSent() flips it to "sent" BEFORE any request leaves. If that write
- *   fails, the caller sends nothing and releases the day.
- * - release() removes it, giving the day back, on every path that provably
- *   sent nothing (worker down, connection refused, worker busy).
- * - A "pending" file whose process is gone is stale and is taken over.
- * - A "sent" file for a later day than today (the clock moved back) counts
- *   as today being done, so a day never repeats. Only older days are pruned.
+ * Every write that decides ownership is an exclusive create of a new file
+ * name, so it is atomic without any lock: two runners that both find
+ * generation N stale both try to create N+1, and only one succeeds. A file is
+ * only ever rewritten or removed by the process that created it.
+ *
+ * - claimScheduledDay() creates the next generation for the day when no
+ *   attempt is sent or still running. The body is written in the same call;
+ *   if that write fails, the partial file is removed before the error
+ *   surfaces (no stuck day).
+ * - markSent() flips the caller's own file to "sent" BEFORE any request
+ *   leaves; if that fails, the caller sends nothing and releases.
+ * - release() removes the caller's own file, giving the day back, on paths
+ *   that provably sent nothing (worker down, refused, 4xx refusal).
+ * - recordSentDay() marks a day done without a run (the launchd handoff).
+ * - A "pending" attempt whose process is gone is stale; a newer generation
+ *   supersedes it.
+ * - A "sent" record for a later day than the one asked about (the clock moved
+ *   back) counts as done, so a day never repeats. Only days older than
+ *   CLAIM_KEEP_DAYS are pruned.
  */
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { resolveJobBoredPaths } from "./paths.mjs";
 
-const CLAIM_RE = /^(\d{4}-\d{2}-\d{2})\.claim$/;
+const CLAIM_RE = /^(\d{4}-\d{2}-\d{2})\.(\d+)\.claim$/;
 /** Claims older than this many days are pruned. */
 export const CLAIM_KEEP_DAYS = 14;
+/** An unreadable (half-written) claim younger than this still counts as busy. */
+export const FRESH_UNREADABLE_MS = 30_000;
 
 /** @param {Date} date */
 export function localDay(date) {
@@ -32,6 +44,11 @@ export function localDay(date) {
   const m = String(date.getMonth() + 1).padStart(2, "0");
   const d = String(date.getDate()).padStart(2, "0");
   return `${y}-${m}-${d}`;
+}
+
+/** @param {string} value */
+export function isDayString(value) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(value || ""));
 }
 
 /**
@@ -74,143 +91,137 @@ function listClaims(dir) {
   return names
     .map((name) => {
       const m = CLAIM_RE.exec(name);
-      return m ? { day: m[1], path: join(dir, name) } : null;
+      return m ? { day: m[1], generation: Number(m[2]), path: join(dir, name) } : null;
     })
     .filter(Boolean);
 }
 
 /**
- * Today's status without changing anything.
+ * The status of one day without changing anything, plus the highest
+ * generation seen for it.
+ * @param {string} dir
+ * @param {string} day YYYY-MM-DD
+ * @param {{ isAlive?: (pid: number) => boolean, nowMs?: number }} [options]
+ * @returns {{ state: "sent" | "busy" | "open", generation: number }}
+ */
+export function dayStatus(dir, day, { isAlive = processAlive, nowMs = Date.now() } = {}) {
+  let state = "open";
+  let generation = 0;
+  for (const claim of listClaims(dir)) {
+    if (claim.day < day) continue;
+    const body = readClaim(claim.path);
+    if (claim.day > day) {
+      if (body && body.state === "sent") return { state: "sent", generation };
+      continue;
+    }
+    generation = Math.max(generation, claim.generation);
+    if (body && body.state === "sent") state = "sent";
+    if (state === "sent") continue;
+    if (body && body.state === "pending" && isAlive(Number(body.pid))) state = "busy";
+    if (!body) {
+      // Half-written by a live creator, or torn by a crash: busy while fresh.
+      try {
+        if (nowMs - statSync(claim.path).mtimeMs < FRESH_UNREADABLE_MS) state = "busy";
+      } catch {
+        // gone
+      }
+    }
+  }
+  return { state, generation };
+}
+
+/**
+ * Today's status (the timer's question).
  * @param {string} dir
  * @param {Date} now
  * @param {{ isAlive?: (pid: number) => boolean }} [options]
  * @returns {"sent" | "busy" | "open"}
  */
-export function scheduledDayState(dir, now, { isAlive = processAlive } = {}) {
-  const today = localDay(now);
-  let state = "open";
-  for (const claim of listClaims(dir)) {
-    if (claim.day < today) continue;
-    const body = readClaim(claim.path);
-    if (claim.day > today) {
-      if (body && body.state === "sent") return "sent";
-      continue;
-    }
-    if (!body) continue;
-    if (body.state === "sent") return "sent";
-    if (body.state === "pending" && isAlive(Number(body.pid))) state = "busy";
-  }
-  return state;
+export function scheduledDayState(dir, now, options = {}) {
+  return dayStatus(dir, localDay(now), { ...options, nowMs: now.getTime() }).state;
+}
+
+function defaultWrite(pathname, text, flag) {
+  writeFileSync(pathname, text, { encoding: "utf8", mode: 0o600, flag });
 }
 
 /**
- * Claim today's scheduled run.
+ * Claim a day's scheduled run.
  * @param {string} dir
  * @param {Date} now
- * @param {{ pid?: number, isAlive?: (pid: number) => boolean, write?: (pathname: string, text: string, flag: string) => void }} [options]
+ * @param {{ day?: string, pid?: number, isAlive?: (pid: number) => boolean, write?: (pathname: string, text: string, flag: string) => void }} [options]
+ *   day: the day to claim (the timer passes the day it decided on, so a run
+ *   started just before midnight never claims tomorrow); defaults to now's.
  * @returns {{ status: "claimed", handle: { day: string, markSent: () => void, release: () => void } } | { status: "sent" | "busy" }}
  */
-export function claimScheduledDay(dir, now, { pid = process.pid, isAlive = processAlive, write, lockWaitMs = 1_000 } = {}) {
-  const writeFile =
-    write ||
-    ((pathname, text, flag) => writeFileSync(pathname, text, { encoding: "utf8", mode: 0o600, flag }));
+export function claimScheduledDay(dir, now, { day, pid = process.pid, isAlive = processAlive, write = defaultWrite } = {}) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const today = localDay(now);
-  const pathname = join(dir, `${today}.claim`);
-  const body = (state) => `${JSON.stringify({ day: today, pid, state, at: now.toISOString() })}\n`;
-  const lock = (fn) => withDayLock(dir, today, lockWaitMs, fn);
+  const target = isDayString(day) ? String(day) : localDay(now);
+  const nowMs = now.getTime();
 
-  // Every read-decide-write on today's record happens under one short
-  // exclusive lock, so two runners can never both take over a stale claim
-  // or delete each other's.
-  const outcome = lock(() => {
-    const current = scheduledDayState(dir, now, { isAlive });
-    if (current !== "open") return { status: current };
-    const existing = readClaim(pathname);
-    // Open with a file present means its owner is gone (or it is unreadable).
-    if (existing) rmSync(pathname, { force: true });
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const status = dayStatus(dir, target, { isAlive, nowMs });
+    if (status.state !== "open") return { status: status.state };
+    const generation = status.generation + 1;
+    const pathname = join(dir, `${target}.${generation}.claim`);
+    const body = (state) => `${JSON.stringify({ day: target, generation, pid, state, at: now.toISOString() })}\n`;
     try {
-      writeFile(pathname, body("pending"), "wx");
+      write(pathname, body("pending"), "wx");
     } catch (error) {
-      // Partial write (disk full, etc.): never leave a claim nobody owns.
-      rmSync(pathname, { force: true });
+      if (error && error.code === "EEXIST") continue; // another runner won this generation; look again
+      rmSync(pathname, { force: true }); // our own partial create
       throw error;
     }
-    return { status: "claimed" };
-  });
-  if (outcome === LOCK_BUSY) return { status: "busy" };
-  if (outcome.status !== "claimed") return outcome;
-
-  const cutoff = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - CLAIM_KEEP_DAYS));
-  for (const claim of listClaims(dir)) {
-    if (claim.day < cutoff) rmSync(claim.path, { force: true });
-  }
-  const ownsIt = () => {
-    const current = readClaim(pathname);
-    return Boolean(current && Number(current.pid) === pid && current.day === today);
-  };
-  return {
-    status: "claimed",
-    handle: {
-      day: today,
-      /** Throws when the record cannot be written or is no longer ours: send nothing then. */
-      markSent() {
-        const result = lock(() => {
-          if (!ownsIt()) throw new Error("today's scheduled-run record is no longer held by this run");
+    const cutoff = localDay(new Date(now.getFullYear(), now.getMonth(), now.getDate() - CLAIM_KEEP_DAYS));
+    for (const claim of listClaims(dir)) {
+      if (claim.day < cutoff) rmSync(claim.path, { force: true });
+    }
+    let released = false;
+    return {
+      status: "claimed",
+      handle: {
+        day: target,
+        /** Throws when the record cannot be written: send nothing then. */
+        markSent() {
+          if (released) throw new Error("today's scheduled-run record was released");
           const tmp = `${pathname}.${pid}.tmp`;
-          writeFile(tmp, body("sent"), "w");
+          write(tmp, body("sent"), "w");
           renameSync(tmp, pathname);
-          return true;
-        });
-        if (result === LOCK_BUSY) throw new Error("today's scheduled-run record is locked");
+        },
+        /** Gives the day back by removing this run's own record. */
+        release() {
+          released = true;
+          rmSync(pathname, { force: true });
+        },
       },
-      /** Gives the day back, but only if the record is still this run's. */
-      release() {
-        lock(() => {
-          if (ownsIt()) rmSync(pathname, { force: true });
-          return true;
-        });
-      },
-    },
-  };
-}
-
-const LOCK_BUSY = Symbol("lock-busy");
-/** A lock older than this was left by a crashed process and is cleared. */
-export const STALE_LOCK_MS = 30_000;
-
-function sleepSync(ms) {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    };
+  }
+  return { status: "busy" };
 }
 
 /**
- * Runs fn while holding `<day>.lock` (an exclusive mkdir). Waits up to
- * waitMs for another holder; returns LOCK_BUSY if it never frees.
+ * Record a day as done without a run, e.g. the day the old launchd refresh
+ * (which kept no record) is retired, so the desktop timer does not run a
+ * second time that day.
+ * @param {string} dir
+ * @param {string} day YYYY-MM-DD
+ * @param {string} note
  */
-function withDayLock(dir, day, waitMs, fn) {
-  const lockPath = join(dir, `${day}.lock`);
-  const deadline = Date.now() + waitMs;
-  for (;;) {
+export function recordSentDay(dir, day, note, now = new Date()) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const status = dayStatus(dir, day, { nowMs: now.getTime() });
+  if (status.state === "sent") return false;
+  for (let generation = status.generation + 1; generation < status.generation + 6; generation += 1) {
     try {
-      mkdirSync(lockPath, { mode: 0o700 });
-      break;
+      defaultWrite(
+        join(dir, `${day}.${generation}.claim`),
+        `${JSON.stringify({ day, generation, pid: 0, state: "sent", at: now.toISOString(), note })}\n`,
+        "wx",
+      );
+      return true;
     } catch (error) {
       if (!error || error.code !== "EEXIST") throw error;
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > STALE_LOCK_MS) {
-          rmSync(lockPath, { recursive: true, force: true });
-          continue;
-        }
-      } catch {
-        continue;
-      }
-      if (Date.now() >= deadline) return LOCK_BUSY;
-      sleepSync(10);
     }
   }
-  try {
-    return fn();
-  } finally {
-    rmSync(lockPath, { recursive: true, force: true });
-  }
+  return false;
 }
