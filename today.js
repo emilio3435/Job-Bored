@@ -34,7 +34,8 @@
   "use strict";
 
   var REGION_SELECTOR = '[data-region="today"]';
-  var MAX_ITEMS = 7;
+  /* today-data.js owns the count so the Brief skips exactly what Today shows. */
+  var MAX_ITEMS = (root.JobBoredToday && root.JobBoredToday.data && root.JobBoredToday.data.VISIBLE_ITEMS) || 7;
 
   var scheduled = false;
   var bound = false;

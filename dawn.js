@@ -240,7 +240,7 @@
     return [
       '<section class="brief-leads-section" data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
       '  <div class="brief-leads-head">',
-      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— newest first, then fit</span></h2>',
+      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
       '      <button type="button" class="brief-leads-nav__btn brief-leads-nav__btn--prev" data-leads-step="prev" aria-label="Previous lead">‹</button>',
       '      <span class="brief-leads-nav__counter" data-leads-counter aria-live="polite">', counterLabel, '</span>',
@@ -265,8 +265,9 @@
 
   /* ---------------- BRIEF-MOVES sections ---------------- */
 
-  var LAST_SEEN_KEY = "jb-brief-last-seen";
+  var SEEN_KEY = "jb-brief-seen";
   var GOALS_KEY = "jb-brief-goals";
+  var SEEN_MAX_ROWS = 3000;
 
   function storageGet(key) {
     try { return root.localStorage ? root.localStorage.getItem(key) : null; } catch (_) { return null; }
@@ -275,49 +276,67 @@
     try { if (root.localStorage) root.localStorage.setItem(key, value); } catch (_) {}
   }
 
-  /* The recap compares against the PREVIOUS visit. Read it once per page
-     load, then stamp this visit, so re-renders keep the same baseline. */
-  var sessionLastSeenMs;
-  function lastSeenForSession() {
-    if (sessionLastSeenMs !== undefined) return sessionLastSeenMs;
-    var raw = Number(storageGet(LAST_SEEN_KEY));
-    sessionLastSeenMs = Number.isFinite(raw) && raw > 0 ? raw : null;
-    storageSet(LAST_SEEN_KEY, String(Date.now()));
-    return sessionLastSeenMs;
+  /* The recap compares against what the PREVIOUS visit saw. Read that
+     snapshot once per page load; save a new one only after a successful
+     Sheet read, so a failed load never advances the baseline. */
+  var sessionSeen;
+  function seenForSession() {
+    if (sessionSeen !== undefined) return sessionSeen;
+    try {
+      var parsed = JSON.parse(storageGet(SEEN_KEY) || "null");
+      sessionSeen = parsed && parsed.v === 1 && parsed.rows && Number.isFinite(parsed.at) ? parsed : null;
+    } catch (_) {
+      sessionSeen = null;
+    }
+    return sessionSeen;
+  }
+
+  function saveSeen(snapshot) {
+    if (!snapshot || !snapshot.rows) return;
+    if (Object.keys(snapshot.rows).length > SEEN_MAX_ROWS) return;
+    storageSet(SEEN_KEY, JSON.stringify(snapshot));
   }
 
   function readGoals() {
     try { return JSON.parse(storageGet(GOALS_KEY) || "null"); } catch (_) { return null; }
   }
 
+  /* Reads the stored goals first, so two clicks before the next render
+     both count. */
   function stepGoal(which, delta) {
     var vm = root.JobBoredDawn && root.JobBoredDawn._lastVM;
-    var current = (vm && vm.momentum && vm.momentum.goals) || readGoals() || {};
-    var next = { applied: current.applied || 5, followUps: current.followUps || 3 };
+    var current = readGoals() || (vm && vm.momentum && vm.momentum.goals) || {};
+    var next = {
+      applied: Number(current.applied) || 5,
+      followUps: Number(current.followUps) || 3,
+    };
     if (!Object.prototype.hasOwnProperty.call(next, which)) return;
     next[which] = Math.max(1, Math.min(50, next[which] + delta));
     storageSet(GOALS_KEY, JSON.stringify(next));
   }
-
-  /* Rows closed from "Let these go" this session, newest first, so the
-     user can undo after the row has left the list. */
-  var closedThisSession = [];
 
   function openRole(key) {
     if (!key) return;
     dispatchLeadAction("open-dossier", key);
   }
 
-  /* One write intent on the bus, dispatched once (it bubbles to window,
-     where flowing-writes.js listens) — the same path Today uses. */
-  function writeIntent(jobKey, field, value) {
-    try {
-      document.dispatchEvent(new CustomEvent("jb:role:writeback", {
-        detail: { jobKey: String(jobKey), field: field, value: value },
-        bubbles: true,
-        cancelable: true,
-      }));
-    } catch (_) {}
+  /* Row identity that survives a refresh: pipeline position is not one
+     (rows move when the Sheet changes), so writes that settle later find
+     their row again through sheets-writeback's job refs. */
+  function sheetsWrite() {
+    var app = root.JobBoredApp;
+    return (app && app.sheetsWrite) || null;
+  }
+  function refAt(key) {
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.jobRefAt !== "function") return null;
+    try { return sw.jobRefAt(Number(key)) || null; } catch (_) { return null; }
+  }
+  function keyOfRef(ref, fallback) {
+    var sw = sheetsWrite();
+    if (!ref || !sw || typeof sw.indexOfJobRef !== "function") return fallback;
+    var idx = sw.indexOfJobRef(ref);
+    return idx === -1 ? null : String(idx);
   }
 
   function isoDayFromNow(days) {
@@ -335,7 +354,7 @@
         (recap.strongCount > 0 ? ', <strong>' + recap.strongCount + '</strong> strong fit' + (recap.strongCount === 1 ? '' : 's') : ''));
     }
     if (recap.replyCount > 0) {
-      bits.push('<strong>' + recap.replyCount + '</strong> ' + (recap.replyCount === 1 ? 'reply' : 'replies') + ' logged');
+      bits.push('<strong>' + recap.replyCount + '</strong> new ' + (recap.replyCount === 1 ? 'reply' : 'replies'));
     }
     var chips = recap.replies.map(function (r) {
       return '<button type="button" class="brief-recap__chip brief-recap__chip--reply" data-brief-open="' + escapeHtml(r.key) + '">' +
@@ -357,89 +376,230 @@
 
   function momentumHtml(m) {
     if (!m) return "";
+    var head = '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>';
+    /* No measured zeroes before the pipeline has loaded. */
+    if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
+      return [
+        '<div class="brief-card brief-momentum-card">', head,
+        '  <p class="brief-momentum__msg">', dataState === "loading" ? "Counting your week once the pipeline loads." : "Your week can't be counted until the pipeline loads.", '</p>',
+        '</div>',
+      ].join("");
+    }
     var rows = (m.items || []).map(function (it) {
       var pct = Math.max(0, Math.min(100, Math.round((it.done / Math.max(1, it.goal)) * 100)));
       var met = it.done >= it.goal;
-      var vs = it.lastWeek > 0 || it.done > 0 ? 'last week ' + it.lastWeek : '';
+      var vs = it.lastWeek != null && (it.lastWeek > 0 || it.done > 0) ? 'last week ' + it.lastWeek : '';
+      var key = escapeHtml(it.key);
       return [
         '<div class="brief-goal', met ? ' brief-goal--met' : '', '">',
         '  <div class="brief-goal__top">',
         '    <span class="brief-goal__n">', escapeHtml(String(it.done)), '<span class="brief-goal__of"> / ', escapeHtml(String(it.goal)), '</span></span>',
-        '    <span class="brief-goal__step" role="group" aria-label="Adjust weekly goal">',
-        '      <button type="button" class="brief-goal__btn" data-goal-step="', escapeHtml(it.key), '" data-goal-delta="-1" aria-label="Lower goal">−</button>',
-        '      <button type="button" class="brief-goal__btn" data-goal-step="', escapeHtml(it.key), '" data-goal-delta="1" aria-label="Raise goal">+</button>',
+        '    <span class="brief-goal__step" role="group" aria-label="Weekly goal for ', escapeHtml(it.label), '">',
+        '      <button type="button" class="brief-goal__btn" data-goal-id="', key, ':-1" aria-label="Lower goal">−</button>',
+        '      <button type="button" class="brief-goal__btn" data-goal-id="', key, ':1" aria-label="Raise goal">+</button>',
         '    </span>',
         '  </div>',
-        '  <div class="brief-goal__bar" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', it.done, '" aria-label="', escapeHtml(it.label), '"><span style="width:', pct, '%"></span></div>',
+        '  <div class="brief-goal__bar" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', Math.min(it.done, it.goal), '"',
+        ' aria-valuetext="', escapeHtml(it.done + " of " + it.goal), '" aria-label="', escapeHtml(it.label), '"><span style="width:', pct, '%"></span></div>',
         '  <div class="brief-goal__label">', escapeHtml(it.label), vs ? ' <span class="brief-goal__vs">· ' + escapeHtml(vs) + '</span>' : '', '</div>',
         '</div>',
       ].join("");
     }).join("");
     return [
-      '<div class="brief-card brief-momentum-card">',
-      '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>',
+      '<div class="brief-card brief-momentum-card">', head,
       rows,
       '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
       '</div>',
     ].join("");
   }
 
-  function letGoHtml(letGo) {
-    var items = (letGo && letGo.items) || [];
-    var closed = closedThisSession.slice(0, 3);
-    var closedKeys = closed.map(function (c) { return c.key; });
-    items = items.filter(function (it) { return closedKeys.indexOf(String(it.key)) === -1; });
-    var stillListed = ((letGo && letGo.items) || []).length - items.length;
-    var more = Math.max(0, ((letGo && letGo.total) || 0) - items.length - stillListed);
-    var body;
-    if (!items.length && !closed.length) {
-      body = '<p class="brief-letgo__empty">Nothing has gone cold. Every application is under ' +
-        escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + ' days old or has a reply.</p>';
+  /* ---- Let these go: writes settle from their results, never optimistically.
+     "Let it go" is the canonical Passed transition (pipeline-transition-
+     adapter.js): it plans the atomic batch, syncs the loaded row and keeps
+     the rollback, so Undo replays that rollback against the SAME job, found
+     by ref, never by position. */
+  var letGoEntries = []; // { key, ref, company, status, planned, error }
+  var waiting = Object.create(null); // key -> { ref, value }
+  var waitErrors = Object.create(null);
+
+  function entryFor(key) {
+    for (var i = 0; i < letGoEntries.length; i++) {
+      if (letGoEntries[i].key === String(key)) return letGoEntries[i];
+    }
+    return null;
+  }
+
+  function closeRole(key, company) {
+    var existing = entryFor(key);
+    if (existing && existing.status !== "failed") return;
+    var entry = { key: String(key), ref: refAt(key), company: company || "This role", status: "saving", planned: null, error: "" };
+    letGoEntries = [entry].concat(letGoEntries.filter(function (e) { return e.key !== entry.key; })).slice(0, 5);
+    scheduleRender();
+    var adapter = root.JobBoredPipelineTransitionAdapter;
+    if (!adapter || typeof adapter.move !== "function") {
+      entry.status = "failed";
+      entry.error = "Couldn't move it here. Use the board.";
+      scheduleRender();
+      return;
+    }
+    Promise.resolve()
+      .then(function () {
+        return adapter.move({ jobKey: entry.key, fromStage: "applied", toStage: "passed", source: "brief", announce: false });
+      })
+      .then(function (res) {
+        if (res && res.ok && typeof res.undo === "function") {
+          entry.status = "done";
+          entry.planned = res;
+        } else if (res && res.ok && res.fellBack) {
+          entry.status = "sent"; // the event-channel writer owns it and reports its own result
+        } else {
+          entry.status = "failed";
+          entry.error = "Couldn't save to the Sheet.";
+        }
+        scheduleRender();
+      }, function () {
+        entry.status = "failed";
+        entry.error = "Couldn't save to the Sheet.";
+        scheduleRender();
+      });
+  }
+
+  function undoClose(key) {
+    var entry = entryFor(key);
+    if (!entry || entry.status !== "done" || !entry.planned) return;
+    entry.status = "undoing";
+    entry.error = "";
+    scheduleRender();
+    Promise.resolve()
+      .then(function () { return entry.planned.undo(); })
+      .then(function (res) {
+        if (res && res.ok) {
+          letGoEntries = letGoEntries.filter(function (e) { return e !== entry; });
+        } else {
+          entry.status = "done";
+          entry.error = "Couldn't undo. The Sheet did not accept the change.";
+        }
+        scheduleRender();
+      }, function () {
+        entry.status = "done";
+        entry.error = "Couldn't undo. The Sheet did not accept the change.";
+        scheduleRender();
+      });
+  }
+
+  function keepWaiting(key) {
+    key = String(key);
+    if (waiting[key]) return;
+    var value = isoDayFromNow(14);
+    waiting[key] = { ref: refAt(key), value: value };
+    delete waitErrors[key];
+    scheduleRender();
+    try {
+      document.dispatchEvent(new CustomEvent("jb:role:writeback", {
+        detail: { jobKey: key, field: "followupAt", value: value },
+        bubbles: true,
+        cancelable: true,
+      }));
+    } catch (_) {
+      delete waiting[key];
+      waitErrors[key] = "Couldn't save the follow-up date.";
+      scheduleRender();
+    }
+  }
+
+  /* flowing-writes.js reports the follow-up write on document. On success
+     the saved date goes into the loaded row too, so the role leaves this
+     list and Today schedules it; the Sheet and the page agree. */
+  function onWaitResult(ok, e) {
+    var d = (e && e.detail) || {};
+    if (d.kind !== "followupAt") return;
+    var key = String(d.jobKey);
+    var pending = waiting[key];
+    if (!pending) return;
+    delete waiting[key];
+    if (ok) {
+      var cur = keyOfRef(pending.ref, key);
+      var app = root.JobBoredApp;
+      var ctrl = app && app.pipelineController;
+      if (cur != null && ctrl && typeof ctrl.applyPipelineCellPatches === "function") {
+        try { ctrl.applyPipelineCellPatches(cur, [{ column: "P", value: pending.value }]); } catch (_) {}
+      }
     } else {
-      body = items.map(function (it) {
-        var key = escapeHtml(String(it.key));
-        return [
-          '<div class="brief-letgo__row">',
-          '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
-          '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
-          '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
-          '    <span class="brief-letgo__detail">', escapeHtml(it.detail), '</span>',
-          '  </button>',
-          '  <div class="brief-letgo__acts">',
-          '    <button type="button" class="brief-btn brief-btn--small" data-letgo-action="close" data-key="', key, '" data-company="', escapeHtml(it.company), '">Let it go</button>',
-          '    <button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-action="wait" data-key="', key, '" title="Sets a follow-up two weeks out">Keep waiting</button>',
-          '  </div>',
-          '</div>',
-        ].join("");
-      }).join("") + closed.map(function (c) {
-        return '<div class="brief-letgo__row brief-letgo__row--closed"><span class="brief-letgo__closed">' +
-          escapeHtml(c.company) + ' moved to Passed.</span>' +
-          '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-action="undo" data-key="' + escapeHtml(c.key) + '">Undo</button></div>';
-      }).join("");
+      waitErrors[key] = "Couldn't save the follow-up date.";
+    }
+    scheduleRender();
+  }
+
+  function letGoRowHtml(it) {
+    var key = escapeHtml(String(it.key));
+    var busy = !!waiting[String(it.key)];
+    var err = waitErrors[String(it.key)];
+    return [
+      '<div class="brief-letgo__row">',
+      '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
+      '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
+      '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
+      '    <span class="brief-letgo__detail">', escapeHtml(err || it.detail), '</span>',
+      '  </button>',
+      '  <div class="brief-letgo__acts">',
+      '    <button type="button" class="brief-btn brief-btn--small" data-letgo-id="close:', key, '" data-company="', escapeHtml(it.company), '"', busy ? ' disabled' : '', '>Let it go</button>',
+      '    <button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
+      '  </div>',
+      '</div>',
+    ].join("");
+  }
+
+  function letGoEntryHtml(e) {
+    var who = escapeHtml(e.company);
+    var key = escapeHtml(e.key);
+    var text;
+    var act = "";
+    if (e.status === "saving") text = "Moving " + who + " to Passed…";
+    else if (e.status === "sent") text = "Moving " + who + " to Passed.";
+    else if (e.status === "undoing") text = "Putting " + who + " back in Applied…";
+    else if (e.status === "failed") {
+      text = who + " is still in Applied. " + escapeHtml(e.error);
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="close:' + key + '" data-company="' + who + '">Try again</button>';
+    } else {
+      text = who + " moved to Passed." + (e.error ? " " + escapeHtml(e.error) : "");
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="undo:' + key + '">Undo</button>';
+    }
+    return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
+  }
+
+  function letGoHtml(letGo) {
+    var all = (letGo && letGo.items) || [];
+    var entryKeys = Object.create(null);
+    letGoEntries.forEach(function (e) {
+      var cur = e.ref ? keyOfRef(e.ref, e.key) : e.key;
+      if (cur != null) entryKeys[String(cur)] = true;
+      entryKeys[e.key] = true;
+    });
+    var items = all.filter(function (it) { return !entryKeys[String(it.key)]; });
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
+    var body;
+    if (!items.length && !letGoEntries.length) {
+      body = '<p class="brief-letgo__empty">Nothing to let go. No application has sat ' +
+        escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + '+ days without a reply, a contact or a follow-up date.</p>';
+    } else {
+      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
     }
     return [
       '<div class="brief-card brief-letgo-card">',
       '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
-      items.length ? '  <p class="brief-letgo__lede">No reply in 30+ days. Close to half of applications never get one, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
+      items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
       more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
       '</div>',
     ].join("");
   }
 
-  function handleLetGo(action, key, company) {
-    if (!key) return;
-    if (action === "close") {
-      writeIntent(key, "passed", true);
-      closedThisSession = [{ key: String(key), company: company || "Role" }].concat(
-        closedThisSession.filter(function (c) { return c.key !== String(key); }));
-    } else if (action === "wait") {
-      writeIntent(key, "followupAt", isoDayFromNow(14));
-    } else if (action === "undo") {
-      writeIntent(key, "stage", "applied");
-      closedThisSession = closedThisSession.filter(function (c) { return c.key !== String(key); });
-    }
-    scheduleRender();
+  function handleLetGo(id, company) {
+    var m = String(id || "").match(/^(close|wait|undo):(.+)$/);
+    if (!m) return;
+    if (m[1] === "close") closeRole(m[2], company);
+    else if (m[1] === "wait") keepWaiting(m[2]);
+    else undoClose(m[2]);
   }
 
   /** Compose the brief: masthead, what changed since the last visit, then
@@ -604,17 +764,19 @@
         openRole(openBtn.getAttribute('data-brief-open'));
         return;
       }
-      var goalBtn = e.target.closest('[data-goal-step]');
+      var goalBtn = e.target.closest('[data-goal-id]');
       if (goalBtn) {
         e.preventDefault();
-        stepGoal(goalBtn.getAttribute('data-goal-step'), Number(goalBtn.getAttribute('data-goal-delta')) || 0);
+        var gm = String(goalBtn.getAttribute('data-goal-id') || '').match(/^(\w+):(-?1)$/);
+        if (gm) stepGoal(gm[1], Number(gm[2]));
         scheduleRender();
         return;
       }
-      var letGoBtn = e.target.closest('[data-letgo-action]');
+      var letGoBtn = e.target.closest('[data-letgo-id]');
       if (letGoBtn) {
         e.preventDefault();
-        handleLetGo(letGoBtn.getAttribute('data-letgo-action'), letGoBtn.getAttribute('data-key'), letGoBtn.getAttribute('data-company'));
+        if (letGoBtn.disabled) return;
+        handleLetGo(letGoBtn.getAttribute('data-letgo-id'), letGoBtn.getAttribute('data-company'));
         return;
       }
 
@@ -659,7 +821,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-step"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
@@ -738,7 +900,9 @@
         if (!shouldRun()) return; // flag may have flipped while idle
         var dataApi = root.JobBoredDawn && root.JobBoredDawn.data;
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
-        var vm = dataApi.getDawnViewModel({ lastSeenMs: lastSeenForSession(), goals: readGoals() });
+        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals() });
+        /* Only a successful read becomes the next visit's baseline. */
+        if (dataState === "loaded" && vm && vm.snapshot) saveSeen(vm.snapshot);
         var html = buildHtml(vm);
         var keep = null;
         if (region.__dawnHtml !== html) {
@@ -773,6 +937,12 @@
     if (!root.JobBoredDawn._pipelineListener) {
       root.JobBoredDawn._pipelineListener = function () { scheduleRender(); };
       document.addEventListener("jb:pipeline:rendered", root.JobBoredDawn._pipelineListener);
+    }
+
+    if (!root.JobBoredDawn._waitListeners) {
+      root.JobBoredDawn._waitListeners = true;
+      document.addEventListener("jb:write:succeeded", function (e) { onWaitResult(true, e); });
+      document.addEventListener("jb:write:failed", function (e) { onWaitResult(false, e); });
     }
 
     if (!root.JobBoredDawn._writeListener) {

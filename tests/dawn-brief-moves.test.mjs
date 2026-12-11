@@ -126,7 +126,7 @@ describe("BRIEF-MOVES · leads are untouched roles, freshest first", () => {
 });
 
 describe("BRIEF-MOVES · leads do not repeat Today (TR-14 superseded)", () => {
-  it("should not pull an owed reply into the lead carousel; Today shows it", () => {
+  it("should not repeat a role Today is showing: the owed reply or the high-fit new role", () => {
     const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
     const cards = [
       card({ key: "0", stage: "new", fit: 10, title: "Shiny", company: "Echo" }),
@@ -134,9 +134,26 @@ describe("BRIEF-MOVES · leads do not repeat Today (TR-14 superseded)", () => {
     ];
     const doc = docOf(cards);
     const v = load(doc, [todaySrc]).getDawnViewModel({ doc, now: NOW });
-    assert.deepEqual(Array.from(v.leads).map((l) => l.company), ["Echo"]);
+    assert.equal(v.leads.length, 0, "both rows are on Today (reply band, then Worth a look)");
+    assert.deepEqual(Array.from(v.today).map((i) => i.company), ["Acme", "Echo"]);
   });
 });
+
+
+/** The live page: the brief reads every pipeline row (JobBored.getPipelineJobs),
+ *  while the board's cards (the `doc`) are whatever filters left visible. */
+function loadLive(rows, boardCards = [], extra = []) {
+  const doc = docOf(boardCards);
+  const win = { JobBored: { getPipelineJobs: () => rows } };
+  const ctx = { window: win, document: doc, Date, Number, Object, String, parseInt, console };
+  vm.runInNewContext(dawnDataSrc, ctx);
+  for (const src of extra) vm.runInNewContext(src, ctx);
+  return { api: win.JobBoredDawn.data, win };
+}
+
+function raw(over) {
+  return { status: "New", title: "Role", company: "Co", link: "", dateFoundRaw: "", appliedDate: "", followUpDate: "", lastHeardFrom: "", responseFlag: "", fitScore: null, ...over };
+}
 
 describe("BRIEF-MOVES · this week's moves", () => {
   const cards = [
@@ -145,14 +162,17 @@ describe("BRIEF-MOVES · this week's moves", () => {
     card({ key: "3", stage: "applied", applied: "2026-05-15" }), // last week
     card({ key: "4", stage: "applied", applied: "2026-05-01", lastContact: "2026-05-19" }),
     card({ key: "5", stage: "rejected", applied: "2026-05-19" }), // a rejection still counts as an application sent
+    card({ key: "6", stage: "applied", applied: "2026-05-22" }), // future-dated: not progress yet
   ];
 
-  it("should count applications and logged contacts from Monday, and last week's totals", () => {
+  it("should count applications from Monday to today, roles contacted, and last week's applications", () => {
     const m = brief(cards).momentum;
-    const byKey = Object.fromEntries(m.items.map((i) => [i.key, i]));
+    const byKey = Object.fromEntries(Array.from(m.items).map((i) => [i.key, i]));
     assert.equal(byKey.applied.done, 3);
     assert.equal(byKey.applied.lastWeek, 1);
     assert.equal(byKey.followUps.done, 1);
+    assert.equal(byKey.followUps.lastWeek, null, "Last contact is overwritten, so last week is unknowable");
+    assert.match(byKey.followUps.label, /roles? with a contact logged/);
     assert.equal(m.activeDays, 3);
   });
 
@@ -169,6 +189,35 @@ describe("BRIEF-MOVES · this week's moves", () => {
   });
 });
 
+describe("BRIEF-MOVES · week bounds across daylight saving (America/Chicago)", () => {
+  let savedTz;
+  const weekOf = (now, applied) => {
+    const v = brief([card({ key: "1", stage: "applied", applied })], { now });
+    return Object.fromEntries(Array.from(v.momentum.items).map((i) => [i.key, i])).applied;
+  };
+
+  it("should not count next Monday on the Sunday clocks spring forward", () => {
+    savedTz = process.env.TZ;
+    process.env.TZ = "America/Chicago";
+    try {
+      assert.equal(weekOf(new Date(2026, 2, 8, 12), "2026-03-09").done, 0);
+      assert.equal(weekOf(new Date(2026, 2, 8, 12), "2026-03-02").done, 1);
+    } finally {
+      process.env.TZ = savedTz;
+    }
+  });
+
+  it("should keep last Monday in last week on the Monday after clocks fall back", () => {
+    savedTz = process.env.TZ;
+    process.env.TZ = "America/Chicago";
+    try {
+      assert.equal(weekOf(new Date(2026, 10, 2, 12), "2026-10-26").lastWeek, 1);
+    } finally {
+      process.env.TZ = savedTz;
+    }
+  });
+});
+
 describe("BRIEF-MOVES · let these go", () => {
   const v = brief([
     card({ key: "1", stage: "applied", applied: "2026-04-10" }),                              // 40 days, cold
@@ -176,45 +225,101 @@ describe("BRIEF-MOVES · let these go", () => {
     card({ key: "3", stage: "applied", applied: "2026-04-10", replied: "Yes" }),              // replied
     card({ key: "4", stage: "applied", applied: "2026-04-10", lastContact: "2026-05-10" }),   // recent contact
     card({ key: "5", stage: "applied", applied: "2026-04-10", followUp: "2026-05-25" }),      // follow-up ahead
+    card({ key: "8", stage: "applied", applied: "2026-03-01", followUp: "2026-04-01" }),      // overdue follow-up: Today's
     card({ key: "6", stage: "applied", applied: "2026-05-10" }),                              // only 10 days
     card({ key: "7", stage: "phone-screen", applied: "2026-03-01" }),                         // in process
   ]);
 
-  it("should list only silent applications past 30 days, oldest first", () => {
+  it("should list only applications with no reply, contact or follow-up for 30+ days, oldest first", () => {
     assert.deepEqual(Array.from(v.letGo.items).map((i) => i.key), ["2", "1"]);
     assert.equal(v.letGo.total, 2);
     assert.equal(v.letGo.items[1].detail, "Applied 40 days ago · no reply");
   });
 });
 
-describe("BRIEF-MOVES · since you last looked", () => {
-  const lastSeen = new Date(2026, 4, 19, 9, 0, 0).getTime();
-  const cards = [
-    card({ key: "1", stage: "new", fit: 9, found: "2026-05-20" }),              // after visit
-    card({ key: "2", stage: "new", fit: 6, found: "2026-05-19" }),              // same day as visit, date-only: seen
-    card({ key: "3", stage: "new", fit: 7, found: "2026-05-19T15:00:00" }),     // same day, later time: new
-    card({ key: "4", stage: "applied", found: "2026-05-20" }),                  // already moved on
-    card({ key: "5", stage: "applied", replied: "Yes", lastContact: "2026-05-20" }),
+describe("BRIEF-MOVES · since you last looked (row snapshot)", () => {
+  const before = [
+    card({ key: "1", stage: "new", fit: 6, found: "2026-05-20" }),
+    card({ key: "2", stage: "applied", replied: "Yes", lastContact: "2026-05-18" }),
+    card({ key: "3", stage: "applied" }),
+  ];
+  const seen = brief(before).snapshot;
+
+  const after = [
+    card({ key: "1", stage: "new", fit: 6, found: "2026-05-20" }),               // seen this morning
+    card({ key: "9", stage: "new", fit: 9, found: "2026-05-20" }),               // arrived the same day, date-only
+    card({ key: "2", stage: "applied", replied: "Yes", lastContact: "2026-05-20" }), // "Mark answered": outbound, not a reply
+    card({ key: "3", stage: "applied", replied: "Yes" }),                        // a reply that is new
   ];
 
-  it("should count roles and replies that landed after the last visit", () => {
-    const r = brief(cards, { lastSeenMs: lastSeen }).recap;
-    assert.equal(r.newCount, 2);
-    assert.deepEqual(Array.from(r.top).map((t) => t.key), ["1", "3"]);
+  it("should count a same-day arrival the last visit did not have", () => {
+    const r = brief(after, { seen }).recap;
+    assert.equal(r.newCount, 1);
+    assert.deepEqual(Array.from(r.top).map((t) => t.key), ["9"]);
     assert.equal(r.strongCount, 1);
+    assert.equal(r.sinceLabel, "since earlier today");
+  });
+
+  it("should count only replies that are new since the last visit, not a restamped contact", () => {
+    const r = brief(after, { seen }).recap;
     assert.equal(r.replyCount, 1);
-    assert.equal(r.sinceLabel, "since yesterday");
+    assert.deepEqual(Array.from(r.replies).map((t) => t.key), ["3"]);
   });
 
-  it("should look back one day on a first visit", () => {
-    const r = brief(cards).recap;
+  it("should fall back to roles found in the last day, with no replies, on a first visit", () => {
+    const r = brief(after).recap;
     assert.equal(r.sinceLabel, "in the last day");
+    assert.equal(r.newCount, 2);
+    assert.equal(r.replyCount, 0);
   });
 
-  it("should put the recap and the week in the deck", () => {
-    const v = brief(cards, { lastSeenMs: lastSeen });
-    assert.match(v.deckCopy, /^2 new roles since yesterday · 1 reply logged/);
+  it("should name the visit day and put the recap and the week in the deck", () => {
+    const v = brief(after, { seen: { ...seen, at: new Date(2026, 4, 19, 9).getTime() } });
+    assert.equal(v.recap.sinceLabel, "since yesterday");
+    assert.match(v.deckCopy, /^1 new role since yesterday · 1 new reply/);
     assert.match(v.deckCopy, /of 5 applications this week\.$/);
+  });
+});
+
+describe("BRIEF-MOVES · board filters do not change the brief", () => {
+  it("should read every pipeline row, not the filtered board", () => {
+    const rows = [
+      raw({ status: "Applied", company: "A", appliedDate: "2026-05-19" }),
+      raw({ status: "Applied", company: "B", appliedDate: "2026-05-18", lastHeardFrom: "2026-05-19" }),
+      raw({ status: "New", company: "C", dateFoundRaw: "2026-05-20", fitScore: 8 }),
+    ];
+    // Favorites on: the board shows none of them.
+    const { api } = loadLive(rows, []);
+    const v = api.getDawnViewModel({ now: NOW });
+    const byKey = Object.fromEntries(Array.from(v.momentum.items).map((i) => [i.key, i]));
+    assert.equal(byKey.applied.done, 2);
+    assert.equal(byKey.followUps.done, 1);
+    assert.deepEqual(Array.from(v.leads).map((l) => l.company), ["C"]);
+    assert.equal(v.leads[0].key, "2", "keys are pipeline indexes, the key the dossier opens");
+  });
+});
+
+describe("BRIEF-MOVES · one owner per role across Today and the Brief", () => {
+  const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
+  const rows = [
+    raw({ status: "Applied", company: "Cold", appliedDate: "2026-03-20" }),                                 // Brief: let go
+    raw({ status: "Applied", company: "Slipped", appliedDate: "2026-03-20", followUpDate: "2026-05-10" }), // Today: follow-up slipped
+  ];
+  for (let i = 0; i < 9; i += 1) {
+    rows.push(raw({ status: "New", company: `Fresh ${i}`, link: `https://x.test/${i}`, dateFoundRaw: "2026-05-19", fitScore: 9 - (i % 3) }));
+  }
+
+  it("should never list a role on both surfaces", () => {
+    const { api, win } = loadLive(rows, [], [todaySrc]);
+    const v = api.getDawnViewModel({ now: NOW });
+    const today = win.JobBoredToday.data.getTodayQueue({ jobs: rows, now: NOW, limit: win.JobBoredToday.data.VISIBLE_ITEMS });
+    const onToday = new Set(Array.from(today.items).map((it) => String(it.jobKey)));
+    const onBrief = [...Array.from(v.leads).map((l) => l.key), ...Array.from(v.letGo.items).map((l) => l.key)];
+    assert.equal(onBrief.filter((k) => onToday.has(k)).length, 0);
+    assert.deepEqual(Array.from(v.letGo.items).map((i) => i.company), ["Cold"]);
+    assert.ok(onToday.has("1"), "the slipped follow-up is Today's");
+    assert.equal(onToday.has("0"), false, "the cold application left Today's stale band");
+    assert.ok(v.leads.length > 0, "fresh roles Today is not showing still lead the Brief");
   });
 });
 
@@ -230,5 +335,9 @@ describe("BRIEF-MOVES · renderer", () => {
     assert.ok(dawnRendererSrc.includes("momentumHtml(vm.momentum)"));
     assert.ok(dawnRendererSrc.includes("letGoHtml(vm.letGo)"));
     assert.ok(dawnRendererSrc.includes("Apply while it\\u2019s fresh"));
+  });
+
+  it("should save the recap baseline only after a successful read", () => {
+    assert.match(dawnRendererSrc, /if \(dataState === "loaded" && vm && vm\.snapshot\) saveSeen\(vm\.snapshot\)/);
   });
 });

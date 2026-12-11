@@ -78,7 +78,7 @@ describe("C20 — Due in 48 h and Offer open bands (TR-15)", () => {
 
   it("should rank overdue > due > offer > stale", () => {
     const model = queue([
-      { title: "Quiet", company: "Q", status: "Applied", appliedDate: localIso(-30) },
+      { title: "Quiet", company: "Q", status: "Applied", appliedDate: localIso(-20) },
       { title: "Offer", company: "O", status: "Offer", followUpDate: localIso(4) },
       { title: "Due", company: "D", status: "Applied", appliedDate: localIso(-5), followUpDate: localIso(0) },
       { title: "Late", company: "L", status: "Applied", appliedDate: localIso(-9), followUpDate: localIso(-2) },

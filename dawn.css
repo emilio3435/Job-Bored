@@ -415,6 +415,11 @@ body.jb-v2 [data-region="dawn"] .brief-btn--small {
   font-size: 12px;
 }
 
+body.jb-v2 [data-region="dawn"] .brief-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 body.jb-v2 [data-region="dawn"] .brief-btn--quiet {
   border-color: transparent;
   background: transparent;
