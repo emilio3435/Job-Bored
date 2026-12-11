@@ -303,6 +303,24 @@ async function runApp() {
     const target = pendingTarget;
     pendingTarget = null;
     await openTarget(target);
+  } else if (!openedAtLogin()) {
+    /* A menu-bar app has no window, so opening it used to look like nothing
+       happened. The dashboard is what "open JobBored" means; a login-item
+       start stays quiet in the menu bar. */
+    await openTarget(DASHBOARD_URL);
+  }
+  /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG) with
+     'activate', not a second instance. Registered after the first open so
+     the launch's own 'activate' doesn't open a second tab. */
+  app.on("activate", () => void openTarget(DASHBOARD_URL));
+}
+
+/** True when macOS started the app as a login item (Electron 44: macOS only). */
+function openedAtLogin() {
+  try {
+    return Boolean(app.getLoginItemSettings().wasOpenedAtLogin);
+  } catch {
+    return false;
   }
 }
 
