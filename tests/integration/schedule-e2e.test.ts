@@ -200,16 +200,16 @@ test("drift: frontend always-sends-mode behavior (enabled=false + mode='local') 
   assert.equal(JSON.parse(response.body).ok, true);
 });
 
-test("drift: breadcrumb + saved local schedule -> installed:true (happy path)", async () => {
+test("drift: breadcrumb + saved local schedule -> installed:true (happy path; Linux installer — the macOS launchd breadcrumb is retired)", async () => {
   const dir = await mkdtemp(join(tmpdir(), "schedule-drift-"));
   const breadcrumbPath = join(dir, "schedule-installed.json");
   try {
     await writeFile(
       breadcrumbPath,
       JSON.stringify({
-        platform: "darwin",
+        platform: "linux",
         installedAt: "2026-04-21T14:32:10.000Z",
-        artifactPath: "/Users/x/Library/LaunchAgents/com.jobbored.refresh.plist",
+        artifactPath: "/home/x/.config/systemd/user/jobbored-refresh.timer",
         hour: 8,
         minute: 30,
         port: 8644,
@@ -239,7 +239,7 @@ test("drift: breadcrumb + saved local schedule -> installed:true (happy path)", 
     const body = JSON.parse(response.body);
     assert.equal(response.status, 200);
     assert.equal(body.installed, true, "breadcrumb + enabled local -> installed");
-    assert.equal(body.installedArtifact?.platform, "darwin");
+    assert.equal(body.installedArtifact?.platform, "linux");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
