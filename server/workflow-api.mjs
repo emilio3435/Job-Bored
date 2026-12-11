@@ -10,6 +10,7 @@ import {
   composeWorkflowHandoff, inspectWorkflowForm, validateWorkflowApproval, validateWorkflowReceipt,
 } from "./workflow-applying.mjs";
 import { loadWorkflowEvidence } from "./workflow-office-evidence.mjs";
+import { registerAutopilotApi } from "./autopilot-api.mjs";
 
 /** @typedef {import("./workflow-types.d.mts").WorkflowOperations} WorkflowOperations */
 /** @typedef {import("./workflow-types.d.mts").WorkflowAction} WorkflowAction */
@@ -160,10 +161,10 @@ async function createOperations({ env, preview }) {
 
 /**
  * Mount only on an explicitly enabled loopback API. The preview uses its own runtime directory and offline employer responses.
- * @param {Pick<import("express").Application,"get"|"post">} app
- * @param {{env?:NodeJS.ProcessEnv,host:string,port:number,operations?:WorkflowOperations}} options
+ * @param {Pick<import("express").Application,"get"|"post"|"put">} app
+ * @param {{env?:NodeJS.ProcessEnv,host:string,port:number,operations?:WorkflowOperations,autopilot?:{clock?:()=>Date,intervalMs?:number,tickMs?:number,log?:(line:string)=>void}}} options
  */
-export async function registerWorkflowApi(app, { env = process.env, host, port, operations }) {
+export async function registerWorkflowApi(app, { env = process.env, host, port, operations, autopilot: autopilotOptions = {} }) {
   if (env.JOBBORED_WORKFLOW !== "1") return null;
   const directory = env.JOBBORED_WORKFLOW_DIR;
   if (!["127.0.0.1", "localhost", "::1"].includes(host) || !directory || !isAbsolute(directory)) {
@@ -172,8 +173,9 @@ export async function registerWorkflowApi(app, { env = process.env, host, port, 
   const preview = env.JOBBORED_PREVIEW === "1";
   const instance = preview ? env.JOBBORED_PREVIEW_INSTANCE : undefined;
   const apiHost = host === "::1" ? "[::1]" : host;
+  const stateDirectory = await ensureWorkflowDirectory(directory);
   const service = createWorkflowService({
-    directory: await ensureWorkflowDirectory(directory), operations: operations ?? await createOperations({ env, preview }),
+    directory: stateDirectory, operations: operations ?? await createOperations({ env, preview }),
     apiBase: `http://${apiHost}:${port}`,
   });
 
@@ -205,5 +207,15 @@ export async function registerWorkflowApi(app, { env = process.env, host, port, 
     if (file.format === "docx" || req.query.download === "1") res.setHeader("Content-Disposition", `attachment; filename="${file.name}"`);
     res.end(file.bytes);
   }));
-  return service;
+  /* The inbox and the unattended run live inside the workflow's mount: same loopback rule, same state folder,
+     and they close with it (server/index.mjs closes only what this returns). */
+  const inbox = registerAutopilotApi(app, { env, service, directory: stateDirectory, ...autopilotOptions });
+  return {
+    ...service,
+    autopilot: inbox.autopilot,
+    close() {
+      inbox.close();
+      service.close();
+    },
+  };
 }
