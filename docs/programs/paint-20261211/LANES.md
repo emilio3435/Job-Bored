@@ -7,7 +7,7 @@ Reports: `/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-<LANE>/.lan
 | Lane | Branch | Block | State |
 |---|---|---|---|
 | F0 | feat/paint-F0 | block:01a266e5-0b6b-703a-b125-cd0791abb4fc | DONE, merged 3a2e5e31 (floor rerun by integrator: unit failing set == base, lint, typecheck) |
-| B | feat/paint-B | block:01a266fe-209e-7ae1-83b2-e5e547178262 | launched 15:26 CT from 75207a3d |
+| B | feat/paint-B | block:01a266fe-209e-7ae1-83b2-e5e547178262 | DONE, merged (integrator floor: unit failing set == base, desktop icon test 6/6, lint, gitleaks) |
 | S | feat/paint-S | block:01a266fe-22fe-7403-8e3c-38af37d919f5 | launched 15:26 |
 | T | feat/paint-T | block:01a266fe-25a4-7bdb-9d51-eef56508f9dc | launched 15:26 |
 | P | feat/paint-P | block:01a266fe-282b-7347-b511-be16030d5071 | launched 15:26 |
