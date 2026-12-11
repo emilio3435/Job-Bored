@@ -1,4 +1,0 @@
-2026-12-11T20:40:42.365134Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when AuthRequired(AuthRequiredError { www_authenticate_header: "Bearer resource_metadata=\"https://mcp.context7.com/.well-known/oauth-protected-resource/mcp\"" })
-2026-12-11T20:40:42.503549Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest("MCP HTTP redirect to a different origin is not allowed")))
-2026-12-11T20:40:43.007435Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest("MCP HTTP redirect to a different origin is not allowed")))
-2026-12-11T20:40:44.166342Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed, when Client(HttpRequest(HttpRequest("MCP HTTP redirect to a different origin is not allowed")))
