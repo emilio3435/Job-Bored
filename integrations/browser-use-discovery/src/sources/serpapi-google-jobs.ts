@@ -81,6 +81,12 @@ export type SerpApiListing = {
   location: string;
   description: string;
   postedAt?: string;
+  /** detected_extensions.salary, e.g. "120K–150K a year". */
+  salary?: string;
+  /** detected_extensions.work_from_home === true. */
+  workFromHome?: boolean;
+  /** detected_extensions.schedule_type, e.g. "Full-time". */
+  scheduleType?: string;
   via?: string;
   providerType?: AtsSourceId;
   query: string;
@@ -654,6 +660,14 @@ function mapJobsResult(
   const via = typeof raw.via === "string" ? raw.via.trim() : undefined;
   const postedAt = extractPostedAt(raw);
   const providerType = inferProviderType(via, url);
+  const detected =
+    raw.detected_extensions && typeof raw.detected_extensions === "object"
+      ? (raw.detected_extensions as Record<string, unknown>)
+      : {};
+  const salary =
+    typeof detected.salary === "string" ? detected.salary.trim() : "";
+  const scheduleType =
+    typeof detected.schedule_type === "string" ? detected.schedule_type.trim() : "";
 
   return {
     url,
@@ -663,6 +677,9 @@ function mapJobsResult(
     description,
     via,
     postedAt,
+    ...(salary ? { salary } : {}),
+    ...(detected.work_from_home === true ? { workFromHome: true } : {}),
+    ...(scheduleType ? { scheduleType } : {}),
     providerType,
     query,
   };
@@ -769,7 +786,7 @@ function extractHttpCode(message: string): string | null {
   return match ? match[1] : null;
 }
 
-function toRawListing(listing: SerpApiListing): RawListing {
+export function toRawListing(listing: SerpApiListing): RawListing {
   return {
     sourceId: SERPAPI_GOOGLE_JOBS_SOURCE_ID,
     sourceLabel: SERPAPI_GOOGLE_JOBS_SOURCE_LABEL,
@@ -780,6 +797,10 @@ function toRawListing(listing: SerpApiListing): RawListing {
     canonicalUrl: listing.url,
     finalUrl: listing.url,
     descriptionText: listing.description || undefined,
+    ...(listing.salary ? { compensationText: listing.salary } : {}),
+    // Google's own work-from-home flag outranks text inference for Work Mode (Z).
+    ...(listing.workFromHome ? { remoteBucket: "remote" as const } : {}),
+    ...(listing.scheduleType ? { tags: [listing.scheduleType] } : {}),
     providerType: listing.providerType,
     sourceLane: "grounded_web",
     metadata: {

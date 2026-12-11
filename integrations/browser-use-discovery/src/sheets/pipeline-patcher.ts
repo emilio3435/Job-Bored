@@ -11,11 +11,11 @@ import {
   DEFAULT_SHEET_NAME,
   DEFAULT_TOKEN_SCOPE,
   PIPELINE_COL,
-  PIPELINE_LAST_COLUMN_LETTER,
   batchUpdateSheetValues,
   changedCellRanges,
   checkPipelineHeader,
   getSheetValues,
+  pipelineLetter,
   resolveAccessToken,
   resolveRowsByLink,
   withSheetLock,
@@ -23,6 +23,11 @@ import {
 } from "./sheets-client.ts";
 
 export { PIPELINE_STATUS_VALUES, type PipelineStatus };
+
+// The patcher edits columns up to S and checks the header through Y (Edit
+// Lock). It never reads further, so a Sheet whose grid ends before the newest
+// optional columns (Z–AC) can still be patched.
+const PATCH_LAST_LETTER = pipelineLetter(PIPELINE_COL.editLock);
 
 export const DID_THEY_REPLY_VALUES = ["Yes", "No", "Unknown"] as const;
 export type DidTheyReply = (typeof DID_THEY_REPLY_VALUES)[number];
@@ -196,7 +201,7 @@ export function createPipelinePatcher(
   ): Promise<PipelinePatchResult> {
     const header = await getSheetValues(
       sheetId,
-      `${sheetName}!A1:${PIPELINE_LAST_COLUMN_LETTER}1`,
+      `${sheetName}!A1:${PATCH_LAST_LETTER}1`,
       token,
       fetchImpl,
     );
@@ -216,6 +221,7 @@ export function createPipelinePatcher(
         token,
         fetchImpl,
         targets: [{ rowNumber: match.rowNumber, link: match.link }],
+        lastColumn: PATCH_LAST_LETTER,
         normalizeLink: normalizeLeadUrl,
       });
       if (resolved.status === "missing") return { matched: false };
@@ -227,7 +233,7 @@ export function createPipelinePatcher(
     } else {
       const rows = await getSheetValues(
         sheetId,
-        `${sheetName}!A${rowNumber}:${PIPELINE_LAST_COLUMN_LETTER}${rowNumber}`,
+        `${sheetName}!A${rowNumber}:${PATCH_LAST_LETTER}${rowNumber}`,
         token,
         fetchImpl,
       );

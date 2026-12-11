@@ -97,3 +97,6 @@ VERDICT-*
 desktop/app-bundle/
 desktop/dist/
 desktop/node_modules/
+
+# Relay bearer credential (scripts/deploy-cloudflare-relay.mjs); never commit.
+.jobbored-relay/

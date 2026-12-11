@@ -1078,11 +1078,273 @@ async function handleBootstrapStateFile(req, res) {
     data = await readFile(bootstrapStatePath({ repoRoot: ROOT }));
   } catch {
     res.writeHead(404, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
-    res.end(JSON.stringify({ ok: false, reason: "not_found" }));
+    // The runtime hints let the wizard print a complete Terminal command
+    // (cd into the right folder, write where this server reads) exactly when
+    // the state file is missing and the user needs that command.
+    res.end(JSON.stringify({ ok: false, reason: "not_found", ...localRuntimeInfoFor(req) }));
     return;
   }
   res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
   res.end(data);
+}
+
+/** Is an executable named `name` on this PATH? (POSIX search; no spawn.) */
+export function commandOnPath(name, env = process.env, { exists = existsSync } = {}) {
+  const dirs = String((env && env.PATH) || "").split(":").filter(Boolean);
+  return dirs.some((dir) => {
+    try {
+      return exists(join(dir, name));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * How a Terminal command on this computer can run the bundled scripts.
+ * Desktop: the app's own binary as Node (ELECTRON_RUN_AS_NODE), which is
+ * always there, even on a machine without Node.js. Source: `node` from PATH,
+ * or "missing" so the wizard can say "needs Node.js" plainly.
+ */
+export function resolveNodeRuntime(env = process.env, execPath = process.execPath) {
+  if (isDesktopRuntime(env) && String(env.ELECTRON_RUN_AS_NODE || "") === "1" && execPath) {
+    return { kind: "electron", execPath };
+  }
+  return commandOnPath("node", env) ? { kind: "node", execPath: "" } : { kind: "missing", execPath: "" };
+}
+
+/**
+ * Where this dev server runs from and where it reads the bootstrap state.
+ * Direct-loopback callers (GET /__proxy/local-runtime, the 404 body of GET
+ * /discovery-local-bootstrap.json) use it to build a Terminal command that
+ * works from any folder and lands its state where the dashboard looks.
+ */
+export function buildLocalRuntimeInfo(env = process.env, root = ROOT, execPath = process.execPath) {
+  const repoRoot = String(root || "").replace(/[\\/]+$/, "") || String(root || "");
+  return {
+    repoRoot,
+    desktopRuntime: isDesktopRuntime(env),
+    bootstrapStatePath: bootstrapStatePath({ env, repoRoot }),
+    nodeRuntime: resolveNodeRuntime(env, execPath),
+    // The relay deploy runs Cloudflare's wrangler through npx (Node.js).
+    wranglerAvailable: commandOnPath("npx", env),
+  };
+}
+
+/**
+ * Only a direct loopback request (loopback socket, loopback dashboard Origin,
+ * not a Tailscale Serve hop) may learn local filesystem paths.
+ */
+export function isDirectLoopbackControl(req) {
+  const auth = authorizeLocalControlRequest(req);
+  return auth.ok === true && !auth.tailnetOwner;
+}
+
+/** Runtime info for this request: tailnet callers get it without paths. */
+export function localRuntimeInfoFor(req, info = buildLocalRuntimeInfo()) {
+  if (isDirectLoopbackControl(req)) return info;
+  const { repoRoot: _root, bootstrapStatePath: _state, nodeRuntime, ...rest } = info;
+  return { ...rest, nodeRuntime: { kind: nodeRuntime ? nodeRuntime.kind : "missing", execPath: "" } };
+}
+
+/**
+ * Stable codes for why a bootstrap run failed, each with a fixed plain
+ * message. Subprocess text is only matched here, never forwarded: listener
+ * command lines, tunnel URLs and tokens stay on this computer.
+ */
+const BOOTSTRAP_FAILURES = [
+  {
+    code: "desktop_worker_auth",
+    pattern: /discovery worker is running but does not accept/i,
+    message:
+      "The JobBored app's discovery worker did not accept the new settings. Quit and reopen JobBored, then click Fix setup again.",
+  },
+  {
+    code: "desktop_worker_down",
+    pattern: /JobBored app's discovery worker is not answering/i,
+    message:
+      "The JobBored app's discovery worker is not answering. Quit and reopen JobBored, then click Fix setup again.",
+  },
+  {
+    code: "quick_tunnel_429",
+    pattern: /status 429|429 Too Many Requests/i,
+    message:
+      "Cloudflare is limiting new quick tunnels right now (status 429). Set up ngrok, or wait a few minutes and click Fix setup again.",
+  },
+  {
+    code: "quick_tunnel_unreachable",
+    pattern: /Cloudflare quick tunnel \S+ did not expose the expected/i,
+    message:
+      "The Cloudflare quick tunnel started but never reached your discovery worker. Click Fix setup again, or set up ngrok.",
+  },
+  {
+    code: "quick_tunnel_unavailable",
+    pattern: /did not expose a quick tunnel|requires the `cloudflared` binary/i,
+    message:
+      "A Cloudflare quick tunnel could not start. Click Fix setup again, or set up ngrok.",
+  },
+  {
+    code: "ngrok_not_authed",
+    pattern: /ngrok is installed but not authenticated|could not save the ngrok authtoken/i,
+    message:
+      "ngrok needs your authtoken once. Copy it from dashboard.ngrok.com, run the Terminal command below with --ngrok-authtoken, then click Fix setup again.",
+  },
+  {
+    code: "ngrok_missing",
+    pattern: /ngrok is not installed or not on PATH/i,
+    message:
+      "ngrok is not installed. Install it from ngrok.com (or install cloudflared), then click Fix setup again.",
+  },
+  {
+    code: "ngrok_tunnel_unreachable",
+    pattern: /The ngrok tunnel \S+ did not expose the expected/i,
+    message:
+      "The ngrok tunnel does not reach your discovery worker. Stop other ngrok tunnels for this port, then click Fix setup again.",
+  },
+  {
+    code: "ngrok_tunnel_unavailable",
+    pattern: /ngrok did not expose|no https:\/\/ tunnel targets port|No ngrok tunnel found/i,
+    message:
+      "ngrok did not open a tunnel for the discovery worker. Stop other ngrok sessions, then click Fix setup again.",
+  },
+  {
+    code: "port_in_use",
+    pattern: /already in use by a non-JobBored process|is not the JobBored browser-use discovery worker|occupied by a process that is not/i,
+    message:
+      "Another program is using the discovery worker's port. Quit that program, then click Fix setup again.",
+  },
+  {
+    code: "worker_unhealthy",
+    pattern: /Local discovery health|different webhook secret|is running but does not allow/i,
+    message:
+      "The local discovery worker is not healthy. Start it from the Server step, then click Fix setup again.",
+  },
+  {
+    code: "node_version",
+    pattern: /Node 24 required/i,
+    message: "Setup needs Node.js 24 or newer. Update Node.js, then click Fix setup again.",
+  },
+];
+
+const BOOTSTRAP_FAILURE_UNKNOWN = {
+  code: "unknown",
+  message:
+    "Setup could not finish. Run the Terminal command below to see the full details.",
+};
+
+/** { code, message } for a failed bootstrap run; never echoes its output. */
+export function classifyBootstrapFailure({ stdout = "", stderr = "" } = {}) {
+  const text = `${String(stderr || "")}\n${String(stdout || "")}`;
+  const match = BOOTSTRAP_FAILURES.find((entry) => entry.pattern.test(text));
+  return match ? { code: match.code, message: match.message } : { ...BOOTSTRAP_FAILURE_UNKNOWN };
+}
+
+const RELAY_FAILURES = [
+  {
+    code: "relay_account_selection",
+    pattern: /multiple Cloudflare accounts detected/i,
+    message:
+      "Your Cloudflare login can see more than one account, so the relay was not updated. Open the Relay step and run the deploy command in Terminal to pick the account.",
+  },
+  {
+    code: "relay_credential_unwritable",
+    pattern: /could not save the relay token/i,
+    message:
+      "The relay token could not be saved on this computer, so the relay was not updated. Check the JobBored folder permissions, then click Fix setup again.",
+  },
+  {
+    code: "relay_wrangler_missing",
+    pattern: /could not run npx|npx.*(ENOENT|not found)|spawn npx/i,
+    message:
+      "Updating the relay needs Cloudflare's wrangler tool, which needs Node.js. Install Node.js from nodejs.org, then click Fix setup again.",
+  },
+];
+
+/** { code, message } for a failed relay deploy; never echoes its output. */
+export function classifyRelayDeployFailure({ stdout = "", stderr = "" } = {}) {
+  const text = `${String(stderr || "")}\n${String(stdout || "")}`;
+  const match = RELAY_FAILURES.find((entry) => entry.pattern.test(text));
+  return match
+    ? { code: match.code, message: match.message }
+    : {
+        code: "relay_deploy_failed",
+        message:
+          "The relay could not be updated. Open the Relay step and run the deploy command in Terminal to see why.",
+      };
+}
+
+// Bootstrap fields a non-loopback (tailnet) caller may see: URLs and status,
+// never filesystem paths, secrets or commands.
+const REMOTE_BOOTSTRAP_FIELDS = [
+  "schemaVersion",
+  "bootstrapVersion",
+  "generatedAt",
+  "routeName",
+  "localWebhookUrl",
+  "localHealthUrl",
+  "localPort",
+  "tunnelPublicUrl",
+  "ngrokPublicUrl",
+  "publicTargetUrl",
+  "transport",
+  "corsOrigin",
+  "workerName",
+  "status",
+];
+
+function looksLikeLocalPath(value) {
+  const text = String(value || "");
+  return /^(\/|~\/|[A-Za-z]:[\\/])/.test(text) || (!!ROOT && text.includes(String(ROOT).replace(/[\\/]+$/, "")));
+}
+
+/** Recursively drop path-named keys and path-looking string values. */
+function scrubLocalPaths(value) {
+  if (Array.isArray(value)) {
+    return value.map(scrubLocalPaths).filter((item) => item !== undefined);
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (/(path|logfile|logdir)$|^repoRoot$|^execPath$/i.test(key)) continue;
+      const cleaned = scrubLocalPaths(item);
+      if (cleaned !== undefined) out[key] = cleaned;
+    }
+    return out;
+  }
+  if (typeof value === "string" && looksLikeLocalPath(value)) return undefined;
+  return value;
+}
+
+/**
+ * Every Fix setup response goes through here. A direct loopback caller gets
+ * it as is; anyone else (a Tailscale Serve owner) gets an allowlisted
+ * bootstrap and no filesystem paths anywhere in the body.
+ */
+export function shapeFixSetupResponse(req, payload) {
+  if (isDirectLoopbackControl(req)) return payload;
+  const body = { ...(payload || {}) };
+  if (body.bootstrap && typeof body.bootstrap === "object") {
+    const picked = {};
+    for (const key of REMOTE_BOOTSTRAP_FIELDS) {
+      if (key in body.bootstrap) picked[key] = body.bootstrap[key];
+    }
+    body.bootstrap = picked;
+  }
+  return scrubLocalPaths(body);
+}
+
+/**
+ * The relay target Cloudflare last CONFIRMED: the credential file is written
+ * only by a deploy that went live. Fix setup compares the current tunnel's
+ * target against it, so a failed redeploy is retried next time instead of
+ * being forgotten once the bootstrap state already holds the new URL.
+ */
+export function confirmedRelayTarget(credential, previousBootstrap) {
+  const fromCredential =
+    credential && typeof credential.targetUrl === "string" ? credential.targetUrl.trim() : "";
+  if (fromCredential) return fromCredential;
+  const relay = previousBootstrap && previousBootstrap.relay;
+  return relay && typeof relay.targetUrl === "string" ? relay.targetUrl.trim() : "";
 }
 
 function readBootstrapJson() {
@@ -1143,6 +1405,21 @@ function parseJsonObjectFromScriptOutput(raw) {
   return null;
 }
 
+/** True only for a JSON body of exactly {"allowRelayDeploy": true}-style opt-in. */
+async function readFixSetupOptIn(req) {
+  try {
+    let raw = "";
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 4096) return false;
+    }
+    const parsed = raw ? JSON.parse(raw) : {};
+    return !!(parsed && typeof parsed === "object" && parsed.allowRelayDeploy === true);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function handleFixSetup(req, res, options = {}) {
   if (!isLocalOrigin(req)) {
     res.writeHead(403, { "content-type": "application/json" });
@@ -1151,9 +1428,37 @@ async function handleFixSetup(req, res, options = {}) {
   }
 
   const corsHeaders = jsonCorsHeaders(req);
-  if (isDesktopRuntime()) {
-    res.writeHead(409, corsHeaders);
-    res.end(JSON.stringify({ ok: false, reason: "desktop_managed", message: "Discovery is managed by the JobBored app." }));
+  const reply = (status, payload) => {
+    res.writeHead(status, corsHeaders);
+    res.end(JSON.stringify(shapeFixSetupResponse(req, payload)));
+  };
+  // The desktop app supervises only the worker process; nothing else there
+  // creates the tunnel or writes the bootstrap state, so Fix setup runs in
+  // desktop mode too. JOBBORED_DESKTOP=1 flows to the child through
+  // process.env: the state lands in ~/.jobbored and the script attaches to
+  // the app's worker instead of starting a second one. The only refusal left
+  // is a build that does not ship the bootstrap script.
+  const bootstrapScript = join(ROOT, "scripts", "bootstrap-local-discovery.mjs");
+  const deps = options.deps && typeof options.deps === "object" ? options.deps : {};
+  const bootstrapRunner =
+    typeof deps.bootstrapRunner === "function" ? deps.bootstrapRunner : runScript;
+  const relayDeployRunner =
+    typeof deps.relayDeployRunner === "function" ? deps.relayDeployRunner : runScript;
+  const readCredential =
+    typeof deps.readRelayCredential === "function"
+      ? deps.readRelayCredential
+      : () => readRelayCredential(ROOT);
+  const readPrevious =
+    typeof deps.readPreviousBootstrap === "function" ? deps.readPreviousBootstrap : readBootstrapJson;
+  if (!deps.bootstrapRunner && !existsSync(bootstrapScript)) {
+    reply(409, {
+      ok: false,
+      reason: "bootstrap_unavailable",
+      errorCode: "bootstrap_missing",
+      message:
+        "This JobBored build cannot set up the tunnel by itself. Run the setup command from a JobBored source folder instead.",
+      ...localRuntimeInfoFor(req),
+    });
     return;
   }
 
@@ -1162,7 +1467,7 @@ async function handleFixSetup(req, res, options = {}) {
   const phases = Array.isArray(options.extraPhases) ? [...options.extraPhases] : [];
   const emit = (phase, detail) => phases.push({ phase, ...detail });
 
-  const previousBootstrap = readBootstrapJson();
+  const previousBootstrap = readPrevious();
   const workerPort = resolveDiscoveryWorkerPort(options.workerPort);
   const dashboardOrigin = String(options.dashboardOrigin || "").trim();
 
@@ -1171,25 +1476,27 @@ async function handleFixSetup(req, res, options = {}) {
   if (dashboardOrigin) {
     bootstrapArgs.push("--cors-origin", dashboardOrigin);
   }
-  const bootstrapResult = await runScript(
-    join(ROOT, "scripts", "bootstrap-local-discovery.mjs"),
-    bootstrapArgs,
-  );
+  const bootstrapResult = await bootstrapRunner(bootstrapScript, bootstrapArgs);
 
   if (!bootstrapResult.ok) {
-    emit("bootstrap_failed", {
-      message: "Bootstrap script failed.",
+    const failure = classifyBootstrapFailure(bootstrapResult);
+    emit("bootstrap_failed", { message: failure.message, errorCode: failure.code });
+    reply(500, {
+      ok: false,
+      phase: "bootstrap_failed",
+      errorCode: failure.code,
+      message: failure.message,
+      failureReason: failure.message,
+      phases,
+      ...localRuntimeInfoFor(req),
     });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, phases }));
     return;
   }
 
   const bootstrapData = parseJsonObjectFromScriptOutput(bootstrapResult.stdout);
   if (!bootstrapData) {
     emit("bootstrap_failed", { message: "Bootstrap output was not valid JSON." });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, phases }));
+    reply(500, { ok: false, phases });
     return;
   }
 
@@ -1204,6 +1511,14 @@ async function handleFixSetup(req, res, options = {}) {
     : "";
   const newTunnel = bootstrapData.tunnelPublicUrl || bootstrapData.ngrokPublicUrl || "";
   const tunnelChanged = !!oldTunnel && !!newTunnel && oldTunnel !== newTunnel;
+  // Compare against the target Cloudflare last confirmed, not the previous
+  // bootstrap file: that file already holds the new URL after a failed
+  // redeploy, which used to turn the retry into a false "no update needed".
+  const confirmedTarget = confirmedRelayTarget(readCredential(), previousBootstrap);
+  const newTarget = String(bootstrapData.publicTargetUrl || "").trim();
+  const relayStale = confirmedTarget
+    ? !!newTarget && confirmedTarget !== newTarget
+    : tunnelChanged;
 
   if (tunnelChanged) {
     emit("tunnel_rotated", {
@@ -1214,12 +1529,29 @@ async function handleFixSetup(req, res, options = {}) {
     });
   }
 
-  const needsRelayRedeploy = tunnelChanged;
+  const needsRelayRedeploy = relayStale;
 
   if (!needsRelayRedeploy) {
     emit("verified", { message: "Setup restored. No relay update needed." });
-    res.writeHead(200, corsHeaders);
-    res.end(JSON.stringify({ ok: true, phases, bootstrap: bootstrapData }));
+    reply(200, { ok: true, phases, bootstrap: bootstrapData });
+    return;
+  }
+
+  // Updating the Cloudflare relay is a remote write: it happens only when the
+  // caller explicitly opted in after asking the person. Otherwise report it.
+  if (options.allowRelayDeploy !== true) {
+    const message =
+      "Your local setup is restored, but your Cloudflare relay still points at the old address. Confirm the Cloudflare relay update to fix it.";
+    emit("relay_update_needed", { message, errorCode: "relay_update_needs_confirmation" });
+    reply(200, {
+      ok: true,
+      relayRedeployed: false,
+      relayUpdateNeeded: true,
+      errorCode: "relay_update_needs_confirmation",
+      message,
+      phases,
+      bootstrap: bootstrapData,
+    });
     return;
   }
 
@@ -1237,13 +1569,12 @@ async function handleFixSetup(req, res, options = {}) {
     emit("needs_manual_redeploy", {
       message: "Cannot determine the relay target URL. Redeploy manually.",
     });
-    res.writeHead(200, corsHeaders);
-    res.end(JSON.stringify({
+    reply(200, {
       ok: true,
       relayRedeployed: false,
       phases,
       bootstrap: bootstrapData,
-    }));
+    });
     return;
   }
 
@@ -1258,7 +1589,7 @@ async function handleFixSetup(req, res, options = {}) {
   if (workerName) { deployArgs.push("--worker-name", workerName); }
   if (sheetId) { deployArgs.push("--sheet-id", sheetId); }
 
-  const deployResult = await runScript(
+  const deployResult = await relayDeployRunner(
     join(ROOT, "scripts", "deploy-cloudflare-relay.mjs"),
     deployArgs,
   );
@@ -1274,27 +1605,29 @@ async function handleFixSetup(req, res, options = {}) {
         message:
           "Cloudflare auth is needed to update the relay behind your saved Worker URL. Run `npx wrangler login` in a terminal, then click Fix setup again.",
       });
-      res.writeHead(200, corsHeaders);
-      res.end(JSON.stringify({
+      reply(200, {
         ok: true,
         relayRedeployed: false,
         needsAuth: true,
+        relayUpdateNeeded: true,
+        errorCode: "relay_auth_needed",
         phases,
         bootstrap: bootstrapData,
-      }));
+      });
       return;
     }
 
-    emit("relay_deploy_failed", {
-      message: "Relay deploy failed.",
-    });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({
+    const relayFailure = classifyRelayDeployFailure(deployResult);
+    emit("relay_deploy_failed", { message: relayFailure.message, errorCode: relayFailure.code });
+    reply(500, {
       ok: false,
       relayRedeployed: false,
+      relayUpdateNeeded: true,
+      errorCode: relayFailure.code,
+      message: relayFailure.message,
       phases,
       bootstrap: bootstrapData,
-    }));
+    });
     return;
   }
 
@@ -1310,14 +1643,13 @@ async function handleFixSetup(req, res, options = {}) {
     workerUrl: deployData && deployData.workerUrl ? deployData.workerUrl : "",
   });
 
-  res.writeHead(200, corsHeaders);
-  res.end(JSON.stringify({
+  reply(200, {
     ok: true,
     relayRedeployed: true,
     phases,
     bootstrap: bootstrapData,
     deploy: deployData,
-  }));
+  });
 }
 
 /**
@@ -2072,6 +2404,7 @@ const PING_ROUTES = Object.freeze(
     "install-worker-autostart",
     "kill-stale",
     "local-health",
+    "local-runtime",
     "ngrok-tunnels",
     "ping",
     "serpapi-check",
@@ -3254,6 +3587,7 @@ function createRequestHandler({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
+  fixSetupDeps,
 }) {
   const log =
     logger && typeof logger.log === "function" ? logger.log.bind(logger) : () => {};
@@ -3385,11 +3719,26 @@ function createRequestHandler({
       return;
     }
 
+    if (req.method === "GET" && pathname === "/__proxy/local-runtime") {
+      if (!isLocalOrigin(req)) {
+        denyNonLocalControl(res);
+        return;
+      }
+      res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: true, ...localRuntimeInfoFor(req) }));
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/__proxy/fix-setup") {
-      handleFixSetup(req, res, {
-        workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
-        dashboardOrigin: resolveDashboardOrigin(req, currentPort),
-      }).catch((err) => {
+      readFixSetupOptIn(req)
+        .then((allowRelayDeploy) =>
+          handleFixSetup(req, res, {
+            workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
+            dashboardOrigin: resolveDashboardOrigin(req, currentPort),
+            deps: fixSetupDeps,
+            allowRelayDeploy,
+          }),
+        ).catch((err) => {
         logError("  Fix-setup error:", err);
         if (!res.headersSent) {
           res.writeHead(500, jsonCorsHeaders(req));
@@ -3658,6 +4007,7 @@ export function createDevServer({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
+  fixSetupDeps,
 } = {}) {
   const currentPort = normalizePort(port);
   const useTls = normalizeBooleanFlag(tls);
@@ -3667,6 +4017,7 @@ export function createDevServer({
     discoveryWorkerStarter,
     dashboardConfigPath,
     tailnetStatusResolver,
+    fixSetupDeps,
   });
 
   if (useTls) {

@@ -309,6 +309,35 @@
     return true;
   }
 
+  const RELAY_UPDATE_QUESTION =
+    "Update your Cloudflare relay so it points at the new address? This changes your relay on Cloudflare, not just this computer.";
+
+  /** Explicit yes only; with no way to ask, the answer is no. */
+  function confirmRelayUpdate() {
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      try {
+        return !!window.confirm(RELAY_UPDATE_QUESTION);
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function postFixSetup(allowRelayDeploy) {
+    const res = await fetch("/__proxy/fix-setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: allowRelayDeploy ? JSON.stringify({ allowRelayDeploy: true }) : "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: !!(res.ok && data && data.ok),
+      status: res.status,
+      ...(data && typeof data === "object" ? data : {}),
+    };
+  }
+
   async function requestLocalAutoSetup() {
     if (!isLocalDashboard()) {
       return {
@@ -332,17 +361,18 @@
       };
     }
     try {
-      const res = await fetch("/__proxy/fix-setup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const data = await res.json().catch(() => ({}));
-      return {
-        ok: !!(res.ok && data && data.ok),
-        status: res.status,
-        ...(data && typeof data === "object" ? data : {}),
-      };
+      const first = await postFixSetup(false);
+      // Updating the Cloudflare relay is a remote change, so the dev server
+      // never does it on this request. Ask separately, naming it, and only
+      // then re-run with the explicit opt-in.
+      if (
+        first.relayUpdateNeeded &&
+        first.errorCode === "relay_update_needs_confirmation" &&
+        confirmRelayUpdate()
+      ) {
+        return await postFixSetup(true);
+      }
+      return first;
     } catch (err) {
       return {
         ok: false,
@@ -352,6 +382,29 @@
         detail: err && err.message ? err.message : String(err),
       };
     }
+  }
+
+  /**
+   * The plain reason a POST /__proxy/fix-setup did not produce the config
+   * file, or "" when the response carries none (callers then fall back to
+   * the generic hint). The dev server redacts secrets before sending it.
+   */
+  function describeLocalSetupFailure(result) {
+    if (!result || typeof result !== "object" || result.ok) return "";
+    // errorCode responses carry a fixed, safe message from the dev server.
+    if (asString(result.errorCode) && asString(result.message)) {
+      return asString(result.message);
+    }
+    const reason = asString(result.failureReason).trim();
+    if (reason) return `Setup stopped: ${reason}`;
+    if (
+      result.phase === "declined" ||
+      result.phase === "network_error" ||
+      result.reason === "bootstrap_unavailable"
+    ) {
+      return asString(result.message).trim();
+    }
+    return "";
   }
 
   async function probeNgrokLocalApi() {
@@ -652,25 +705,33 @@
 
     switch (actionId) {
       case "local_bootstrap_refresh": {
+        let setupResult = null;
         if (!bootstrapState.available) {
-          const setupResult = await requestLocalAutoSetup();
-          if (setupResult && setupResult.ok) {
+          setupResult = await requestLocalAutoSetup();
+          // A relay failure after a good bootstrap still wrote the config.
+          if (setupResult && (setupResult.ok || setupResult.bootstrap)) {
             bootstrapState = await fetchLocalBootstrapState();
             refreshLocalComputedState();
           }
         }
         if (!bootstrapState.available) {
+          // The setup helper's own reason (e.g. "cloudflared did not expose
+          // a quick tunnel…") beats a generic hint every time.
+          const setupReason = describeLocalSetupFailure(setupResult);
           return buildErrorResult(
             actionId,
             "bootstrap",
             "bootstrap_missing",
             "Config file not found.",
             isLocalDashboard()
-              ? "Automatic setup could not generate the config file. Use Terminal only for the missing prerequisite shown below."
+              ? setupReason ||
+                  "Automatic setup could not generate the config file. Use Terminal only for the missing prerequisite shown below."
               : remediations.noBootstrapFile,
             {
               remediation: isLocalDashboard()
-                ? "Automatic setup could not generate the config file. Check ngrok auth, port conflicts, or the dev-server terminal output."
+                ? setupReason
+                  ? `${setupReason} Fix that, then click Fix setup again, or run the Terminal command below.`
+                  : "Automatic setup could not generate the config file. Check ngrok auth, port conflicts, or the dev-server terminal output."
                 : remediations.noBootstrapFile,
               nextStepId: "bootstrap",
               suggestedCommand: "npm run discovery:bootstrap-local",
@@ -681,14 +742,18 @@
             },
           );
         }
+        const relayUpdateNeeded = !!(setupResult && setupResult.relayUpdateNeeded);
         return buildSuccessResult(
           actionId,
           "bootstrap",
-          "Config loaded.",
+          relayUpdateNeeded ? "Config loaded. The relay still needs an update." : "Config loaded.",
           [
             `Server: ${localWebhookUrl || "–"}`,
             `Tunnel: ${tunnelPublicUrl || "–"}`,
             `Target: ${publicTargetUrl || "–"}`,
+            ...(relayUpdateNeeded
+              ? [describeLocalSetupFailure({ ...setupResult, ok: false }) || "Relay: needs an update."]
+              : []),
           ].join(" · "),
           {
             kind: "bootstrap_ready",
@@ -697,6 +762,8 @@
             diagnostics: {
               bootstrapAvailable: true,
               ngrokDetected,
+              relayUpdateNeeded,
+              relayUpdateCode: relayUpdateNeeded ? asString(setupResult.errorCode) : "",
             },
             wizardStatePatch: buildStepStatePatch("bootstrap", wizardState, {
               currentStep: "local_health",
@@ -1028,6 +1095,8 @@
     getLocalBootstrapState: fetchLocalBootstrapState,
     hydrateLocalBootstrapState: fetchLocalBootstrapState,
     fetchLocalBootstrapState,
+    describeLocalSetupFailure,
+    RELAY_UPDATE_QUESTION,
     detectNgrokLocalApi: probeNgrokLocalApi,
     probeNgrokLocalApi,
     probeLocalHealthUrl,
