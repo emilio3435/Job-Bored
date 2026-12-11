@@ -181,11 +181,25 @@ export async function fetchAshbyJob(
   deps: { fetchImpl?: typeof fetch } = {},
 ): Promise<FetchAtsJobResult> {
   const fetchImpl = deps.fetchImpl || globalThis.fetch;
-  const endpoint = `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(input.slug)}/${encodeURIComponent(input.jobId)}?includeCompensation=true`;
+  // Ashby's public posting API serves a whole board (the per-posting path
+  // answers 401); the posting is found in it by id or by its job URL.
+  const endpoint = `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(input.slug)}?includeCompensation=true`;
   const fetched = await fetchJson(endpoint, fetchImpl);
   if (!fetched.ok) return fetched;
 
-  const body = fetched.body;
+  const jobId = String(input.jobId);
+  const body = arrayObjectsField(fetched.body, "jobs").find((job) =>
+    stringField(job, "id") === jobId ||
+    [stringField(job, "jobUrl"), stringField(job, "applyUrl")].some((url) =>
+      url.replace(/\/application\/?$/, "").replace(/\/+$/, "").endsWith(`/${jobId}`)),
+  );
+  if (!body) {
+    return {
+      ok: false,
+      reason: "not_found",
+      message: `Ashby board ${input.slug} has no posting ${jobId}.`,
+    };
+  }
   const title = stringField(body, "title");
   if (!title) {
     return {
@@ -312,33 +326,35 @@ async function fetchJson(
   return { ok: true, body: body as Record<string, unknown> };
 }
 
-const COMPENSATION_INTERVAL_LABELS: Array<[RegExp, string]> = [
-  [/hour/i, "hour"],
-  [/day/i, "day"],
-  [/week/i, "week"],
-  [/month/i, "month"],
-  [/year|annual|annum/i, "year"],
+// Pay periods as ATS APIs name them (Lever "per-year-salary", "per-hour-wage";
+// Ashby "1 YEAR", "1 HOUR"), mapped exactly. A year carries no suffix.
+const COMPENSATION_INTERVALS: Array<[RegExp, string]> = [
+  [/^(?:per )?(?:(?:two|2) weeks?|bi ?weekly|fortnight|fortnightly)(?: salary| wage)?$/, " / 2 weeks"],
+  [/^(?:per )?(?:1 )?(?:year|yr|annum|annual|annually|yearly)(?: salary| wage)?$/, ""],
+  [/^(?:per )?(?:1 )?(?:month|monthly)(?: salary| wage)?$/, " / month"],
+  [/^(?:per )?(?:1 )?(?:week|weekly)(?: salary| wage)?$/, " / week"],
+  [/^(?:per )?(?:1 )?(?:day|daily)(?: salary| wage)?$/, " / day"],
+  [/^(?:per )?(?:1 )?(?:hour|hr|hourly)(?: salary| wage)?$/, " / hour"],
 ];
 
-function compensationAmount(value: number, currency: string): string {
-  const whole = Math.round(value);
+function compensationAmount(value: number, currency: string, fractionDigits: number): string {
+  const options = { minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits };
   try {
-    return new Intl.NumberFormat("en-US", {
-      style: "currency",
-      currency,
-      maximumFractionDigits: 0,
-    }).format(whole);
+    return new Intl.NumberFormat("en-US", { style: "currency", currency, ...options })
+      .format(value)
+      .replace(/\u00a0/g, " ");
   } catch {
     // An unknown currency code still keeps its letters beside the number.
-    return `${currency} ${whole.toLocaleString("en-US")}`;
+    return `${currency} ${value.toLocaleString("en-US", options)}`;
   }
 }
 
 /**
- * Format a structured pay range from an ATS posting, e.g. "$135,000–$180,000"
- * or "$60–$75 / hour". Returns "" unless a currency and at least one positive
- * amount are present. A stated interval must be recognised; "/ hour" etc. is
- * appended for anything but a year.
+ * Format a structured pay range from an ATS posting, e.g. "$135,000–$180,000",
+ * "$20.05–$20.45 / hour" or "PLN 10,000–12,000 / month". Returns "" unless a
+ * currency and at least one positive amount are present, and "" for a stated
+ * period it does not know (e.g. Lever "one-time"). Cents are kept when any
+ * amount has them; a year carries no suffix.
  */
 export function formatCompensationRange(input: {
   currency?: unknown;
@@ -355,30 +371,49 @@ export function formatCompensationRange(input: {
   if (min == null && max == null) return "";
   const low = min ?? max!;
   const high = max ?? min!;
+  const intervalText = typeof input.interval === "string"
+    ? input.interval.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim()
+    : "";
+  let suffix = "";
+  if (intervalText) {
+    const known = COMPENSATION_INTERVALS.find(([pattern]) => pattern.test(intervalText));
+    if (!known) return "";
+    suffix = known[1];
+  }
+  const hasCents = [low, high].some((value) => Math.round(value * 100) % 100 !== 0);
+  const digits = hasCents ? 2 : 0;
   const range =
-    Math.round(low) === Math.round(high) || high < low
-      ? compensationAmount(low, currency)
-      : `${compensationAmount(low, currency)}–${compensationAmount(high, currency)}`;
-  const intervalText = typeof input.interval === "string" ? input.interval : "";
-  const label = COMPENSATION_INTERVAL_LABELS.find(([pattern]) => pattern.test(intervalText))?.[1];
-  // A stated period we cannot read (e.g. Lever "one-time") is not a pay range.
-  if (intervalText.trim() && !label) return "";
-  // Salaried ranges read as annual by default; only other periods are named.
-  return label && label !== "year" ? `${range} / ${label}` : range;
+    low === high || high < low
+      ? compensationAmount(low, currency, digits)
+      : `${compensationAmount(low, currency, digits)}–${compensationAmount(high, currency, digits)}`;
+  return `${range}${suffix}`;
 }
 
-/** Greenhouse `pay_input_ranges` (returned with ?pay_transparency=true); amounts are in cents. */
+/**
+ * Greenhouse `pay_input_ranges` (returned with ?pay_transparency=true);
+ * amounts are in cents. One range is shown as is. Several ranges (e.g. per
+ * location) keep the first, labelled with its title, only when they all share
+ * one currency; otherwise the pay is ambiguous and nothing is shown.
+ */
 function greenhouseCompensation(body: Record<string, unknown>): string {
-  for (const range of arrayObjectsField(body, "pay_input_ranges")) {
-    const cents = (value: unknown) => (typeof value === "number" ? value / 100 : undefined);
-    const text = formatCompensationRange({
-      currency: range.currency_type,
-      min: cents(range.min_cents),
-      max: cents(range.max_cents),
-    });
-    if (text) return text;
-  }
-  return "";
+  const cents = (value: unknown) => (typeof value === "number" ? value / 100 : undefined);
+  const ranges = arrayObjectsField(body, "pay_input_ranges")
+    .map((range) => ({
+      currency: stringField(range, "currency_type").toUpperCase(),
+      title: stringField(range, "title").replace(/\s+/g, " "),
+      text: formatCompensationRange({
+        currency: range.currency_type,
+        min: cents(range.min_cents),
+        max: cents(range.max_cents),
+      }),
+    }))
+    .filter((range) => range.text);
+  if (!ranges.length) return "";
+  if (ranges.length === 1) return ranges[0].text;
+  const [first] = ranges;
+  if (!first.title || ranges.some((range) => range.currency !== first.currency)) return "";
+  const title = first.title.length > 40 ? `${first.title.slice(0, 39).trimEnd()}…` : first.title;
+  return `${first.text} (${title})`;
 }
 
 /** Lever `salaryRange` ({ currency, interval, min, max }). */

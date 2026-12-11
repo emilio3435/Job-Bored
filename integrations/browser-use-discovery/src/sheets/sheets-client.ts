@@ -175,6 +175,16 @@ export function escapeCellForUserEntered(value: unknown): string {
   return FORMULA_PREFIX.test(text) ? `'${text}` : text;
 }
 
+/**
+ * Store free text exactly as given under USER_ENTERED: the leading apostrophe
+ * also stops Sheets turning "2026" or "March 5" into a number or date.
+ * escapeCellForUserEntered leaves the result alone (it starts with ').
+ */
+export function literalCellForUserEntered(value: unknown): string {
+  const text = value == null ? "" : String(value);
+  return text ? `'${text}` : text;
+}
+
 function escapeRows(rows: unknown[][]): string[][] {
   return rows.map((row) => row.map((cell) => escapeCellForUserEntered(cell)));
 }
@@ -559,11 +569,23 @@ function authHeaders(token: string, json: boolean): Record<string, string> {
   };
 }
 
+/** A number or boolean cell is content too; only null/undefined read as empty. */
+function cellText(cell: unknown): string {
+  if (typeof cell === "number" || typeof cell === "boolean") return String(cell);
+  return asText(cell);
+}
+
 function normalizeValues(values: unknown): string[][] {
   return Array.isArray(values)
-    ? values.map((row) => (Array.isArray(row) ? row.map((cell) => asText(cell)) : []))
+    ? values.map((row) => (Array.isArray(row) ? row.map((cell) => cellText(cell)) : []))
     : [];
 }
+
+/**
+ * FORMATTED_VALUE shows what a user sees (a formula that renders "" reads as
+ * empty); FORMULA shows what a cell holds, so it decides whether a cell is free.
+ */
+export type ValueRender = "FORMATTED_VALUE" | "FORMULA";
 
 export async function getSheetValues(
   sheetId: string,
@@ -571,12 +593,13 @@ export async function getSheetValues(
   token: string,
   fetchImpl: FetchLike,
   retry?: RetryOptions,
+  render: ValueRender = "FORMATTED_VALUE",
 ): Promise<string[][]> {
   const url = new URL(
     `${SHEETS_API}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}`,
   );
   url.searchParams.set("majorDimension", "ROWS");
-  url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
+  url.searchParams.set("valueRenderOption", render);
   url.searchParams.set("dateTimeRenderOption", "FORMATTED_STRING");
   const response = await sendWithRetry(
     fetchImpl,
@@ -602,12 +625,13 @@ export async function batchGetSheetValues(
   token: string,
   fetchImpl: FetchLike,
   retry?: RetryOptions,
+  render: ValueRender = "FORMATTED_VALUE",
 ): Promise<string[][][]> {
   if (!ranges.length) return [];
   const url = new URL(`${SHEETS_API}/${encodeURIComponent(sheetId)}/values:batchGet`);
   for (const range of ranges) url.searchParams.append("ranges", range);
   url.searchParams.set("majorDimension", "ROWS");
-  url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
+  url.searchParams.set("valueRenderOption", render);
   url.searchParams.set("dateTimeRenderOption", "FORMATTED_STRING");
   const response = await sendWithRetry(
     fetchImpl,

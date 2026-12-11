@@ -69,6 +69,8 @@ function truncate(text: string, maxLength: number): string {
   whole = whole.trim();
   if (whole.length >= maxLength / 2) return whole;
   let cut = text.slice(0, maxLength - 1);
+  // Never end on half of a surrogate pair (an emoji or other astral character).
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
   const lastSpace = cut.lastIndexOf(" ");
   if (lastSpace > maxLength / 2) cut = cut.slice(0, lastSpace);
   return `${cut.replace(/[\s,;:\-–—(]+$/, "")}…`;

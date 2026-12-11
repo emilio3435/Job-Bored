@@ -91,13 +91,17 @@ test("fetchAshbyJob maps public API payload to RawListing", async () => {
   const result = await fetchAshbyJob(
     { slug: "figma", jobId: "a1b2c3" },
     {
+      // The public board endpoint lists every posting; the fetcher picks one.
       fetchImpl: fetchReturning({
-        title: "Product Marketing Manager",
-        jobUrl: "https://jobs.ashbyhq.com/figma/a1b2c3",
-        location: "San Francisco, CA",
-        department: "Marketing",
-        employmentType: "Full-time",
-        descriptionPlain: "Own product marketing launches.",
+        jobs: [{
+          id: "a1b2c3",
+          title: "Product Marketing Manager",
+          jobUrl: "https://jobs.ashbyhq.com/figma/a1b2c3",
+          location: "San Francisco, CA",
+          department: "Marketing",
+          employmentType: "Full-time",
+          descriptionPlain: "Own product marketing launches.",
+        }],
       }),
     },
   );

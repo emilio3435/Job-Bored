@@ -136,19 +136,26 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
       return json({ valueRanges });
     }
     if (hooks.beforeWrite) await hooks.beforeWrite(kind, body);
+    // USER_ENTERED stores 'text as text: the leading apostrophe is not kept.
+    const entered = (values: unknown[][], userEntered: boolean) =>
+      userEntered
+        ? values.map((row) => row.map((cell) => (typeof cell === "string" && cell.startsWith("'") ? cell.slice(1) : cell)))
+        : values;
     if (kind === "values.batchUpdate") {
       const parsed = JSON.parse(body);
-      for (const d of parsed.data) write(d.range, d.values);
+      const userEntered = parsed.valueInputOption === "USER_ENTERED";
+      for (const d of parsed.data) write(d.range, entered(d.values, userEntered));
       return json({});
     }
     if (kind === "values.update") {
       const parsed = JSON.parse(body);
-      write(parsed.range || range, parsed.values);
+      write(parsed.range || range, entered(parsed.values, url.searchParams.get("valueInputOption") === "USER_ENTERED"));
       return json({});
     }
     if (kind === "values.append") {
       const parsed = JSON.parse(body);
-      if (!append(range, parsed.values)) return new Response("Unable to parse range", { status: 400 });
+      const values = entered(parsed.values, url.searchParams.get("valueInputOption") === "USER_ENTERED");
+      if (!append(range, values)) return new Response("Unable to parse range", { status: 400 });
       return json({});
     }
     if (kind === "spreadsheets.batchUpdate") {

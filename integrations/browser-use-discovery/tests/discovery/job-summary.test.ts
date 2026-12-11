@@ -64,6 +64,17 @@ test("whole sentences are kept without an ellipsis when they fill most of the li
   assert.equal(buildJobSummary(text), first);
 });
 
+test("#8: a cut never leaves half of a surrogate pair", () => {
+  // 158 ASCII characters put an emoji's high surrogate at index 158, the last
+  // unit a 159-unit cut would keep.
+  const text = `${"a".repeat(80)} ${"b".repeat(77)}😀 tail words here`;
+  const summary = buildJobSummary(text);
+  assert.ok(summary.length <= JOB_SUMMARY_MAX_LENGTH);
+  assert.equal(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(summary), false, "no lone high surrogate");
+  assert.equal(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(summary), false, "no lone low surrogate");
+  assert.ok(summary.endsWith("…"));
+});
+
 test("the summary is a single line", () => {
   const summary = buildJobSummary("Line one\nline two\r\nline three.");
   assert.equal(/[\r\n]/.test(summary), false);

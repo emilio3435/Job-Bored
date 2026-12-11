@@ -47,10 +47,22 @@ export function toPlainText(input: string): string {
   return stripHtml(input).replace(/\s+/g, " ").trim();
 }
 
+// A whole value that is only an amount or range and its period, as Google
+// Jobs words pay: "20–25 an hour", "67K–89K a year". Text around it ("Process
+// 25 an hour") does not qualify.
+const AMOUNT = String.raw`[$€£¥₹₩]?\d[\d,]*(?:\.\d+)?\s*[kK]?`;
+const WHOLE_PERIOD_PAY = new RegExp(
+  String.raw`^${AMOUNT}(?:\s*(?:[-–—]|to)\s*${AMOUNT})?\s+(?:an?|per)\s+(?:hour|day|week|month|year)$`,
+  "i",
+);
+// An ISO currency code before an amount ("PLN 10,000"), as structured ATS
+// pay is formatted for currencies without a listed symbol.
+const ISO_CODE_AMOUNT = /\b[A-Z]{3} \d/;
+
 export function looksLikeCompensation(text: string): boolean {
-  return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\d[kK]?\s+an?\s+(?:hour|year|month|week)\b|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
+  return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
     text,
-  );
+  ) || WHOLE_PERIOD_PAY.test(text.trim()) || ISO_CODE_AMOUNT.test(text);
 }
 
 export function sanitizeCompensationText(input: string): string {

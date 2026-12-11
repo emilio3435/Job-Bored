@@ -581,7 +581,7 @@
                   properties: {
                     title: "Pipeline",
                     index: 0,
-                    // A new tab has 26 columns; the header row runs to AC.
+                    // A new tab has 26 columns; the header row runs to AD.
                     gridProperties: { columnCount: Math.max(26, contract.headerRow.length) },
                   },
                 },
