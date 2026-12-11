@@ -37,7 +37,6 @@
   padding: 0 12px;
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
-  box-shadow: var(--jb-shadow-pop);
   background: var(--jb-grade-fill);
   color: var(--jb-ink);
   font-family: var(--jb-font-body);
@@ -62,12 +61,10 @@
   white-space: pre;
   color: var(--jb-ink-2);
 }
-.jb-grade[data-tone]:hover {
-  box-shadow: var(--jb-shadow-lift);
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-}
-.jb-grade[data-tone]:active { box-shadow: var(--jb-shadow-pressed); transform: translate(var(--jb-press-shift), var(--jb-press-shift)); }
-.jb-grade[data-tone]:focus-visible { outline: none; box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+/* A chip that opens the modal: ink edge only (shadow hierarchy); hover
+   deepens the fill. */
+.jb-grade[data-tone]:hover { background: color-mix(in srgb, var(--jb-grade-fill) 82%, var(--jb-ink-3)); }
+.jb-grade[data-tone]:focus-visible { outline: none; box-shadow: var(--jb-shadow-focus); }
 .jb-grade[data-tone] .jb-grade__stale {
   position: absolute;
   top: -3px;
@@ -427,7 +424,7 @@ html.jb-score-open { overflow: hidden; }
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font: inherit;
   font-weight: 600;
   color: var(--jb-navy);
@@ -436,7 +433,7 @@ html.jb-score-open { overflow: hidden; }
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast);
 }
 .jb-ver .jb-ver__btn:hover { background: var(--jb-paper-2); }
-.jb-ver .jb-ver__btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+.jb-ver .jb-ver__btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
 .jb-ver__empty { margin: 0; font-size: var(--jb-type-small); color: var(--jb-ink-3); }
 /* PAINT M: empty and waiting states inside the steps sit inline with a small bean. */
 .jb-ver__empty.jb-empty,
@@ -475,7 +472,7 @@ html.jb-score-open { overflow: hidden; }
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font: inherit;
   font-size: var(--jb-type-small);
   font-weight: 600;
@@ -485,16 +482,17 @@ html.jb-score-open { overflow: hidden; }
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast);
 }
 .jb-score .jb-score__btn:hover { background: var(--jb-paper-2); }
-.jb-score .jb-score__btn:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
-.jb-score .jb-score__btn--primary { background: var(--jb-action); color: var(--jb-on-action); }
+.jb-score .jb-score__btn:focus-visible { box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
+.jb-score .jb-score__btn--primary { background: var(--jb-action); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+.jb-score .jb-score__btn--primary:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 .jb-score .jb-score__btn--primary:hover { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); }
 .jb-score .jb-score__btn--ghost { border-color: transparent; background: transparent; color: var(--jb-ink-2); box-shadow: none; }
 .jb-score .jb-score__btn--ghost:hover { background: var(--jb-paper-3); border-color: transparent; }
 .jb-score .jb-score__btn--small { min-height: 32px; padding: 0 10px; }
-.jb-score .jb-score__btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; box-shadow: var(--jb-shadow-rest); }
-/* Fresh ink press (SPEC §2.3): lift on hover, push into the shadow on press. */
-.jb-score .jb-score__btn:not(.jb-score__btn--ghost):not([aria-disabled="true"]):hover,
-.jb-ver .jb-ver__btn:hover {
+.jb-score .jb-score__btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; box-shadow: none; }
+/* Shadow hierarchy: the main action lifts on hover; every button pushes
+   into its shadow on press. */
+.jb-score .jb-score__btn--primary:not([aria-disabled="true"]):hover {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
   box-shadow: var(--jb-shadow-lift);
 }
@@ -556,8 +554,6 @@ html.jb-score-open { overflow: hidden; }
   .jb-score .jb-score__panel[data-reveal] { animation: none; }
   .jb-score .jb-score__spin { animation: none; border-top-color: currentColor; opacity: 0.6; }
   .jb-grade[data-tone] { transition: none; }
-  .jb-grade[data-tone]:hover,
-  .jb-grade[data-tone]:active,
   .jb-score .jb-score__btn:hover,
   .jb-score .jb-score__btn:active,
   .jb-ver .jb-ver__btn:hover,

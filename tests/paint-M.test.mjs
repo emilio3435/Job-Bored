@@ -54,28 +54,59 @@ describe("M1: the fenced stylesheets carry no colour literals", () => {
 describe("M2: key objects wear the Fresh ink coat", () => {
   const cases = [
     ["scribe-v2.css", "jb-scribe.scribe .scribe__sheet", ["--jb-edge", "--jb-shadow-float"]],
-    ["scribe-v2.css", "jb-scribe.scribe .scribe__btn", ["--jb-edge", "--jb-shadow-pop"]],
-    ["scribe-v2.css", "jb-scribe.scribe .scribe__chip", ["--jb-edge", "--jb-shadow-pop"]],
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__btn", ["--jb-edge", "--jb-shadow-rest"]],
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__btn--primary", ["--jb-shadow-pop"]],
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__chip", ["--jb-edge"]],
     ["scribe-v2.css", "jb-scribe.scribe .scribe__compose-box", ["--jb-edge", "--jb-shadow-inset"]],
     ["scribe-v2.css", "jb-scribe.scribe .scribe__selection-actions", ["--jb-edge", "--jb-shadow-float"]],
     ["css/materials-score.css", ".jb-score .jb-score__card", ["--jb-edge", "--jb-shadow-float"]],
-    ["css/materials-score.css", ".jb-score .jb-score__btn", ["--jb-edge", "--jb-shadow-pop"]],
-    ["css/materials-score.css", ".jb-grade[data-tone]", ["--jb-edge", "--jb-shadow-pop"]],
+    ["css/materials-score.css", ".jb-score .jb-score__btn", ["--jb-edge", "--jb-shadow-rest"]],
+    ["css/materials-score.css", ".jb-score .jb-score__btn--primary", ["--jb-shadow-pop"]],
+    ["css/materials-score.css", ".jb-grade[data-tone]", ["--jb-edge"]],
     ["css/materials.css", ".modal-card--doc", ["--jb-edge", "--jb-shadow-float"]],
     ["css/materials.css", ".btn-doc-primary", ["--jb-action", "--jb-on-action", "--jb-shadow-pop"]],
-    ["css/materials.css", ".btn-doc-secondary", ["--jb-edge", "--jb-shadow-pop"]],
+    ["css/materials.css", ".btn-doc-secondary", ["--jb-edge", "--jb-shadow-rest"]],
     ["css/materials.css", ".profile-match-modal", ["--jb-edge", "--jb-shadow-float"]],
     ["css/materials.css", ".expired-review-item__link", ["--jb-action", "--jb-on-action"]],
     ["css/materials-modal.css", ".modal-card.profile-modal", ["--jb-edge", "--jb-shadow-float"]],
     ["css/materials-modal.css", ".profile-btn-save", ["--jb-edge", "--jb-shadow-pop"]],
     ["css/materials-modal.css", ".profile-textarea", ["--jb-edge", "--jb-shadow-inset"]],
-    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav', ["--jb-edge", "--jb-shadow-pop"]],
+    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav', ["--jb-edge"]],
     ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials .mat-copy__text', ["--jb-edge", "--jb-shadow-inset"]],
   ];
   for (const [rel, sel, tokens] of cases) {
     it(sel + " consumes " + tokens.join(", "), () => {
       const body = decls(rel, sel);
       for (const t of tokens) assert.match(body, new RegExp("var\\(" + t + "\\)"), sel + " uses " + t);
+    });
+  }
+
+  /* Integrator shadow hierarchy: the dark pop shadow is for the one main
+     action; chips, tags, toggles, tabs, icon buttons and badges are edge only. */
+  const EDGE_ONLY = [
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__chip"],
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__pill"],
+    ["scribe-v2.css", 'jb-scribe.scribe [data-action="clear-scope"]'],
+    ["css/materials-score.css", ".jb-grade[data-tone]"],
+    ["css/materials-score.css", ".jb-score .jb-score__badge"],
+    ["css/materials-modal.css", ".profile-modal__close"],
+    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav'],
+  ];
+  for (const [rel, sel] of EDGE_ONLY) {
+    it(sel + " carries no offset shadow", () => {
+      assert.doesNotMatch(decls(rel, sel), /--jb-shadow-(pop|rest|lift)/);
+    });
+  }
+  const SECONDARY = [
+    ["scribe-v2.css", "jb-scribe.scribe .scribe__btn"],
+    ["css/materials-score.css", ".jb-score .jb-score__btn"],
+    ["css/materials-score.css", ".jb-ver .jb-ver__btn"],
+    ["css/materials.css", ".btn-doc-secondary"],
+    ["css/materials-modal.css", ".profile-btn-secondary"],
+  ];
+  for (const [rel, sel] of SECONDARY) {
+    it(sel + " rests (no dark pop shadow)", () => {
+      assert.doesNotMatch(decls(rel, sel), /--jb-shadow-pop/);
     });
   }
 

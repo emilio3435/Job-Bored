@@ -355,22 +355,21 @@ body.jb-v2 [data-region="role"] .brief-materials .mat-repair__input {
   box-shadow: var(--jb-shadow-inset);
 }
 body.jb-v2 [data-region="role"] .brief-materials .mat-repair__input:focus-visible { box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus); }
+/* Shadow hierarchy: the round nav buttons are icon buttons (ink edge
+   only); Copy is a secondary button (ink edge + resting shadow). */
 body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav,
 body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy {
   border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast);
 }
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy { box-shadow: var(--jb-shadow-rest); }
 body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav:hover:not([disabled]),
 body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy:hover {
   border-color: var(--jb-edge);
   background: var(--jb-paper-2);
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
 }
-body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav:active:not([disabled]),
 body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy:active {
   transform: translate(var(--jb-press-shift), var(--jb-press-shift));
   box-shadow: var(--jb-shadow-pressed);

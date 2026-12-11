@@ -1071,21 +1071,23 @@
 .profile-btn-file,
 .profile-btn-secondary,
 .profile-dropzone__browse,
-.profile-modal__close,
 .profile-btn-reset,
 .profile-reset-btn,
 .profile-sample-remove {
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font-weight: 600;
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
     background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
-/* Primary: the action pair (it filled with the foreground navy before) */
-.profile-ai-copy-btn { background: var(--jb-action); color: var(--jb-on-action); }
-/* Accent: a positive side action */
-.profile-btn-save { background: var(--jb-accent); color: var(--jb-on-accent); }
+/* Shadow hierarchy: the dark pop is for the one main action in a group.
+   Primary: the action pair (it filled with the foreground navy before). */
+.profile-ai-copy-btn { background: var(--jb-action); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+/* Save: the preferences group's main action, a positive mint fill */
+.profile-btn-save { background: var(--jb-accent); color: var(--jb-on-accent); box-shadow: var(--jb-shadow-pop); }
+/* Icon button: ink edge only */
+.profile-modal__close { border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); }
 .profile-btn-save:hover { background: var(--jb-mint-hover); border-color: var(--jb-edge); }
 /* Secondary */
 .profile-btn-file,
@@ -1105,14 +1107,7 @@
 .profile-sample-remove:hover { background: var(--jb-err-tint); border-color: var(--jb-edge); }
 
 .profile-ai-copy-btn:hover,
-.profile-btn-save:hover,
-.profile-btn-file:hover,
-.profile-btn-secondary:hover,
-.profile-dropzone__browse:hover,
-.profile-modal__close:hover,
-.profile-btn-reset:hover,
-.profile-reset-btn:hover,
-.profile-sample-remove:hover {
+.profile-btn-save:hover {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
   box-shadow: var(--jb-shadow-lift);
 }
@@ -1121,15 +1116,14 @@
 .profile-btn-file:active,
 .profile-btn-secondary:active,
 .profile-dropzone__browse:active,
-.profile-modal__close:active,
 .profile-btn-reset:active,
 .profile-reset-btn:active,
 .profile-sample-remove:active {
   transform: translate(var(--jb-press-shift), var(--jb-press-shift));
   box-shadow: var(--jb-shadow-pressed);
 }
-.profile-ai-copy-btn:focus-visible,
-.profile-dropzone__browse:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+.profile-ai-copy-btn:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+.profile-dropzone__browse:focus-visible { box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
 
 /* Fields: inked wells */
 .profile-textarea,

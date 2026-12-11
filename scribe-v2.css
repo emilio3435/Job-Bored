@@ -66,34 +66,39 @@ jb-scribe.scribe .scribe__btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--jb-space-2);
   min-height: 36px; padding: 0 14px; border-radius: var(--jb-radius-sm);
   border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-paper); color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font-size: var(--jb-type-small); font-weight: 600; white-space: nowrap;
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
     background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
-/* Fresh ink press (SPEC §2.3): lift on hover, push into the shadow on press. */
-jb-scribe.scribe :is(.scribe__btn, .scribe__chip, [data-action="clear-scope"]):hover:not([aria-disabled="true"]) {
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
-}
-jb-scribe.scribe :is(.scribe__btn, .scribe__chip, [data-action="clear-scope"]):active:not([aria-disabled="true"]) {
+/* Shadow hierarchy (SPEC §2.3 + integrator note): the dark pop shadow is
+   for the one main action; secondary buttons rest; chips, pills, tabs and
+   the clear-scope control wear the ink edge only. Main actions lift on
+   hover; every button pushes into its shadow on press. */
+jb-scribe.scribe .scribe__btn:hover { background: var(--jb-paper-2); }
+jb-scribe.scribe .scribe__btn:active:not([aria-disabled="true"]) {
   transform: translate(var(--jb-press-shift), var(--jb-press-shift));
   box-shadow: var(--jb-shadow-pressed);
 }
-jb-scribe.scribe :is(.scribe__btn, .scribe__chip, [data-action="clear-scope"]):focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
-jb-scribe.scribe .scribe__btn:hover { background: var(--jb-paper-2); }
-jb-scribe.scribe .scribe__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
-jb-scribe.scribe .scribe__btn--primary:hover { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); }
+jb-scribe.scribe .scribe__btn--primary,
+jb-scribe.scribe .scribe__recover [data-action="review-request"],
+jb-scribe.scribe .scribe__recover [data-action="continue-request"],
+jb-scribe.scribe .scribe__status-action { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+jb-scribe.scribe .scribe__btn--primary:hover:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+jb-scribe.scribe .scribe__btn--primary:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 jb-scribe.scribe .scribe__btn--ghost { border-color: transparent; background: transparent; color: var(--jb-ink-2); box-shadow: none; }
 jb-scribe.scribe .scribe__btn--ghost:hover:not([aria-disabled="true"]),
 jb-scribe.scribe .scribe__btn--ghost:active:not([aria-disabled="true"]) { background: var(--jb-paper-3); transform: none; box-shadow: none; }
 jb-scribe.scribe .scribe__btn--small { min-height: 36px; padding: 0 var(--jb-space-3); }
 jb-scribe.scribe [aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-jb-scribe.scribe .scribe__btn[aria-disabled="true"] { box-shadow: var(--jb-shadow-rest); }
-jb-scribe.scribe .scribe__btn--ghost[aria-disabled="true"] { box-shadow: none; }
+jb-scribe.scribe .scribe__btn[aria-disabled="true"] { box-shadow: none; }
 @media (prefers-reduced-motion: reduce) {
-  jb-scribe.scribe :is(.scribe__btn, .scribe__chip, [data-action="clear-scope"]) { transition: none; }
-  jb-scribe.scribe :is(.scribe__btn, .scribe__chip, [data-action="clear-scope"]):is(:hover, :active) { transform: none; }
+  jb-scribe.scribe .scribe__btn { transition: none; }
+  jb-scribe.scribe .scribe__btn:is(:hover, :active) { transform: none; }
 }
 
 jb-scribe.scribe .scribe__pill {
@@ -251,8 +256,7 @@ jb-scribe.scribe .scribe__chip {
   flex: none; display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px;
   border-radius: var(--jb-radius-pill); border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-paper);
   color: var(--jb-navy); font-size: var(--jb-type-small); font-weight: 500;
-  box-shadow: var(--jb-shadow-pop);
-  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+  transition: background-color var(--jb-transition-fast);
 }
 jb-scribe.scribe .scribe__chip:hover { background: var(--jb-paper-2); }
 jb-scribe.scribe .scribe__compose-box {
@@ -563,7 +567,7 @@ jb-scribe.scribe .scribe__status-action {
 /* Once review is open, Accept/Save owns the primary weight. */
 jb-scribe.scribe:has(.scribe__reviewbar [data-review="accept-all"][aria-disabled="false"]) .scribe__recover [data-action="review-request"],
 jb-scribe.scribe:has(.scribe__reviewbar [data-review="save"][aria-disabled="false"]) .scribe__recover [data-action="review-request"] {
-  background: var(--jb-paper); border-color: var(--jb-line); color: var(--jb-ink);
+  background: var(--jb-paper); border-color: var(--jb-edge); color: var(--jb-ink); box-shadow: var(--jb-shadow-rest);
 }
 jb-scribe.scribe .scribe__recover p,
 jb-scribe.scribe .scribe__unsaved p,
@@ -600,12 +604,12 @@ jb-scribe.scribe .scribe__scope .scribe__pill {
   min-width: 0; max-width: 100%; min-height: var(--jb-space-8);
   white-space: normal; overflow-wrap: anywhere;
 }
+jb-scribe.scribe [data-action="clear-scope"]:hover { background: var(--jb-paper-2); }
 jb-scribe.scribe [data-action="clear-scope"] {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   min-width: 44px; min-height: 44px; padding: 0 var(--jb-space-2);
   border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-pill);
   background: var(--jb-paper); color: var(--jb-navy); font-size: var(--jb-type-body);
-  box-shadow: var(--jb-shadow-pop);
 }
 /* A selected scope is visible in Chat after leaving the document. */
 jb-scribe.scribe .scribe__scope:has([data-action="clear-scope"]:not([hidden])) .scribe__pill {
@@ -671,3 +675,11 @@ jb-scribe.scribe .scribe__compare-acts { gap: var(--jb-space-2); }
   jb-scribe.scribe .scribe__selection-actions .scribe__btn { flex: 1 1 auto; }
   jb-scribe.scribe .scribe__unsaved .scribe__btn { flex: 1; }
 }
+
+/* PAINT M: the filled recovery and status actions keep their fill on hover
+   (the secondary hover would put cream text on paper). */
+jb-scribe.scribe .scribe__recover [data-action="review-request"]:hover,
+jb-scribe.scribe .scribe__recover [data-action="continue-request"]:hover,
+jb-scribe.scribe .scribe__status-action:hover { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); }
+jb-scribe.scribe:has(.scribe__reviewbar [data-review="accept-all"][aria-disabled="false"]) .scribe__recover [data-action="review-request"]:hover,
+jb-scribe.scribe:has(.scribe__reviewbar [data-review="save"][aria-disabled="false"]) .scribe__recover [data-action="review-request"]:hover { background: var(--jb-paper-2); }
