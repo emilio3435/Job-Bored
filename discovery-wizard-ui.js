@@ -111,12 +111,93 @@ function appendWizardCodeBlock(parent, text, copyLabel = "Copy") {
   return row;
 }
 
-function getDiscoveryRepoRoot(runtime) {
+// Where the local dev server runs from (GET /__proxy/local-runtime, loopback
+// only). Known even when discovery-local-bootstrap.json is missing, which is
+// exactly when the user needs a Terminal command that works from any folder.
+let discoveryLocalRuntimeHints = null;
+let discoveryLocalRuntimeHintsPromise = null;
+
+function isLocalWizardOrigin() {
+  try {
+    const hostname = String(
+      (window && window.location && window.location.hostname) || "",
+    ).toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function normalizeDiscoveryRuntimeHints(data) {
+  if (!data || typeof data !== "object") return null;
+  const repoRoot = typeof data.repoRoot === "string" ? data.repoRoot.trim() : "";
+  if (!repoRoot) return null;
+  const node = data.nodeRuntime && typeof data.nodeRuntime === "object" ? data.nodeRuntime : {};
+  return {
+    repoRoot,
+    desktopRuntime: data.desktopRuntime === true,
+    bootstrapStatePath:
+      typeof data.bootstrapStatePath === "string"
+        ? data.bootstrapStatePath.trim()
+        : "",
+    nodeRuntime: {
+      kind: node.kind === "electron" || node.kind === "missing" ? node.kind : "node",
+      execPath: typeof node.execPath === "string" ? node.execPath.trim() : "",
+    },
+    wranglerAvailable: data.wranglerAvailable !== false,
+  };
+}
+
+function loadDiscoveryLocalRuntimeHints() {
+  if (discoveryLocalRuntimeHints) {
+    return Promise.resolve(discoveryLocalRuntimeHints);
+  }
+  if (discoveryLocalRuntimeHintsPromise) return discoveryLocalRuntimeHintsPromise;
+  if (!isLocalWizardOrigin() || typeof fetch !== "function") {
+    return Promise.resolve(null);
+  }
+  discoveryLocalRuntimeHintsPromise = Promise.resolve()
+    .then(() => fetch("/__proxy/local-runtime", { cache: "no-store" }))
+    .then((res) => (res && res.ok ? res.json() : null))
+    .then((data) => {
+      discoveryLocalRuntimeHints = normalizeDiscoveryRuntimeHints(data);
+      if (!discoveryLocalRuntimeHints) discoveryLocalRuntimeHintsPromise = null;
+      return discoveryLocalRuntimeHints;
+    })
+    .catch(() => {
+      discoveryLocalRuntimeHintsPromise = null;
+      return null;
+    });
+  return discoveryLocalRuntimeHintsPromise;
+}
+
+function getDiscoveryRuntimeHints(runtime) {
   const data =
     runtime &&
     runtime.localBootstrapState &&
     runtime.localBootstrapState.data;
-  return (data && typeof data.repoRoot === "string" && data.repoRoot) || "";
+  const fromState =
+    (data && typeof data.repoRoot === "string" && data.repoRoot.trim()) || "";
+  const server = discoveryLocalRuntimeHints;
+  return {
+    // The server's own folder wins: it is where the dashboard runs now.
+    repoRoot: (server && server.repoRoot) || fromState,
+    desktopRuntime: !!(server && server.desktopRuntime),
+    bootstrapStatePath: (server && server.bootstrapStatePath) || "",
+    nodeRuntime: (server && server.nodeRuntime) || { kind: "node", execPath: "" },
+    wranglerAvailable: !server || server.wranglerAvailable !== false,
+    serverKnown: !!server,
+  };
+}
+
+function quoteWizardShellPath(raw) {
+  // Double quotes; escape the characters the shell still expands inside them.
+  return `"${String(raw).replace(/(["\\$`])/g, "\\$1")}"`;
 }
 
 function buildRunInRepoCommand(repoRoot, cmd) {
@@ -124,14 +205,81 @@ function buildRunInRepoCommand(repoRoot, cmd) {
   if (!c) return "";
   const root = String(repoRoot || "").trim();
   if (!root) return c;
-  // Quote the path; escape any embedded double-quote (rare).
-  const safe = root.replace(/"/g, '\\"');
-  return `cd "${safe}" && ${c}`;
+  return `cd ${quoteWizardShellPath(root)} && ${c}`;
 }
 
-function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
+// The desktop app's bundled copy has no npm scripts, and its dashboard reads
+// state from ~/.jobbored, so `npm run <x>` becomes the script itself with
+// JOBBORED_DESKTOP=1 (scripts/lib/paths.mjs bootstrapStatePath).
+const DESKTOP_NPM_SCRIPT_FILES = {
+  "discovery:bootstrap-local": "scripts/bootstrap-local-discovery.mjs",
+  "cloudflare-relay:deploy": "scripts/deploy-cloudflare-relay.mjs",
+};
+
+// How to run Node for a desktop command: the app's own binary as Node when
+// the server says so (always present, even without Node.js installed), else
+// `node` from PATH.
+function desktopNodeInvocation(hints) {
+  const node = (hints && hints.nodeRuntime) || {};
+  if (node.kind === "electron" && node.execPath) {
+    return `ELECTRON_RUN_AS_NODE=1 ${quoteWizardShellPath(node.execPath)}`;
+  }
+  return "node";
+}
+
+function adaptDiscoveryCommandForRuntime(cmd, hints) {
   const c = String(cmd || "").trim();
-  if (!c) return;
+  if (!c || !hints || !hints.desktopRuntime) return c;
+  const match = c.match(/^npm run ([\w:-]+)(?:\s+--(?=\s|$))?(.*)$/);
+  if (!match || !DESKTOP_NPM_SCRIPT_FILES[match[1]]) return c;
+  const rest = match[2].trim();
+  const parts = [
+    "JOBBORED_DESKTOP=1",
+    desktopNodeInvocation(hints),
+    DESKTOP_NPM_SCRIPT_FILES[match[1]],
+  ];
+  if (
+    match[1] === "discovery:bootstrap-local" &&
+    hints.bootstrapStatePath &&
+    !/(^|\s)--state-file(\s|=|$)/.test(rest)
+  ) {
+    // Write exactly where this dashboard reads the state file.
+    parts.push("--state-file", quoteWizardShellPath(hints.bootstrapStatePath));
+  }
+  if (rest) parts.push(rest);
+  return parts.join(" ");
+}
+
+/** The one line a user pastes into Terminal, from any folder. */
+function buildDiscoveryTerminalCommand(cmd, hints) {
+  const h = hints || {};
+  return buildRunInRepoCommand(h.repoRoot, adaptDiscoveryCommandForRuntime(cmd, h));
+}
+
+/**
+ * Plain-language prerequisite for a command, or "" when nothing is missing:
+ * Node.js for node/npm commands, and wrangler (via npx, Node.js) for the
+ * relay deploy.
+ */
+function discoveryCommandPrerequisiteNote(rawCmd, hints) {
+  const c = String(rawCmd || "").trim();
+  const h = hints || {};
+  const isRelayDeploy = /cloudflare-relay:deploy|deploy-cloudflare-relay\.mjs/.test(c);
+  if (isRelayDeploy && h.wranglerAvailable === false) {
+    return "This step uses Cloudflare's wrangler tool, which needs Node.js. Install Node.js from nodejs.org first, then run the command.";
+  }
+  const usesNode = /^(npm|node|npx)\b/.test(c);
+  const node = h.nodeRuntime || {};
+  if (usesNode && node.kind === "missing" && !(h.desktopRuntime && node.execPath)) {
+    return "This command needs Node.js. Install it from nodejs.org first, then run the command.";
+  }
+  return "";
+}
+
+/** The .command file body: the same quoting as the clipboard command. */
+function buildDiscoveryRunCommandFileBody(repoRoot, cmd) {
+  const c = String(cmd || "").trim();
+  if (!c) return "";
   const root = String(repoRoot || "").trim();
   const lines = [
     "#!/bin/bash",
@@ -139,15 +287,17 @@ function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
     "# Double-click to run: opens Terminal here and executes the command.",
     "set -e",
   ];
-  if (root) {
-    const safe = root.replace(/"/g, '\\"');
-    lines.push(`cd "${safe}"`);
-  }
+  if (root) lines.push(`cd ${quoteWizardShellPath(root)}`);
   lines.push(c);
   // Keep terminal open after the command exits so the user can read output.
   lines.push("echo");
   lines.push('echo "[JobBored] Done. You can close this window."');
-  const body = lines.join("\n") + "\n";
+  return lines.join("\n") + "\n";
+}
+
+function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
+  const body = buildDiscoveryRunCommandFileBody(repoRoot, cmd);
+  if (!body) return;
   const blob = new Blob([body], { type: "text/x-shellscript" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -166,24 +316,49 @@ function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
 
 function appendWizardRunInTerminalBlock(parent, runtime, options) {
   const opts = options && typeof options === "object" ? options : {};
-  const cmd = String(opts.command || "").trim();
-  if (!cmd) return null;
-  const repoRoot = getDiscoveryRepoRoot(runtime);
-  const combined = buildRunInRepoCommand(repoRoot, cmd);
+  const rawCmd = String(opts.command || "").trim();
+  if (!rawCmd) return null;
   const wrap = createWizardNode(
     "div",
     "discovery-wizard-runblock",
   );
+  fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd);
+  parent.appendChild(wrap);
+  if (!getDiscoveryRuntimeHints(runtime).serverKnown && isLocalWizardOrigin()) {
+    // First render may predate the server hints; redraw in place once they
+    // arrive so the command always carries the folder.
+    void loadDiscoveryLocalRuntimeHints().then((hints) => {
+      if (!hints) return;
+      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd);
+    });
+  }
+  return wrap;
+}
+
+function fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd) {
+  const hints = getDiscoveryRuntimeHints(runtime);
+  const repoRoot = hints.repoRoot;
+  const cmd = adaptDiscoveryCommandForRuntime(rawCmd, hints);
+  const combined = buildRunInRepoCommand(repoRoot, cmd);
   // Plain-English instruction line. No more "where do I run this?"
   appendWizardParagraph(
     wrap,
     repoRoot
-      ? "Open Terminal anywhere on your computer, paste this one line, press Enter. It changes into your repo folder and runs the command."
+      ? "Open Terminal anywhere on your computer, paste this one line, press Enter. It changes into your JobBored folder and runs the command."
       : "Open Terminal in your JobBored repo folder, paste this, press Enter.",
     "discovery-setup-wizard__copy discovery-setup-wizard__copy--bold",
   );
   // Combined "cd repo && cmd" block.
   appendWizardCodeBlock(wrap, combined, "Copy command");
+  const prerequisite = discoveryCommandPrerequisiteNote(rawCmd, hints);
+  if (prerequisite) {
+    appendWizardParagraph(
+      wrap,
+      prerequisite,
+      "settings-field-hint settings-field-hint--compact",
+    );
+  }
   // Optional macOS .command shortcut. Hidden if we don't know the repo path
   // (the script would just be the bare command, which isn't worth a download).
   if (repoRoot) {
@@ -214,8 +389,6 @@ function appendWizardRunInTerminalBlock(parent, runtime, options) {
     dlRow.append(dlHint, dlBtn);
     wrap.appendChild(dlRow);
   }
-  parent.appendChild(wrap);
-  return wrap;
 }
 
 function appendWizardCallout(parent, text) {
@@ -1475,11 +1648,13 @@ function buildDiscoveryRelayBody(runtime) {
             );
           }
           if (model && model.deployCommand) {
-            appendWizardCodeBlock(
-              content,
-              model.deployCommand,
-              "Copy terminal command",
-            );
+            // Same run-in-terminal block as the other steps: the command
+            // carries `cd "<JobBored folder>" &&`, so pasting it into a
+            // Terminal opened anywhere works.
+            appendWizardRunInTerminalBlock(content, runtime, {
+              command: model.deployCommand,
+              fileName: "jobbored-relay-deploy.command",
+            });
           } else {
             appendWizardCallout(
               content,
@@ -1488,7 +1663,7 @@ function buildDiscoveryRelayBody(runtime) {
           }
           appendWizardParagraph(
             content,
-            "Copy the command, paste it into a terminal opened in the Job-Bored repo, press Enter, then paste the Worker URL below.",
+            "When it finishes, paste the Worker URL below.",
             "settings-field-hint settings-field-hint--compact",
           );
         },
@@ -1615,11 +1790,19 @@ function buildDiscoveryVerifyBody(runtime) {
           : "Copy this command, paste it into a terminal opened in the Job-Bored repo, press Enter, then come back here and click Test again. It keeps the same Worker name and updates TARGET_URL to the live ngrok URL.",
         "discovery-setup-wizard__copy diag-redeploy-copy",
       );
-      appendWizardCodeBlock(
-        diagCard,
-        diagnosis.redeployCommand,
-        "Copy terminal command",
-      );
+      if (isLocalhostHost) {
+        // Same renderer as every other step: cd into the folder, desktop-aware.
+        appendWizardRunInTerminalBlock(diagCard, runtime, {
+          command: diagnosis.redeployCommand,
+          fileName: "jobbored-relay-redeploy.command",
+        });
+      } else {
+        appendWizardCodeBlock(
+          diagCard,
+          diagnosis.redeployCommand,
+          "Copy terminal command",
+        );
+      }
     } else if (
       diagnosis.primaryFix &&
       diagnosis.primaryFix.id === "diag_fix_update_tunnel_and_relay"
@@ -2442,6 +2625,15 @@ function renderTailscaleStagesInWizard({ state, stages }) {
  * JobBoredDiscoveryHelpers.confirmHostChange, which names what changes and
  * logs the answer.
  */
+/**
+ * The relay opt-in needs a person who saw a question naming the relay. With
+ * no window.confirm, askHostChange approves by default (sandboxes, workers),
+ * so the relay deploy stays off there: Fix setup reports relayUpdateNeeded.
+ */
+function canAskPersonForRelay() {
+  return typeof window !== "undefined" && typeof window.confirm === "function";
+}
+
 function askHostChange(opts) {
   const helpers = typeof window !== "undefined" ? window.JobBoredDiscoveryHelpers : null;
   if (helpers && typeof helpers.confirmHostChange === "function") {
@@ -2451,12 +2643,17 @@ function askHostChange(opts) {
     return !!window.confirm(
       "JobBored will " +
         [
-          opts && opts.writesEnv ? "update integrations/browser-use-discovery/.env" : "",
-          opts && opts.restartsWorker ? "restart your local discovery worker" : "",
+          [
+            opts && opts.writesEnv ? "update integrations/browser-use-discovery/.env" : "",
+            opts && opts.restartsWorker ? "restart your local discovery worker" : "",
+          ]
+            .filter(Boolean)
+            .join(", and ") + " on this computer",
+          opts && opts.redeploysRelay ? "redeploy your discovery relay on Cloudflare" : "",
         ]
           .filter(Boolean)
           .join(", and ") +
-        " on this computer. Continue?",
+        ". Continue?",
     );
   }
   return true;
@@ -3170,6 +3367,18 @@ async function moveDiscoveryWizardToStep(stepId, patch = {}) {
   return renderDiscoverySetupWizard();
 }
 
+/**
+ * The message for a failed Fix setup: the server's safe, templated message
+ * (it maps every failure to a stable code), never a raw phase label such as
+ * "Bootstrap script failed.".
+ */
+function describeFixSetupFailure(result) {
+  const message =
+    result && typeof result.message === "string" ? result.message.trim() : "";
+  if (message) return message;
+  return "Fix setup could not finish. Open the Terminal tab of this step to run setup by hand and see why.";
+}
+
 function setDiscoveryWizardMessage(message, tone = "info") {
   host().updateDiscoveryWizardRuntime({
     lastWizardMessage: message || "",
@@ -3595,12 +3804,7 @@ async function handleDiscoveryWizardAction(actionId) {
         snapshot: freshSnapshot,
       });
     }
-    const failedPhase = ((result && result.phases) || []).slice(-1)[0];
-    setDiscoveryWizardMessage(
-      (failedPhase && failedPhase.message) ||
-        (result && result.message) ||
-        "Fix setup failed. Check the terminal for details.",
-    );
+    setDiscoveryWizardMessage(describeFixSetupFailure(result), "warning");
     return renderDiscoverySetupWizard();
   }
   if (actionId === "wizard_show_manual_steps") {
@@ -3928,10 +4132,11 @@ async function handleDiscoveryWizardAction(actionId) {
         "info",
       );
       try {
+        // The confirmation above names the relay redeploy: opt in to it.
         const resp = await fetch("/__proxy/fix-setup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: "{}",
+          body: JSON.stringify({ allowRelayDeploy: canAskPersonForRelay() }),
         });
         const body = await resp.json().catch(() => ({}));
         if (resp.ok && body && body.ok) {
@@ -3975,11 +4180,16 @@ async function handleDiscoveryWizardAction(actionId) {
 
     // Fallback: hosted dashboard or proxy unavailable — show the copy command
     // (preserves the original UX so we never regress non-local users).
-    const deployCommand =
-      diagnosis && diagnosis.redeployCommand ? diagnosis.redeployCommand : "";
+    const runtimeHints = getDiscoveryRuntimeHints(runtime);
+    const deployCommand = buildDiscoveryTerminalCommand(
+      diagnosis && diagnosis.redeployCommand ? diagnosis.redeployCommand : "",
+      runtimeHints,
+    );
     if (liveUrl && liveUrl !== "unknown") {
       host().showToast(
-        "Live ngrok URL saved. Copy the command, paste it into a terminal in the Job-Bored repo, press Enter, then Test again.",
+        runtimeHints.repoRoot
+          ? "Live ngrok URL saved. Copy the command, paste it into Terminal (any folder), press Enter, then Test again."
+          : "Live ngrok URL saved. Copy the command, paste it into a terminal in the Job-Bored repo, press Enter, then Test again.",
         "warning",
         true,
         host().createDiscoveryRelayCopyCommandToastAction(deployCommand),
@@ -4017,6 +4227,14 @@ async function handleDiscoveryWizardAction(actionId) {
   // go-live's root._internal — exposes the module-private discovery->go-live
   // finish handler so its persist + goLiveDone gate can be driven behaviorally.
   ui._internal = {
+    adaptDiscoveryCommandForRuntime,
+    buildDiscoveryTerminalCommand,
+    buildRunInRepoCommand,
+    buildDiscoveryRunCommandFileBody,
+    describeFixSetupFailure,
+    discoveryCommandPrerequisiteNote,
+    getDiscoveryRuntimeHints,
+    loadDiscoveryLocalRuntimeHints,
     recommendGoLiveAfterDiscoveryFinish,
     resolveDiscoveryWizardEntry,
     runDiscoveryTailscaleAutoSetup,

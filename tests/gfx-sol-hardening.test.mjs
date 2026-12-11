@@ -157,17 +157,56 @@ test("GFX-SOL-8 ping timeout also covers a stalled JSON body", async () => {
   assert.equal(signal.aborted, true);
 });
 
-test("GFX-SOL-11 desktop fix and full boot never launch a tunnel or worker", async () => {
+test("GFX-SOL-11 desktop full boot never launches a worker; desktop fix setup runs the bootstrap", async () => {
   const prior = process.env.JOBBORED_DESKTOP;
   process.env.JOBBORED_DESKTOP = "1";
   let starts = 0;
+  const bootstrapCalls = [];
   const server = createDevServer({
     port: 18080,
     logger: { log() {}, error() {} },
     discoveryWorkerStarter: async () => { starts += 1; return { ok: true }; },
+    // The real runner spawns the script with process.env, so JOBBORED_DESKTOP=1
+    // reaches it; the fake records the call and reports a tunnel failure.
+    fixSetupDeps: {
+      bootstrapRunner: async (scriptPath, args) => {
+        bootstrapCalls.push({ scriptPath, args, desktop: process.env.JOBBORED_DESKTOP });
+        return {
+          ok: false,
+          code: 1,
+          stdout: "discovery:bootstrap-local: starting Cloudflare quick tunnel on port 8644...\n",
+          stderr: "discovery:bootstrap-local: cloudflared did not expose a quick tunnel for port 8644. Check the log.\n",
+        };
+      },
+    },
+  });
+  const post = (route) => new Promise((resolve) => {
+    const req = {
+      method: "POST",
+      url: `/__proxy/${route}`,
+      headers: { host: "127.0.0.1:18080", origin: "http://127.0.0.1:18080" },
+      socket: { remoteAddress: "127.0.0.1", localPort: 18080, encrypted: false },
+    };
+    const res = {
+      status: 0,
+      writeHead(status) { this.status = status; },
+      end(body) { resolve({ status: this.status, body: JSON.parse(body) }); },
+    };
+    server.emit("request", req, res);
   });
   try {
-    for (const route of ["fix-setup", "full-boot"]) {
+    const fix = await post("fix-setup");
+    assert.notEqual(fix.body.reason, "desktop_managed");
+    assert.equal(bootstrapCalls.length, 1);
+    assert.match(bootstrapCalls[0].scriptPath, /scripts[\\/]bootstrap-local-discovery\.mjs$/);
+    assert.equal(bootstrapCalls[0].desktop, "1");
+    assert.equal(fix.status, 500);
+    assert.equal(fix.body.phase, "bootstrap_failed");
+    assert.equal(fix.body.errorCode, "quick_tunnel_unavailable");
+    assert.match(fix.body.message, /quick tunnel could not start/);
+    assert.equal(fix.body.desktopRuntime, true);
+    assert.ok(fix.body.repoRoot);
+    for (const route of ["full-boot"]) {
       const response = await new Promise((resolve) => {
         const req = {
           method: "POST",
