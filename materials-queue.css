@@ -32,14 +32,13 @@
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 120px);
   overflow-y: auto;
-  background: rgba(251, 247, 238, 0.97);
-  backdrop-filter: blur(10px) saturate(1.15);
-  -webkit-backdrop-filter: blur(10px) saturate(1.15);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.10));
-  border-radius: 12px;
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.04),
-    0 8px 24px rgba(14, 31, 54, 0.10);
+  /* PAINT S: a floating layer (SPEC §2.3): ink edge + float shadow, no
+     hard offset. Paper fill follows the theme. */
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-float);
   box-sizing: border-box;
 }
 
@@ -73,14 +72,14 @@
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--ink-soft, #4a4a4a);
+  color: var(--jb-ink-2);
 }
 
 .mq__count {
   font-family: var(--mono);
   font-size: 10px;
   letter-spacing: 0.10em;
-  color: var(--mute, #888);
+  color: var(--jb-ink-3);
 }
 
 /* Vertical stack of rows so each request gets its own dense line
@@ -100,23 +99,25 @@
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  background: var(--parchment, #FBF7EE);
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.08));
-  border-left: 3px solid var(--amber, #E7B549);
-  border-radius: 8px;
+  /* List rows use hairlines, not edges (edge budget); the phase rides a
+     thin left rail. */
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line-soft);
+  border-left: 3px solid var(--jb-amber);
+  border-radius: var(--jb-radius-sm);
   transition: opacity 200ms ease, border-color 120ms ease;
   width: 100%;
   min-width: 0;
 }
-.mq__row[data-phase="queued"]   { border-left-color: var(--mute, #999); }
-.mq__row[data-phase="complete"] { border-left-color: #2f8a5e; }
-.mq__row[data-phase="failed"]   { border-left-color: #b03e3e; }
+.mq__row[data-phase="queued"]   { border-left-color: var(--jb-line); }
+.mq__row[data-phase="complete"] { border-left-color: var(--jb-ok); }
+.mq__row[data-phase="failed"]   { border-left-color: var(--jb-err); }
 
 .mq__pos {
   font-family: var(--mono);
   font-size: 10px;
   font-weight: 600;
-  color: var(--mute, #888);
+  color: var(--jb-ink-3);
   letter-spacing: 0.10em;
   flex-shrink: 0;
   min-width: 12px;
@@ -145,7 +146,7 @@
   gap: 6px;
   font-family: var(--serif, Georgia, serif);
   font-size: 12.5px;
-  color: var(--navy, #0E1F36);
+  color: var(--jb-ink);
   line-height: 1.2;
   min-width: 0;
 }
@@ -173,7 +174,7 @@
   font-size: 9px;
   letter-spacing: 0.10em;
   text-transform: uppercase;
-  color: var(--ink-soft, #555);
+  color: var(--jb-ink-2);
   min-width: 0;
 }
 /* Material type label takes whatever width is left and truncates;
@@ -184,7 +185,7 @@
   font-size: 9px;
   letter-spacing: 0.10em;
   text-transform: uppercase;
-  color: var(--mute, #888);
+  color: var(--jb-ink-3);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -201,28 +202,28 @@
 
 .mq__phase {
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--jb-radius-pill);
   border: 1px solid;
-  background: rgba(231, 181, 73, 0.12);
-  border-color: rgba(231, 181, 73, 0.45);
-  color: #8a5a14;
+  background: var(--jb-warn-tint);
+  border-color: var(--jb-warn);
+  color: var(--jb-warn);
   font-size: 9px;
   letter-spacing: 0.10em;
 }
 .mq__phase[data-phase="queued"] {
-  background: rgba(120, 120, 120, 0.10);
-  border-color: rgba(120, 120, 120, 0.35);
-  color: var(--ink-soft, #555);
+  background: var(--jb-paper-3);
+  border-color: var(--jb-line);
+  color: var(--jb-ink-2);
 }
 .mq__phase[data-phase="complete"] {
-  background: rgba(76, 175, 116, 0.16);
-  border-color: rgba(76, 175, 116, 0.55);
-  color: #2f8a5e;
+  background: var(--jb-ok-tint);
+  border-color: var(--jb-ok);
+  color: var(--jb-ok);
 }
 .mq__phase[data-phase="failed"] {
-  background: rgba(192, 76, 76, 0.14);
-  border-color: rgba(192, 76, 76, 0.50);
-  color: #b03e3e;
+  background: var(--jb-err-tint);
+  border-color: var(--jb-err);
+  color: var(--jb-err);
 }
 
 /* Cancel is an icon-style ✕ in the dock since "Cancel" word is
@@ -234,10 +235,10 @@
   line-height: 1;
   width: 20px;
   height: 20px;
-  border-radius: 999px;
+  border-radius: var(--jb-radius-pill);
   background: transparent;
-  border: 1px solid var(--border, rgba(0, 0, 0, 0.15));
-  color: var(--ink-soft, #555);
+  border: 1px solid var(--jb-line);
+  color: var(--jb-ink-2);
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
   flex-shrink: 0;
@@ -254,9 +255,13 @@
   font-family: var(--font-body, sans-serif);
 }
 .mq__cancel:hover {
-  background: rgba(192, 76, 76, 0.08);
-  border-color: rgba(192, 76, 76, 0.45);
-  color: #b03e3e;
+  background: var(--jb-err-tint);
+  border-color: var(--jb-err);
+  color: var(--jb-err);
+}
+.mq__cancel:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
 }
 
 

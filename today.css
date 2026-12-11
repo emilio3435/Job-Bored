@@ -49,6 +49,7 @@ body.jb-v2 [data-region="today"] .today-head__title {
 
 body.jb-v2 [data-region="today"] .today-head__counts {
   margin: var(--space-1, 4px) 0 0;
+  hyphens: manual;
   font-family: var(--jb-font-mono);
   font-size: var(--jb-text-xs);
   color: var(--jb-ink-3);
@@ -71,15 +72,17 @@ body.jb-v2 [data-region="today"] .today-item {
   gap: var(--space-4, 16px);
   padding: var(--space-3, 12px) var(--space-4, 16px);
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
-  box-shadow: var(--jb-shadow-card);
+  /* PAINT S: an object on the page (SPEC §2.3): ink edge, md radius, the
+     resting solid shadow. The band rail below replaces the left edge. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 /* The rank is the point of this surface, so it is visible without reading:
    a left rule in the band's own colour, most urgent warmest. Colours are the
    existing stage/fit tokens — nothing new is introduced here. */
-body.jb-v2 [data-region="today"] .today-item { border-inline-start: 3px solid var(--jb-line); }
+body.jb-v2 [data-region="today"] .today-item { border-inline-start: 4px solid var(--jb-edge); }
 body.jb-v2 [data-region="today"] .today-item--reply { border-inline-start-color: var(--jb-amber); }
 body.jb-v2 [data-region="today"] .today-item--prep { border-inline-start-color: var(--jb-stage-interviewing); }
 body.jb-v2 [data-region="today"] .today-item--follow-up { border-inline-start-color: var(--jb-warn); }
@@ -165,11 +168,11 @@ body.jb-v2 [data-region="today"] .today-item__acts {
 }
 
 /* Every action is a real target: 2.75rem clears the 44px minimum on
-   touch. DS-05: the actions wear the C3 kit (jb-ui.css .jb-btn, JB-UI.md):
-   primary is the one navy fill (--jb-action), secondary is paper with a
-   --jb-line border, ghost is bare; same radius, type, hover and focus ring.
-   Only the touch height is Today's own. Today's markup (today.js) can add
-   the kit classes and these rules still agree with them. */
+   touch. DS-05 + PAINT S: the actions look exactly like the kit's .jb-btn
+   (jb-ui.css, JB-UI.md): ink edge, 8px radius, pop shadow, lift on hover,
+   push into the shadow on press. Primary is the action fill (navy in Paper,
+   mint in Night), secondary is paper, ghost is bare. Only the touch height
+   is Today's own. */
 body.jb-v2 [data-region="today"] .today-item__action {
   display: inline-flex;
   align-items: center;
@@ -180,44 +183,65 @@ body.jb-v2 [data-region="today"] .today-item__action {
   padding: 0 14px;
   background: var(--jb-action);
   color: var(--jb-on-action);
-  border: 1px solid var(--jb-action);
-  border-radius: var(--jb-radius-md);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-pop);
   font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   text-decoration: none;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color var(--jb-transition-fast), border-color var(--jb-transition-fast), color var(--jb-transition-fast);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 
 body.jb-v2 [data-region="today"] .today-item__action:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--jb-action) 82%, var(--jb-ink));
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 [data-region="today"] .today-item__action:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 body.jb-v2 [data-region="today"] .today-item__action--secondary {
   background: var(--jb-paper);
-  color: var(--jb-action);
-  border-color: var(--jb-line);
+  color: var(--jb-navy);
 }
 
 body.jb-v2 [data-region="today"] .today-item__action--ghost {
   background: transparent;
-  color: var(--jb-action);
+  color: var(--jb-navy);
   border-color: transparent;
+  box-shadow: none;
 }
 
-body.jb-v2 [data-region="today"] .today-item__action--secondary:hover:not(:disabled),
-body.jb-v2 [data-region="today"] .today-item__action--ghost:hover:not(:disabled) {
+body.jb-v2 [data-region="today"] .today-item__action--secondary:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+}
+
+body.jb-v2 [data-region="today"] .today-item__action--ghost:hover:not(:disabled),
+body.jb-v2 [data-region="today"] .today-item__action--ghost:active:not(:disabled) {
   background: var(--jb-paper-3);
+  transform: none;
+  box-shadow: none;
 }
 
 body.jb-v2 [data-region="today"] .today-item__action:focus-visible {
   outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+body.jb-v2 [data-region="today"] .today-item__action--ghost:focus-visible {
   box-shadow: var(--jb-shadow-focus);
 }
 
 body.jb-v2 [data-region="today"] .today-item[data-today-pending] .today-item__action {
   opacity: 0.55;
   cursor: progress;
+  transform: none;
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="today"] .today-snooze {
@@ -241,11 +265,19 @@ body.jb-v2 [data-region="today"] .today-snooze__pick {
 body.jb-v2 [data-region="today"] .today-snooze__pick input {
   min-height: 2.75rem;
   padding: 0 var(--space-2, 8px);
-  border: 1px solid var(--jb-line-strong);
+  /* An inked well (SPEC §2.3 inputs). */
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   color: var(--jb-ink);
+  color-scheme: inherit;
   font: inherit;
+}
+
+body.jb-v2 [data-region="today"] .today-snooze__pick input:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 /* --- First run: three ways in (C5) ------------------------------ */
@@ -269,8 +301,9 @@ body.jb-v2 [data-region="today"] .today-way {
   gap: var(--space-2, 8px);
   padding: var(--space-4, 16px);
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="today"] .today-way__title {
@@ -289,26 +322,54 @@ body.jb-v2 [data-region="today"] .today-way__body {
 
 body.jb-v2 [data-region="today"] .today-empty__acts { margin-block-start: var(--space-3, 12px); }
 
-/* --- Empty state -------------------------------------------- */
+/* --- Empty, loading and error states ------------------------
+   An empty slot, not an object: a dashed hairline, no shadow. When
+   jb-state-bean.js has run it also carries the kit's .jb-empty (a bean,
+   centred title and body, one action); these rules keep the slot's own
+   frame and size the parts. */
 
 body.jb-v2 [data-region="today"] .today-empty {
   padding: var(--space-4, 16px);
   background: var(--jb-paper);
-  border: 1px dashed var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) dashed var(--jb-line);
+  border-radius: var(--jb-radius-md);
+  box-shadow: none;
+}
+
+body.jb-v2 [data-region="today"] .today-empty.jb-empty {
+  max-width: none;
+  padding: var(--space-6, 24px) var(--space-4, 16px);
 }
 
 body.jb-v2 [data-region="today"] .today-empty__line {
   margin: 0;
   font-family: var(--jb-font-display);
-  font-size: var(--jb-text-lg);
+  font-size: var(--jb-text-xl);
+  line-height: 1.15;
   color: var(--jb-navy);
 }
 
 body.jb-v2 [data-region="today"] .today-empty__hint {
   margin: var(--space-1, 4px) 0 0;
-  font-size: var(--jb-text-xs);
+  font-size: var(--jb-text-sm);
   color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="today"] .today-empty.jb-empty .today-empty__acts {
+  margin-block-start: var(--space-2, 8px);
+}
+
+/* First run keeps its three ways in a row; the bean sits above the lede. */
+body.jb-v2 [data-region="today"] .today-first-run.jb-empty {
+  display: block;
+  justify-items: stretch;
+  max-width: none;
+  padding: 0;
+  text-align: start;
+}
+
+body.jb-v2 [data-region="today"] .today-first-run.jb-empty > .jb-empty__bean {
+  margin-block-end: var(--space-2, 8px);
 }
 
 /* --- Narrow screens ----------------------------------------- */
@@ -322,4 +383,6 @@ body.jb-v2 [data-region="today"] .today-empty__hint {
 
 @media (prefers-reduced-motion: reduce) {
   body.jb-v2 [data-region="today"] .today-item__action { transition: none; }
+  body.jb-v2 [data-region="today"] .today-item__action:hover:not(:disabled),
+  body.jb-v2 [data-region="today"] .today-item__action:active:not(:disabled) { transform: none; }
 }

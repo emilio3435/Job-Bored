@@ -40,7 +40,20 @@ body.jb-v2 [data-region="dawn"] .brief-masthead-row {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+  gap: var(--space-2, 8px) var(--space-4, 16px);
   margin-block-end: var(--space-1, 4px);
+}
+
+/* The read time never wraps into the edition line (it ran into the date
+   at 390 px); the edition takes the rest of the row and wraps alone. */
+body.jb-v2 [data-region="dawn"] .brief-edition {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-read-time {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 body.jb-v2 [data-region="dawn"] .brief-edition,
@@ -86,12 +99,14 @@ body.jb-v2 [data-region="dawn"] .brief-hero {
   margin-block-end: var(--space-7, 28px);
 }
 
-/* Shared card primitive — paper + soft shadow. */
+/* Shared card primitive — PAINT S: an object on the page (SPEC §2.3):
+   paper, ink edge, md radius, the resting solid shadow. Everything nested
+   inside a .brief-card stays on hairlines (edge budget). */
 body.jb-v2 [data-region="dawn"] .brief-card {
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
-  box-shadow: var(--jb-shadow-card);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 /* 3a. LEAD STORY ------------------------------------------- */
@@ -108,12 +123,12 @@ body.jb-v2 [data-region="dawn"] .brief-lead__sticker {
   transform: rotate(8deg);
   padding: 6px 14px;
   background: var(--jb-yellow);
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-xs);
   font-family: var(--jb-font-display);
   color: var(--jb-navy);
   font-size: 18px;
-  box-shadow: var(--jb-shadow-sticker);
+  box-shadow: var(--jb-shadow-pop);
   pointer-events: none;
 }
 
@@ -215,9 +230,9 @@ body.jb-v2 [data-region="dawn"] .brief-letgo-card::before {
   position: absolute;
   inset-inline: 0;
   top: 0;
-  height: 3px;
-  border-top-left-radius: var(--jb-radius-lg);
-  border-top-right-radius: var(--jb-radius-lg);
+  height: 4px;
+  border-top-left-radius: calc(var(--jb-radius-md) - var(--jb-edge-w));
+  border-top-right-radius: calc(var(--jb-radius-md) - var(--jb-edge-w));
   background: var(--jb-mint);
 }
 
@@ -273,32 +288,44 @@ body.jb-v2 [data-region="dawn"] .brief-goal__step {
   gap: 4px;
 }
 
+/* The − / + steppers are small kit icon buttons: edge, pop, press. */
 body.jb-v2 [data-region="dawn"] .brief-goal__btn {
   inline-size: 28px;
   block-size: 28px;
-  border-radius: var(--jb-radius-sm, 6px);
-  border: 1px solid var(--jb-line-soft);
+  padding: 0;
+  border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
-  color: var(--jb-ink-3);
+  box-shadow: var(--jb-shadow-pop);
+  color: var(--jb-navy);
   font: 600 14px/1 var(--jb-font-body);
   cursor: pointer;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-goal__btn:hover {
-  background: var(--jb-paper-3);
-  color: var(--jb-navy);
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal__btn:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-goal__btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-goal__bar {
   margin-block-start: var(--space-2, 8px);
-  block-size: 6px;
-  border-radius: 999px;
-  background: var(--jb-paper-3);
+  block-size: 8px;
+  border-radius: var(--jb-radius-pill);
+  border: 1px solid var(--jb-line);
+  background: var(--jb-paper-2);
   overflow: hidden;
 }
 
@@ -424,14 +451,22 @@ body.jb-v2 [data-region="dawn"] .brief-btn--small {
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: default;
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn--quiet {
   border-color: transparent;
   background: transparent;
-  color: var(--jb-ink-3);
+  box-shadow: none;
+  color: var(--jb-ink-2);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-btn--quiet:hover:not(:disabled),
+body.jb-v2 [data-region="dawn"] .brief-btn--quiet:active:not(:disabled) {
+  transform: none;
+  box-shadow: none;
 }
 
 /* Recap strip — since you last looked ------------------------- */
@@ -442,10 +477,11 @@ body.jb-v2 [data-region="dawn"] .brief-recap {
   gap: 6px var(--space-5, 18px);
   margin-block-end: var(--space-6, 22px);
   padding: var(--space-4, 14px) var(--space-5, 18px);
-  border: 1px solid var(--jb-line-soft);
-  border-inline-start: 3px solid var(--jb-mint);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-inline-start: 4px solid var(--jb-mint);
+  border-radius: var(--jb-radius-md);
   background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-recap__eyebrow {
@@ -453,7 +489,7 @@ body.jb-v2 [data-region="dawn"] .brief-recap__eyebrow {
   font-size: 10px;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: var(--jb-mint-deep);
+  color: var(--jb-green-ink);
   font-weight: 700;
 }
 
@@ -477,22 +513,33 @@ body.jb-v2 [data-region="dawn"] .brief-recap__chip {
   max-width: 100%;
   min-height: 32px;
   padding: 4px 12px;
-  border: 1px solid var(--jb-line-soft);
-  border-radius: 999px;
-  background: var(--jb-paper-2, var(--jb-paper));
+  /* A chip that is a button: inked, pop shadow, press (JB-UI .jb-chip). */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-pop);
   color: var(--jb-navy);
   font: 500 12.5px/1.2 var(--jb-font-body);
   cursor: pointer;
   text-align: start;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-recap__chip:hover {
-  background: var(--jb-paper-3);
+  background: var(--jb-paper);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-recap__chip:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-recap__chip-co {
@@ -503,11 +550,11 @@ body.jb-v2 [data-region="dawn"] .brief-recap__chip-fit,
 body.jb-v2 [data-region="dawn"] .brief-recap__chip-tag {
   font-family: var(--jb-font-mono);
   font-size: 10.5px;
-  color: var(--jb-mint-deep);
+  color: var(--jb-green-ink);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-recap__chip-tag {
-  color: var(--jb-amber);
+  color: var(--jb-amber-ink);
   text-transform: uppercase;
   letter-spacing: 0.1em;
 }
@@ -521,20 +568,20 @@ body.jb-v2 [data-region="dawn"] .brief-fresh {
   font-family: var(--jb-font-mono);
   font-size: 10.5px;
   letter-spacing: 0.04em;
-  border: 1px solid var(--jb-line-soft);
-  color: var(--jb-ink-3);
+  /* A label chip: inked, no shadow (JB-UI .jb-chip). */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper-2);
+  color: var(--jb-ink-2);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-fresh--fresh {
-  color: var(--jb-mint-deep);
-  border-color: color-mix(in srgb, var(--jb-mint) 55%, transparent);
-  background: color-mix(in srgb, var(--jb-mint) 12%, transparent);
+  color: var(--jb-green-ink);
+  background: var(--jb-mint-soft);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-fresh--aging {
-  color: var(--jb-amber);
-  border-color: color-mix(in srgb, var(--jb-amber) 45%, transparent);
-  background: color-mix(in srgb, var(--jb-amber) 10%, transparent);
+  color: var(--jb-amber-ink);
+  background: var(--jb-amber-soft);
 }
 
 /* --- 4. "Also today" three-card row -------------------------- */
@@ -567,8 +614,8 @@ body.jb-v2 [data-region="dawn"] .brief-story__tag {
   color: var(--jb-ink-3);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-story__tag.brief-story__tag--stale { color: var(--jb-amber); }
-body.jb-v2 [data-region="dawn"] .brief-story__tag.brief-story__tag--prep  { color: var(--jb-mint-deep); }
+body.jb-v2 [data-region="dawn"] .brief-story__tag.brief-story__tag--stale { color: var(--jb-amber-ink); }
+body.jb-v2 [data-region="dawn"] .brief-story__tag.brief-story__tag--prep  { color: var(--jb-green-ink); }
 body.jb-v2 [data-region="dawn"] .brief-story__tag.brief-story__tag--fresh { color: var(--jb-violet); }
 
 body.jb-v2 [data-region="dawn"] .brief-story__title {
@@ -589,10 +636,10 @@ body.jb-v2 [data-region="dawn"] .brief-story__body {
 }
 
 /* --- Buttons: the C3 kit, scoped under the brief region -------
-   DS-05: .brief-btn wears jb-ui.css .jb-btn--secondary and
-   .brief-btn--primary wears .jb-btn--primary (JB-UI.md): the one navy
-   fill, not a mint pill. dawn.js can add the kit classes and these rules
-   still agree with them. */
+   DS-05 + PAINT S: .brief-btn looks exactly like jb-ui.css
+   .jb-btn--secondary and .brief-btn--primary like .jb-btn--primary
+   (JB-UI.md): ink edge, 8px radius, pop shadow, lift on hover, push on
+   press; the primary is the action fill (navy in Paper, mint in Night). */
 body.jb-v2 [data-region="dawn"] .brief-btn {
   display: inline-flex;
   align-items: center;
@@ -601,34 +648,42 @@ body.jb-v2 [data-region="dawn"] .brief-btn {
   box-sizing: border-box;
   min-height: 36px;
   padding: 0 14px;
-  border-radius: var(--jb-radius-md);
-  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
-  color: var(--jb-action);
+  box-shadow: var(--jb-shadow-pop);
+  color: var(--jb-navy);
   font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   white-space: nowrap;
   cursor: pointer;
   text-decoration: none;
-  transition: background-color var(--jb-transition-fast), border-color var(--jb-transition-fast), color var(--jb-transition-fast);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn:hover:not(:disabled) {
-  background: var(--jb-paper-3);
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn--primary {
   background: var(--jb-action);
-  border-color: var(--jb-action);
   color: var(--jb-on-action);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-btn--primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--jb-action) 82%, var(--jb-ink));
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 
 /* --- Responsive ------------------------------------------- */
@@ -677,10 +732,15 @@ body.jb-v2 [data-region="dawn"] .brief-btn--primary:hover:not(:disabled) {
 
 /* --- Reduced motion --------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
-  body.jb-v2 [data-region="dawn"] .brief-btn { transition: none; }
-  body.jb-v2 [data-region="dawn"] .brief-lead__sticker {
-    box-shadow: none;
-  }
+  body.jb-v2 [data-region="dawn"] .brief-btn,
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn,
+  body.jb-v2 [data-region="dawn"] .brief-recap__chip { transition: none; }
+  body.jb-v2 [data-region="dawn"] .brief-btn:hover:not(:disabled),
+  body.jb-v2 [data-region="dawn"] .brief-btn:active:not(:disabled),
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn:hover,
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn:active,
+  body.jb-v2 [data-region="dawn"] .brief-recap__chip:hover,
+  body.jb-v2 [data-region="dawn"] .brief-recap__chip:active { transform: none; }
 }
 
 /* ============================================================
@@ -725,7 +785,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-section {
 
 body.jb-v2 [data-region="dawn"] .brief-leads-section:focus-visible {
   box-shadow: var(--jb-shadow-focus);
-  border-radius: var(--jb-radius-lg);
+  border-radius: var(--jb-radius-md);
 }
 
 /* Section-header band: title + nav pill share a baseline AND a
@@ -764,11 +824,12 @@ body.jb-v2 [data-region="dawn"] .brief-leads-nav {
   display: inline-flex;
   align-items: stretch;
   gap: 0;
-  border: 1px solid var(--jb-line);
+  /* One inked control with hairline dividers inside. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
   background: var(--jb-paper);
   overflow: hidden;
-  box-shadow: 0 1px 0 rgba(14, 58, 78, 0.04);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-nav__counter {
@@ -804,13 +865,13 @@ body.jb-v2 [data-region="dawn"] .brief-leads-nav__btn {
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-nav__btn:hover {
-  background: var(--jb-paper-2);
-  color: var(--jb-mint-deep);
+  background: var(--jb-paper-3);
+  color: var(--jb-navy);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-nav__btn:focus-visible {
   outline: none;
-  box-shadow: inset 0 0 0 2px var(--jb-mint-deep);
+  box-shadow: inset 0 0 0 2px var(--jb-focus-color);
 }
 
 /* Stage holds every ranked lead — only the active one is shown.
@@ -856,8 +917,53 @@ body.jb-v2 [data-region="dawn"] .brief-leads-empty {
   text-align: center;
   color: var(--jb-ink-3);
   background: var(--jb-paper);
-  border: 1px dashed var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) dashed var(--jb-line);
+  border-radius: var(--jb-radius-md);
+}
+
+/* Decorated by jb-state-bean.js: the whole section becomes the empty slot
+   (dashed hairline, no shadow) and holds the bean, title, hint and acts;
+   the line inside drops its own frame and reads as the title. */
+body.jb-v2 [data-region="dawn"] .brief-leads-section--empty.jb-empty {
+  max-width: none;
+  padding: var(--space-8, 32px) var(--space-5, 20px);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) dashed var(--jb-line);
+  border-radius: var(--jb-radius-md);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-leads-section--empty.jb-empty .brief-leads-empty {
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font-family: var(--jb-font-display);
+  font-size: var(--jb-text-xl);
+  line-height: 1.15;
+  color: var(--jb-navy);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-leads-section--empty.jb-empty .brief-leads-empty__acts {
+  justify-content: center;
+}
+
+/* The let-go card's empty line: a small sleepy bean beside the sentence,
+   left-aligned inside its card (one line, not a centred block). */
+body.jb-v2 [data-region="dawn"] .brief-letgo__empty.jb-empty {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-items: start;
+  gap: var(--space-3, 12px);
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  text-align: start;
+  hyphens: manual;
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__empty.jb-empty > .jb-empty__bean {
+  margin: 0;
 }
 
 /* R5: "+N hidden" is a Show all / Show fewer toggle. */
@@ -879,7 +985,12 @@ body.jb-v2 [data-region="dawn"] .brief-leads-hidden {
 
 body.jb-v2 [data-region="dawn"] .brief-leads-hidden:hover {
   color: var(--jb-ink);
-  border-color: var(--jb-line-strong);
+  border-color: var(--jb-edge);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-leads-hidden:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
 }
 
 /* --- Sticker: tilted yellow paper card with the FIT number ----
@@ -892,11 +1003,11 @@ body.jb-v2 [data-region="dawn"] .brief-leads-stage .brief-lead__sticker {
   transform: rotate(6deg);
   padding: 8px 14px 6px;
   background: var(--jb-yellow);
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-xs);
   font-family: var(--jb-font-display);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-sticker);
+  box-shadow: var(--jb-shadow-pop);
   pointer-events: none;
   display: inline-flex;
   align-items: baseline;
@@ -985,15 +1096,15 @@ body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired {
 }
 
 body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired:hover {
-  color: var(--jb-amber);
-  background: var(--jb-paper-2);
-  border-color: var(--jb-line-soft);
+  color: var(--jb-amber-ink);
+  background: var(--jb-paper-3);
+  border-color: transparent;
 }
 
 body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired:focus-visible {
   outline: none;
   box-shadow: var(--jb-shadow-focus);
-  color: var(--jb-amber);
+  color: var(--jb-amber-ink);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired svg {
@@ -1013,10 +1124,10 @@ body.jb-v2 [data-region="dawn"] .brief-leads-stage > .brief-lead::before {
   position: absolute;
   inset-inline: 0;
   top: 0;
-  height: 3px;
+  height: 4px;
   background: var(--jb-amber);
-  border-top-left-radius: var(--jb-radius-lg);
-  border-top-right-radius: var(--jb-radius-lg);
+  border-top-left-radius: calc(var(--jb-radius-md) - var(--jb-edge-w));
+  border-top-right-radius: calc(var(--jb-radius-md) - var(--jb-edge-w));
 }
 
 /* --- "Up next" queue list under the active lead card ---------
@@ -1026,8 +1137,9 @@ body.jb-v2 [data-region="dawn"] .brief-leads-queue {
   margin-block-start: var(--space-5, 20px);
   padding: var(--space-4, 16px) var(--space-5, 20px);
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-queue__eyebrow {
@@ -1074,7 +1186,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-queue__row[aria-current="true"] {
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-queue__row[aria-current="true"] .brief-leads-queue__ord {
-  color: var(--jb-mint-deep);
+  color: var(--jb-green-ink);
 }
 
 body.jb-v2 [data-region="dawn"] .brief-leads-queue__ord {
@@ -1099,7 +1211,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-queue__company {
   font-size: 10px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
-  color: var(--jb-amber);
+  color: var(--jb-amber-ink);
   font-weight: 700;
   flex: 0 0 auto;
   max-width: 28ch;
@@ -1123,7 +1235,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-queue__fit {
   font-family: var(--jb-font-mono);
   font-size: 12px;
   font-weight: 700;
-  color: var(--jb-mint-deep);
+  color: var(--jb-green-ink);
   letter-spacing: 0.04em;
 }
 
@@ -1194,6 +1306,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-empty__hint {
 
 body.jb-v2 [data-region="dawn"] .brief-leads-empty__acts {
   display: flex;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 8px;
   margin-block-start: 12px;
