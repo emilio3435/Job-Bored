@@ -48,7 +48,7 @@ export function toPlainText(input: string): string {
 }
 
 export function looksLikeCompensation(text: string): boolean {
-  return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
+  return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\d[kK]?\s+an?\s+(?:hour|year|month|week)\b|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
     text,
   );
 }

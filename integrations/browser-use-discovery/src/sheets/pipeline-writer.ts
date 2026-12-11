@@ -255,6 +255,7 @@ function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     fitScore ? lead.scorer || "" : "",
     localCalendarDay(now),
     "",
+    lead.summary || "",
   ];
 }
 
@@ -490,7 +491,7 @@ export function createPipelineWriter(
     // grid can be grown below without making the initial header read fail.
     try {
       const extensions = await getSheetValues(
-        sheetId, `${sheetName}!AA1:AC1`, accessToken, fetchImpl, retry,
+        sheetId, `${sheetName}!AA1:${PIPELINE_LAST_COLUMN_LETTER}1`, accessToken, fetchImpl, retry,
       );
       const core = (headerValues[0] || []).slice(0, 26);
       while (core.length < 26) core.push("");
@@ -506,7 +507,7 @@ export function createPipelineWriter(
       (id) => headerState.extensionHeaders[id] === "missing",
     );
     // Columns the writer leaves blank: a user's own label there (never
-    // written under) or an AA–AC header that could not be added this run.
+    // written under) or an AA–AD header that could not be added this run.
     const blankedColumns = new Set<number>();
     if (headerState.workModeHeader === "foreign") blankedColumns.add(PIPELINE_COL.workMode);
     if (headerState.searchMatchHeader === "foreign") blankedColumns.add(PIPELINE_COL.matchScore);
@@ -526,7 +527,7 @@ export function createPipelineWriter(
     };
     let gridReady = false;
     if (missingExtensions.length) {
-      // AA–AC are optional: a grid that cannot grow never blocks the leads.
+      // AA–AD are optional: a grid that cannot grow never blocks the leads.
       try {
         await ensureSheetGridColumns({
           sheetId,
@@ -624,13 +625,13 @@ export function createPipelineWriter(
       }
     }
     if (missingExtensions.length && rowWidth === COLUMN_COUNT) {
-      // Re-read AA1:AC1 right before writing: a cell someone filled since the
+      // Re-read AA1:AD1 right before writing: a cell someone filled since the
       // header read is theirs now, and is left alone like any custom label.
       let fresh: string[] | null = null;
       try {
         const values = await getSheetValues(
           sheetId,
-          `${sheetName}!${pipelineLetter(PIPELINE_COL.scorer)}1:${pipelineLetter(PIPELINE_COL.possibleDuplicate)}1`,
+          `${sheetName}!${pipelineLetter(PIPELINE_COL.scorer)}1:${PIPELINE_LAST_COLUMN_LETTER}1`,
           accessToken,
           fetchImpl,
           retry,

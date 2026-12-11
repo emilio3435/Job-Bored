@@ -104,6 +104,8 @@ export const PIPELINE_HEADER_ROW = [
   "Scorer",
   "Last Seen",
   "Possible Duplicate",
+  // One-line plain-text summary of the posting's description (fill-if-empty).
+  "Summary",
 ] as const;
 
 export type SupportedSourceId = (typeof SUPPORTED_SOURCE_IDS)[number];
@@ -715,6 +717,12 @@ export type NormalizedLead = {
   followUpDate: string;
   talkingPoints: string;
   logoUrl: string;
+  /**
+   * One-line plain-text summary (at most 160 characters) of the posting's
+   * description, written to the Summary column (AD). Absent or empty when
+   * the source carried no description.
+   */
+  summary?: string;
   /**
    * Gate 1 approval marker for the JHOS apply flow. Set to "Approved" by
    * Emilio in the Pipeline tab before an agent may advance an apply card.

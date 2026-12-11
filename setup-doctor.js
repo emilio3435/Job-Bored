@@ -342,6 +342,7 @@
       "Scorer",
       "Last Seen",
       "Possible Duplicate",
+      "Summary",
     ],
     "statuses": [
       "New",
@@ -683,7 +684,7 @@
       const needsWorkMode = !String(headers[25] || "").trim();
       if (needsCoreUpgrade || needsSearchMatch || needsWorkMode) {
         // This repair writes A1:Y1, U1 and Z1 only; the discovery worker adds
-        // AA–AC (Scorer, Last Seen, Possible Duplicate) on its next write.
+        // AA–AD (Scorer, Last Seen, Possible Duplicate, Summary) on its next write.
         const gridError = await ensurePipelineGridWidth(sheetId, token, 26);
         if (gridError) return { ok: false, error: gridError };
       }

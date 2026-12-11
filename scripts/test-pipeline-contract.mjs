@@ -83,7 +83,7 @@ function parseReadmePipelineHeaders(readme, expectedCount) {
   const byLetter = {};
   // Match all pipeline column letters: base A-T plus extension columns
   // U:Search Match, V:Favorite, W:Dismissed At, X:Approval Status, Y:Edit Lock,
-  // Z:Work Mode, AA:Scorer, AB:Last Seen and AC:Possible Duplicate.
+  // Z:Work Mode, AA:Scorer, AB:Last Seen, AC:Possible Duplicate and AD:Summary.
   const lineRe = /^\| ([A-Z]{1,2}):\s*([^|]+?)\s*\|/gm;
   let m;
   while ((m = lineRe.exec(section))) {
@@ -95,7 +95,7 @@ function parseReadmePipelineHeaders(readme, expectedCount) {
     byLetter[letter] = label;
   }
   const letters = Object.keys(byLetter).sort();
-  // A-T base columns plus the U-AC extensions: one row per schema column.
+  // A-T base columns plus the U-AD extensions: one row per schema column.
   if (letters.length !== expectedCount) {
     throw new Error(
       `README Pipeline table: expected ${expectedCount} rows (one per schema column), got ${letters.length}`,

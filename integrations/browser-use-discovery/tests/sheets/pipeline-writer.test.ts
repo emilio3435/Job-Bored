@@ -365,7 +365,7 @@ test("createPipelineWriter rejects a sheet with the wrong Pipeline headers", asy
 });
 
 test("Work Mode Z header is written alone when blank, preserved when occupied", async () => {
-  // HOLES: rows are now A..AC wide; a custom Z is left blank, not cut off.
+  // HOLES: rows are now A..AD wide; a custom Z is left blank, not cut off.
   for (const [zHeader, expectedHeaderWrites] of [
     ["", ["Pipeline!Z1"]],
     ["Work Mode", []],
@@ -385,7 +385,7 @@ test("Work Mode Z header is written alone when blank, preserved when occupied", 
     const append = writes(calls).find((call) => /:append/.test(call.url));
     assert.equal(JSON.parse(append.body).values[0].length, COLUMN_COUNT);
     assert.equal(JSON.parse(append.body).values[0][25], zHeader === "Custom" ? "" : "hybrid");
-    assert.match(decodeURIComponent(append.url), /Pipeline!A:AC:append/);
+    assert.match(decodeURIComponent(append.url), /Pipeline!A:AD:append/);
   }
 });
 
@@ -623,11 +623,16 @@ test("createPipelineWriter upgrades blank trailing optional headers", async () =
   assert.equal(JSON.parse(calls[4].body).data[0].range, "Pipeline!U1");
   assert.equal(JSON.parse(calls[5].body).data[0].range, "Pipeline!Z1");
   assert.deepEqual(JSON.parse(calls[5].body).data[0].values, [["Work Mode"]]);
-  // HOLES: AA–AC are re-read, then their blank headers are written.
-  assert.match(calls[6].url, /values\/Pipeline!AA1%3AAC1/);
+  // HOLES: AA–AD are re-read, then their blank headers are written.
+  assert.match(calls[6].url, /values\/Pipeline!AA1%3AAD1/);
   assert.deepEqual(
     JSON.parse(calls[7].body).data.map((entry) => [entry.range, entry.values[0][0]]),
-    [["Pipeline!AA1", "Scorer"], ["Pipeline!AB1", "Last Seen"], ["Pipeline!AC1", "Possible Duplicate"]],
+    [
+      ["Pipeline!AA1", "Scorer"],
+      ["Pipeline!AB1", "Last Seen"],
+      ["Pipeline!AC1", "Possible Duplicate"],
+      ["Pipeline!AD1", "Summary"],
+    ],
   );
   assert.match(calls[8].url, /values\/Blacklist!A2%3AA/);
   assert.match(
@@ -701,7 +706,7 @@ test("createPipelineWriter refreshes a Google OAuth token when no service accoun
     calls[1].url,
     /values\/Pipeline!A1%3AZ1/,
   );
-  assert.match(calls[2].url, /values\/Pipeline!AA1%3AAC1/);
+  assert.match(calls[2].url, /values\/Pipeline!AA1%3AAD1/);
   assert.match(calls[3].url, /values\/Blacklist!A2%3AA/);
   assert.equal(calls[1].headers.authorization, "Bearer refreshed-token");
   assert.equal(calls[2].headers.authorization, "Bearer refreshed-token");
@@ -1055,11 +1060,11 @@ test("buildLeadRow uses the local calendar day when discovery happens at 23:50 i
   }
 });
 
-test("buildLeadRow emits 29 cells with Edit Lock at Y, Work Mode at Z and AA–AC after", async () => {
+test("buildLeadRow emits 30 cells with Edit Lock at Y, Work Mode at Z and AA–AD after", async () => {
   // buildLeadRow is private; we observe its output via the append path (a
   // brand-new lead with no existing match). The appended row must be exactly
   // COLUMN_COUNT wide with Edit Lock at Y and Work Mode at Z.
-  assert.equal(COLUMN_COUNT, 29, "header widens to 29 columns (Scorer, Last Seen, Possible Duplicate = AA–AC)");
+  assert.equal(COLUMN_COUNT, 30, "header widens to 30 columns (Scorer, Last Seen, Possible Duplicate, Summary = AA–AD)");
 
   const { fetchImpl, calls } = createMockFetch({
     headerRows: [PIPELINE_HEADER_ROW],
@@ -1079,7 +1084,7 @@ test("buildLeadRow emits 29 cells with Edit Lock at Y, Work Mode at Z and AA–A
   assert.equal(
     appendedRow.length,
     COLUMN_COUNT,
-    "an appended lead row must be COLUMN_COUNT (29) wide",
+    "an appended lead row must be COLUMN_COUNT (30) wide",
   );
   assert.equal(
     appendedRow[24],
