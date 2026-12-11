@@ -365,6 +365,9 @@ describe("workflow dossier says only what its data establishes", () => {
     await Promise.resolve();
     Case.handleWorkflowClick({ querySelector: () => null }, button, "revise-reset", "job-1");
     await Promise.resolve();
+    // B42 (s3): the server refused the reset, so packet-31 stays and so does the attempt.
+    const refused = render(model({ role: { dossier: ready(), packet, jobs: { draft: { status: "complete" } } }, transport: {} }));
+    assert.match(refused, />Discarded attempt\.<\/textarea>/, "a refused reset keeps the attempt in the editor");
     const reset = { ...packet, version: "packet-32", revision: undefined, edits: {} };
     const html = render(model({ role: { dossier: ready(), packet: reset, jobs: { draft: { status: "complete" } } }, transport: {} }));
     assert.doesNotMatch(html, /Discarded attempt|Your last change didn’t go through/);

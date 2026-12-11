@@ -81,12 +81,18 @@ export function splitLineBreaks(tokens, breaks, keep) {
     if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
     cuts.add(at + before.length);
   }
+  /* The word that holds a cut must itself appear once: with two copies the
+     extractions may have ordered them differently, and the split could
+     land on the copy that was never broken. */
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (const token of tokens) if (/^[\p{L}\p{N}]+$/u.test(token)) counts.set(token, (counts.get(token) || 0) + 1);
   /** @type {string[]} */
   const out = [];
   let offset = 0;
   tokens.forEach((token, index) => {
     if (!/^[\p{L}\p{N}]+$/u.test(token)) { if (kept(index)) out.push(token); return; }
-    const inside = [...cuts].filter((cut) => cut > offset && cut < offset + token.length).sort((a, b) => a - b);
+    const inside = counts.get(token) === 1 ? [...cuts].filter((cut) => cut > offset && cut < offset + token.length).sort((a, b) => a - b) : [];
     offset += token.length;
     if (!kept(index)) return;
     let from = 0;

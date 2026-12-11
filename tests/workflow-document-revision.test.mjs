@@ -298,7 +298,9 @@ test("B34 (r3): edits can't ride into documents for new research, and a chosen l
 test("B24/B35 (r3): a PDF break is matched to its own place, and a line left off by its entry's limit removes nothing elsewhere", async (t) => {
   const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
   const tokens = ["managed", "1012", "accounts", "reviewed", "1012", "reports"];
-  assert.deepEqual(splitLineBreaks(tokens, pdfLineBreaks("Managed 1012 accounts\nReviewed 10-\n12 reports")), ["managed", "1012", "accounts", "reviewed", "10", "-", "12", "reports"]);
+  // Since B41 (s3) a word with two copies is never split: the audit fails safe
+  // rather than risk restoring the hyphen on the copy that wasn't broken.
+  assert.deepEqual(splitLineBreaks(tokens, pdfLineBreaks("Managed 1012 accounts\nReviewed 10-\n12 reports")), tokens);
   const { buildWorkflowResume } = await import("../server/workflow-office-editorial.mjs");
   const ledger = { ...LEDGER, claims: [
     ...LEDGER.claims,
@@ -368,4 +370,12 @@ test("B41 (r5): a break whose surroundings read differently in the two extractio
   const normal = ["west", "region", "reviewed", "1012", "reports", "east", "region", "reviewed", "1012", "reports"];
   const out = splitLineBreaks(normal, pdfLineBreaks(raw));
   assert.equal(out.filter((token) => token === "-").length, 0, "no hyphen is placed when the context can't be confirmed");
+});
+
+test("B41 (s3): a broken word that also appears unbroken elsewhere is never split", async () => {
+  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
+  const raw = "Alpha beta gamma delta reviewed 10-\n12 reports omega sigma";
+  const normal = ["alpha", "beta", "gamma", "delta", "reviewed", "1012", "reports", "omega", "sigma", "also", "1012"];
+  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw)), normal, "two copies of 1012: no split, so the claim fails instead of passing");
+  assert.ok(splitLineBreaks(normal.slice(0, 9), pdfLineBreaks(raw)).includes("-"), "one copy: the break is restored");
 });

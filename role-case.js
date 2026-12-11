@@ -1189,6 +1189,7 @@
     var stashKey = m.jobKey + "|" + kind;
     var stash = reviseDrafts[stashKey];
     if (stash && stash.packet !== s.packet.version && attemptLanded(stash, s.packet.revision)) { delete reviseDrafts[stashKey]; stash = null; }
+    if (stash && stash.reset && stash.reset !== s.packet.version && !((s.packet.revision || {})[kind === "resume" ? "resume" : "letter"])) { delete reviseDrafts[stashKey]; stash = null; }
     var mine = canEdit && stash && stash.kind === kind && (stash.packet === s.packet.version || (stash.dossier && stash.dossier === s.dossier.version)) ? stash : null;
     var review = s.packet.review || {};
     var guided = review.route && review.route !== "simple-local";
@@ -1394,7 +1395,12 @@
       if (prior.resume) revision.resume = prior.resume;
       if (prior.letter) revision.letter = prior.letter;
       /* Choosing the suggested version discards a failed attempt for it. */
-      if (action === "revise-reset") { delete revision[doc === "resume" ? "resume" : "letter"]; delete reviseDrafts[jobKey + "|" + doc]; }
+      /* Choosing the suggested version discards a failed attempt for it once
+         the reset lands; a refused reset leaves the attempt in the editor. */
+      if (action === "revise-reset") {
+        delete revision[doc === "resume" ? "resume" : "letter"];
+        if (reviseDrafts[jobKey + "|" + doc]) reviseDrafts[jobKey + "|" + doc].reset = button.getAttribute("data-packet-version");
+      }
       else if (doc === "resume") {
         var ids = Array.prototype.map.call(review.querySelectorAll("[data-revise-claim]:checked"), function (input) { return input.value; });
         if (!ids.length) { if (message) message.textContent = "Keep at least one approved line on the résumé."; return; }

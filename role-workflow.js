@@ -246,7 +246,7 @@
            earlier failure, so its recovery advice stops showing; a failure
            elsewhere (the other document, another retried job) stays. */
         for (const older of readEntries(sid)) {
-          const legacyDraft = !older.slot && older.action.type === "draft" && item.type === "draft" && legacyEditCleared(older, entry);
+          const legacyDraft = !older.slot && older.action.type === "draft" && legacyEditCleared(older, entry, item);
           if (older.status === "failed" && older.action.roleId === item.roleId && (legacyDraft || slotOf(older) === slotOf(entry)) && older.createdAt < entry.createdAt) {
             try { remove(older); } catch (_) {}
           }
@@ -335,17 +335,16 @@
   }
 
   /* A draft failure saved before slots existed names no document. A later
-     edit to one document clears it only when that is the one it changed:
-     it edited that document, and any other document it carried matches
-     what the later edit carried. */
-  function legacyEditCleared(older, entry) {
-    const docOf = { "draft:resume": "resume", "draft:coverLetter": "letter" };
-    const doc = docOf[entry.slot];
-    if (!doc) return false;
+     draft that went through clears it (new documents, a retried draft, or
+     an edit), unless the failure edited only the other document. */
+  function legacyEditCleared(older, entry, item) {
+    if (item.type === "retry") return Boolean(item.input && item.input.job === "draft");
+    if (item.type !== "draft") return false;
+    const doc = { "draft:resume": "resume", "draft:coverLetter": "letter" }[entry.slot];
+    if (!doc) return true;
     const before = (older.action.input && older.action.input.revision) || {};
-    const after = (entry.action.input && entry.action.input.revision) || {};
-    const other = doc === "resume" ? "letter" : "resume";
-    return Boolean(before[doc]) && JSON.stringify(before[other] || null) === JSON.stringify(after[other] || null);
+    const touched = ["resume", "letter"].filter((key) => before[key]);
+    return !(touched.length === 1 && touched[0] !== doc);
   }
 
   async function request(value, type, input, options = {}) {

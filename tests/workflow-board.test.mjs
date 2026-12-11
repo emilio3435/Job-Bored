@@ -325,7 +325,8 @@ test("B37 (r4): a draft failure saved before slots existed clears once a later d
   await h.runtime.request(jobs[2], "draft", { tag: "resume", revision: { resume: { claimIds: ["c-1"] } } }, { slot: "draft:resume" });
   await h.runtime.sync();
   assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/, "B39: a résumé save leaves the old letter failure");
-  await h.runtime.request(jobs[2], "draft", { tag: "letter", revision: { letter: { paragraphs: ["New try."] } } }, { slot: "draft:coverLetter" });
+  // B37 (s3): the letter save carries the résumé edit that landed meanwhile.
+  await h.runtime.request(jobs[2], "draft", { tag: "letter", revision: { resume: { claimIds: ["c-1"] }, letter: { paragraphs: ["New try."] } } }, { slot: "draft:coverLetter" });
   await h.runtime.sync();
   assert.equal(h.runtime.statusFor(jobs[2]).error, "", "a letter save clears it");
 });
