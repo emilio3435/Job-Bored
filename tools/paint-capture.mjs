@@ -729,13 +729,13 @@ async function auditFocusRings(page) {
     for (const el of document.querySelectorAll(sel)) {
       if (!el.getClientRects().length || el.closest("[hidden], [inert]")) continue;
       if (document.activeElement === el) el.blur();
-      const cs0 = getComputedStyle(el);
+      const cs0 = window.getComputedStyle(el);
       if (cs0.visibility === "hidden" || cs0.display === "none") continue;
       if (el.disabled || el.tabIndex < 0 && !el.matches("[role=tab]")) continue;
       const rest = { shadow: cs0.boxShadow };
       el.focus({ preventScroll: true });
       if (document.activeElement !== el) continue;
-      const cs = getComputedStyle(el);
+      const cs = window.getComputedStyle(el);
       const fv = el.matches(":focus-visible");
       const outline = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 2;
       const shadow = cs.boxShadow !== "none" && cs.boxShadow !== rest.shadow;
@@ -762,7 +762,7 @@ async function auditPopShadows(page) {
     const out = [];
     for (const el of document.querySelectorAll("body *")) {
       if (!el.getClientRects().length) continue;
-      const cs = getComputedStyle(el);
+      const cs = window.getComputedStyle(el);
       if (cs.visibility === "hidden") continue;
       if (!/0\.95\)\s+[35]px\s+[35]px\s+0px/.test(cs.boxShadow)) continue;
       const r = el.getBoundingClientRect();
@@ -786,7 +786,7 @@ async function auditButtons(page) {
     const sel = "button, [role='button'], a.jb-btn, .btn, input[type='button'], input[type='submit']";
     for (const el of document.querySelectorAll(sel)) {
       if (!el.getClientRects().length) continue;
-      const cs = getComputedStyle(el);
+      const cs = window.getComputedStyle(el);
       if (cs.visibility === "hidden" || cs.display === "none") continue;
       const r = el.getBoundingClientRect();
       if (r.width < 4 || r.height < 4) continue;
