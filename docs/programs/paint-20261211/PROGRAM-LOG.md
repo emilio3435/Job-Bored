@@ -11,3 +11,4 @@
 Stalls: none yet.
 
 rounds=0 handoffs=0 build_h=0 review_h=? runner_queue_h=0 owner_wait_h=~0.1 ci_h=0 merge_h=0 deploy_h=0 findings raised=0 fixed=0 rejected=0 escaped_defects=0 rework_rounds=0 stalls=none
+- 14:56 CT stall(tooling): opus-fe rung (claude-elioai, seat B) login expired and showed API usage billing; F0 relaunched on rung opus (seat A, same model claude-opus-5-5 medium). Seat B needs /login from Emilio.

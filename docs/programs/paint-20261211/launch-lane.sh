@@ -14,7 +14,7 @@ mkdir -p "$(dirname "$S")"
   printf '#!/bin/bash\nexport PATH=%q\ncd %q || exit 2\n' "$PATH" "$WT"
   python3 "$HOME/.agents/agent-rules/lane_env.py" --export
   printf 'export ORCHV2_PROGRAM=%q MODELS_LOCK=%q\n' "$PROG" "$PROG/models.lock.json"
-  printf 'exec claude-elioai --model claude-opus-5-5 --effort medium --permission-mode auto --settings %q %q\n' '{"fastMode":true}' \
+  printf 'exec claude --model claude-opus-5-5 --effort medium --permission-mode auto --settings %q %q\n' '{"fastMode":true}' \
     "Read docs/programs/paint-20261211/KICKOFF-PAINT-$LANE.md and execute lane $LANE exactly as it says. Work only in this worktree, commit locally, never push. Do not end your turn to check in; keep going until the Definition of Done is met or you are genuinely blocked."
 } > "$S"
 chmod 700 "$S"
