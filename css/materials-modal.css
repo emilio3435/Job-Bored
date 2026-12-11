@@ -116,7 +116,7 @@
 
 .profile-source-card:hover {
   border-color: var(--border-bright);
-  box-shadow: 0 2px 8px rgba(0, 56, 81, 0.06);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .profile-source-card--wide {
@@ -141,22 +141,22 @@
 }
 
 .profile-source-card__icon--resume {
-  background: rgba(89, 203, 137, 0.12);
+  background: var(--jb-mint-tint);
 }
 
 .profile-source-card__icon--samples {
-  background: rgba(109, 40, 217, 0.08);
-  color: #6d28d9;
+  background: var(--jb-violet-soft);
+  color: var(--jb-violet-ink);
 }
 
 .profile-source-card__icon--ai {
-  background: rgba(0, 100, 130, 0.1);
+  background: var(--jb-info-bg);
   color: var(--accent-text);
 }
 
 .profile-source-card__icon--style {
-  background: rgba(234, 88, 12, 0.1);
-  color: #c2410c;
+  background: var(--jb-warn-bg);
+  color: var(--jb-amber-ink);
 }
 
 .profile-source-card__titles {
@@ -193,14 +193,14 @@
 }
 
 .profile-dropzone:hover {
-  border-color: rgba(89, 203, 137, 0.45);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+  border-color: color-mix(in srgb, var(--jb-mint) 45%, transparent);
+  box-shadow: none;
 }
 
 .profile-dropzone--drag {
   border-color: var(--accent);
   background: var(--accent-dim);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.12);
+  box-shadow: 0 0 0 3px var(--jb-mint-tint);
 }
 
 .profile-dropzone--has-file {
@@ -272,7 +272,7 @@
   font-weight: 600;
   color: var(--accent-text);
   background: var(--surface);
-  border: 1px solid rgba(89, 203, 137, 0.35);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 35%, transparent);
   border-radius: var(--radius-md);
   cursor: pointer;
   transition:
@@ -493,7 +493,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: rgba(0, 100, 130, 0.1);
+  background: var(--jb-info-bg);
   color: var(--accent-text);
   font-size: var(--text-sm);
   font-weight: 700;
@@ -547,8 +547,8 @@
 }
 
 .profile-ai-copy-btn:hover {
-  background: #004d66;
-  box-shadow: 0 2px 8px rgba(0, 100, 130, 0.18);
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  box-shadow: var(--jb-shadow-lift);
 }
 
 .profile-ai-copy-btn:focus-visible {
@@ -766,7 +766,7 @@
   font-weight: 600;
   color: var(--accent-text);
   background: var(--accent-dim);
-  border: 1px solid rgba(89, 203, 137, 0.35);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 35%, transparent);
   border-radius: var(--radius-md);
   cursor: pointer;
   transition:
@@ -775,7 +775,7 @@
 }
 
 .profile-btn-file:hover {
-  background: rgba(89, 203, 137, 0.18);
+  background: color-mix(in srgb, var(--jb-mint) 18%, transparent);
   border-color: var(--accent);
 }
 
@@ -868,7 +868,7 @@
   font-weight: 600;
   color: var(--accent-text);
   background: var(--accent-dim);
-  border: 1px solid rgba(89, 203, 137, 0.4);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 40%, transparent);
   border-radius: var(--radius-md);
   cursor: pointer;
   transition:
@@ -877,7 +877,7 @@
 }
 
 .profile-btn-save:hover {
-  background: rgba(89, 203, 137, 0.2);
+  background: color-mix(in srgb, var(--jb-mint) 20%, transparent);
   border-color: var(--accent);
 }
 
@@ -965,7 +965,7 @@
 }
 
 .profile-sample-remove:hover {
-  background: rgba(220, 38, 38, 0.08);
+  background: var(--jb-err-bg);
   border-color: var(--toast-error);
 }
 
@@ -1044,4 +1044,120 @@
 
 .profile-btn-done {
   min-width: 6rem;
+}
+
+/* ============================================================
+   PAINT M — Fresh ink (SPEC-PAINT-20261211 §2.3)
+   The portfolio modal floats (ink edge + float shadow); its source cards
+   are objects on the page (ink edge + resting shadow); nested panels keep
+   their hairlines (edge budget); buttons look like .jb-btn; fields are
+   inked wells. Class names are unchanged (§0.7).
+   ============================================================ */
+.modal-card.profile-modal {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  box-shadow: var(--jb-shadow-float);
+}
+
+.profile-source-card {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
+}
+.profile-source-card:hover { border-color: var(--jb-edge); box-shadow: var(--jb-shadow-rest); }
+
+/* Buttons: shared shape */
+.profile-ai-copy-btn,
+.profile-btn-save,
+.profile-btn-file,
+.profile-btn-secondary,
+.profile-dropzone__browse,
+.profile-btn-reset,
+.profile-reset-btn,
+.profile-sample-remove {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
+  font-weight: 600;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
+}
+/* Shadow hierarchy: the dark pop is for the one main action in a group.
+   Primary: the action pair (it filled with the foreground navy before). */
+.profile-ai-copy-btn { background: var(--jb-action); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+/* Save: the preferences group's main action, a positive mint fill */
+.profile-btn-save { background: var(--jb-accent); color: var(--jb-on-accent); box-shadow: var(--jb-shadow-pop); }
+/* Icon button: ink edge only */
+.profile-modal__close { border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); }
+.profile-btn-save:hover { background: var(--jb-mint-hover); border-color: var(--jb-edge); }
+/* Secondary */
+.profile-btn-file,
+.profile-btn-secondary,
+.profile-dropzone__browse,
+.profile-modal__close,
+.profile-btn-reset,
+.profile-reset-btn { background: var(--jb-paper); color: var(--jb-navy); }
+.profile-btn-file:hover,
+.profile-btn-secondary:hover,
+.profile-dropzone__browse:hover,
+.profile-modal__close:hover,
+.profile-btn-reset:hover,
+.profile-reset-btn:hover { background: var(--jb-paper-2); border-color: var(--jb-edge); }
+/* Danger: red text, never a red fill */
+.profile-sample-remove { background: var(--jb-paper); color: var(--jb-err); }
+.profile-sample-remove:hover { background: var(--jb-err-tint); border-color: var(--jb-edge); }
+
+.profile-ai-copy-btn:hover,
+.profile-btn-save:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.profile-ai-copy-btn:active,
+.profile-btn-save:active,
+.profile-btn-file:active,
+.profile-btn-secondary:active,
+.profile-dropzone__browse:active,
+.profile-btn-reset:active,
+.profile-reset-btn:active,
+.profile-sample-remove:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+.profile-ai-copy-btn:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+.profile-dropzone__browse:focus-visible { box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
+
+/* Fields: inked wells */
+.profile-textarea,
+.profile-input,
+.profile-select {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
+}
+.profile-textarea:focus,
+.profile-input:focus,
+.profile-select:focus {
+  border-color: var(--jb-edge);
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .profile-ai-copy-btn,
+  .profile-btn-save,
+  .profile-btn-file,
+  .profile-btn-secondary,
+  .profile-dropzone__browse,
+  .profile-modal__close,
+  .profile-btn-reset,
+  .profile-reset-btn,
+  .profile-sample-remove { transition: none; }
+  .profile-ai-copy-btn:is(:hover, :active),
+  .profile-btn-save:is(:hover, :active),
+  .profile-btn-file:is(:hover, :active),
+  .profile-btn-secondary:is(:hover, :active),
+  .profile-dropzone__browse:is(:hover, :active),
+  .profile-modal__close:is(:hover, :active),
+  .profile-btn-reset:is(:hover, :active),
+  .profile-reset-btn:is(:hover, :active),
+  .profile-sample-remove:is(:hover, :active) { transform: none; }
 }
