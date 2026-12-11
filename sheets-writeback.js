@@ -199,6 +199,9 @@ async function resolveTargets(targets, sid) {
         : { status: "missing" };
     });
   }
+  // The tab as the check read it: a one-cell save compares it with its
+  // read-back to see where its value went (commitRows, step 4).
+  results.rows = rows;
   return results;
 }
 
@@ -395,7 +398,7 @@ function incidentMessage(incident) {
 
 /** A save landed on another role's row: keep a lasting record, tell the
  *  owner, and leave any repair to his tap. */
-function recordWriteIncident(entry, landedCells, sid, valueInputOption) {
+function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRow) {
   const cells = landedCells || [];
   const other = cells.length ? loadedJobFor(cells) : null;
   const columns = Object.keys(entry.set);
@@ -409,7 +412,7 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption) {
       company: String((entry.target.job && entry.target.job.company) || ""),
     },
     landed: {
-      row: entry.target.found.row,
+      row: landedRow || entry.target.found.row,
       title: String(cells[IDENTITY_COL.title] || ""),
       company: String(cells[IDENTITY_COL.company] || ""),
       link: String(cells[IDENTITY_COL.link] || ""),
@@ -515,6 +518,7 @@ async function commitRows(entries, opts) {
       return fail("read_failed", message, () => host().showToast(message, "error"));
     }
   }
+  const rowsBefore = resolved.rows || null;
   const refused = resolved.find((r) => r.status !== "found");
   if (refused) {
     console.warn("[JobBored] Sheet write refused: target row", refused.status);
@@ -598,10 +602,11 @@ async function commitRows(entries, opts) {
 
   // 4. Verify. A reply that did not echo the row (a one-cell request, or a
   //    proxy that dropped it) is checked by reading the row right after.
+  let rowsAfter = null;
   if (landed.some((cells) => cells === null)) {
     try {
-      const rows = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
-      landed = landed.map((cells, i) => cells || rows[entries[i].target.found.row - 1] || []);
+      rowsAfter = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
+      landed = landed.map((cells, i) => cells || rowsAfter[entries[i].target.found.row - 1] || []);
     } catch (_) {
       return fail("unverified", SAVE_MESSAGES.unverified, () =>
         host().showToast(SAVE_MESSAGES.unverified, "warning", true, { label: "Refresh", onClick: refreshFromSheet }));
@@ -611,6 +616,22 @@ async function commitRows(entries, opts) {
   entries.forEach((e, i) => {
     if (!sameIdentity(landed[i], identityAfter(e.target.found.cells, e.set))) wrong.push(i);
   });
+  if (single && !wrong.length && rowsBefore && rowsAfter) {
+    /* The read-back shows this role on its row, but a one-cell reply cannot
+       say whose row it was when the write landed: rows that moved and moved
+       back would hide a wrong-row write. So: if this role's cell does not
+       show the value while another role's cell newly does, that is where it
+       landed. */
+    const elsewhere = landedElsewhere(entries[0], rowsBefore, rowsAfter);
+    if (elsewhere.length === 1) {
+      const incident = recordWriteIncident(entries[0], elsewhere[0].cells, sid, valueInputOption, elsewhere[0].row);
+      return { ok: false, code: "wrong_row", message: incidentMessage(incident), incident, incidents: [incident] };
+    }
+    if (elsewhere.length > 1) {
+      return fail("unverified", SAVE_MESSAGES.unverified, () =>
+        host().showToast(SAVE_MESSAGES.unverified, "warning", true, { label: "Refresh", onClick: refreshFromSheet }));
+    }
+  }
   if (wrong.length) {
     // 5. Never retried and never undone by itself (W1-6): say exactly what
     //    landed where, and offer "Put back" as the owner's tap.
@@ -628,6 +649,36 @@ async function commitRows(entries, opts) {
     results: entries.map((e, i) => ({ row: e.target.found.row, cells: landed[i] })),
     notes,
   };
+}
+
+function rowIdentityKey(cells) {
+  const row = cells || [];
+  return [
+    normalizeLeadUrlClient(row[IDENTITY_COL.link] || ""),
+    identityText(row[IDENTITY_COL.title]),
+    identityText(row[IDENTITY_COL.company]),
+  ].join("::");
+}
+
+/** For a one-cell save whose own role does not show the value: the other
+ *  rows (by identity) whose cell newly shows it, as [{ row, cells }]. */
+function landedElsewhere(entry, rowsBefore, rowsAfter) {
+  const column = Object.keys(entry.set)[0];
+  const i = columnIndexOf(column);
+  const wrote = cellText(entry.set[column]);
+  const ownRow = entry.target.found.row;
+  if (cellText((rowsAfter[ownRow - 1] || [])[i]) === wrote) return [];
+  const before = new Map();
+  for (let r = 1; r < rowsBefore.length; r++) before.set(rowIdentityKey(rowsBefore[r]), rowsBefore[r] || []);
+  const hits = [];
+  for (let r = 1; r < rowsAfter.length; r++) {
+    if (r === ownRow - 1) continue;
+    const cells = rowsAfter[r] || [];
+    if (cellText(cells[i]) !== wrote) continue;
+    const prior = before.get(rowIdentityKey(cells));
+    if (prior && cellText(prior[i]) !== wrote) hits.push({ row: r + 1, cells });
+  }
+  return hits;
 }
 
 /** Group single-cell `updates` by the target whose row each names. */

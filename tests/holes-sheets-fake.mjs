@@ -13,7 +13,8 @@
  * Writes skip `null` cells and, with includeValuesInResponse, answer with
  * the range as it stands after the write (the verified save reads that).
  * `beforeNextWrite(fn)` runs `fn` between a read and the next write, to
- * shift rows under a save the way a person sorting the Sheet would.
+ * shift rows under a save the way a person sorting the Sheet would;
+ * `afterNextWrite(fn)` runs `fn` right after it (rows moved back).
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -92,6 +93,7 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
   const requests = [];
   const interceptors = [];
   const beforeWrites = [];
+  const afterWrites = [];
   const spreadsheetTitle = opts.title || "JobBored Pipeline";
   let readOnly = !!opts.readOnly;
 
@@ -239,7 +241,9 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
       const res = await intercept(entry);
       if (res) return res;
     }
-    return handle(String(url), init);
+    const res = await handle(String(url), init);
+    if (entry.method !== "GET" && afterWrites.length) await afterWrites.shift()(entry);
+    return res;
   }
 
   return {
@@ -260,6 +264,11 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
     /** Run `fn` once, just before the next write is applied. */
     beforeNextWrite(fn) {
       beforeWrites.push(fn);
+    },
+    /** Run `fn` once, just after the next write is applied (before its reply
+     *  is read), e.g. to move rows back so a wrong-row write is hidden. */
+    afterNextWrite(fn) {
+      afterWrites.push(fn);
     },
     rows(name = "Pipeline") {
       return tab(name).rows;

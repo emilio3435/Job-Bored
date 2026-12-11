@@ -254,6 +254,33 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.match(write.url, /includeValuesInResponse=true/);
     assert.equal(env.sw.listWriteIncidents()[0].landed.company, "Initech");
   });
+
+  it("a one-cell save is not fooled by rows that moved and moved back around the write", async () => {
+    const { fake, env, ref } = setup();
+    // Beta takes Alpha's row just before the write and gives it back just
+    // after, so the read-back shows Alpha on row 2 again, unchanged.
+    fake.beforeNextWrite(() => swapRows(fake, 2, 3));
+    fake.afterNextWrite(() => swapRows(fake, 2, 3));
+    const result = await env.sw.commitRow(ref(A), { set: { R: "2026-12-11" } });
+    assert.equal(result.ok, false, "the save is not reported as saved");
+    assert.equal(result.code, "wrong_row");
+    assert.equal(rowByLink(fake, A)[COL.lastHeardFrom] || "", "", "Alpha was not changed");
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "2026-12-11", "not undone by itself");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.intended.company, "Acme");
+    assert.equal(incident.landed.company, "Globex");
+    assert.equal(incident.landed.row, 3, "names the row Beta is on now");
+    assert.deepEqual(incident.cells.map((c) => [c.column, c.wrote]), [["R", "2026-12-11"]]);
+  });
+
+  it("a one-cell save whose value reached its own row passes even when another role already held that value", async () => {
+    const { fake, env, ref } = setup();
+    fake.rows("Pipeline")[2][COL.lastHeardFrom] = "2026-12-11"; // Beta already shows it
+    const result = await env.sw.commitRow(ref(A), { set: { R: "2026-12-11" } });
+    assert.equal(result.ok, true);
+    assert.equal(rowByLink(fake, A)[COL.lastHeardFrom], "2026-12-11");
+    assert.equal(env.sw.listWriteIncidents().length, 0);
+  });
 });
 
 /* ---------------- stage moves (workflow fixture Sheet) ---------------- */
