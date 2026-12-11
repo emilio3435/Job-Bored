@@ -26,7 +26,8 @@
 /* --- Modal buttons ----------------------------------------
    PAINT X: .btn-modal-primary / .btn-modal-secondary look exactly like
    .jb-btn--primary / .jb-btn--secondary (jb-ui.css) by consuming the same
-   tokens: ink edge, pop shadow, lift on hover, push on press. Fills use
+   tokens: ink edge, lift on hover, push on press; the dark pop shadow only
+   on the primary, the light rest shadow on the secondary. Fills use
    the action pair (navy in Paper, mint in Night). Class names stay. */
 .btn-modal-secondary,
 .btn-modal-primary {
@@ -47,10 +48,12 @@
     background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 
+/* Shadow hierarchy: only the one main action carries the dark pop
+   shadow; a secondary button sits on the light rest shadow. */
 .btn-modal-secondary {
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .btn-modal-primary {
@@ -70,6 +73,13 @@
 .btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]),
 .btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]) {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+}
+
+.btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]) {
   box-shadow: var(--jb-shadow-lift);
 }
 
@@ -79,7 +89,11 @@
   box-shadow: var(--jb-shadow-pressed);
 }
 
-.btn-modal-secondary:focus-visible,
+.btn-modal-secondary:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
 .btn-modal-primary:focus-visible {
   outline: none;
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
@@ -96,7 +110,8 @@
 
 /* --- Modal head, close control, body, footer ------------------
    One chassis for every .modal-overlay: the title row, an inked square
-   close control (the .jb-btn--icon look), and a footer row on a hairline.
+   close control (ink edge only: icon buttons carry no offset
+   shadow), and a footer row on a hairline.
    Scoped under .modal-overlay (0,2,0) so it wins over the per-modal
    base rules that load later at 0,1,0 without !important. */
 .modal-overlay .settings-modal-head {
@@ -121,30 +136,21 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-ink-2);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: none;
   cursor: pointer;
-  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
-    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
+  transition: background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 
 .modal-overlay .settings-modal-close:hover,
 .modal-overlay .profile-modal__close-x:hover {
   color: var(--jb-ink);
-  background: var(--jb-paper-2);
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
-}
-
-.modal-overlay .settings-modal-close:active,
-.modal-overlay .profile-modal__close-x:active {
-  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
-  box-shadow: var(--jb-shadow-pressed);
+  background: var(--jb-paper-3);
 }
 
 .modal-overlay .settings-modal-close:focus-visible,
 .modal-overlay .profile-modal__close-x:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-focus);
 }
 
 .modal-overlay .modal-actions {
@@ -155,11 +161,7 @@
   .btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]),
   .btn-modal-secondary:active:not(:disabled):not([aria-disabled="true"]),
   .btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]),
-  .btn-modal-primary:active:not(:disabled):not([aria-disabled="true"]),
-  .modal-overlay .settings-modal-close:hover,
-  .modal-overlay .settings-modal-close:active,
-  .modal-overlay .profile-modal__close-x:hover,
-  .modal-overlay .profile-modal__close-x:active {
+  .btn-modal-primary:active:not(:disabled):not([aria-disabled="true"]) {
     transform: none;
   }
 }

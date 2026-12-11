@@ -1064,7 +1064,8 @@ button.feed-item {
 }
 
 /* Legacy button families in these modals look exactly like .jb-btn
-   (jb-ui.css): ink edge, pop shadow, lift on hover, push on press. */
+   (jb-ui.css): ink edge, lift on hover, push on press; the dark pop
+   shadow only on the main action, the rest shadow on secondaries. */
 .btn-discovery {
   display: inline-flex;
   align-items: center;
@@ -1076,7 +1077,7 @@ button.feed-item {
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
     background-color var(--jb-transition-fast);
@@ -1229,6 +1230,7 @@ button.feed-item {
 .btn-discovery-setup--secondary {
   color: var(--jb-navy);
   background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .btn-discovery-setup--secondary:hover {
@@ -1619,7 +1621,7 @@ button.feed-item {
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
     background-color var(--jb-transition-fast);
@@ -1634,16 +1636,25 @@ button.feed-item {
 .btn-copy-scraper--primary {
   color: var(--jb-on-action);
   background: var(--jb-action);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .btn-copy-scraper--primary:hover {
   background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 
+/* Shadow hierarchy: the main action (.btn-discovery-setup,
+   .btn-copy-scraper--primary) sits on the dark pop shadow and lifts to
+   lift; secondaries sit on the light rest shadow and lift to pop. */
 .btn-discovery:hover:not(:disabled),
 .btn-discovery-setup:hover:not(:disabled),
 .btn-copy-scraper:hover:not(:disabled) {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.btn-discovery-setup:not(.btn-discovery-setup--secondary):hover:not(:disabled),
+.btn-copy-scraper--primary:hover:not(:disabled) {
   box-shadow: var(--jb-shadow-lift);
 }
 
@@ -1655,8 +1666,14 @@ button.feed-item {
 }
 
 .btn-discovery:focus-visible,
-.btn-discovery-setup:focus-visible,
+.btn-discovery-setup--secondary:focus-visible,
 .btn-copy-scraper:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+.btn-discovery-setup:not(.btn-discovery-setup--secondary):focus-visible,
+.btn-copy-scraper--primary:focus-visible {
   outline: none;
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }

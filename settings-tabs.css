@@ -53,19 +53,19 @@
   box-shadow: var(--jb-shadow-focus);
 }
 
-/* PAINT X: the open tab is the one inked object in the rail — the same
-   pen as a card (edge + rest shadow), with a mint tab mark so it reads
-   as "you are here" in both themes. */
+/* PAINT X: the open tab is the one inked object in the rail: ink edge
+   and a fill change, no offset shadow (tabs are not actions), with a mint
+   tab mark so it reads as "you are here" in both themes. */
 .settings-tablist__btn[aria-selected="true"] {
   color: var(--jb-ink);
   background: var(--jb-paper);
   border-color: var(--jb-edge);
-  box-shadow: inset 3px 0 0 var(--jb-mint), var(--jb-shadow-rest);
+  box-shadow: inset 3px 0 0 var(--jb-mint);
   font-weight: 700;
 }
 
 .settings-tablist__btn[aria-selected="true"]:focus-visible {
-  box-shadow: inset 3px 0 0 var(--jb-mint), var(--jb-shadow-rest), var(--jb-shadow-focus);
+  box-shadow: inset 3px 0 0 var(--jb-mint), var(--jb-shadow-focus);
 }
 
 /* ── Tab panel area ─────────────────────────────────────────────────── */
@@ -430,7 +430,7 @@
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
     background-color var(--jb-transition-fast);
@@ -440,7 +440,7 @@
 .jb-sync .jb-sync__btn:hover {
   background: var(--jb-paper-2);
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .jb-sync .jb-sync__refresh:active:not([disabled]),
@@ -466,7 +466,7 @@
 .jb-sync .jb-sync__refresh:focus-visible,
 .jb-sync .jb-sync__btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 /* A fill takes the action pair (navy in Paper, mint in Night), never
@@ -475,10 +475,16 @@
   color: var(--jb-on-action);
   background: var(--jb-action);
   border-color: var(--jb-edge);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .jb-sync .jb-sync__btn--primary:hover {
   background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.jb-sync .jb-sync__btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .jb-sync .jb-sync__banner {
@@ -605,7 +611,7 @@
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
 }
 
@@ -615,7 +621,7 @@
 
 .jb-doctor-dialog .jb-doctor-dialog__close:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 .jb-doctor-dialog .jb-doctor-dialog__body {
@@ -839,6 +845,7 @@
 .oneflow-ai .jb-grading .jb-grading__btn--ghost {
   background: var(--jb-paper);
   color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 #settingsModal .jb-grading .jb-grading__btn:disabled,

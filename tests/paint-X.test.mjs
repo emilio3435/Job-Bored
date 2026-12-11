@@ -94,27 +94,30 @@ describe("paint-X: chassis objects consume the Fresh ink edge and shadows", () =
     assert.match(overlay, /--jb-shadow-pressed/);
   });
 
-  it(".btn-modal-secondary matches .jb-btn--secondary (paper, navy ink, edge, pop)", () => {
+  it(".btn-modal-secondary is a secondary: paper, navy ink, edge, light rest shadow (no pop)", () => {
     const b = body(overlay, ".btn-modal-secondary");
     assert.ok(edged(b), "edge");
     assert.match(b, /background:\s*var\(--jb-paper\)/);
     assert.match(b, /color:\s*var\(--jb-navy\)/);
-    assert.match(b, /box-shadow:\s*var\(--jb-shadow-pop\)/);
+    assert.match(b, /box-shadow:\s*var\(--jb-shadow-rest\)/);
+    assert.doesNotMatch(b, /--jb-shadow-pop/);
   });
 
-  it("close controls share one inked icon-button look", () => {
+  it("close controls are inked icon buttons: edge only, no offset shadow", () => {
     for (const sel of [".modal-overlay .settings-modal-close", ".modal-overlay .profile-modal__close-x"]) {
       const b = body(overlay, sel);
       assert.ok(edged(b), sel + " edge");
-      assert.match(b, /--jb-shadow-pop/, sel);
+      assert.doesNotMatch(b, /--jb-shadow-(rest|pop|lift)/, sel);
     }
-    assert.ok(edged(body(drawer, ".detail-drawer__close")), "drawer close edge");
+    const d = body(drawer, ".detail-drawer__close");
+    assert.ok(edged(d), "drawer close edge");
+    assert.doesNotMatch(d, /--jb-shadow-(rest|pop|lift)/, "drawer close shadow");
   });
 
   it("the selected Settings tab is inked; the setup blocks stay hairline (edge budget)", () => {
     const sel = body(tabs, '.settings-tablist__btn[aria-selected="true"]');
     assert.match(sel, /var\(--jb-edge\)/);
-    assert.match(sel, /--jb-shadow-(rest|pop)/);
+    assert.doesNotMatch(sel, /--jb-shadow-(rest|pop|lift)/, "tabs carry no offset shadow");
     const block = body(tabs, ".settings-setup-block");
     assert.match(block, /var\(--jb-line\)/);
     assert.doesNotMatch(block, /--jb-shadow-(rest|pop|lift)/);
