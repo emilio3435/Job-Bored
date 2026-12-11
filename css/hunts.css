@@ -242,7 +242,7 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
-  /* PAINT: a pressable chip — ink edge, pop shadow, lift and press. */
+  /* PAINT: a switch wrapper — ink edge only, no offset shadow; on = fill. */
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
   background: var(--jb-paper);
@@ -251,21 +251,12 @@
   font-size: var(--text-xs);
   font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--jb-shadow-pop);
-  transition:
-    transform 120ms var(--jb-ease),
-    box-shadow 120ms var(--jb-ease),
-    background-color var(--jb-transition-fast);
+  box-shadow: none;
+  transition: background-color var(--jb-transition-fast);
 }
 
 .hunts-switch:hover:not(:disabled) {
-  transform: translate(-2px, -2px);
-  box-shadow: var(--jb-shadow-lift);
-}
-
-.hunts-switch:active:not(:disabled) {
-  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
-  box-shadow: var(--jb-shadow-pressed);
+  background: var(--jb-paper-2);
 }
 
 .hunts-switch:focus-visible {
@@ -494,14 +485,6 @@
 }
 
 /* ---- phones (375px): stack, wrap, 44px targets ---- */
-
-@media (prefers-reduced-motion: reduce) {
-  .hunts-switch,
-  .hunts-switch:hover:not(:disabled),
-  .hunts-switch:active:not(:disabled) {
-    transform: none;
-  }
-}
 
 @media (max-width: 600px) {
   .hunts-item {

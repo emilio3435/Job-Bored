@@ -130,7 +130,6 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill, 999px);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-rest);
 }
 
 .jb-leads .jbl-modes__btn {
@@ -252,12 +251,12 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 /* ---- Role lens: the one bold element ---------------------- */
 .jb-leads .jbl-lens {
   display: flex;
-  /* PAINT: the role lens is an object on the page — card recipe. */
+  /* PAINT: the role lens is a tab group — ink edge only; the chosen tab
+     changes fill and carries the mint bar. */
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-md);
   overflow: hidden;
   background: var(--jb-paper-2);
-  box-shadow: var(--jb-shadow-rest);
   margin-bottom: 18px;
 }
 
@@ -965,9 +964,9 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   flex-wrap: wrap;
 }
 
-/* PAINT: .jbl-btn wears the .jb-btn coat — ink edge, pop shadow, lift on
-   hover, press into the shadow. --primary is the action pair, --quiet is
-   the ghost. */
+/* PAINT: .jbl-btn wears the .jb-btn coat. Shadow hierarchy: secondary
+   buttons rest on the light shadow; only --primary (the one main action)
+   wears the solid pop shadow and lifts. --quiet is the ghost. */
 .jb-leads .jbl-btn {
   border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
@@ -977,7 +976,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   font-weight: 600;
   color: var(--jb-navy);
   min-height: 38px;
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transition:
     transform 120ms var(--jb-ease),
     box-shadow 120ms var(--jb-ease),
@@ -985,8 +984,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbl-btn:hover:not(:disabled) {
-  transform: translate(-2px, -2px);
-  box-shadow: var(--jb-shadow-lift);
+  background: var(--jb-paper-2);
 }
 
 .jb-leads .jbl-btn:active:not(:disabled) {
@@ -995,7 +993,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbl-btn:focus-visible {
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbl-btn:disabled {
@@ -1007,6 +1005,17 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 .jb-leads .jbl-btn--primary {
   background: var(--jb-action);
   color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.jb-leads .jbl-btn--primary:hover:not(:disabled) {
+  background: var(--jb-action);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.jb-leads .jbl-btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbl-btn--quiet {
@@ -1246,7 +1255,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
     border: var(--jb-edge-w) solid var(--jb-edge);
     border-radius: var(--jb-radius-sm);
     background: var(--jb-paper);
-    box-shadow: var(--jb-shadow-pop);
+    box-shadow: var(--jb-shadow-rest);
     font-size: 14px;
     font-weight: 600;
     color: var(--jb-navy);
@@ -1429,7 +1438,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .jb-leads .jbl-btn:hover:not(:disabled),
+  .jb-leads .jbl-btn--primary:hover:not(:disabled),
   .jb-leads .jbl-btn:active:not(:disabled) {
     transform: none;
   }

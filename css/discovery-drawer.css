@@ -517,7 +517,7 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font-family: var(--jb-font-body);
   font-size: var(--jb-type-small);
   font-weight: 600;
@@ -530,15 +530,22 @@
     background-color 120ms var(--jb-ease);
 }
 
+/* Shadow hierarchy: only the main action wears the solid pop shadow and
+   lifts; secondary buttons rest on the light shadow. */
 .detail-drawer--discovery :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)) {
   background: var(--jb-accent);
   color: var(--jb-on-accent);
+  box-shadow: var(--jb-shadow-pop);
 }
 
-.detail-drawer--discovery :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):hover:not(:disabled) {
+.detail-drawer--discovery :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)):hover:not(:disabled) {
   opacity: 1;
   transform: translate(-2px, -2px);
   box-shadow: var(--jb-shadow-lift);
+}
+
+.detail-drawer--discovery :is(.btn-modal-secondary, .btn-discovery-setup--secondary):hover:not(:disabled) {
+  opacity: 1;
 }
 
 .detail-drawer--discovery :is(.btn-modal-secondary, .btn-discovery-setup--secondary):hover:not(:disabled) {
@@ -556,6 +563,10 @@
 
 .detail-drawer--discovery :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):focus-visible {
   outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+.detail-drawer--discovery :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)):focus-visible {
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
@@ -603,4 +614,10 @@
 
 .detail-drawer--discovery .btn-modal-secondary.hunts-btn--danger:hover:not(:disabled) {
   background: var(--jb-err-tint);
+}
+
+/* Shadow hierarchy: state chips are edge only (no offset shadow). */
+.detail-drawer--discovery .discovery-drawer__chip,
+.detail-drawer--discovery .dp-chip {
+  box-shadow: none;
 }

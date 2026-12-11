@@ -74,7 +74,7 @@
   font-size: var(--text-base);
   font-weight: 700;
   cursor: pointer;
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transition:
     transform 120ms var(--jb-ease),
     box-shadow 120ms var(--jb-ease),
@@ -83,8 +83,6 @@
 
 .discovery-drawer__coach-btn:hover {
   background: var(--jb-paper-2);
-  transform: translate(-2px, -2px);
-  box-shadow: var(--jb-shadow-lift);
 }
 
 .discovery-drawer__coach-btn:active {
@@ -94,7 +92,7 @@
 
 .discovery-drawer__coach-btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 @keyframes discovery-coachmark-in {
@@ -112,8 +110,6 @@
   .discovery-coachmark {
     animation: none;
   }
-  .discovery-drawer__coach-btn,
-  .discovery-drawer__coach-btn:hover,
   .discovery-drawer__coach-btn:active {
     transform: none;
   }

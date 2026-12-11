@@ -82,30 +82,22 @@
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: 1.3;
-  /* PAINT: a pressable chip — ink edge, pop shadow, lift and press. */
+  /* PAINT: a filter pill — ink edge only, no offset shadow; the chosen
+     one changes fill. */
   color: var(--jb-ink-2);
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: none;
   cursor: pointer;
   transition:
     color 120ms var(--jb-ease),
-    background-color 120ms var(--jb-ease),
-    transform 120ms var(--jb-ease),
-    box-shadow 120ms var(--jb-ease);
+    background-color 120ms var(--jb-ease);
 }
 
 .runs-filter-chip:hover {
   color: var(--jb-ink);
   background: var(--jb-paper-2);
-  transform: translate(-2px, -2px);
-  box-shadow: var(--jb-shadow-lift);
-}
-
-.runs-filter-chip:active {
-  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
-  box-shadow: var(--jb-shadow-pressed);
 }
 
 .runs-filter-chip:focus-visible {
@@ -134,13 +126,13 @@
   padding: var(--space-2) var(--space-4);
   font-size: var(--text-sm);
   font-weight: 600;
-  /* PAINT: same coat as .jb-btn--secondary. */
+  /* PAINT: a secondary button — ink edge, light rest shadow. */
   min-height: 36px;
   color: var(--jb-navy);
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   transition:
     background-color 120ms var(--jb-ease),
@@ -150,8 +142,6 @@
 
 .runs-refresh-btn:hover {
   background: var(--jb-paper-2);
-  transform: translate(-2px, -2px);
-  box-shadow: var(--jb-shadow-lift);
 }
 
 .runs-refresh-btn:active {
@@ -1302,7 +1292,7 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font-family: var(--jb-font-body);
   font-size: var(--jb-type-small);
   font-weight: 600;
@@ -1315,15 +1305,22 @@
     background-color 120ms var(--jb-ease);
 }
 
+/* Shadow hierarchy: only the main action wears the solid pop shadow and
+   lifts; secondary buttons rest on the light shadow. */
 #runsModal :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)) {
   background: var(--jb-accent);
   color: var(--jb-on-accent);
+  box-shadow: var(--jb-shadow-pop);
 }
 
-#runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):hover:not(:disabled) {
+#runsModal :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)):hover:not(:disabled) {
   opacity: 1;
   transform: translate(-2px, -2px);
   box-shadow: var(--jb-shadow-lift);
+}
+
+#runsModal :is(.btn-modal-secondary, .btn-discovery-setup--secondary):hover:not(:disabled) {
+  opacity: 1;
 }
 
 #runsModal :is(.btn-modal-secondary, .btn-discovery-setup--secondary):hover:not(:disabled) {
@@ -1341,6 +1338,10 @@
 
 #runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):focus-visible {
   outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+#runsModal :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary)):focus-visible {
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
@@ -1354,4 +1355,26 @@
   #runsModal :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup):is(:hover, :active) {
     transform: none;
   }
+}
+
+/* "Show more runs" is the kit's secondary button: rest shadow, no lift. */
+#runsModal .runs-more-row .jb-btn,
+#runsModal .runs-more-row .jb-btn:hover:not(:disabled) {
+  box-shadow: var(--jb-shadow-rest);
+  transform: none;
+}
+
+#runsModal .runs-more-row .jb-btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+#runsModal .runs-more-row .jb-btn:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+/* Save-as-hunt switches and status badges in the table: edge only. */
+#runsModal .hunts-switch,
+#runsModal .runs-status-badge {
+  box-shadow: none;
 }

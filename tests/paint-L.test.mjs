@@ -32,13 +32,27 @@ function colourLiterals(css) {
     .filter((r) => r.hits.length);
 }
 
+/** Split a selector list on top-level commas (not inside :is()/:not()). */
+function splitTop(list) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of list) {
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    if (ch === "," && depth === 0) { out.push(cur); cur = ""; } else cur += ch;
+  }
+  out.push(cur);
+  return out;
+}
+
 /** The declarations of the first rule whose selector list contains sel exactly. */
 function ruleBody(css, sel) {
   const src = stripComments(css);
   const re = /([^{}]+)\{([^{}]*)\}/g;
   let m;
   while ((m = re.exec(src))) {
-    const sels = m[1].split(",").map((s) => s.replace(/\s+/g, " ").trim());
+    const sels = splitTop(m[1]).map((s) => s.replace(/\s+/g, " ").trim());
     if (sels.includes(sel)) return m[2];
   }
   return null;
@@ -62,14 +76,12 @@ const EDGED = [
   ["css/discovery-drawer.css", ".detail-overlay--discovery .detail-drawer--discovery", "--jb-shadow-float"],
   ["css/discovery-drawer.css", ".discovery-drawer__section", "--jb-shadow-rest"],
   ["css/discovery-coachmark.css", ".discovery-coachmark__step", "--jb-shadow-float"],
-  ["css/discovery-coachmark.css", ".discovery-drawer__coach-btn", "--jb-shadow-pop"],
+  ["css/discovery-coachmark.css", ".discovery-drawer__coach-btn", "--jb-shadow-rest"],
   ["css/hunts.css", ".hunts-item", "--jb-shadow-rest"],
-  ["css/hunts.css", ".hunts-switch", "--jb-shadow-pop"],
   ["css/runs-log.css", ".modal-card.runs-modal", "--jb-shadow-float"],
-  ["css/runs-log.css", ".runs-filter-chip", "--jb-shadow-pop"],
-  ["css/runs-log.css", ".runs-refresh-btn", "--jb-shadow-pop"],
-  ["leads.css", ".jb-leads .jbl-lens", "--jb-shadow-rest"],
-  ["leads.css", ".jb-leads .jbl-btn", "--jb-shadow-pop"],
+  ["css/runs-log.css", ".runs-refresh-btn", "--jb-shadow-rest"],
+  ["leads.css", ".jb-leads .jbl-btn", "--jb-shadow-rest"],
+  ["leads.css", ".jb-leads .jbl-btn--primary", "--jb-shadow-pop"],
   ["leads.css", ".jb-leads .jbl-menu", "--jb-shadow-float"],
   ["leads.css", ".jb-leads .jbl-dialog", "--jb-shadow-float"],
   ["leads.css", ".jb-leads .jbt-group", "--jb-shadow-rest"],
@@ -81,10 +93,45 @@ for (const [sheet, sel, shadow] of EDGED) {
   test(`${sel} wears the ink edge and ${shadow}`, () => {
     const body = ruleBody(read(sheet), sel);
     assert.ok(body, `no rule for ${sel} in ${sheet}`);
-    assert.match(body, /border(?:-left)?:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/);
+    if (!sel.endsWith("--primary")) assert.match(body, /border(?:-left)?:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/);
     assert.match(body, new RegExp("box-shadow:\\s*var\\(" + shadow + "\\)"));
   });
 }
+
+// Shadow hierarchy (integrator polish): the solid pop shadow is for the one
+// main action; secondary buttons rest; chips, pills, switches, segmented
+// controls and tabs are edge only.
+const EDGE_ONLY = [
+  ["css/runs-log.css", ".runs-filter-chip"],
+  ["css/hunts.css", ".hunts-switch"],
+  ["leads.css", ".jb-leads .jbl-modes"],
+  ["leads.css", ".jb-leads .jbl-lens"],
+  ["leads.css", ".jb-leads .jbl-seg"],
+  ["leads.css", ".jb-leads .jbl-chip"],
+  ["leads.css", ".jb-leads .jbt-chip"],
+  ["css/hunts.css", ".hunts-badge"],
+];
+
+for (const [sheet, sel] of EDGE_ONLY) {
+  test(`${sel} is edge only, no offset shadow`, () => {
+    const body = ruleBody(read(sheet), sel);
+    assert.ok(body, `no rule for ${sel} in ${sheet}`);
+    assert.match(body, /border:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/);
+    assert.doesNotMatch(body, /--jb-shadow-(?:pop|rest|lift)/);
+  });
+}
+
+test("legacy buttons: only the main action pops, secondaries rest", () => {
+  for (const [sheet, root] of [["css/discovery-drawer.css", ".detail-drawer--discovery"], ["css/runs-log.css", "#runsModal"]]) {
+    const css = read(sheet);
+    const base = ruleBody(css, root + " :is(.btn-modal-primary, .btn-modal-secondary, .btn-discovery-setup)");
+    assert.match(base, /box-shadow:\s*var\(--jb-shadow-rest\)/, sheet);
+    const main = ruleBody(css, root + " :is(.btn-modal-primary, .btn-discovery-setup:not(.btn-discovery-setup--secondary))");
+    assert.match(main, /box-shadow:\s*var\(--jb-shadow-pop\)/, sheet);
+  }
+  const more = ruleBody(read("css/runs-log.css"), "#runsModal .runs-more-row .jb-btn");
+  assert.match(more, /box-shadow:\s*var\(--jb-shadow-rest\)/);
+});
 
 test("the selected lead is the one edged row; other rows stay on hairlines", () => {
   const css = read("leads.css");
