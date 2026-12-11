@@ -506,7 +506,10 @@ describe("PAINT F0 · the kit wears Fresh ink", () => {
     for (const sel of [".jb-btn", ".jb-chip", ".jb-input,\n.jb-select", ".jb-banner", ".jb-toast", ".jb-card"]) {
       assert.match(rule(sel), /border:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/, sel);
     }
-    assert.match(rule(".jb-btn"), /box-shadow:\s*var\(--jb-shadow-pop\)/);
+    // Shadow hierarchy: a plain button rests light; only the main action pops.
+    assert.match(rule(".jb-btn"), /--jb-btn-sh:\s*var\(--jb-shadow-rest\)/);
+    assert.match(rule(".jb-btn"), /box-shadow:\s*var\(--jb-btn-sh\)/);
+    assert.match(css, /\.jb-btn--primary,\s*\.jb-btn--accent\s*\{[^}]*--jb-btn-sh:\s*var\(--jb-shadow-pop\)/);
     assert.match(rule(".jb-card"), /box-shadow:\s*var\(--jb-shadow-rest\)/);
     assert.match(rule(".jb-toast"), /box-shadow:\s*var\(--jb-shadow-float\)/);
   });

@@ -717,7 +717,7 @@ async function captureOne(browser, surface, width, opts) {
         try { window.localStorage.setItem("jb-theme", theme); } catch { /* storage blocked */ }
         // Same attribute the pre-paint snippet and jb-theme.js set: only
         // Night shift writes it; Paper is the attribute's absence.
-        if (theme === "night") document.documentElement.dataset.theme = "night";
+        if (theme === "night" && document.documentElement) document.documentElement.dataset.theme = "night";
       }, opts.theme);
     }
     const result = (await withTimeout(surface.run(page, ctx), 60_000, surface.id)) || {};

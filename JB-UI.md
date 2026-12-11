@@ -206,7 +206,7 @@ Migrating a surface: add the kit class next to the old one, delete the old class
 <button class="jb-btn jb-btn--icon" type="button" aria-label="Settings"><svg aria-hidden="true">…</svg></button>
 ```
 
-Every button but ghost wears the ink edge and `--jb-shadow-pop`, lifts on hover (`--jb-shadow-lift`, `translate(-2px,-2px)`) and pushes into its shadow on press (`--jb-shadow-pressed`, `translate(2px,2px)`), 120 ms; reduced motion keeps the shadow change and drops the movement. `:disabled` and `aria-disabled="true"` fade to 50% and rest flat. Focus is the shared ring (`--jb-shadow-focus`). A dialog's confirm button is always `--primary`, never a pale mint (TA-20).
+**Shadow hierarchy.** Every button but ghost wears the ink edge. Only the main action in a group (`--primary`, `--accent`) carries the solid `--jb-shadow-pop` and lifts to `--jb-shadow-lift`; a plain or secondary button rests on the light `--jb-shadow-rest` and steps up to pop on hover; an icon button has no offset shadow at rest. All lift on hover (`translate(-2px,-2px)`) and push into the shadow on press; reduced motion keeps the shadow change and drops the transform.
 
 ### `.jb-chip[data-tone]`
 
@@ -218,7 +218,7 @@ Status is carried by `data-tone`, not by a colour class: `ok`, `warn`, `err`, `i
 <span class="jb-chip" data-stage="researching">Researching</span>
 ```
 
-Chips are labels: 11 px mono caps is allowed here because a chip is never a sentence. Every chip is inked (edge, no shadow); a chip that is a `button` or link also gets the pop shadow and the press, and `aria-pressed="true"` fills it with `--jb-action`. Tones use the opaque `--jb-*-tint` fills, so text passes 4.5:1 in both themes.
+Chips are labels: 11 px mono caps is allowed here because a chip is never a sentence. Every chip is inked (edge, no offset shadow), pressable or not: a pressed or selected chip changes fill, it does not lift. The same goes for toggles, tabs, segmented controls and count badges.
 
 ### `.jb-field`, `.jb-input`, `.jb-select`
 
