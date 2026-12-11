@@ -1,0 +1,606 @@
+#!/usr/bin/env node
+/**
+ * Release check driver (W4 3.3): start JobBored's three servers on the check
+ * ports, ask them who they are, run the browser journey
+ * (tests/release-check/), stop what it started, and write report.json,
+ * release-check.md and six screenshots.
+ *
+ *   node scripts/desktop-release-check.mjs --source [--out <dir>]
+ *   node scripts/desktop-release-check.mjs --app <JobBored.app|auto>   (slice W4-S3)
+ *
+ * Source mode runs the checkout's servers through the desktop app's own
+ * supervisor and runtime-env, with this Node standing in for Electron. It is
+ * fast, but it is not the packaged app, and every summary says so.
+ *
+ * Safety: the check ports are set here, explicitly (defect W4-4), and a busy
+ * port stops the run. It kills nothing it did not start. The children get a
+ * throwaway HOME, and a network fence on the browser and on every server
+ * process (tests/release-check/server-fence.mjs) refuses anything that is not
+ * loopback.
+ *
+ * Not staged, not packaged: desktop/scripts/stage.mjs copies no scripts/ file
+ * that the servers do not import, and tests/ is excluded.
+ */
+
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const DEFAULT_OUT = join(REPO_ROOT, "desktop", "dist", "release-check");
+export const CHECK_PORTS = Object.freeze({ dashboard: 18580, api: 18581, worker: 18582 });
+export const SOURCE_VERSION = "0.0.0-source";
+export const SCHEMA = "jobbored-release-check.v1";
+export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
+export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+export const MIN_SCREENSHOT_BYTES = 10 * 1024;
+export const EXPECTED_SCREENSHOTS = Object.freeze([
+  "release-check-01-morning-desktop.png",
+  "release-check-02-morning-narrow.png",
+  "release-check-03-dossier-posting-desktop.png",
+  "release-check-04-dossier-fit-desktop.png",
+  "release-check-05-dossier-drafts-desktop.png",
+  "release-check-06-dossier-narrow.png",
+]);
+export const CHECKS = Object.freeze([
+  { id: "RC-1", title: "Config as shipped" },
+  { id: "RC-2", title: "Identity" },
+  { id: "RC-3", title: "Morning page" },
+  { id: "RC-4", title: "Only sample data" },
+  { id: "RC-5", title: "Tabbed dossier" },
+  { id: "RC-6", title: "Workflow service live" },
+  { id: "RC-7", title: "Clean run" },
+]);
+export const NOT_CHECKED = Object.freeze([
+  "Google sign-in",
+  "reading or writing the real Sheet",
+  "discovery runs",
+  "the updater",
+  "the tray menu",
+  "first-run dialogs",
+  "the DMG and Gatekeeper",
+  "the app's own window (until W4-S5)",
+]);
+export const DIFFERENCES = Object.freeze([
+  "The page's API and worker addresses were re-pointed from the default ports (3847, 8644) to the check ports.",
+  "One origin allowance (COMMAND_CENTER_ALLOWED_ORIGINS) was added to the API for the check dashboard.",
+  "The data was five fictional sample rows; Google and the Sheet were stubbed in the browser.",
+]);
+
+const SERVER_FENCE = join(REPO_ROOT, "tests", "release-check", "server-fence.mjs");
+const PLAYWRIGHT_CONFIG = join(REPO_ROOT, "tests", "release-check", "playwright.config.mjs");
+const PLAYWRIGHT_TIMEOUT_MS = 10 * 60_000;
+
+const USAGE = `usage:
+  node scripts/desktop-release-check.mjs --source [--out <dir>]
+  node scripts/desktop-release-check.mjs --app <JobBored.app|auto> [--out <dir>]`;
+
+/**
+ * @param {string[]} argv arguments after the script name
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {{ mode: "source" | "packaged", app: string, out: string, breakName: string, ports: { dashboard: number, api: number, worker: number } }}
+ */
+export function parseArgs(argv, env = process.env) {
+  let mode = /** @type {"" | "source" | "packaged"} */ ("");
+  let app = "";
+  let out = DEFAULT_OUT;
+  /** @type {Record<string, string>} */
+  const portEnv = {};
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    const value = () => {
+      const v = argv[++i];
+      if (v === undefined || v.startsWith("--")) throw new TypeError(`${arg} needs a value\n${USAGE}`);
+      return v;
+    };
+    if (arg === "--source") {
+      if (mode) throw new TypeError(`choose one of --source and --app\n${USAGE}`);
+      mode = "source";
+    } else if (arg === "--app") {
+      if (mode) throw new TypeError(`choose one of --source and --app\n${USAGE}`);
+      mode = "packaged";
+      app = value();
+    } else if (arg === "--out") {
+      out = resolve(value());
+    } else if (arg === "--dashboard-port") {
+      portEnv.JOBBORED_SMOKE_DASHBOARD_PORT = value();
+    } else if (arg === "--api-port") {
+      portEnv.JOBBORED_SMOKE_API_PORT = value();
+    } else if (arg === "--worker-port") {
+      portEnv.JOBBORED_SMOKE_WORKER_PORT = value();
+    } else {
+      throw new TypeError(`unknown argument ${arg}\n${USAGE}`);
+    }
+  }
+  if (!mode) throw new TypeError(`choose --source or --app\n${USAGE}`);
+  const breakName = String(env[BREAK_ENV] || "").trim();
+  if (breakName && mode !== "source") {
+    throw new TypeError(`${BREAK_ENV} is for the source-mode canary only; refusing to break a packaged check`);
+  }
+  if (breakName && !BREAKS.includes(breakName)) throw new TypeError(`${BREAK_ENV}=${breakName} is not one of ${BREAKS.join(", ")}`);
+  return { mode, app, out, breakName, ports: resolveCheckPorts(portEnv) };
+}
+
+/**
+ * The check ports, set explicitly (defect W4-4): resolveSmokePorts' own
+ * defaults are 18680-18682, so every key is passed. Refuses live ports.
+ * @param {Record<string, string>} [overrides]
+ */
+export function resolveCheckPorts(overrides = {}) {
+  const env = {
+    JOBBORED_SMOKE_DASHBOARD_PORT: String(CHECK_PORTS.dashboard),
+    JOBBORED_SMOKE_API_PORT: String(CHECK_PORTS.api),
+    JOBBORED_SMOKE_WORKER_PORT: String(CHECK_PORTS.worker),
+    ...overrides,
+  };
+  return smokePorts(env);
+}
+
+/** desktop/app-config.mjs is loaded lazily so the unit tests stay light. */
+let appConfig = /** @type {any} */ (null);
+async function loadAppConfig() {
+  appConfig ??= await import(pathToFileURL(join(REPO_ROOT, "desktop", "app-config.mjs")).href);
+  return appConfig;
+}
+/** @param {Record<string, string>} env */
+function smokePorts(env) {
+  if (!appConfig) throw new Error("call loadAppConfig() first");
+  return appConfig.resolveSmokePorts(env);
+}
+export { loadAppConfig };
+
+/**
+ * The one origin allowance the API needs to trust a page served from the
+ * check dashboard (W4 2.5). Same value as W4-S1's smokeHoldChildEnv; W4-S2b
+ * deletes both once the app follows its own ports (conflict C-11).
+ * @param {{ dashboard: number }} ports
+ */
+export function checkOriginAllowance(ports) {
+  return {
+    COMMAND_CENTER_ALLOWED_ORIGINS: `http://localhost:${ports.dashboard},http://127.0.0.1:${ports.dashboard}`,
+  };
+}
+
+/** @param {number} port @param {string} host */
+function canListen(port, host) {
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.once("error", () => done(false));
+    probe.listen({ port, host, exclusive: true }, () => probe.close(() => done(true)));
+  });
+}
+
+/**
+ * Is anything listening on this port? Never connects (a connection would
+ * end a one-shot listener such as `nc -l`), never signals anything.
+ * @param {number} port
+ */
+export async function portInUse(port) {
+  const lsof = ["/usr/sbin/lsof", "/usr/bin/lsof"].find((p) => existsSync(p));
+  if (lsof) {
+    const listed = spawnSync(lsof, ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"], { encoding: "utf8" });
+    if (listed.stdout.trim()) return true;
+  }
+  return !(await canListen(port, "127.0.0.1")) || !(await canListen(port, "0.0.0.0"));
+}
+
+/** @param {string} text */
+function stripAnsi(text) {
+  return String(text || "").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/**
+ * One entry per RC id from Playwright's JSON report. A check that is absent,
+ * skipped or interrupted is not ok and says so (finding F7).
+ * @param {any} json
+ */
+export function readPlaywrightResults(json) {
+  /** @type {Map<string, any>} */
+  const byId = new Map();
+  const walk = (/** @type {any} */ suite) => {
+    for (const spec of suite?.specs || []) {
+      const id = String(spec.title || "").split(" ")[0];
+      if (/^RC-\d+$/.test(id)) byId.set(id, spec);
+    }
+    for (const child of suite?.suites || []) walk(child);
+  };
+  for (const suite of json?.suites || []) walk(suite);
+  return CHECKS.map(({ id, title }) => {
+    const spec = byId.get(id);
+    const t = spec?.tests?.[0];
+    if (!t) return { id, title, ok: false, status: "not run", retried: false, detail: "This check did not run." };
+    const results = t.results || [];
+    const last = results[results.length - 1] || {};
+    const ok = t.status === "expected" || t.status === "flaky";
+    const failed = results.find((r) => r.status !== "passed" && r.status !== "skipped");
+    const message = failed?.error?.message || failed?.errors?.[0]?.message || "";
+    return {
+      id,
+      title,
+      ok,
+      status: t.status === "skipped" ? "skipped" : ok ? "passed" : String(last.status || "failed"),
+      retried: t.status === "flaky",
+      detail: stripAnsi(message).split("\n").filter(Boolean).slice(0, 3).join(" ").slice(0, 600),
+    };
+  });
+}
+
+/**
+ * Exactly the six expected pictures, each over 10 kB. A missing or small one
+ * is a failure, never a pass with fewer pictures (rule 1 of 3.7).
+ * @param {string} out
+ */
+export function readScreenshots(out) {
+  return EXPECTED_SCREENSHOTS.map((file) => {
+    const path = join(out, file);
+    const bytes = existsSync(path) ? statSync(path).size : 0;
+    return { file, bytes, ok: bytes > MIN_SCREENSHOT_BYTES };
+  });
+}
+
+/**
+ * @param {string} dir the journal folder the spec writes, one file per test run
+ */
+export function readNetwork(dir) {
+  const network = {
+    repointed: 0,
+    externalBlocked: /** @type {string[]} */ ([]),
+    hostWritesStubbed: /** @type {string[]} */ ([]),
+    sheetWrites: /** @type {string[]} */ ([]),
+    livePortHits: /** @type {string[]} */ ([]),
+    externalWritesBlocked: /** @type {string[]} */ ([]),
+    serverEgress: /** @type {any[]} */ ([]),
+  };
+  if (!existsSync(dir)) return network;
+  for (const file of readdirSync(dir).sort()) {
+    const j = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    network.repointed += Number(j.records?.repointed) || 0;
+    for (const key of ["externalBlocked", "hostWritesStubbed", "sheetWrites", "livePortHits", "externalWritesBlocked"]) {
+      for (const entry of j.records?.[key] || []) {
+        const line = `${j.id}: ${entry}`;
+        if (!/** @type {any} */ (network)[key].includes(line)) /** @type {any} */ (network)[key].push(line);
+      }
+    }
+  }
+  return network;
+}
+
+/** @param {string} path */
+export function readEgressLog(path) {
+  if (!path || !existsSync(path)) return [];
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      try {
+        return JSON.parse(line);
+      } catch {
+        return { raw: line };
+      }
+    });
+}
+
+/**
+ * The report and its verdict. ok only if the stack started, the servers
+ * answered as this build, every check ran and passed, the stack stopped and
+ * freed its ports, all six pictures exist, and nothing tried to leave.
+ * @param {{ mode: string, breakName?: string, app: any, ports: any, seconds: number, steps: Record<string, { ok: boolean, detail?: string }>, checks: any[], screenshots: any[], network: any, smoke?: any }} input
+ */
+export function assembleReport(input) {
+  const failures = [];
+  for (const [name, step] of Object.entries(input.steps)) if (!step.ok) failures.push(`${name}: ${step.detail || "failed"}`);
+  for (const c of input.checks) if (!c.ok) failures.push(`${c.id} ${c.status}: ${c.detail}`);
+  for (const s of input.screenshots) if (!s.ok) failures.push(`screenshot ${s.file} ${s.bytes ? `is only ${s.bytes} bytes` : "is missing"}`);
+  for (const key of ["livePortHits", "sheetWrites", "externalWritesBlocked", "serverEgress"]) {
+    if (input.network[key]?.length) failures.push(`network ${key}: ${input.network[key].length}`);
+  }
+  if (input.checks.length !== CHECKS.length) failures.push(`expected ${CHECKS.length} checks, got ${input.checks.length}`);
+  return {
+    schema: SCHEMA,
+    ok: failures.length === 0,
+    mode: input.mode,
+    ...(input.breakName ? { break: input.breakName } : {}),
+    app: input.app,
+    ports: input.ports,
+    seconds: input.seconds,
+    steps: input.steps,
+    checks: input.checks,
+    screenshots: input.screenshots.map(({ file, bytes }) => ({ file, bytes })),
+    network: input.network,
+    smoke: input.smoke ?? null,
+    failures,
+    differences: [...DIFFERENCES],
+    notChecked: [...NOT_CHECKED],
+  };
+}
+
+/** @param {ReturnType<typeof assembleReport>} report */
+export function renderSummary(report) {
+  const verdict = report.ok ? "PASSED" : "FAILED";
+  const first =
+    report.mode === "source"
+      ? `Release check, source mode (checkout under Node, not the packaged app): ${verdict}`
+      : `Release check, packaged app ${report.app?.version || ""}: ${verdict}`;
+  const lines = [`# ${first}`, ""];
+  if (report.break) lines.push(`Canary run: the check was deliberately broken with \`${report.break}\`. A failure is expected.`, "");
+  lines.push(`Ports: dashboard ${report.ports.dashboard}, API ${report.ports.api}, worker ${report.ports.worker}. Took ${report.seconds} s.`, "");
+  lines.push("| Check | Result | Detail |", "| --- | --- | --- |");
+  for (const [name, step] of Object.entries(report.steps)) {
+    lines.push(`| ${name} | ${step.ok ? "passed" : "FAILED"} | ${(step.detail || "").replace(/\|/g, "/")} |`);
+  }
+  for (const c of report.checks) {
+    const result = c.ok ? (c.retried ? "passed on second try" : "passed") : c.status === "failed" ? "FAILED" : c.status.toUpperCase();
+    lines.push(`| ${c.id} ${c.title} | ${result} | ${(c.detail || "").replace(/\|/g, "/")} |`);
+  }
+  lines.push("", "Screenshots (sample data only):", "");
+  for (const s of report.screenshots) lines.push(`- ${s.file} (${s.bytes ? `${Math.round(s.bytes / 1024)} kB` : "missing"})`);
+  const n = report.network;
+  lines.push(
+    "",
+    `Network: ${n.repointed} requests re-pointed to the check ports; ${n.externalBlocked.length} outside reads blocked; ${n.hostWritesStubbed.length} host-acting calls answered by the fence; ` +
+      `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`,
+  );
+  if (report.failures.length) lines.push("", "Why it failed:", "", ...report.failures.map((f) => `- ${f}`));
+  lines.push("", "How this run differs from the shipped app:", "", ...report.differences.map((d) => `- ${d}`));
+  lines.push("", `Not checked: ${report.notChecked.join(", ")}.`, "");
+  return lines.join("\n");
+}
+
+/** @param {string} url @param {Record<string, string>} [headers] */
+async function getJson(url, headers = {}) {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(5_000) });
+    const text = await res.text();
+    let body = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = null;
+    }
+    return { status: res.status, body };
+  } catch (err) {
+    return { status: 0, body: null, error: /** @type {Error} */ (err).message };
+  }
+}
+
+/**
+ * Driver step 3: the servers answer as this build, and the workflow API is
+ * mounted. Asked from Node, before and independent of the browser.
+ * @param {{ dashboard: number, api: number }} ports
+ * @param {string} version
+ */
+export async function preflight(ports, version) {
+  const ping = await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` });
+  const pingProblems = [];
+  if (ping.status !== 200) pingProblems.push(`ping answered ${ping.status}`);
+  if (ping.body?.runtime !== "desktop") pingProblems.push(`runtime ${ping.body?.runtime}`);
+  if (ping.body?.desktopVersion !== version) pingProblems.push(`desktopVersion ${ping.body?.desktopVersion} != ${version}`);
+  const health = await getJson(`http://127.0.0.1:${ports.api}/api/workflow/health`);
+  const healthProblems = [];
+  if (health.status !== 200) healthProblems.push(`/api/workflow/health answered ${health.status}`);
+  else {
+    if (health.body?.ok !== true) healthProblems.push("ok is not true");
+    if (health.body?.workflow !== "job-bored-workflow.v1") healthProblems.push(`workflow ${health.body?.workflow}`);
+  }
+  return {
+    ping: { ok: pingProblems.length === 0, detail: pingProblems.join("; ") || `desktop ${version}` },
+    workflowHealth: { ok: healthProblems.length === 0, detail: healthProblems.join("; ") || "job-bored-workflow.v1" },
+  };
+}
+
+/**
+ * Source mode: the app's own supervisor and settings (main.mjs runSmoke),
+ * started from the checkout under this Node.
+ * @param {{ ports: any, breakName: string, logsDir: string, egressLog: string, proxyUrl: string }} options
+ */
+async function startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl }) {
+  const [{ createSupervisor }, runtimeEnv, { childBaseEnv }, { proxyEnv }] = await Promise.all([
+    import(pathToFileURL(join(REPO_ROOT, "desktop", "supervisor.mjs")).href),
+    import(pathToFileURL(join(REPO_ROOT, "scripts", "lib", "runtime-env.mjs")).href),
+    loadAppConfig(),
+    import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href),
+  ]);
+  const home = mkdtempSync(join(tmpdir(), "jobbored-release-check-"));
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
+  mkdirSync(logsDir, { recursive: true });
+  /** @type {Record<string, string>} */
+  const baseEnv = {
+    ...childBaseEnv(process.env, tmp),
+    ...checkOriginAllowance(ports),
+    ...proxyEnv(proxyUrl),
+    NODE_OPTIONS: `--import=${pathToFileURL(SERVER_FENCE).href}`,
+    JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
+  };
+  // Canary breaks, source mode only (W4 3.5).
+  if (breakName === "api-unmounted") baseEnv.JOBBORED_WORKFLOW = "0";
+  if (breakName === "server-egress") baseEnv[BREAK_ENV] = breakName;
+  const supervisor = createSupervisor({
+    appRoot: REPO_ROOT,
+    home,
+    execPath: process.execPath,
+    desktopVersion: SOURCE_VERSION,
+    ports,
+    runtimeEnv,
+    baseEnv,
+    onOutput: (/** @type {string} */ service, /** @type {string} */ chunk) => appendFileSync(join(logsDir, `${service}.log`), chunk),
+    log: (/** @type {string} */ line) => appendFileSync(join(logsDir, "supervisor.log"), `${line}\n`),
+    timing: { monitorIntervalMs: 0, healthTimeoutMs: 90_000 },
+    restartBudget: { max: 0, windowMs: 1 },
+  });
+  return { supervisor, home };
+}
+
+/**
+ * @param {Record<string, string>} env
+ * @param {string} logFile
+ */
+function runPlaywright(env, logFile) {
+  return new Promise((done) => {
+    const cli = join(REPO_ROOT, "node_modules", "@playwright", "test", "cli.js");
+    const child = spawn(process.execPath, [cli, "test", "--config", PLAYWRIGHT_CONFIG], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const forward = (/** @type {Buffer} */ chunk) => {
+      process.stdout.write(chunk);
+      appendFileSync(logFile, chunk);
+    };
+    child.stdout.on("data", forward);
+    child.stderr.on("data", forward);
+    const timer = setTimeout(() => child.kill("SIGTERM"), PLAYWRIGHT_TIMEOUT_MS);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      done({ code: -1, error: err.message });
+    });
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      done({ code, signal });
+    });
+  });
+}
+
+/** @param {string[]} argv */
+export async function main(argv = process.argv.slice(2)) {
+  const started = Date.now();
+  await loadAppConfig();
+  let opts;
+  try {
+    opts = parseArgs(argv);
+  } catch (err) {
+    process.stderr.write(`release check: ${/** @type {Error} */ (err).message}\n`);
+    return 2;
+  }
+  if (opts.mode === "packaged") {
+    process.stderr.write(
+      "release check: packaged mode (--app) arrives in slice W4-S3, with hold mode in the app. Run `npm run release-check` for the checkout today.\n",
+    );
+    return 2;
+  }
+  const { ports, out, breakName } = opts;
+
+  for (const port of Object.values(ports)) {
+    if (await portInUse(port)) {
+      process.stderr.write(`release check: port ${port} is in use by another program; nothing was started and nothing was stopped. Free it and run again.\n`);
+      return 1;
+    }
+  }
+
+  // Emptied first, so stale pictures cannot pass as new.
+  rmSync(out, { recursive: true, force: true });
+  mkdirSync(out, { recursive: true });
+  const logsDir = join(out, "logs");
+  const egressLog = join(out, "server-egress.jsonl");
+  writeFileSync(egressLog, "");
+  const { startEgressProxy } = await import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href);
+  const proxy = await startEgressProxy((/** @type {any} */ entry) =>
+    appendFileSync(egressLog, `${JSON.stringify({ at: new Date().toISOString(), who: "subprocess", ...entry })}\n`),
+  );
+
+  /** @type {Record<string, { ok: boolean, detail?: string }>} */
+  const steps = {};
+  /** @type {any[]} */
+  let checks = CHECKS.map(({ id, title }) => ({ id, title, ok: false, status: "not run", retried: false, detail: "The stack did not start." }));
+  let stack = /** @type {any} */ (null);
+  const stopStack = async () => {
+    if (!stack) return;
+    const current = stack;
+    stack = null;
+    await current.supervisor.stop();
+    if (existsSync(join(current.home, ".jobbored", "logs"))) cpSync(join(current.home, ".jobbored", "logs"), join(logsDir, "home"), { recursive: true });
+    rmSync(current.home, { recursive: true, force: true });
+  };
+  const onSignal = (/** @type {NodeJS.Signals} */ signal) => {
+    process.stderr.write(`release check: ${signal}; stopping the servers it started\n`);
+    void stopStack().finally(() => process.exit(1));
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
+  try {
+    stack = await startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl: proxy.url });
+    await stack.supervisor.start();
+    const { evaluateSmoke } = await loadAppConfig();
+    const snap = stack.supervisor.snapshot();
+    const ping = (await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` })).body;
+    const verdict = evaluateSmoke(snap, ping, SOURCE_VERSION);
+    steps.stack = {
+      ok: verdict.ok,
+      detail: verdict.ok
+        ? `dashboard, API and worker running (pids ${stack.supervisor.ownedPids().join(", ")})`
+        : verdict.failures.join("; "),
+    };
+    if (verdict.ok) {
+      const pre = await preflight(ports, SOURCE_VERSION);
+      steps.ping = pre.ping;
+      steps.workflowHealth = pre.workflowHealth;
+      // The journey runs even when a preflight failed, so every check reports
+      // for itself (finding F7): the API-unmounted canary needs RC-6 to run.
+      const run = await runPlaywright(
+        {
+          JOBBORED_RELEASE_CHECK_MODE: "source",
+          JOBBORED_RELEASE_CHECK_DASHBOARD_PORT: String(ports.dashboard),
+          JOBBORED_RELEASE_CHECK_API_PORT: String(ports.api),
+          JOBBORED_RELEASE_CHECK_WORKER_PORT: String(ports.worker),
+          JOBBORED_RELEASE_CHECK_VERSION: SOURCE_VERSION,
+          JOBBORED_RELEASE_CHECK_OUT: out,
+          JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
+          [BREAK_ENV]: breakName,
+        },
+        join(logsDir, "playwright.log"),
+      );
+      const reportPath = join(out, "playwright-report.json");
+      if (existsSync(reportPath)) checks = readPlaywrightResults(JSON.parse(readFileSync(reportPath, "utf8")));
+      else checks = checks.map((c) => ({ ...c, detail: `The journey did not report (exit ${run.code ?? run.signal}).` }));
+      steps.journey = { ok: checks.every((c) => c.ok), detail: `playwright exit ${run.code ?? run.signal}` };
+    }
+  } catch (err) {
+    steps.stack = { ok: false, detail: /** @type {Error} */ (err).message };
+  }
+
+  const owned = stack ? stack.supervisor.ownedPids() : [];
+  try {
+    await stopStack();
+    const busy = [];
+    for (const port of Object.values(ports)) if (await portInUse(port)) busy.push(port);
+    steps.release = busy.length
+      ? { ok: false, detail: `ports still in use after stopping: ${busy.join(", ")}` }
+      : { ok: true, detail: `stopped pids ${owned.join(", ") || "none"}; ports free` };
+  } catch (err) {
+    steps.release = { ok: false, detail: /** @type {Error} */ (err).message };
+  }
+  await proxy.close();
+  process.off("SIGINT", onSignal);
+  process.off("SIGTERM", onSignal);
+
+  const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog) };
+  const report = assembleReport({
+    mode: "source",
+    breakName,
+    app: { path: REPO_ROOT, version: SOURCE_VERSION, packaged: false },
+    ports,
+    seconds: Math.round((Date.now() - started) / 100) / 10,
+    steps,
+    checks,
+    screenshots: readScreenshots(out),
+    network,
+  });
+  writeFileSync(join(out, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  writeFileSync(join(out, "release-check.md"), renderSummary(report));
+  process.stdout.write(`\n${renderSummary(report)}\nreport: ${join(out, "report.json")}\n`);
+  return report.ok ? 0 : 1;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      process.stderr.write(`release check: ${err && err.stack ? err.stack : err}\n`);
+      process.exit(1);
+    },
+  );
+}

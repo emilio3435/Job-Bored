@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/**
+ * Proves the release check can fail (W4 3.5, finding F7). Runs the source
+ * check once per deliberate break and passes only when:
+ *   - the stack started (a startup failure proves nothing about the checks),
+ *   - every named check ran and failed (a skip or "not run" is a canary
+ *     failure, not a pass), with the reason tag the break must cause,
+ *   - the report as a whole is not ok.
+ *
+ *   npm run release-check:canary
+ *
+ * Breaks, source mode only (the driver refuses them with --app):
+ *   switch-off     the fence turns the dossier's page switch off at the end
+ *                  of the real /config.js: RC-1 and RC-5 must fail.
+ *   api-unmounted  the API's workflow variable set to 0: the driver's
+ *                  workflow health step and RC-6 must fail.
+ *   server-egress  the API process reaches out once from Node and once from
+ *                  a subprocess (finding F6): both attempts must be caught by
+ *                  the server fence, and RC-7 must fail on them.
+ */
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
+const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
+const DRIVER = join(REPO_ROOT, "scripts", "desktop-release-check.mjs");
+const OUT_ROOT = join(REPO_ROOT, "desktop", "dist", "release-check-canary");
+
+/**
+ * @typedef {{ check: string, tag: string }} Expectation  a check id (RC-n, or
+ *   a driver step name) and the reason tag its failure detail must carry
+ */
+export const CASES = Object.freeze([
+  {
+    name: "switch-off",
+    expect: [
+      { check: "RC-1", tag: "[RC-1:switch]" },
+      { check: "RC-5", tag: "[RC-5:tabs]" },
+    ],
+  },
+  {
+    name: "api-unmounted",
+    expect: [
+      { check: "workflowHealth", tag: "/api/workflow/health answered 404" },
+      { check: "RC-6", tag: "[RC-6:roles]" },
+    ],
+  },
+  {
+    name: "server-egress",
+    expect: [{ check: "RC-7", tag: "[RC-7:server-egress]" }],
+    egress: ["socket", "proxy"],
+  },
+]);
+
+/**
+ * What one break's report proves, as a list of problems (empty = the canary
+ * saw the check fail the way it must).
+ * @param {{ name: string, expect: Expectation[], egress?: string[] }} kase
+ * @param {any} report
+ */
+export function judgeCase(kase, report) {
+  const problems = [];
+  if (!report) return ["no report.json was written"];
+  if (report.break !== kase.name) problems.push(`report is for break ${report.break || "none"}, not ${kase.name}`);
+  if (!report.steps?.stack?.ok) problems.push(`the stack did not start (${report.steps?.stack?.detail || "no detail"}), so no check was exercised`);
+  if (report.ok !== false) problems.push("the report says ok: the break went unnoticed");
+  for (const { check, tag } of kase.expect) {
+    const rc = report.checks?.find((c) => c.id === check);
+    const step = report.steps?.[check];
+    const seen = rc || step;
+    if (!seen) {
+      problems.push(`${check} is not in the report`);
+      continue;
+    }
+    if (rc && rc.status !== "failed" && rc.status !== "timedOut") {
+      problems.push(`${check} was ${rc.status}, not run-and-failed`);
+      continue;
+    }
+    if (seen.ok) {
+      problems.push(`${check} passed`);
+      continue;
+    }
+    if (!String(seen.detail || "").includes(tag)) problems.push(`${check} failed for another reason: ${seen.detail}`);
+  }
+  for (const kind of kase.egress || []) {
+    if (!(report.network?.serverEgress || []).some((e) => e.kind === kind)) {
+      problems.push(`no ${kind} attempt was recorded by the server fence`);
+    }
+  }
+  return problems;
+}
+
+function main() {
+  let failed = 0;
+  for (const kase of CASES) {
+    const out = join(OUT_ROOT, kase.name);
+    process.stdout.write(`\n== canary: ${kase.name} ==\n`);
+    const run = spawnSync(process.execPath, [DRIVER, "--source", "--out", out], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, JOBBORED_RELEASE_CHECK_BREAK: kase.name },
+      stdio: ["ignore", "pipe", "pipe"],
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const reportPath = join(out, "report.json");
+    const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : null;
+    const problems = judgeCase(kase, report);
+    if (run.status === 0) problems.push("the driver exited 0");
+    const failedChecks = report
+      ? [
+          ...Object.entries(report.steps || {}).filter(([, s]) => !s.ok).map(([n]) => n),
+          ...(report.checks || []).filter((c) => !c.ok).map((c) => `${c.id} (${c.status})`),
+        ]
+      : [];
+    process.stdout.write(`failed as expected? ${problems.length ? "NO" : "yes"}\n`);
+    process.stdout.write(`checks that failed: ${failedChecks.join(", ") || "none"}\n`);
+    for (const { check } of kase.expect) {
+      const c = report?.checks?.find((x) => x.id === check) || report?.steps?.[check];
+      if (c) process.stdout.write(`  ${check}: ${c.detail}\n`);
+    }
+    if (kase.egress) {
+      for (const e of report?.network?.serverEgress || []) process.stdout.write(`  caught: ${e.kind} ${e.host ? `${e.host}:${e.port}` : `${e.method} ${e.target}`} (${e.who})\n`);
+    }
+    if (problems.length) {
+      failed += 1;
+      for (const p of problems) process.stdout.write(`  PROBLEM: ${p}\n`);
+      if (run.stderr) process.stdout.write(run.stderr.slice(-2000));
+    }
+  }
+  process.stdout.write(`\ncanary: ${failed ? `${failed} break(s) were NOT caught` : `all ${CASES.length} breaks were caught`}\n`);
+  return failed ? 1 : 0;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename)) {
+  process.exit(main());
+}
