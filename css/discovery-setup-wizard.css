@@ -17,15 +17,15 @@
   background:
     radial-gradient(
       circle at top left,
-      rgba(89, 203, 137, 0.18),
+      color-mix(in srgb, var(--jb-mint) 18%, transparent),
       transparent 34%
     ),
     radial-gradient(
       circle at top right,
-      rgba(0, 100, 130, 0.16),
+      color-mix(in srgb, var(--jb-navy) 16%, transparent),
       transparent 32%
     ),
-    rgba(248, 250, 252, 0.94);
+    color-mix(in srgb, var(--jb-paper) 94%, transparent);
   backdrop-filter: blur(14px);
 }
 
@@ -37,16 +37,16 @@
   align-items: stretch;
   justify-content: stretch;
   overflow: hidden;
-  border: 1px solid rgba(89, 203, 137, 0.18);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 18%, transparent);
   border-radius: calc(var(--radius-xl) + 0.5rem);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.98) 0%,
-    rgba(248, 250, 252, 0.98) 100%
+    color-mix(in srgb, var(--jb-paper) 98%, transparent) 0%,
+    color-mix(in srgb, var(--jb-paper) 98%, transparent) 100%
   );
   box-shadow:
-    0 30px 60px rgba(15, 23, 42, 0.14),
-    0 10px 20px rgba(15, 23, 42, 0.08);
+    0 30px 60px rgba(var(--jb-shade), 0.14),
+    0 10px 20px rgba(var(--jb-shade), 0.08);
 }
 
 .discovery-setup-wizard::before,
@@ -67,7 +67,7 @@
   left: -5rem;
   background: radial-gradient(
     circle,
-    rgba(89, 203, 137, 0.16),
+    color-mix(in srgb, var(--jb-mint) 16%, transparent),
     transparent 68%
   );
 }
@@ -75,7 +75,7 @@
 .discovery-setup-wizard::after {
   right: -7rem;
   bottom: -8rem;
-  background: radial-gradient(circle, rgba(0, 100, 130, 0.14), transparent 64%);
+  background: radial-gradient(circle, color-mix(in srgb, var(--jb-navy) 14%, transparent), transparent 64%);
 }
 
 .discovery-setup-wizard__scrim {
@@ -148,8 +148,8 @@
   gap: var(--space-2);
   padding: 0.55rem 0.8rem;
   border-radius: 999px;
-  border: 1px solid rgba(89, 203, 137, 0.22);
-  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 22%, transparent);
+  background: color-mix(in srgb, var(--jb-paper) 88%, transparent);
   color: var(--text);
   box-shadow: var(--shadow-sm);
   transition:
@@ -159,8 +159,8 @@
 }
 
 .discovery-setup-wizard__close:hover {
-  background: rgba(89, 203, 137, 0.09);
-  border-color: rgba(89, 203, 137, 0.34);
+  background: color-mix(in srgb, var(--jb-mint) 9%, transparent);
+  border-color: color-mix(in srgb, var(--jb-mint) 34%, transparent);
   transform: translateY(-1px);
 }
 
@@ -174,7 +174,7 @@
   font-size: 1.05rem;
   line-height: 1;
   color: var(--accent-text);
-  background: rgba(89, 203, 137, 0.1);
+  background: color-mix(in srgb, var(--jb-mint) 10%, transparent);
 }
 
 .discovery-setup-wizard__close-label {
@@ -189,8 +189,8 @@
   margin-bottom: var(--space-2);
   border-radius: 999px;
   overflow: hidden;
-  background: rgba(148, 163, 184, 0.12);
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  background: color-mix(in srgb, var(--jb-ink-3) 12%, transparent);
+  box-shadow: inset 0 1px 2px rgba(var(--jb-shade), 0.04);
 }
 
 .discovery-setup-wizard__seg {
@@ -215,7 +215,7 @@
 }
 
 .discovery-setup-wizard__seg + .discovery-setup-wizard__seg {
-  border-left: 1px solid rgba(148, 163, 184, 0.18);
+  border-left: 1px solid color-mix(in srgb, var(--jb-ink-3) 18%, transparent);
 }
 
 .discovery-setup-wizard__seg--first {
@@ -229,21 +229,21 @@
 .discovery-setup-wizard__seg--done {
   background: linear-gradient(
     180deg,
-    rgba(89, 203, 137, 0.22),
-    rgba(89, 203, 137, 0.12)
+    color-mix(in srgb, var(--jb-mint) 22%, transparent),
+    color-mix(in srgb, var(--jb-mint) 12%, transparent)
   );
   color: var(--accent-text);
 }
 
 .discovery-setup-wizard__seg--done + .discovery-setup-wizard__seg {
-  border-left-color: rgba(89, 203, 137, 0.25);
+  border-left-color: color-mix(in srgb, var(--jb-mint) 25%, transparent);
 }
 
 .discovery-setup-wizard__seg--active {
   background: linear-gradient(
     180deg,
-    rgba(89, 203, 137, 0.38),
-    rgba(89, 203, 137, 0.18)
+    color-mix(in srgb, var(--jb-mint) 38%, transparent),
+    color-mix(in srgb, var(--jb-mint) 18%, transparent)
   );
   color: var(--text);
   font-weight: 800;
@@ -257,7 +257,7 @@
 .discovery-setup-wizard__seg:hover:not(:disabled):not(
     .discovery-setup-wizard__seg--active
   ) {
-  background: rgba(89, 203, 137, 0.1);
+  background: color-mix(in srgb, var(--jb-mint) 10%, transparent);
   color: var(--text-muted);
 }
 
@@ -282,11 +282,11 @@
   min-height: 0;
   padding: var(--space-3);
   border-radius: var(--radius-xl);
-  border: 1px solid rgba(89, 203, 137, 0.16);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 16%, transparent);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.96),
-    rgba(248, 250, 252, 0.96)
+    color-mix(in srgb, var(--jb-paper) 96%, transparent),
+    color-mix(in srgb, var(--jb-paper) 96%, transparent)
   );
   box-shadow: var(--shadow-sm);
   overflow: auto;
@@ -329,7 +329,7 @@
 }
 
 .discovery-setup-wizard__back-arrow:hover {
-  background: rgba(89, 203, 137, 0.1);
+  background: color-mix(in srgb, var(--jb-mint) 10%, transparent);
   color: var(--accent-text);
   transform: translateX(-2px);
 }
@@ -409,11 +409,11 @@
   align-items: flex-start;
   padding: var(--space-3) var(--space-3) var(--space-4);
   border-radius: var(--radius-xl);
-  border: 1.5px solid rgba(148, 163, 184, 0.18);
+  border: 1.5px solid color-mix(in srgb, var(--jb-ink-3) 18%, transparent);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.92),
-    rgba(241, 245, 249, 0.88)
+    color-mix(in srgb, var(--jb-paper) 92%, transparent),
+    color-mix(in srgb, var(--jb-paper) 88%, transparent)
   );
   box-shadow: var(--shadow-sm);
   cursor: pointer;
@@ -428,13 +428,13 @@
 
 .discovery-setup-wizard__option-col:hover {
   border-color: var(--accent);
-  box-shadow: 0 2px 12px rgba(89, 203, 137, 0.18);
+  box-shadow: 0 2px 12px color-mix(in srgb, var(--jb-mint) 18%, transparent);
   transform: translateY(-2px);
 }
 
 .discovery-setup-wizard__option-col:active {
   transform: translateY(0);
-  box-shadow: 0 1px 4px rgba(89, 203, 137, 0.12);
+  box-shadow: 0 1px 4px color-mix(in srgb, var(--jb-mint) 12%, transparent);
 }
 
 .discovery-setup-wizard__option-col:focus-visible {
@@ -446,12 +446,12 @@
   border-color: var(--accent);
   background: linear-gradient(
     180deg,
-    rgba(89, 203, 137, 0.08),
-    rgba(89, 203, 137, 0.04)
+    color-mix(in srgb, var(--jb-mint) 8%, transparent),
+    color-mix(in srgb, var(--jb-mint) 4%, transparent)
   );
   box-shadow:
-    0 0 0 2px rgba(89, 203, 137, 0.25),
-    0 2px 12px rgba(89, 203, 137, 0.15);
+    0 0 0 2px color-mix(in srgb, var(--jb-mint) 25%, transparent),
+    0 2px 12px color-mix(in srgb, var(--jb-mint) 15%, transparent);
   transform: translateY(-2px);
 }
 
@@ -484,8 +484,8 @@
   .discovery-setup-wizard__card-kicker {
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--jb-navy, var(--accent));
-  color: var(--jb-ink-inverse, #fff);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
   font-size: var(--text-xs);
   letter-spacing: 0;
   text-transform: none;
@@ -514,7 +514,7 @@
 
 .discovery-setup-wizard__option-col .discovery-setup-wizard__list li {
   padding: 3px 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  border-bottom: 1px solid color-mix(in srgb, var(--jb-ink-3) 8%, transparent);
   color: var(--text-muted);
 }
 
@@ -561,7 +561,7 @@
   width: 2rem;
   border: none;
   border-radius: var(--radius-lg);
-  background: rgba(148, 163, 184, 0.08);
+  background: color-mix(in srgb, var(--jb-ink-3) 8%, transparent);
   color: var(--text-muted);
   font-size: 1.4rem;
   line-height: 1;
@@ -572,7 +572,7 @@
 }
 
 .discovery-setup-wizard__carousel-arrow:hover:not(:disabled) {
-  background: rgba(89, 203, 137, 0.12);
+  background: color-mix(in srgb, var(--jb-mint) 12%, transparent);
   color: var(--accent-text);
 }
 
@@ -626,7 +626,7 @@
   border-radius: 999px;
   border: none;
   padding: 0;
-  background: rgba(148, 163, 184, 0.3);
+  background: color-mix(in srgb, var(--jb-ink-3) 30%, transparent);
   cursor: pointer;
   transition:
     background 150ms var(--ease),
@@ -634,7 +634,7 @@
 }
 
 .discovery-setup-wizard__carousel-dot:hover {
-  background: rgba(89, 203, 137, 0.4);
+  background: color-mix(in srgb, var(--jb-mint) 40%, transparent);
   transform: scale(1.3);
 }
 
@@ -657,11 +657,11 @@
 .discovery-setup-wizard__summary-card {
   padding: var(--space-3);
   border-radius: var(--radius-xl);
-  border: 1px solid rgba(148, 163, 184, 0.18);
+  border: 1px solid color-mix(in srgb, var(--jb-ink-3) 18%, transparent);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.92),
-    rgba(241, 245, 249, 0.88)
+    color-mix(in srgb, var(--jb-paper) 92%, transparent),
+    color-mix(in srgb, var(--jb-paper) 88%, transparent)
   );
   box-shadow: var(--shadow-sm);
 }
@@ -671,59 +671,59 @@
 }
 
 .discovery-setup-wizard__summary-card--hero {
-  border-color: rgba(89, 203, 137, 0.22);
+  border-color: color-mix(in srgb, var(--jb-mint) 22%, transparent);
   background:
     radial-gradient(
       circle at top right,
-      rgba(89, 203, 137, 0.14),
+      color-mix(in srgb, var(--jb-mint) 14%, transparent),
       transparent 42%
     ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.98),
-      rgba(247, 250, 252, 0.94)
+      color-mix(in srgb, var(--jb-paper) 98%, transparent),
+      color-mix(in srgb, var(--jb-paper) 94%, transparent)
     );
 }
 
 .discovery-setup-wizard__summary-card--recovery {
-  border-color: rgba(234, 179, 8, 0.35);
+  border-color: color-mix(in srgb, var(--jb-amber) 35%, transparent);
   background:
     radial-gradient(
       circle at top right,
-      rgba(234, 179, 8, 0.12),
+      color-mix(in srgb, var(--jb-amber) 12%, transparent),
       transparent 42%
     ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.98),
-      rgba(254, 252, 232, 0.94)
+      color-mix(in srgb, var(--jb-paper) 98%, transparent),
+      color-mix(in srgb, var(--jb-paper) 94%, transparent)
     );
 }
 
 .discovery-setup-wizard__summary-card--accent {
-  border-color: rgba(89, 203, 137, 0.2);
+  border-color: color-mix(in srgb, var(--jb-mint) 20%, transparent);
   background:
-    linear-gradient(180deg, rgba(89, 203, 137, 0.1), rgba(255, 255, 255, 0.95)),
-    rgba(255, 255, 255, 0.96);
+    linear-gradient(180deg, color-mix(in srgb, var(--jb-mint) 10%, transparent), color-mix(in srgb, var(--jb-paper) 95%, transparent)),
+    color-mix(in srgb, var(--jb-paper) 96%, transparent);
 }
 
 .discovery-setup-wizard__summary-card--info {
-  border-color: rgba(0, 100, 130, 0.18);
+  border-color: color-mix(in srgb, var(--jb-navy) 18%, transparent);
 }
 
 .discovery-setup-wizard__summary-card--warning {
-  border-color: rgba(245, 158, 11, 0.22);
+  border-color: color-mix(in srgb, var(--jb-amber) 22%, transparent);
   background:
     linear-gradient(
       180deg,
-      rgba(245, 158, 11, 0.09),
-      rgba(255, 255, 255, 0.94)
+      color-mix(in srgb, var(--jb-amber) 9%, transparent),
+      color-mix(in srgb, var(--jb-paper) 94%, transparent)
     ),
-    rgba(255, 255, 255, 0.96);
+    color-mix(in srgb, var(--jb-paper) 96%, transparent);
 }
 
 .discovery-setup-wizard__summary-card--success {
-  border-color: rgba(34, 197, 94, 0.2);
+  border-color: color-mix(in srgb, var(--jb-mint) 20%, transparent);
 }
 
 .discovery-setup-wizard__card-kicker {
@@ -764,7 +764,7 @@
   gap: var(--space-2);
   align-items: start;
   padding: var(--space-2) 0;
-  border-top: 1px solid rgba(148, 163, 184, 0.12);
+  border-top: 1px solid color-mix(in srgb, var(--jb-ink-3) 12%, transparent);
 }
 
 .discovery-setup-wizard__checklist-item:first-child {
@@ -782,20 +782,20 @@
   font-size: 0.85rem;
   font-weight: 800;
   line-height: 1;
-  background: rgba(148, 163, 184, 0.12);
+  background: color-mix(in srgb, var(--jb-ink-3) 12%, transparent);
   color: var(--text-muted);
 }
 
 .discovery-setup-wizard__checklist-item--success
   .discovery-setup-wizard__checklist-icon {
-  background: rgba(34, 197, 94, 0.12);
-  color: #166534;
+  background: color-mix(in srgb, var(--jb-mint) 12%, transparent);
+  color: var(--jb-ok);
 }
 
 .discovery-setup-wizard__checklist-item--warning
   .discovery-setup-wizard__checklist-icon {
-  background: rgba(245, 158, 11, 0.14);
-  color: #92400e;
+  background: color-mix(in srgb, var(--jb-amber) 14%, transparent);
+  color: var(--jb-warn);
 }
 
 .discovery-setup-wizard__checklist-copy {
@@ -835,27 +835,27 @@
 }
 
 .discovery-setup-wizard__chip--info {
-  background: rgba(0, 100, 130, 0.09);
+  background: color-mix(in srgb, var(--jb-navy) 9%, transparent);
   color: var(--accent-text);
-  border-color: rgba(0, 100, 130, 0.14);
+  border-color: color-mix(in srgb, var(--jb-navy) 14%, transparent);
 }
 
 .discovery-setup-wizard__chip--success {
-  background: rgba(34, 197, 94, 0.1);
-  color: #166534;
-  border-color: rgba(34, 197, 94, 0.16);
+  background: color-mix(in srgb, var(--jb-mint) 10%, transparent);
+  color: var(--jb-ok);
+  border-color: color-mix(in srgb, var(--jb-mint) 16%, transparent);
 }
 
 .discovery-setup-wizard__chip--warning {
-  background: rgba(245, 158, 11, 0.1);
-  color: #92400e;
-  border-color: rgba(245, 158, 11, 0.16);
+  background: color-mix(in srgb, var(--jb-amber) 10%, transparent);
+  color: var(--jb-warn);
+  border-color: color-mix(in srgb, var(--jb-amber) 16%, transparent);
 }
 
 .discovery-setup-wizard__chip--muted {
-  background: rgba(148, 163, 184, 0.1);
+  background: color-mix(in srgb, var(--jb-ink-3) 10%, transparent);
   color: var(--text-muted);
-  border-color: rgba(148, 163, 184, 0.16);
+  border-color: color-mix(in srgb, var(--jb-ink-3) 16%, transparent);
 }
 
 .discovery-setup-wizard__copy {
@@ -891,7 +891,7 @@
 
 .discovery-setup-wizard__carousel-col .discovery-setup-wizard__list li {
   padding: var(--space-1) 0;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  border-bottom: 1px solid color-mix(in srgb, var(--jb-ink-3) 10%, transparent);
 }
 
 .discovery-setup-wizard__carousel-col
@@ -922,7 +922,7 @@
 
 /* ── Diagnosis chain ───────────────────────────────── */
 .diag-card {
-  border-left: 3px solid var(--amber-400, #f59e0b);
+  border-left: 3px solid var(--amber-400, var(--jb-amber));
 }
 
 .diag-summary {
@@ -945,7 +945,7 @@
   top: 24px;
   bottom: 12px;
   width: 2px;
-  background: var(--border, #d1d5db);
+  background: var(--border, var(--jb-line));
 }
 
 .diag-chain-row {
@@ -970,18 +970,18 @@
 }
 
 .diag-chain-icon--ok {
-  background: var(--green-100, #dcfce7);
-  color: var(--green-700, #15803d);
+  background: var(--green-100, var(--jb-ok-tint));
+  color: var(--green-700, var(--jb-ok));
 }
 
 .diag-chain-icon--warn {
-  background: var(--amber-100, #fef3c7);
-  color: var(--amber-700, #b45309);
+  background: var(--amber-100, var(--jb-warn-tint));
+  color: var(--amber-700, var(--jb-warn));
 }
 
 .diag-chain-icon--fail {
-  background: var(--red-100, #fee2e2);
-  color: var(--red-700, #b91c1c);
+  background: var(--red-100, var(--jb-err-tint));
+  color: var(--red-700, var(--jb-err));
 }
 
 .diag-chain-copy {
@@ -1011,15 +1011,15 @@
 }
 
 .diag-chain-status--ok {
-  color: var(--green-700, #15803d);
+  color: var(--green-700, var(--jb-ok));
 }
 
 .diag-chain-status--warn {
-  color: var(--amber-700, #b45309);
+  color: var(--amber-700, var(--jb-warn));
 }
 
 .diag-chain-status--fail {
-  color: var(--red-700, #b91c1c);
+  color: var(--red-700, var(--jb-err));
 }
 
 .diag-fix-actions {
@@ -1028,7 +1028,7 @@
   gap: var(--space-2);
   margin-top: var(--space-3);
   padding-top: var(--space-3);
-  border-top: 1px solid var(--border, #e5e7eb);
+  border-top: 1px solid var(--border, var(--jb-line));
 }
 
 .diag-fix-btn {
@@ -1047,15 +1047,15 @@
   margin-top: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-lg);
-  border: 1px solid rgba(245, 158, 11, 0.2);
-  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid color-mix(in srgb, var(--jb-amber) 20%, transparent);
+  background: color-mix(in srgb, var(--jb-amber) 8%, transparent);
 }
 
 .discovery-setup-wizard__callout-text {
   margin: 0;
   font-size: var(--text-sm);
   line-height: 1.55;
-  color: #92400e;
+  color: var(--jb-warn);
 }
 
 .discovery-setup-wizard__assist-card {
@@ -1086,7 +1086,7 @@
   gap: var(--space-3);
   margin-top: var(--space-2);
   padding-top: var(--space-2);
-  border-top: 1px solid rgba(148, 163, 184, 0.18);
+  border-top: 1px solid color-mix(in srgb, var(--jb-ink-3) 18%, transparent);
 }
 
 .discovery-setup-wizard__footer-note {
@@ -1127,8 +1127,8 @@
 .discovery-setup-wizard__btn--primary {
   color: var(--jb-on-accent);
   background: linear-gradient(180deg, var(--accent), var(--accent-hover));
-  border-color: rgba(89, 203, 137, 0.35);
-  box-shadow: 0 10px 18px rgba(89, 203, 137, 0.2);
+  border-color: color-mix(in srgb, var(--jb-mint) 35%, transparent);
+  box-shadow: 0 10px 18px color-mix(in srgb, var(--jb-mint) 20%, transparent);
 }
 
 .discovery-setup-wizard__btn--primary:hover {
@@ -1137,29 +1137,29 @@
 
 .discovery-setup-wizard__btn--secondary {
   color: var(--accent-text);
-  background: rgba(89, 203, 137, 0.09);
-  border-color: rgba(89, 203, 137, 0.2);
+  background: color-mix(in srgb, var(--jb-mint) 9%, transparent);
+  border-color: color-mix(in srgb, var(--jb-mint) 20%, transparent);
 }
 
 .discovery-setup-wizard__btn--secondary:hover {
-  background: rgba(89, 203, 137, 0.16);
+  background: color-mix(in srgb, var(--jb-mint) 16%, transparent);
 }
 
 .discovery-setup-wizard__btn--ghost {
   color: var(--text-muted);
-  background: rgba(255, 255, 255, 0.8);
-  border-color: rgba(148, 163, 184, 0.18);
+  background: color-mix(in srgb, var(--jb-paper) 80%, transparent);
+  border-color: color-mix(in srgb, var(--jb-ink-3) 18%, transparent);
 }
 
 .discovery-setup-wizard__btn--ghost:hover {
-  background: rgba(255, 255, 255, 0.95);
+  background: color-mix(in srgb, var(--jb-paper) 95%, transparent);
   color: var(--text);
 }
 
 .discovery-setup-wizard__btn--destructive {
-  color: #991b1b;
-  background: rgba(254, 242, 242, 0.95);
-  border-color: rgba(239, 68, 68, 0.18);
+  color: var(--jb-err);
+  background: color-mix(in srgb, var(--jb-err-tint) 95%, transparent);
+  border-color: color-mix(in srgb, var(--jb-err) 18%, transparent);
 }
 
 .discovery-setup-wizard__btn:disabled {
@@ -1261,8 +1261,8 @@
   object-fit: contain;
   border-radius: var(--radius-md);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(251, 246, 235, 0.88));
-  border: 1px solid rgba(89, 203, 137, 0.28);
+    linear-gradient(180deg, color-mix(in srgb, var(--jb-paper) 94%, transparent), color-mix(in srgb, var(--jb-paper-2) 88%, transparent));
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 28%, transparent);
   padding: 3px;
   flex: 0 0 auto;
 }
@@ -1325,9 +1325,9 @@
 }
 
 .discovery-setup-wizard__journey-step--current .discovery-setup-wizard__journey-dot {
-  background: var(--jb-navy, var(--text));
+  background: var(--jb-action);
   border-color: var(--jb-navy, var(--text));
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-action);
   box-shadow: 0 0 0 3px var(--jb-mint-soft, rgba(95, 203, 142, 0.25));
 }
 
@@ -1342,20 +1342,20 @@
   font-size: var(--text-sm);
   font-weight: 700;
   text-decoration: none;
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-accent);
   background: linear-gradient(
     135deg,
     var(--jb-mint, #5fcb8e),
     var(--jb-mint-deep, #2f8a5a)
   );
   border-radius: var(--radius-lg);
-  box-shadow: 0 6px 14px rgba(47, 138, 90, 0.28);
+  box-shadow: 0 6px 14px color-mix(in srgb, var(--jb-mint-deep) 28%, transparent);
   transition: transform 0.12s ease, box-shadow 0.12s ease;
 }
 
 .discovery-setup-wizard__keylink:hover {
   transform: translateY(-1px);
-  box-shadow: 0 9px 18px rgba(47, 138, 90, 0.36);
+  box-shadow: 0 9px 18px color-mix(in srgb, var(--jb-mint-deep) 36%, transparent);
 }
 
 /* ============================================================
@@ -1385,7 +1385,7 @@
   border-radius: var(--radius-xl);
   border: 1.5px solid var(--jb-line, var(--border));
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(251, 246, 235, 0.75));
+    linear-gradient(180deg, color-mix(in srgb, var(--jb-paper) 95%, transparent), color-mix(in srgb, var(--jb-paper-2) 75%, transparent));
   cursor: pointer;
   transition:
     transform 0.16s ease,
@@ -1396,7 +1396,7 @@
 .go-live-wizard__path-card:hover {
   transform: translateY(-3px);
   border-color: var(--jb-mint, #5fcb8e);
-  box-shadow: 0 14px 30px rgba(31, 51, 71, 0.12);
+  box-shadow: 0 14px 30px rgba(var(--jb-shade), 0.12);
 }
 
 .go-live-wizard__path-card:focus-visible {
@@ -1405,9 +1405,9 @@
 }
 
 .go-live-wizard__path-card--recommended {
-  border-color: rgba(95, 203, 142, 0.55);
+  border-color: color-mix(in srgb, var(--jb-mint) 55%, transparent);
   background:
-    linear-gradient(180deg, rgba(240, 251, 244, 0.95), rgba(251, 246, 235, 0.8));
+    linear-gradient(180deg, color-mix(in srgb, var(--jb-paper) 95%, transparent), color-mix(in srgb, var(--jb-paper-2) 80%, transparent));
 }
 
 .go-live-wizard__path-card .discovery-setup-wizard__card-kicker {
@@ -1423,7 +1423,7 @@
 }
 
 .go-live-wizard__path-card--recommended .discovery-setup-wizard__card-kicker {
-  color: #fff;
+  color: var(--jb-on-accent);
   background: linear-gradient(
     135deg,
     var(--jb-mint, #5fcb8e),
@@ -1480,12 +1480,12 @@
 
 .go-live-wizard__path-point--pro .go-live-wizard__path-glyph {
   color: var(--jb-mint-deep, #2f8a5a);
-  background: rgba(95, 203, 142, 0.16);
+  background: color-mix(in srgb, var(--jb-mint) 16%, transparent);
 }
 
 .go-live-wizard__path-point--con .go-live-wizard__path-glyph {
   color: var(--jb-coral-deep, #b3553f);
-  background: rgba(216, 122, 95, 0.14);
+  background: color-mix(in srgb, var(--jb-rose) 14%, transparent);
 }
 
 .go-live-wizard__path-choose {
@@ -1517,7 +1517,7 @@
   border-radius: var(--radius-lg);
   border: 1px solid var(--jb-line, var(--border));
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.92), rgba(251, 246, 235, 0.7));
+    linear-gradient(180deg, color-mix(in srgb, var(--jb-paper) 92%, transparent), color-mix(in srgb, var(--jb-paper-2) 70%, transparent));
 }
 
 .enhancements-feature-card__icon {
@@ -1529,8 +1529,8 @@
   flex: 0 0 auto;
   font-size: 20px;
   border-radius: var(--radius-md);
-  background: rgba(95, 203, 142, 0.12);
-  border: 1px solid rgba(95, 203, 142, 0.25);
+  background: color-mix(in srgb, var(--jb-mint) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--jb-mint) 25%, transparent);
 }
 
 .enhancements-feature-card__body {
@@ -1616,15 +1616,15 @@
 
 .discovery-setup-wizard__frame {
   padding: var(--space-5);
-  border-color: rgba(89, 203, 137, 0.22);
+  border-color: color-mix(in srgb, var(--jb-mint) 22%, transparent);
   background: linear-gradient(
     180deg,
-    rgba(255, 255, 255, 0.97),
-    rgba(251, 246, 235, 0.92)
+    color-mix(in srgb, var(--jb-paper) 97%, transparent),
+    color-mix(in srgb, var(--jb-paper-2) 92%, transparent)
   );
   box-shadow:
-    0 1px 2px rgba(31, 51, 71, 0.05),
-    0 12px 32px rgba(31, 51, 71, 0.07);
+    0 1px 2px rgba(var(--jb-shade), 0.05),
+    0 12px 32px rgba(var(--jb-shade), 0.07);
 }
 
 .discovery-setup-wizard__step-title {
@@ -1642,8 +1642,8 @@
 /* Progress rail: warm track, solid-mint done segments with real
    checkmarks, raised active segment. */
 .discovery-setup-wizard__stepper {
-  background: rgba(31, 51, 71, 0.06);
-  box-shadow: inset 0 1px 2px rgba(31, 51, 71, 0.06);
+  background: color-mix(in srgb, var(--jb-navy) 6%, transparent);
+  box-shadow: inset 0 1px 2px rgba(var(--jb-shade), 0.06);
 }
 
 .discovery-setup-wizard__seg {
@@ -1657,7 +1657,7 @@
     var(--jb-mint, #5fcb8e),
     var(--jb-mint-deep, #2f8a5a)
   );
-  color: #fff;
+  color: var(--jb-on-accent);
 }
 
 .discovery-setup-wizard__seg--done .discovery-setup-wizard__seg-label::before {
@@ -1665,11 +1665,11 @@
 }
 
 .discovery-setup-wizard__seg--active {
-  background: #fff;
+  background: var(--jb-paper);
   color: var(--jb-navy, var(--text));
   box-shadow:
     0 -2px 0 var(--jb-mint, #5fcb8e) inset,
-    0 2px 8px rgba(31, 51, 71, 0.1);
+    0 2px 8px rgba(var(--jb-shade), 0.1);
 }
 
 /* Footer: the primary action lifts like every other brand button. */
@@ -1681,7 +1681,7 @@
 
 .discovery-setup-wizard__footer .btn-modal-primary:hover {
   transform: translateY(-2px);
-  box-shadow: 0 10px 22px rgba(47, 138, 90, 0.28);
+  box-shadow: 0 10px 22px color-mix(in srgb, var(--jb-mint-deep) 28%, transparent);
 }
 
 /* Keylink pills: defeat the scoped anchor color rule in all states
@@ -1690,5 +1690,292 @@
 .discovery-setup-wizard a.discovery-setup-wizard__keylink:visited,
 .discovery-setup-wizard a.discovery-setup-wizard__keylink:hover,
 .discovery-setup-wizard a.discovery-setup-wizard__keylink:active {
-  color: #fff;
+  color: var(--jb-on-accent);
+}
+
+/* ============================================
+   PAINT O — Fresh ink (SPEC §2.3) for the shared wizard chassis
+   ------------------------------------------------------------
+   The discovery, go-live and one-flow wizards share this chassis.
+   The modal floats (ink edge + float shadow, no hard offset); the
+   step frame is a hairline group on the desk; the cards inside it
+   are the one edged level (rest shadow, pressable ones lift); every
+   button family here looks like the kit's .jb-btn. Appended last so
+   it wins at equal specificity; class names are unchanged (§0.7).
+   ============================================ */
+
+.discovery-setup-wizard-root {
+  background: color-mix(in srgb, var(--jb-paper-2) 92%, transparent);
+  backdrop-filter: blur(6px);
+}
+
+.discovery-setup-wizard {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-float);
+}
+
+.discovery-setup-wizard::before,
+.discovery-setup-wizard::after {
+  display: none;
+}
+
+/* The exit: a secondary kit button. */
+.discovery-setup-wizard__close {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
+}
+
+.discovery-setup-wizard__close-icon {
+  color: var(--jb-navy);
+  background: var(--jb-paper-3);
+}
+
+/* Step frame: a nested group, hairline and desk fill (edge budget). */
+.discovery-setup-wizard__frame {
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper-2);
+  box-shadow: none;
+}
+
+/* The cards inside the frame are the one edged level. */
+.discovery-setup-wizard__option-col,
+.discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col,
+.discovery-setup-wizard__summary-card,
+.go-live-wizard__path-card,
+.enhancements-feature-card {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
+}
+
+/* Tinted summary variants keep their meaning in the fill, not the edge. */
+.discovery-setup-wizard__summary-card--hero,
+.discovery-setup-wizard__summary-card--accent,
+.discovery-setup-wizard__summary-card--success {
+  border-color: var(--jb-edge);
+  background: var(--jb-mint-soft);
+}
+
+.discovery-setup-wizard__summary-card--recovery,
+.discovery-setup-wizard__summary-card--warning {
+  border-color: var(--jb-edge);
+  background: var(--jb-warn-tint);
+}
+
+.discovery-setup-wizard__summary-card--info {
+  border-color: var(--jb-edge);
+  background: var(--jb-info-tint);
+}
+
+/* A card inside a card is a hairline group, never a second sticker. */
+.discovery-setup-wizard__summary-card .discovery-setup-wizard__summary-card,
+.discovery-setup-wizard__carousel-col .discovery-setup-wizard__summary-card {
+  border: 1px solid var(--jb-line);
+  background: var(--jb-paper-2);
+  box-shadow: none;
+}
+
+/* Pressable cards: lift on hover, push into the shadow on press. */
+.discovery-setup-wizard__option-col,
+.go-live-wizard__path-card {
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
+}
+
+.discovery-setup-wizard__option-col:hover,
+.discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col:hover,
+.go-live-wizard__path-card:hover {
+  border-color: var(--jb-edge);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.discovery-setup-wizard__option-col:active,
+.go-live-wizard__path-card:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.discovery-setup-wizard__option-col--selected,
+.discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col--selected {
+  border-color: var(--jb-edge);
+  background: var(--jb-mint-soft);
+  box-shadow: var(--jb-shadow-pop);
+  transform: none;
+}
+
+.discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col--recommended,
+.go-live-wizard__path-card--recommended {
+  border-color: var(--jb-edge);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.go-live-wizard__path-card--recommended {
+  background: var(--jb-paper);
+}
+
+.go-live-wizard__path-card--recommended .discovery-setup-wizard__card-kicker {
+  background: var(--jb-mint);
+  color: var(--jb-on-accent);
+}
+
+.go-live-wizard__path-card .discovery-setup-wizard__card-kicker {
+  background: var(--jb-paper-3);
+}
+
+.go-live-wizard__path-card:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+/* Buttons — every family here wears the kit's .jb-btn recipe. */
+.discovery-setup-wizard__btn,
+.discovery-setup-wizard .btn-modal-primary,
+.discovery-setup-wizard .btn-modal-secondary,
+.discovery-setup-wizard__keylink {
+  min-height: 40px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  font-family: var(--jb-font-body);
+  font-weight: 600;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
+}
+
+.discovery-setup-wizard__btn--primary,
+.discovery-setup-wizard .btn-modal-primary,
+.discovery-setup-wizard__footer .btn-modal-primary {
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  border-color: var(--jb-edge);
+}
+
+.discovery-setup-wizard__btn--primary:hover:not(:disabled),
+.discovery-setup-wizard .btn-modal-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  opacity: 1;
+}
+
+.discovery-setup-wizard__keylink,
+.discovery-setup-wizard a.discovery-setup-wizard__keylink,
+.discovery-setup-wizard a.discovery-setup-wizard__keylink:visited,
+.discovery-setup-wizard a.discovery-setup-wizard__keylink:hover,
+.discovery-setup-wizard a.discovery-setup-wizard__keylink:active {
+  background: var(--jb-accent);
+  color: var(--jb-on-accent);
+}
+
+.discovery-setup-wizard__btn--secondary {
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+}
+
+.discovery-setup-wizard__btn--secondary:hover:not(:disabled),
+.discovery-setup-wizard .btn-modal-secondary:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+}
+
+.discovery-setup-wizard__btn--ghost {
+  background: transparent;
+  color: var(--jb-navy);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.discovery-setup-wizard__btn--ghost:hover:not(:disabled) {
+  background: var(--jb-paper-3);
+  color: var(--jb-navy);
+}
+
+.discovery-setup-wizard__btn--destructive {
+  background: var(--jb-paper);
+  color: var(--jb-err);
+  border-color: var(--jb-edge);
+}
+
+.discovery-setup-wizard__btn--destructive:hover:not(:disabled) {
+  background: var(--jb-err-tint);
+}
+
+.discovery-setup-wizard__btn:hover:not(:disabled):not(.discovery-setup-wizard__btn--ghost),
+.discovery-setup-wizard .btn-modal-primary:hover:not(:disabled),
+.discovery-setup-wizard .btn-modal-secondary:hover:not(:disabled),
+.discovery-setup-wizard__footer .btn-modal-primary:hover:not(:disabled),
+.discovery-setup-wizard__keylink:hover,
+.discovery-setup-wizard__close:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.discovery-setup-wizard__btn:active:not(:disabled):not(.discovery-setup-wizard__btn--ghost),
+.discovery-setup-wizard .btn-modal-primary:active:not(:disabled),
+.discovery-setup-wizard .btn-modal-secondary:active:not(:disabled),
+.discovery-setup-wizard__keylink:active,
+.discovery-setup-wizard__close:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.discovery-setup-wizard__btn:focus-visible,
+.discovery-setup-wizard .btn-modal-primary:focus-visible,
+.discovery-setup-wizard .btn-modal-secondary:focus-visible,
+.discovery-setup-wizard__keylink:focus-visible,
+.discovery-setup-wizard__close:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+.discovery-setup-wizard__btn:disabled,
+.discovery-setup-wizard__btn[aria-disabled="true"] {
+  opacity: 0.5;
+  box-shadow: var(--jb-shadow-rest);
+  transform: none;
+}
+
+/* Progress (the legacy wizards' stepper): flat fills, no gradients. */
+.discovery-setup-wizard__seg--done {
+  background: var(--jb-mint);
+  color: var(--jb-on-accent);
+}
+
+.discovery-setup-wizard__seg--active {
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+}
+
+/* Reduced motion: the shadow still answers, nothing moves. */
+@media (prefers-reduced-motion: reduce) {
+  .discovery-setup-wizard__btn:hover,
+  .discovery-setup-wizard__btn:active,
+  .discovery-setup-wizard .btn-modal-primary:hover,
+  .discovery-setup-wizard .btn-modal-primary:active,
+  .discovery-setup-wizard .btn-modal-secondary:hover,
+  .discovery-setup-wizard .btn-modal-secondary:active,
+  .discovery-setup-wizard__keylink:hover,
+  .discovery-setup-wizard__keylink:active,
+  .discovery-setup-wizard__close:hover,
+  .discovery-setup-wizard__close:active,
+  .discovery-setup-wizard__option-col:hover,
+  .discovery-setup-wizard__option-col:active,
+  .go-live-wizard__path-card:hover,
+  .go-live-wizard__path-card:active {
+    transform: none;
+  }
 }
