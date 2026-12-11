@@ -301,7 +301,8 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       break;
     case "approval": {
       const outcome = dependencies.validateApproval?.({ handoff: role.applying?.handoff, approval: input, now: () => new Date(now) });
-      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.approval || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
+      /* An audit saved before owner wording was tracked can't back an approval. */
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !Number.isInteger(role.applying?.audit?.ownerWording) || !outcome?.ok || !outcome.approval || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
         throw workflowError(outcome?.code || "workflow_approval_blocked", outcome?.detail || "Review the current form and materials before approving.");
       }
       role.applying.approval = outcome.approval;
@@ -311,7 +312,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if (role.receipt && role.receipt.confirmationId === input.confirmationId && role.receipt.version === input.version) break;
       if (role.receipt) throw workflowError("workflow_receipt_exists", "This role already has a submission receipt.");
       const outcome = dependencies.validateReceipt?.({ handoff: role.applying?.handoff, approval: role.applying?.approval, receipt: input, now: () => new Date(now) });
-      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !outcome?.ok || !outcome.receipt || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
+      if (role.stage !== "Researching" || role.applying?.status !== "ready-for-review" || !Number.isInteger(role.applying?.audit?.ownerWording) || !outcome?.ok || !outcome.receipt || [role.jobs.form, role.jobs.audit, role.jobs.draft].some((job) => job && ACTIVE_JOB.has(job.status))) {
         throw workflowError(outcome?.code || "workflow_receipt_blocked", outcome?.detail || "Confirm the approved submission before recording it.");
       }
       role.receipt = outcome.receipt;

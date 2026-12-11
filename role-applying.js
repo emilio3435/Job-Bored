@@ -111,8 +111,10 @@
     var body = "";
     var files = audit && Array.isArray(audit.files) ? audit.files : [];
     var count = files.length || (audit && Number.isInteger(audit.files) ? audit.files : 0);
-    var own = audit && Number.isInteger(audit.ownerWording) ? audit.ownerWording : 0;
-    if (count) body += "<p>" + count + (count === 1 ? " exact export checked against your evidence" : " exact exports checked against your evidence") +
+    var tracked = audit && Number.isInteger(audit.ownerWording);
+    var own = tracked ? audit.ownerWording : 0;
+    /* An audit saved before owner wording was tracked claims no checked exports. */
+    if (count && tracked) body += "<p>" + count + (count === 1 ? " exact export checked against your evidence" : " exact exports checked against your evidence") +
       (own ? ", except " + (own === 1 ? "one letter paragraph" : own + " letter paragraphs") + " in your own words, which JobBored didn’t check." : ".") + "</p>";
     var issues = audit && Array.isArray(audit.issues) ? audit.issues : [];
     if (issues.length) {

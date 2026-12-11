@@ -252,11 +252,20 @@ export function prepareEditorialMaster({ ledger, candidate, summary, logos = {} 
 }
 
 /** @param {RenderModel} model @param {PdfSession} session */
-async function rasterizeMarks(model, session) {
+export async function rasterizeMarks(model, session) {
   const printModel = structuredClone(model);
-  for (const section of printModel.documents.resume?.sections || []) {
-    for (const entry of section.entries || []) {
-      if (entry.logo) entry.logo.src = await session.rasterize(entry.logo.src);
+  const sections = model.documents.resume?.sections || [];
+  for (const [index, section] of (printModel.documents.resume?.sections || []).entries()) {
+    for (const [at, entry] of (section.entries || []).entries()) {
+      if (!entry.logo) continue;
+      /* A logo that can't be drawn never fails the draft: that employer
+         loses the logo in every format alike and keeps its monogram. */
+      try { entry.logo.src = await session.rasterize(entry.logo.src); }
+      catch {
+        delete entry.logo;
+        const source = sections[index]?.entries?.[at];
+        if (source) delete source.logo;
+      }
     }
   }
   return printModel;

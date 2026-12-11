@@ -8,14 +8,40 @@ import { targetSlug } from "./brand-logos.mjs";
 /* Real employer logos for the résumé entries: the loader reads the local
    cache first and may look a missing one up. A logo never fails a draft;
    an employer without one keeps its monogram. */
+/** @param {{resume: {experience?: unknown[], projects?: unknown[]}}} prepared */
+function resumeEntries(prepared) {
+  return /** @type {Array<{organization: string, logo?: unknown}>} */ ([...(prepared.resume.experience || []), ...(prepared.resume.projects || [])]);
+}
+
+/* Only the employers printed on the résumé are looked up. The logo cache
+   keys a company by its name alone, so two printed employers that share a
+   name but are written differently ("Acme (acme.example.org)" and "Acme
+   (other-acme.example.org)") get no logo rather than one company's logo
+   on both. */
+/** @param {{resume: {experience?: unknown[], projects?: unknown[]}}} prepared */
+function printedEmployers(prepared) {
+  /** @type {Map<string, Set<string>>} */
+  const bySlug = new Map();
+  for (const { organization } of resumeEntries(prepared)) {
+    const name = String(organization || "").trim();
+    const slug = targetSlug(name);
+    if (!name || !slug) continue;
+    bySlug.set(slug, (bySlug.get(slug) || new Set()).add(name.toLowerCase().replace(/\s+/g, " ")));
+  }
+  const ambiguous = new Set([...bySlug].filter(([, names]) => names.size > 1).map(([slug]) => slug));
+  const names = [...new Set(resumeEntries(prepared).map(({ organization }) => String(organization || "").trim()))]
+    .filter((name) => name && targetSlug(name) && !ambiguous.has(targetSlug(name)));
+  return { names, ambiguous };
+}
+
 /**
  * @template {{resume: {experience?: unknown[], projects?: unknown[]}}} T
- * @param {T} prepared @param {Map<string, {src: string, alt: string, shape?: string}>} marks @returns {T}
+ * @param {T} prepared @param {Map<string, {src: string, alt: string, shape?: string}>} marks @param {Set<string>} [ambiguous] @returns {T}
  */
-function attachMarks(prepared, marks) {
-  const entries = /** @type {Array<{organization: string, logo?: unknown}>} */ ([...(prepared.resume.experience || []), ...(prepared.resume.projects || [])]);
-  for (const entry of entries) {
-    const mark = marks.get(targetSlug(entry.organization));
+function attachMarks(prepared, marks, ambiguous = new Set()) {
+  for (const entry of resumeEntries(prepared)) {
+    const slug = targetSlug(entry.organization);
+    const mark = ambiguous.has(slug) ? undefined : marks.get(slug);
     if (mark) entry.logo = { src: mark.src, alt: mark.alt, ...(mark.shape ? { shape: mark.shape } : {}) };
   }
   return prepared;
@@ -149,12 +175,13 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   }
   const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
   const revision = normalizeRevision(input.revision);
-  const employerNames = [...new Set(evidence.employers.map((entry) => entry.name))];
+  const composed = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
+  const printed = printedEmployers(composed);
   /** @type {Map<string, {src: string, alt: string, shape?: string}>} */
-  const marks = new Map(typeof loadMarks === "function"
-    ? (await Promise.resolve().then(() => loadMarks(employerNames)).catch(() => [])).map((/** @type {any} */ mark) => [mark.slug, mark])
+  const marks = new Map(typeof loadMarks === "function" && printed.names.length
+    ? (await Promise.resolve().then(() => loadMarks(printed.names)).catch(() => []) || []).map((/** @type {any} */ mark) => [mark.slug, mark])
     : []);
-  let prepared = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision), marks);
+  let prepared = attachMarks(composed, marks, printed.ambiguous);
   const version = suppliedVersion || input.packetVersion || basename(workDir);
   if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
@@ -165,8 +192,12 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   if (!revision?.resume && rendered.continuation?.page?.length) {
     let fitted = false;
     for (const lines of RESUME_LINES_COMPACT) {
-      const compact = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines), marks);
-      const onePage = await renderPacket({ workDir, packetId, role, dossier, brief, prepared: compact, signal });
+      const compact = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines), marks, printed.ambiguous);
+      /* A compact attempt is optional: if it fails, the good two-page
+         result is printed again rather than the draft being lost. */
+      let onePage;
+      try { onePage = await renderPacket({ workDir, packetId, role, dossier, brief, prepared: compact, signal }); }
+      catch { signal?.throwIfAborted(); continue; }
       if (!onePage.continuation?.page?.length) { prepared = compact; rendered = onePage; fitted = true; break; }
     }
     if (!fitted) rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });

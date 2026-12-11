@@ -242,6 +242,13 @@
         const result = await api("/actions", item);
         if (result.role) cache(sid).roles.set(item.roleId, result.role);
         remove(entry);
+        /* A later action of the same kind that went through supersedes an
+           earlier failure, so its recovery advice stops showing. */
+        for (const older of readEntries(sid)) {
+          if (older.status === "failed" && older.action.roleId === item.roleId && older.action.type === item.type && older.createdAt < entry.createdAt) {
+            try { remove(older); } catch (_) {}
+          }
+        }
         emit(sid, item.roleId);
         if (entry.receipt && writer && typeof writer.removeWorkflowReceipt === "function") {
           void writer.removeWorkflowReceipt(sid, item.actionId).catch(() => {});

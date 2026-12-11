@@ -1172,7 +1172,8 @@
     var edits = s.packet.edits || {};
     var edited = resume ? edits.resumeSelection > 0 : edits.letterParagraphs > 0;
     var canEdit = s.active && s.current && !s.drafting && !s.receipt && !s.applying && !s.transport.offline;
-    var stash = reviseDrafts[m.jobKey];
+    /* Each document keeps its own failed attempt, so working on one never erases the other's. */
+    var stash = reviseDrafts[m.jobKey + "|" + kind];
     var mine = canEdit && stash && stash.packet === s.packet.version && stash.kind === kind ? stash : null;
     var review = s.packet.review || {};
     var guided = review.route && review.route !== "simple-local";
@@ -1241,8 +1242,9 @@
       /* Drafting is deterministic, so a current packet is changed through the
          review editors rather than regenerated to the same result. */
       var reviewable = Boolean(packet.preview && packet.preview.resume && packet.preview.letter && packet.reviewContract >= 2);
-      var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"') : "";
-      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before the current review checks. Create updated documents to read, edit and check them here.</p>';
+      var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"' + (packet.version ? ' data-packet-version="' + attr(packet.version) + '"' : "")) : "";
+      var savedEdits = packet.revision && (packet.revision.resume || packet.revision.letter);
+      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before the current review checks. Create updated documents to read, edit and check them here.' + (savedEdits ? " Your saved edits are kept." : "") + "</p>";
       if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
     }
     return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
@@ -1349,7 +1351,20 @@
     } else if (action === "research") {
       request = workflowRequest(jobKey, "research", {});
     } else if (action === "draft") {
-      request = workflowRequest(jobKey, "draft", { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") });
+      /* Updating saved documents keeps the owner's saved edits and names the
+         packet it replaces, so it can't replace newer documents. */
+      var draftInput = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") };
+      var basePacket = button.getAttribute("data-packet-version");
+      if (basePacket) {
+        draftInput.basePacketVersion = basePacket;
+        var savedRole = workflowRole(jobKey);
+        var saved = savedRole && savedRole.packet && savedRole.packet.version === basePacket && savedRole.packet.revision || {};
+        var carried = {};
+        if (saved.resume) carried.resume = saved.resume;
+        if (saved.letter) carried.letter = saved.letter;
+        if (carried.resume || carried.letter) draftInput.revision = carried;
+      }
+      request = workflowRequest(jobKey, "draft", draftInput);
     } else if (action === "revise" || action === "revise-reset") {
       var review = button.closest("[data-doc-review]");
       var doc = button.getAttribute("data-doc");
@@ -1375,7 +1390,7 @@
          was made from, so it can't replace newer documents. */
       var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version"), basePacketVersion: button.getAttribute("data-packet-version") };
       if (revision.resume || revision.letter) payload.revision = revision;
-      if (action === "revise") reviseDrafts[jobKey] = { packet: payload.basePacketVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
+      if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
       request = workflowRequest(jobKey, "draft", payload);
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
@@ -1747,8 +1762,10 @@
             editor.querySelectorAll("[data-revise-claim]").forEach(function (input) { input.checked = input.getAttribute("data-saved") === "true"; });
             var notice = editor.querySelector(".case__notice");
             if (notice) notice.remove();
-            var panelVersion = edit.closest("[data-doc-review]") && edit.closest("[data-doc-review]").getAttribute("data-packet-version");
-            Object.keys(reviseDrafts).forEach(function (key) { if (reviseDrafts[key].packet === panelVersion) delete reviseDrafts[key]; });
+            var panel = edit.closest("[data-doc-review]");
+            var panelVersion = panel && panel.getAttribute("data-packet-version");
+            var panelDoc = panel && panel.getAttribute("data-doc-review");
+            Object.keys(reviseDrafts).forEach(function (key) { if (reviseDrafts[key].packet === panelVersion && reviseDrafts[key].kind === panelDoc) delete reviseDrafts[key]; });
           }
           editor.hidden = !open;
           toggle.hidden = open;

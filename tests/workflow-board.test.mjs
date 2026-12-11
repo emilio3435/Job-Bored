@@ -266,3 +266,21 @@ test("a dismissal atomically writes the block and supersedes active preparation"
   assert.equal(restore.to, "Researching");
   assert.equal(restore.input.undo, true);
 });
+
+test("B26 (r2): a later draft that goes through clears an earlier refused draft's message", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  const send = h.window.fetch;
+  let refuse = true;
+  h.window.fetch = async (url, options) => {
+    const action = options?.body && JSON.parse(options.body);
+    if (refuse && action?.type === "draft") { refuse = false; return response({ error: "These documents changed since you opened them." }, 409); }
+    return send(url, options);
+  };
+  assert.equal((await h.runtime.request(jobs[2], "draft", { audience: "job", attempt: 1 })).ok, true);
+  await h.runtime.sync();
+  assert.match(h.runtime.statusFor(jobs[2]).error, /changed since you opened them/);
+  assert.equal((await h.runtime.request(jobs[2], "draft", { audience: "job", attempt: 2 })).ok, true);
+  await h.runtime.sync();
+  assert.equal(h.runtime.statusFor(jobs[2]).error, "", "the superseded failure no longer shows");
+});

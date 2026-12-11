@@ -27,19 +27,40 @@ function textTokens(text) {
 /** @param {string} text */
 function tokenString(text) { return textTokens(text).join(" "); }
 
-/* pdftotext drops the hyphen of a compound word broken across lines
-   ("emerging-" / "search" becomes "emergingsearch"). For PDF exports, both
-   the extracted text and the approved wording join hyphenated words, so a
-   line break can't fail an exact claim; every other word must still match. */
-/** @param {string[]} tokens */
-function joinHyphenated(tokens) {
+/* pdftotext drops the hyphen of a compound word broken across lines:
+   "emerging-" at a line end and "search" on the next become one word,
+   "emergingsearch". The raw extraction keeps that hyphen at the line end,
+   so a joined word is split back only where the raw text shows the break.
+   A word printed without its hyphen on one line ("1012" for "10-12") has
+   no break to point to and still fails the exact match. */
+/** @param {string} raw @returns {Array<{left: string, right: string}>} */
+export function pdfLineBreaks(raw) {
+  const lines = String(raw).normalize("NFKC").toLowerCase().split(/\r?\n|\f/u);
+  /** @type {Array<{left: string, right: string}>} */
+  const breaks = [];
+  for (let index = 0; index + 1 < lines.length; index++) {
+    const left = /([\p{L}\p{N}]+)[-\u2010\u2011]\s*$/u.exec(lines[index])?.[1];
+    const right = /^\s*([\p{L}\p{N}]+)/u.exec(lines[index + 1])?.[1];
+    if (left && right) breaks.push({ left, right });
+  }
+  return breaks;
+}
+
+/** @param {string[]} tokens @param {Array<{left: string, right: string}>} breaks */
+export function splitLineBreaks(tokens, breaks) {
+  if (!breaks.length) return tokens;
+  const unused = [...breaks];
   /** @type {string[]} */
   const out = [];
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    const word = (/** @type {string|undefined} */ value) => Boolean(value && /^[\p{L}\p{N}]+$/u.test(value));
-    if (token === "-" && word(out.at(-1)) && word(tokens[index + 1])) { out[out.length - 1] += tokens[++index]; continue; }
-    out.push(token);
+  for (const token of tokens) {
+    let split = false;
+    if (/^[\p{L}\p{N}]{2,}$/u.test(token)) {
+      for (let at = 1; at < token.length && !split; at++) {
+        const index = unused.findIndex(({ left, right }) => left.endsWith(token.slice(0, at)) && right.startsWith(token.slice(at)));
+        if (index >= 0) { out.push(token.slice(0, at), "-", token.slice(at)); unused.splice(index, 1); split = true; }
+      }
+    }
+    if (!split) out.push(token);
   }
   return out;
 }
@@ -78,7 +99,7 @@ function extractWith(command, args, bytes, signal) {
   });
 }
 
-/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[]}>} */
+/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[], breaks?: Array<{left: string, right: string}>}>} */
 export async function extractWorkflowArtifact(bytes, format, signal) {
   signal?.throwIfAborted();
   if (format === "docx") {
@@ -86,14 +107,15 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
   }
   if (format === "pdf") {
     if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("Invalid PDF.");
-    const [body, linkTable] = await Promise.all([
+    const [body, raw, linkTable] = await Promise.all([
       extractWith("pdftotext", ["-enc", "UTF-8", "-", "-"], bytes, signal),
+      extractWith("pdftotext", ["-raw", "-enc", "UTF-8", "-", "-"], bytes, signal),
       extractWith("pdfinfo", ["-url", "-"], bytes, signal),
     ]);
     const lines = String(body).split(/[\r\n\f]+/u);
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
     const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [] };
+    return { lines, links, issues: [], breaks: pdfLineBreaks(String(raw)) };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();
@@ -114,15 +136,15 @@ function canonicalLink(value) {
   } catch { return ""; }
 }
 
-/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId */
-function matchSpans(lines, expected, presentation, fileId, pdf = false) {
-  const tokenString = (/** @type {string} */ text) => (pdf ? joinHyphenated(textTokens(text)) : textTokens(text)).join(" ");
+/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId @param {Array<{left: string, right: string}>} [breaks] PDF line-end hyphen breaks from the raw extraction */
+function matchSpans(lines, expected, presentation, fileId, breaks = []) {
+  const tokenString = (/** @type {string} */ text) => textTokens(text).join(" ");
   /** @type {Issue[]} */
   const issues = [];
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
   const kept = textTokens(lines.filter((line) => !/^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line)).join(" "));
-  const tokens = pdf ? joinHyphenated(kept) : kept;
+  const tokens = splitLineBreaks(kept, breaks);
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
     if (key) matching.set(key, { phrase: key, count: 0 });
@@ -204,7 +226,7 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     sha256 = workflowSha256(bytes);
     if (sha256 !== file.sha256) issues.push({ status: "conflicts-with-source", code: "file_changed", message: "This copy changed after rendering. Restore it or create a new version and review it again.", fileId: file.id });
     const extracted = await extractWorkflowArtifact(bytes, file.format, signal);
-    const checked = matchSpans(extracted.lines, expected, presentation, file.id, file.format === "pdf");
+    const checked = matchSpans(extracted.lines, expected, presentation, file.id, extracted.breaks || []);
     issues.push(...checked.issues);
     for (const issue of extracted.issues) issues.push({ status: "conflicts-with-source", code: "unsafe_document_structure", message: issue, fileId: file.id });
     const approved = new Set(approvedLinks.map(canonicalLink).filter(Boolean));

@@ -183,7 +183,7 @@ test("round-1 repairs: raw paragraph length, bound resets, and no approval while
   const reset = action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-0" });
   assert.equal(reset.input.basePacketVersion, "packet-0");
   assert.throws(() => applyWorkflowAction(stored(), reset, NOW), /changed since you opened them/, "a reset made from an older packet can't replace newer documents");
-  const ready = stored({ applying: { status: "ready-for-review", handoff: { version: "h-1" }, approval: null }, jobs: { research: null, draft: { status: "queued" }, form: null, audit: null } });
+  const ready = stored({ applying: { status: "ready-for-review", handoff: { version: "h-1" }, approval: null, audit: { status: "verified", files: [], ownerWording: 0 } }, jobs: { research: null, draft: { status: "queued" }, form: null, audit: null } });
   const ok = { validateApproval: () => ({ ok: true, approval: { version: "h-1", grants: ["profile"] } }), validateReceipt: () => ({ ok: true, receipt: { version: "h-1", confirmationId: "c-1" } }) };
   assert.throws(() => applyWorkflowAction(ready, action("approval", { version: "h-1", grants: ["profile"] }, 4), NOW, ok), /Review the current form/);
   assert.throws(() => applyWorkflowAction(ready, action("receipt", { version: "h-1", confirmationId: "c-1" }, 5), NOW, ok), /Confirm the approved submission/);
@@ -206,4 +206,81 @@ test("the summary line isn't repeated as a bullet, and overlapping lines aren't 
   const picked = buildWorkflowResume(evidence, workflowBrief(role, dossier), { selection: ["budget", "budget-again", "weekly"] });
   const chosen = picked.experience.flatMap((entry) => entry.bullets.map((span) => span.claimId)).concat(picked.summary.claimId);
   assert.ok(chosen.includes("budget") && chosen.includes("budget-again"), "the owner's own selection keeps both");
+});
+
+test("B11 (r2): an audit saved before owner wording was tracked can't back an approval or a receipt", () => {
+  const ok = { validateApproval: () => ({ ok: true, approval: { version: "h-1", grants: ["profile"] } }), validateReceipt: () => ({ ok: true, receipt: { version: "h-1", confirmationId: "c-1" } }) };
+  const idle = { research: null, draft: null, form: null, audit: null };
+  const legacy = stored({ applying: { status: "ready-for-review", handoff: { version: "h-1" }, approval: null, audit: { status: "verified", files: [{ id: "resume-pdf", sha256: "a".repeat(64) }] } }, jobs: idle });
+  assert.throws(() => applyWorkflowAction(legacy, action("approval", { version: "h-1", grants: ["profile"] }, 6), NOW, ok), /Review the current form/);
+  assert.throws(() => applyWorkflowAction(legacy, action("receipt", { version: "h-1", confirmationId: "c-1" }, 7), NOW, ok), /Confirm the approved submission/);
+  const tracked = stored({ applying: { status: "ready-for-review", handoff: { version: "h-1" }, approval: null, audit: { status: "verified", files: [{ id: "resume-pdf", sha256: "a".repeat(64) }], ownerWording: 0 } }, jobs: idle });
+  assert.equal(applyWorkflowAction(tracked, action("approval", { version: "h-1", grants: ["profile"] }, 8), NOW, ok).applying.approval.version, "h-1");
+});
+
+test("B24 (r2): a PDF word is split back at a hyphen only where the raw text shows a line break", async () => {
+  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
+  const broken = pdfLineBreaks("peers on emerging-\nsearch strategy.");
+  assert.deepEqual(splitLineBreaks(["peers", "on", "emergingsearch", "strategy"], broken), ["peers", "on", "emerging", "-", "search", "strategy"]);
+  assert.deepEqual(splitLineBreaks(["managed", "1012", "accounts"], pdfLineBreaks("Managed 1012 accounts")), ["managed", "1012", "accounts"], "a missing hyphen on one line stays a mismatch");
+  assert.deepEqual(splitLineBreaks(["resign", "the", "accounts"], pdfLineBreaks("resign the accounts\nnext line")), ["resign", "the", "accounts"]);
+  assert.deepEqual(splitLineBreaks(["resign"], pdfLineBreaks("re-\nsign")), ["re", "-", "sign"]);
+});
+
+test("B27/B29/B30/B31 (r2): logos are looked up only for printed employers, same-name employers get none, a one-project résumé drafts, and a failed compact try keeps the good draft", async (t) => {
+  const ledger = { ...LEDGER, employers: [
+    ...LEDGER.employers,
+    { id: "acme-a", name: "Acme (acme.example.org)", scope: "employment", title: "Analyst", start: "2016", end: "2017" },
+    { id: "acme-b", name: "Acme (other-acme.example.org)", scope: "employment", title: "Analyst", start: "2015", end: "2016" },
+    { id: "excluded", name: "Excluded Employer (excluded.example.org)", scope: "employment", title: "Analyst", start: "2014", end: "2015" },
+  ], claims: [
+    ...LEDGER.claims,
+    { id: "acme-a-line", kind: "achievement", verified: true, employerId: "acme-a", text: "Kept the weekly campaign report on time.", sourceRefs: ["resume#acme-a"] },
+    { id: "acme-b-line", kind: "achievement", verified: true, employerId: "acme-b", text: "Checked the monthly attribution report.", sourceRefs: ["resume#acme-b"] },
+  ] };
+  const { directory, office, evidence } = await inputs(t, ledger);
+  const { role, dossier } = opportunity(evidence);
+  const asked = [];
+  let printed = null;
+  const { targetSlug } = await import("../server/brand-logos.mjs");
+  const loadMarks = async (names) => { asked.push(...names); return names.map((name) => ({ slug: targetSlug(name), src: "data:image/png;base64,iVBORw0KGgo=", alt: name + " logo" })); };
+  await prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office }, workDir: join(directory, "marks"), loadMarks,
+    renderPacket: async (args) => { printed = args.prepared; return renderWithoutPdf(args); } });
+  assert.ok(!asked.some((name) => /Excluded/.test(name)), "an employer not on the résumé is never looked up");
+  assert.ok(!asked.some((name) => /Acme/.test(name)), "two employers sharing a name are not looked up");
+  const logoOf = (name) => printed.resume.experience.find((entry) => entry.organization.startsWith(name))?.logo;
+  assert.ok(logoOf("Juniper Labs"), "a printed employer gets its logo");
+  assert.equal(logoOf("Acme"), undefined);
+
+  const project = { contract: LEDGER.contract, ledgerHash: "sha256:5678", sources: LEDGER.sources,
+    employers: [{ id: "side", name: "Side Project", scope: "project", title: "Builder", start: "2025" }],
+    claims: [{ id: "side-line", kind: "achievement", verified: true, employerId: "side", text: "Built weekly campaign attribution reporting for a growth team.", sourceRefs: ["resume#side"] }] };
+  const one = await inputs(t, project);
+  const oneRole = opportunity(one.evidence);
+  const packet = await prepareWorkflowDraft({ ...oneRole, packetId: "packet", input: { office: one.office }, workDir: join(one.directory, "project"), renderPacket: renderWithoutPdf });
+  assert.ok(packet.files.length, "a résumé of one project still drafts");
+
+  let calls = 0;
+  const flaky = async (args) => {
+    calls += 1;
+    if (calls === 1) return { ...(await renderWithoutPdf(args)), continuation: { page: ["Cedar Works"], word: [] } };
+    if (calls <= 4) throw Object.assign(new Error("Check the exported PDF page count."), { code: "editorial_pdf_invalid" });
+    return { ...(await renderWithoutPdf(args)), continuation: { page: ["Cedar Works"], word: [] } };
+  };
+  const kept = await prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office }, workDir: join(directory, "flaky"), renderPacket: flaky });
+  assert.equal(calls, 5, "every compact try failed, then the full version was printed again");
+  assert.ok(kept.files.length);
+});
+
+test("B28 (r2): a logo that can't be drawn drops out of every format instead of failing the draft", async () => {
+  const { rasterizeMarks } = await import("../server/workflow-editorial-packet.mjs");
+  const model = { documents: { resume: { sections: [{ entries: [
+    { org: "Broken Mark", logo: { src: "data:image/svg+xml;base64,PHN2Zz4=", alt: "Broken Mark logo" } },
+    { org: "Good Mark", logo: { src: "data:image/png;base64,iVBORw0KGgo=", alt: "Good Mark logo" } },
+  ] }] } } };
+  const session = { rasterize: async (src) => { if (/svg/.test(src)) throw new Error("decode failed"); return src; } };
+  const print = await rasterizeMarks(model, session);
+  assert.equal(print.documents.resume.sections[0].entries[0].logo, undefined);
+  assert.equal(model.documents.resume.sections[0].entries[0].logo, undefined, "the Word model drops it too");
+  assert.ok(print.documents.resume.sections[0].entries[1].logo);
 });

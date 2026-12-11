@@ -262,4 +262,54 @@ describe("workflow dossier says only what its data establishes", () => {
     assert.equal(sent[1].input.basePacketVersion, "packet-7", "a reset is bound to its packet too");
     assert.equal(sent[1].input.revision, undefined);
   });
+
+  it("B25/B32 (r2): updating an older packet keeps saved edits and names it; cancelling one editor keeps the other's failed attempt", async () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const legacy = { version: "packet-old", dossierVersion: "dossier-1", audience: "job", files, revision: { resume: { claimIds: ["c-1"] }, letter: { paragraphs: ["My saved words."] } } };
+    const html = render(model({ role: { dossier: ready(), packet: legacy, jobs: {} }, transport: {} }));
+    assert.match(html, /data-action="workflow-draft"[^>]*data-packet-version="packet-old"[^>]*>Create updated documents/);
+    assert.match(html, /Your saved edits are kept\./);
+    const sent = [];
+    WIN.JobBoredApp = { core: { getJobByStableKey: () => ({ id: "job-1" }) } };
+    WIN.JBRoleWorkflow = { getRole: () => ({ packet: legacy }), request: (job, type, input) => { sent.push({ type, input }); return Promise.resolve({ ok: true }); } };
+    const attrs = { "data-dossier-version": "dossier-1", "data-packet-version": "packet-old" };
+    const region = { querySelector: () => null };
+    Case.handleWorkflowClick(region, { getAttribute: (name) => attrs[name] ?? null, closest: () => null, disabled: false }, "draft", "job-1");
+    await Promise.resolve();
+    assert.equal(sent[0].input.basePacketVersion, "packet-old");
+    assert.equal(JSON.stringify(sent[0].input.revision), JSON.stringify(legacy.revision));
+
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
+      letter: { salutation: "Hi,", paragraphs: [{ text: "Saved opening.", owner: false }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [{ organization: "Sample Studio", title: "Analyst", claims: [{ id: "c-1", text: "Ran weekly reporting.", included: true }] }],
+    };
+    const packet = { version: "packet-9", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {}, reviewContract: 2 };
+    WIN.JBRoleWorkflow = { getRole: () => ({ packet }), request: (job, type, input) => { sent.push({ type, input }); return Promise.resolve({ ok: true }); } };
+    const areas = [{ value: "Failed letter attempt." }];
+    const review = { querySelectorAll: (sel) => /paragraph/.test(sel) ? areas : [] };
+    const letterAttrs = { "data-doc": "coverLetter", "data-dossier-version": "dossier-1", "data-packet-version": "packet-9" };
+    Case.handleWorkflowClick(region, { getAttribute: (name) => letterAttrs[name] ?? null, closest: (sel) => /doc-review/.test(sel) ? review : null, disabled: false }, "revise", "job-1");
+    await Promise.resolve();
+    let click = null;
+    const page = { dataset: { casePhase: "posting" }, querySelectorAll: () => [], addEventListener(type, fn) { if (type === "click") click = fn; } };
+    const mount = { innerHTML: "", closest: () => null, matches: () => false, querySelector: (sel) => /applying/.test(sel) ? null : page };
+    const failed = model({ role: { dossier: ready(), packet, jobs: { draft: { status: "failed", error: "Refused." } } }, transport: {} });
+    Case.render(mount, failed);
+    assert.match(mount.innerHTML, />Failed letter attempt\.<\/textarea>/);
+    const cancelIn = (doc) => {
+      const panel = { getAttribute: (name) => ({ "data-packet-version": "packet-9", "data-doc-review": doc })[name] ?? null };
+      const toggle = { hidden: true, setAttribute() {}, focus() {} };
+      const editor = { hidden: false, querySelectorAll: () => [], querySelector: (sel) => /notice/.test(sel) ? null : null };
+      const box = { querySelector: (sel) => /editor/.test(sel) ? editor : /doc-edit/.test(sel) ? toggle : null };
+      const cancel = { hasAttribute: () => false, closest: (sel) => /review-edit/.test(sel) ? box : /doc-review/.test(sel) ? panel : null };
+      click({ target: { closest: (sel) => /doc-tab/.test(sel) ? null : /doc-edit|doc-cancel/.test(sel) ? cancel : null } });
+    };
+    cancelIn("resume");
+    Case.render(mount, failed);
+    assert.match(mount.innerHTML, />Failed letter attempt\.<\/textarea>/, "cancelling the résumé editor keeps the letter's failed attempt");
+    cancelIn("coverLetter");
+    Case.render(mount, failed);
+    assert.doesNotMatch(mount.innerHTML, /Failed letter attempt/, "cancelling the letter editor discards it");
+  });
 });

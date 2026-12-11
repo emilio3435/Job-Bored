@@ -74,13 +74,22 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
   /* The summary already says its line, so the bullets skip it when the
      entry has another line to show. JobBored's own picks also skip a line
      the ledger marks as overlapping one already chosen (two lines carrying
-     the same "$10M+"), keeping the higher-ranked of the two. The owner's
+     the same "$10M+"), keeping the higher-ranked of the two across the
+     whole résumé, whatever order the employers print in. The owner's
      selection is kept as chosen, apart from the summary repeat. */
-  const taken = new Set(master ? [] : [summaryClaim?.id]);
-  const overlaps = (/** @type {ApprovedClaim} */ claim) => [...taken].some((id) => {
-    const other = evidence.claims.find((item) => item.id === id);
-    return (Array.isArray(claim.overlaps) && claim.overlaps.includes(id)) || (Array.isArray(other?.overlaps) && other.overlaps.includes(claim.id));
-  });
+  const overlapping = (/** @type {ApprovedClaim} */ a, /** @type {ApprovedClaim} */ b) =>
+    (Array.isArray(a.overlaps) && a.overlaps.includes(b.id)) || (Array.isArray(b.overlaps) && b.overlaps.includes(a.id));
+  /** @type {ApprovedClaim[]} */
+  const winners = master || !summaryClaim ? [] : [summaryClaim];
+  const suppressed = new Set();
+  if (!master) {
+    for (const { claim } of ranked) {
+      if (claim.id === summaryClaim?.id) continue;
+      if (winners.some((winner) => overlapping(claim, winner))) suppressed.add(claim.id);
+      else winners.push(claim);
+    }
+  }
+  const overlaps = (/** @type {ApprovedClaim} */ claim) => suppressed.has(claim.id);
   /** @param {ApprovedClaim[]} claims @param {number} limit */
   const distinct = (claims, limit) => {
     /** @type {ApprovedClaim[]} */
@@ -88,7 +97,7 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
     for (const claim of claims) {
       if (picked.length >= limit) break;
       if (claim.id === summaryClaim?.id || overlaps(claim)) continue;
-      picked.push(claim); taken.add(claim.id);
+      picked.push(claim);
     }
     /* An entry whose only line is the summary, or overlaps one already
        shown, keeps its heading and prints no bullet. */
@@ -116,7 +125,9 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
     if (!eligible.length) return [];
     const limit = master ? eligible.length : lines.project;
     const chosen = chosenIds ? withoutSummary(eligible.filter((claim) => chosenIds.has(claim.id))) : master ? eligible : distinct(sortClaims(eligible), limit);
-    if (!chosen.length) return [];
+    /* A project whose lines are all in the summary keeps its heading, so a
+       résumé of one project still has a section. */
+    if (!chosen.length) return chosenIds ? [] : [employmentEntry(entry, [], eligible)];
     // In the approved source order, the test description precedes its result.
     return [employmentEntry(entry, eligible.sort((a, b) => evidence.claims.indexOf(a) - evidence.claims.indexOf(b)).filter((claim) => chosen.includes(claim)))];
   });

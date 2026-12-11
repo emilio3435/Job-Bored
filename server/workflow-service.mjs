@@ -63,8 +63,15 @@ function projectRole(role, apiBase) {
   /* An audit saved before owner wording was tracked can't say which lines
      were checked, so it is shown as needing a recheck, never as verified. */
   const audit = role.applying?.audit;
-  const applying = audit && Array.isArray(audit.files) && audit.files.length && !Number.isInteger(audit.ownerWording)
-    ? { ...role.applying, audit: { ...audit, status: "needs-evidence", issues: [...(Array.isArray(audit.issues) ? audit.issues : []), { status: "needs-evidence", code: "audit_predates_owner_check", message: "Recheck the factual audit. It ran before JobBored tracked your own wording separately." }] } }
+  /* Its saved handoff is shown as stale too, so nothing offers approval. */
+  const stale = "The audit ran before JobBored tracked your own wording separately. Recheck the current packet.";
+  const applying = audit && Array.isArray(audit.files) && audit.files.length && !Number.isInteger(audit.ownerWording) && role.applying
+    ? {
+      ...role.applying,
+      ...(role.applying.status === "ready-for-review" ? { status: "stale-audit", approval: null } : {}),
+      ...(role.applying.handoff?.status === "ready-for-review" ? { handoff: { ...role.applying.handoff, status: "stale-audit", detail: stale } } : {}),
+      audit: { ...audit, status: "needs-evidence", issues: [...(Array.isArray(audit.issues) ? audit.issues : []), { status: "needs-evidence", code: "audit_predates_owner_check", message: "Recheck the factual audit. It ran before JobBored tracked your own wording separately." }] },
+    }
     : role.applying;
   return { ...role, jobs, packet, packetHistory, applying };
 }
