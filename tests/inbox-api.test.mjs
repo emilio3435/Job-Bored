@@ -19,6 +19,7 @@ import { GROWTH, CEDAR, HARBOR, SHEET, fakeOperations, row, waitFor } from "./au
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const FOREIGN = "https://foreign.example";
+const STARTUP_BUDGET_MS = Number(process.env.JOBBORED_TEST_STARTUP_MS) || 90_000;
 
 /** @param {number} port */
 function portIsFree(port) {
@@ -66,13 +67,17 @@ async function startApi(t, extraEnv) {
     await rm(home, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${port}`;
-  for (let index = 0; index < 100; index += 1) {
+  /* A wall-clock budget, not a try count: on a loaded host or CI runner a cold start of index.mjs can take
+     well over 15 s, and the old 100-try loop failed healthy children. Each probe is bounded so a stalled
+     socket cannot eat the whole budget. */
+  const deadline = Date.now() + STARTUP_BUDGET_MS;
+  while (Date.now() < deadline) {
     if (child.exitCode !== null) break;
-    const response = await fetch(`${base}/health`).catch(() => null);
+    const response = await fetch(`${base}/health`, { signal: AbortSignal.timeout(3000) }).catch(() => null);
     if (response?.ok) return { base, port };
     await sleep(150);
   }
-  throw new Error(`The API did not start: ${stderr.slice(-800)}`);
+  throw new Error(`The API did not start within ${STARTUP_BUDGET_MS} ms (exit ${child.exitCode}): ${stderr.slice(-800)}`);
 }
 
 /** @param {string} url @param {{ method?: string, origin?: string, body?: unknown, headers?: Record<string, string> }} [options] */

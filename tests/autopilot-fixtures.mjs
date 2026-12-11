@@ -137,7 +137,10 @@ export async function runToEnd(fixture, runId, maxTicks = 200) {
 
 /** @param {() => unknown} read */
 export async function waitFor(read, tries = 200) {
-  for (let index = 0; index < tries; index += 1) {
+  /* Count tries and also keep at least ten seconds of wall clock, so a starved event loop on a loaded host
+     does not turn a slow settle into a failure. */
+  const deadline = Date.now() + Math.max(tries * 10, 10_000);
+  for (let index = 0; index < tries || Date.now() < deadline; index += 1) {
     const value = read();
     if (value) return value;
     await sleep(10);
