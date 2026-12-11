@@ -1728,7 +1728,7 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transition:
     transform var(--jb-transition-fast),
     box-shadow var(--jb-transition-fast);
@@ -1813,14 +1813,14 @@
 .discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col--selected {
   border-color: var(--jb-edge);
   background: var(--jb-mint-soft);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transform: none;
 }
 
 .discovery-setup-wizard__option-grid .discovery-setup-wizard__option-col--recommended,
 .go-live-wizard__path-card--recommended {
   border-color: var(--jb-edge);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .go-live-wizard__path-card--recommended {
@@ -1838,7 +1838,7 @@
 
 .go-live-wizard__path-card:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 /* Buttons — every family here wears the kit's .jb-btn recipe. */
@@ -1851,7 +1851,8 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  /* Shadow hierarchy: secondaries rest; only the primary pops (below). */
+  box-shadow: var(--jb-shadow-rest);
   font-family: var(--jb-font-body);
   font-weight: 600;
   transition:
@@ -1866,6 +1867,7 @@
   background: var(--jb-action);
   color: var(--jb-on-action);
   border-color: var(--jb-edge);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .discovery-setup-wizard__btn--primary:hover:not(:disabled),
@@ -1940,6 +1942,11 @@
 .discovery-setup-wizard__keylink:focus-visible,
 .discovery-setup-wizard__close:focus-visible {
   outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+.discovery-setup-wizard__btn--primary:focus-visible,
+.discovery-setup-wizard .btn-modal-primary:focus-visible {
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
