@@ -1590,7 +1590,9 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
    up to two tag chips (plus a "+N") show at rest. The chips wrap inside the
    card and each one ellipsizes, so nothing spills past the card edge. */
 body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"][data-selected="true"] .pipe-sticker__meta {
-  display: -webkit-box;
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
 }
 
 body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"] .pipe-sticker__detail {

@@ -170,7 +170,7 @@ function fullPipeline() {
   ];
 }
 
-test("should fit all six active stages on screen at 1440 and collapse the closed ones into a chip row (C19)", async ({ page }) => {
+test("should open all six active stages, scroll them inside the board shell at 1440 and collapse the closed ones into a chip row (C19)", async ({ page }) => {
   await bootBoard(page, { width: 1440, height: 900, rows: fullPipeline() });
   const active = ["new", "researching", "applied", "phone-screen", "interviewing", "offer"];
   for (const stage of active) {
@@ -178,8 +178,18 @@ test("should fit all six active stages on screen at 1440 and collapse the closed
     await expect(col).toHaveAttribute("data-collapsed", "false");
     const box = await col.boundingBox();
     expect(box, `${stage} column renders`).not.toBeNull();
-    expect(box.x + box.width, `${stage} column fits inside 1440`).toBeLessThanOrEqual(1440);
+    expect(box.width, `${stage} column keeps its 220 px minimum`).toBeGreaterThanOrEqual(219);
   }
+  // Six 220 px tracks are wider than the content area: the board shell
+  // scrolls sideways, the page does not, and Offer is reachable in the shell.
+  const shell = page.locator(`${REGION} .pipe-shell`);
+  const shellBox = await shell.boundingBox();
+  expect(shellBox.x + shellBox.width, "the board shell stays inside 1440").toBeLessThanOrEqual(1440);
+  await shell.evaluate((el) => { el.scrollLeft = el.scrollWidth; });
+  const offer = await page.locator(`${REGION} .pipe-board .pipe-col[data-stage="offer"]`).boundingBox();
+  expect(offer.x, "Offer scrolls into the shell").toBeGreaterThanOrEqual(shellBox.x - 1);
+  expect(offer.x + offer.width, "Offer ends inside the shell once scrolled").toBeLessThanOrEqual(shellBox.x + shellBox.width + 1);
+  await shell.evaluate((el) => { el.scrollLeft = 0; });
   for (const stage of ["rejected", "passed", "expired"]) {
     await expect(page.locator(`${REGION} .pipe-board .pipe-col[data-stage="${stage}"]`)).toHaveCount(0);
   }
@@ -208,6 +218,36 @@ test("should rest a card at company, fit, title and one place · pay line (TR-16
     const chips = await card.locator(".pipe-sticker__flag:visible, .jb-applied-age:visible").count();
     expect(chips, "at most one status chip").toBeLessThanOrEqual(1);
     const box = await card.boundingBox();
-    expect(box.height, `a resting card is compact at ${size.width}`).toBeLessThanOrEqual(130);
+    // Measured 2026-12-11 (pipeline-card-scan): 135 px at 1440 and 115 px at
+    // 375. The old 130 px cap predates the 44 px foot strip that keeps the
+    // hover tools off the text; 140 px leaves room for font metrics only.
+    expect(box.height, `a resting card is compact at ${size.width}`).toBeLessThanOrEqual(140);
+  }
+});
+
+test("should keep the hover tools clear of a card's title and facts (pipeline-card-scan)", async ({ page }) => {
+  await bootBoard(page, { width: 1440, height: 900, rows: fullPipeline() });
+  expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches), "desktop smoke runs on a fine pointer").toBe(true);
+  for (const stage of ["new", "applied"]) {
+    const card = page.locator(`${REGION} .pipe-sticker[data-stage="${stage}"]`).first();
+    await card.scrollIntoViewIfNeeded();
+    await card.hover();
+    const boxes = await card.evaluate((el) => {
+      const rect = (n) => { const r = n.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height }; };
+      const visible = (n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden"; };
+      const pick = (sel) => [...el.querySelectorAll(sel)].filter(visible).map((n) => ({ sel, ...rect(n) }));
+      return {
+        content: pick(".pipe-sticker__role, .pipe-sticker__meta, .pipe-sticker__detail > span, .jb-applied-age"),
+        tools: pick('.pipe-sticker__edit, .pipe-sticker__favorite, [data-action="move-to-stage"]'),
+      };
+    });
+    expect(boxes.content.length, `${stage} card shows its title and facts`).toBeGreaterThanOrEqual(2);
+    expect(boxes.tools.length, `${stage} card shows its tools on hover`).toBeGreaterThanOrEqual(3);
+    for (const tool of boxes.tools) {
+      for (const c of boxes.content) {
+        const overlap = tool.l < c.r && c.l < tool.r && tool.t < c.b && c.t < tool.b;
+        expect(overlap, `${stage}: ${tool.sel} must not sit on ${c.sel}`).toBe(false);
+      }
+    }
   }
 });

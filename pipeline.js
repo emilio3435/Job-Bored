@@ -1305,7 +1305,7 @@
    *  or "" when it is unknown or the location already says it. */
   function workModeLabel(job) {
     var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
-    var label = WORK_MODE_LABEL[mode] || "";
+    var label = Object.prototype.hasOwnProperty.call(WORK_MODE_LABEL, mode) ? WORK_MODE_LABEL[mode] : "";
     if (!label) return "";
     var location = job && job.location ? String(job.location) : "";
     return WORK_MODE_IN_TEXT[mode].test(location) ? "" : label;
@@ -1321,14 +1321,14 @@
   /** Discovered cards show at most `max` chips (tags first, then the board
    *  source) and fold the rest into a "+N" count, so chips never overflow. */
   function cardChips(job, max) {
-    var seen = {};
+    var seen = new Set();
     var tags = job && job.tags ? String(job.tags).split(/[,;|]/) : [];
     var all = tags.concat(job && job.source ? [String(job.source)] : [])
       .map(function (t) { return String(t).trim(); })
       .filter(function (t) {
         var k = t.toLowerCase();
-        if (!t || seen[k]) return false;
-        seen[k] = true;
+        if (!t || seen.has(k)) return false;
+        seen.add(k);
         return true;
       });
     return { shown: all.slice(0, max), hidden: all.slice(max) };

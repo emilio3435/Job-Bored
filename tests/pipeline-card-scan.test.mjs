@@ -133,6 +133,15 @@ describe("Discovered (new) cards", () => {
     assert.equal(api.cardChips({}, 2).shown.length, 0);
   });
 
+  it("should keep tags that share a name with an Object.prototype key", () => {
+    const { api } = mountBoard([]);
+    const chips = api.cardChips({ tags: "Constructor, Go, SQL", source: "toString" }, 2);
+    assert.deepEqual([...chips.shown], ["Constructor", "Go"]);
+    assert.deepEqual([...chips.hidden], ["SQL", "toString"]);
+    assert.equal(api.cardMetaLine({ workMode: "constructor", location: "Austin, TX" }, ""), "Austin, TX");
+    assert.equal(api.cardMetaLine({ workMode: "__proto__", location: "" }, "$1"), "$1");
+  });
+
   it("should not render the recruiter Next action box or a duplicate salary chip", () => {
     const { region, recruiterCalls } = mountBoard([
       DISCOVERED,
@@ -166,8 +175,8 @@ describe("Discovered (new) cards", () => {
     );
     assert.match(
       pipelineCss,
-      /\.pipe-sticker\[data-stage="new"\]\[data-selected="true"\] \.pipe-sticker__meta \{[^}]*display:\s*-webkit-box;/,
-      "a selected Discovered card keeps its fact line",
+      /\.pipe-sticker\[data-stage="new"\]\[data-selected="true"\] \.pipe-sticker__meta \{[^}]*display:\s*block;[^}]*-webkit-line-clamp:\s*unset;/,
+      "a selected Discovered card keeps its whole fact line, so salary is never clamped away",
     );
   });
 });
