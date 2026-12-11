@@ -51,6 +51,36 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
   );
   const calls: FakeCall[] = [];
   const hooks: Hooks = { beforeWrite: null, onRead: null, failNext: [] };
+  // Typed cells for valueRenderOption=FORMULA reads: formulas, numbers and
+  // booleans as Google returns them. The tab grid holds their formatted text.
+  const rawCells = new Map<string, unknown>();
+  const cellKey = (tab: string, r: number, c: number) => `${tab}!${r},${c}`;
+
+  /** Put a typed cell at an A1 address, e.g. setRawCell("Pipeline!AD1", 2026, "2026"). */
+  function setRawCell(a1: string, raw: unknown, formatted: string): void {
+    const { tab, c0, r0 } = parseA1(a1);
+    write(a1, [[formatted]]);
+    rawCells.set(cellKey(tab, r0, c0), raw);
+  }
+
+  function readRaw(range: string): unknown[][] | null {
+    const { tab, c0, r0, c1, r1 } = parseA1(range);
+    if (!tabs.has(tab)) return null;
+    const rows = tabs.get(tab)!;
+    const out: unknown[][] = [];
+    for (let r = r0; r < Math.min(rows.length, r1 + 1); r += 1) {
+      const cells = rows[r] || [];
+      const row: unknown[] = [];
+      for (let c = c0; c <= Math.min(c1, cells.length - 1); c += 1) {
+        const key = cellKey(tab, r, c);
+        row.push(rawCells.has(key) ? rawCells.get(key) : String(cells[c] ?? ""));
+      }
+      while (row.length && row[row.length - 1] === "") row.pop();
+      out.push(row);
+    }
+    while (out.length && out[out.length - 1].length === 0) out.pop();
+    return out;
+  }
 
   function read(range: string): string[][] | null {
     const { tab, c0, r0, c1, r1 } = parseA1(range);
@@ -76,6 +106,7 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
       vals.forEach((v, j) => {
         while (row.length <= c0 + j) row.push("");
         row[c0 + j] = String(v ?? "");
+        rawCells.delete(cellKey(tab, r0 + i, c0 + j));
       });
     });
   }
@@ -116,6 +147,12 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
     }
     if (kind === "token") return json({ access_token: "fake-access-token", expires_in: 3599 });
     if (kind === "spreadsheets.get") return json({ spreadsheetId: "fake" });
+    if (kind === "values.get" && url.searchParams.get("valueRenderOption") === "FORMULA") {
+      const v = readRaw(range);
+      if (v === null) return new Response("Unable to parse range: " + range, { status: 400 });
+      if (hooks.onRead) await hooks.onRead(range, v as string[][]);
+      return json({ range, values: v });
+    }
     if (kind === "values.get") {
       const v = read(range);
       if (v === null) return new Response("Unable to parse range: " + range, { status: 400 });
@@ -165,7 +202,68 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
     return new Response("unhandled", { status: 404 });
   }
 
-  return { fetchImpl: fetchImpl as typeof fetch, tabs, calls, hooks };
+  return { fetchImpl: fetchImpl as typeof fetch, tabs, calls, hooks, setRawCell };
+}
+
+function columnNumber(ref: string): number {
+  const letters = /^[A-Z]+/.exec(ref)?.[0] || "A";
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n;
+}
+const lastColumnOf = (range: string) =>
+  columnNumber(range.slice(range.lastIndexOf("!") + 1).split(":").at(-1) || "");
+
+/**
+ * Wrap a fake Sheet in a grid of `width` columns: reads or writes past it fail
+ * with Google's 400 "exceeds grid limits", spreadsheets.get reports the width,
+ * and appendDimension grows it (or answers `growStatus`). `growTargets()`
+ * lists the widths each growth request asked for.
+ */
+export function withGrid(
+  sheet: ReturnType<typeof createFakeSheets>,
+  width: number,
+  opts: { growStatus?: number | (() => number | undefined) } = {},
+) {
+  let columns = width;
+  const targets: number[] = [];
+  const limit = () => new Response(`Range exceeds grid limits. Max columns: ${columns}`, { status: 400 });
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const method = String(init.method || "GET").toUpperCase();
+    if (url.hostname === "oauth2.googleapis.com") return sheet.fetchImpl(input, init);
+    if (method === "GET" && /^\/v4\/spreadsheets\/[^/]+$/.test(url.pathname)) {
+      return new Response(JSON.stringify({
+        sheets: [{ properties: { title: "Pipeline", sheetId: 7, gridProperties: { columnCount: columns } } }],
+      }), { status: 200 });
+    }
+    if (method === "POST" && /:batchUpdate$/.test(url.pathname) && !/values:batchUpdate$/.test(url.pathname)) {
+      const grow = JSON.parse(String(init.body || "{}")).requests?.find(
+        (r: { appendDimension?: unknown }) => r.appendDimension,
+      )?.appendDimension;
+      if (grow) {
+        targets.push(columns + grow.length);
+        const status = typeof opts.growStatus === "function" ? opts.growStatus() : opts.growStatus;
+        if (status) return new Response("grow refused", { status });
+        columns += grow.length;
+        return new Response("{}", { status: 200 });
+      }
+    }
+    if (method === "GET" && url.pathname.includes("/values/") &&
+        lastColumnOf(decodeURIComponent(url.pathname.split("/values/")[1] || "")) > columns) return limit();
+    if (method === "GET" && /values:batchGet$/.test(url.pathname) &&
+        url.searchParams.getAll("ranges").some((range) => lastColumnOf(range) > columns)) return limit();
+    if (method !== "GET") {
+      const body = JSON.parse(String(init.body || "{}"));
+      const ranges: string[] = /:append$/.test(url.pathname)
+        ? [decodeURIComponent(url.pathname.split("/values/")[1] || "")]
+        : (body.data || []).map((d: { range: string }) => d.range);
+      const widest = Math.max(0, ...ranges.map(lastColumnOf), ...(body.values || []).map((r: unknown[]) => r.length));
+      if (widest > columns) return limit();
+    }
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  return { fetchImpl, columns: () => columns, growTargets: () => [...targets] };
 }
 
 const ROW_KEYS: Record<string, number> = {

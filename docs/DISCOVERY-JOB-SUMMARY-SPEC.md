@@ -70,7 +70,7 @@ Examples:
 | Input | Summary |
 | --- | --- |
 | `<h2>About Acme</h2><p>Acme is the leading platform for widgets.</p><h2>The role</h2><p>Build accessible tools for designers.</p>` | `Build accessible tools for designers.` |
-| `<p><strong>Who we are</strong></p><p>We are a fintech startup.</p><ul><li>Build accessible tools</li></ul>` | `Build accessible tools` |
+| `<p><strong>Who we are</strong></p><p>We are a fintech startup.</p><p><strong>What you'll do</strong></p><ul><li>Build accessible tools</li></ul>` | `Build accessible tools` |
 | `&lt;p&gt;At Acme, we love widgets.&lt;/p&gt;&lt;p&gt;You will own the billing API.&lt;/p&gt;` (Greenhouse) | `You will own the billing API.` |
 | `About us\nAcme builds rockets.\nResponsibilities:\nDesign flight software.` (plain text) | `Design flight software.` |
 | `<p>Acme is an equal opportunity employer.</p>` | *(empty)* |

@@ -16,6 +16,7 @@ import {
   sanitizeCompensationText,
   toPlainText,
 } from "../browser/selectors/shared.ts";
+import { buildJobSummary, sanitizeJobSummary } from "./job-summary.ts";
 // HOLES R2: remote inference lives in the pre-filter module the server's
 // rescore imports too, so both paths read a job's work mode the same way.
 import {
@@ -221,6 +222,10 @@ export async function normalizeLeadWithDiagnostics(
 
   const location = toPlainText(rawListing.location || "");
   const descriptionText = toPlainText(rawListing.descriptionText || "");
+  // Prefer the provider's structure-aware summary; flattened text is the fallback.
+  const summary =
+    sanitizeJobSummary(rawListing.summaryText) ||
+    buildJobSummary(rawListing.descriptionText || "", { company });
   const compensationText = sanitizeCompensationText(
     rawListing.compensationText || "",
   );
@@ -479,6 +484,7 @@ export async function normalizeLeadWithDiagnostics(
       followUpDate: "",
       talkingPoints,
       logoUrl,
+      summary,
       discoveredAt,
       approvalStatus: "",
       metadata: {

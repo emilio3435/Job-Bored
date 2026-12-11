@@ -173,9 +173,15 @@ if (schema.tabName !== "Pipeline") {
   process.exit(1);
 }
 
-const readmeByLetter = parseReadmePipelineHeaders(readme, schema.columns.length);
+// Worker-managed columns after the schema columns (AD Summary): documented in
+// the README table, never in headerRow or the starter header.
+const workerAppendColumns = Array.isArray(schema.workerAppendColumns) ? schema.workerAppendColumns : [];
+const readmeByLetter = parseReadmePipelineHeaders(
+  readme,
+  schema.columns.length + workerAppendColumns.length,
+);
 
-for (const c of schema.columns) {
+for (const c of [...schema.columns, ...workerAppendColumns]) {
   const fromReadme = readmeByLetter[c.letter];
   if (fromReadme !== c.headerLabel) {
     console.error(
@@ -282,6 +288,26 @@ const MERGE_RULES = new Set(["overwrite", "lockable", "fillIfEmpty", "preserve"]
     console.error(`${WORKER_COLUMNS} is out of date with ${PIPELINE_SCHEMA}; regenerate it.`);
     process.exit(1);
   }
+  workerAppendColumns.forEach((c, i) => {
+    const expectedIndex = schema.columns.length + i;
+    if (c.sheetIndex !== expectedIndex || c.appendOnly !== true || c.discoveryMerge !== "preserve") {
+      console.error(
+        `workerAppendColumns[${i}] must have sheetIndex ${expectedIndex}, appendOnly true and discoveryMerge "preserve".`,
+      );
+      process.exit(1);
+    }
+    if (schema.headerRow.includes(c.headerLabel) || starterHeaders.includes(c.headerLabel)) {
+      console.error(`${c.letter} ${c.headerLabel} is worker-managed; keep it out of headerRow and the starter header.`);
+      process.exit(1);
+    }
+    const constantRe = new RegExp(
+      `\\{ id: "${c.id}", letter: "${c.letter}", headerLabel: "${c.headerLabel}", sheetIndex: ${c.sheetIndex} \\}`,
+    );
+    if (!constantRe.test(generated)) {
+      console.error(`${WORKER_COLUMNS} must declare ${c.letter} ${c.headerLabel} to match ${PIPELINE_SCHEMA} workerAppendColumns.`);
+      process.exit(1);
+    }
+  });
   for (const c of schema.columns) {
     if (!MERGE_RULES.has(c.discoveryMerge)) {
       console.error(`column ${c.letter} needs discoveryMerge in ${[...MERGE_RULES].join(", ")}`);

@@ -595,6 +595,49 @@ export async function getSheetValues(
   return normalizeValues(data.values);
 }
 
+/**
+ * Read a range with valueRenderOption=FORMULA and return the raw JSON cells:
+ * formulas as their text, numbers and booleans as themselves. A cell that
+ * displays nothing (="") still reads as content here, unlike FORMATTED_VALUE.
+ * Used to decide whether a column is truly empty before adopting it.
+ */
+export async function getSheetRawValues(
+  sheetId: string,
+  range: string,
+  token: string,
+  fetchImpl: FetchLike,
+  retry?: RetryOptions,
+): Promise<unknown[][]> {
+  const url = new URL(
+    `${SHEETS_API}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}`,
+  );
+  url.searchParams.set("majorDimension", "ROWS");
+  url.searchParams.set("valueRenderOption", "FORMULA");
+  const response = await sendWithRetry(
+    fetchImpl,
+    url,
+    { headers: authHeaders(token, false) },
+    retry,
+  );
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw new SheetsHttpError(
+      `Failed to read ${range}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
+      response.status,
+      body,
+    );
+  }
+  const data = (await response.json()) as { values?: unknown[][] };
+  return Array.isArray(data.values)
+    ? data.values.map((row) => (Array.isArray(row) ? row : []))
+    : [];
+}
+
+/** True for any cell content a FORMULA read returns, including whitespace, 0 and false. */
+export function isOccupiedCell(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== "";
+}
+
 export async function batchGetSheetValues(
   sheetId: string,
   ranges: string[],

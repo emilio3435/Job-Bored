@@ -1,4 +1,5 @@
 import type { RawListing } from "../../contracts.ts";
+import { buildJobSummary } from "../../normalize/job-summary.ts";
 import type { BrowserUseSessionManager } from "../session.ts";
 import {
   LEVER_BROWSER_INSTRUCTION,
@@ -210,6 +211,10 @@ function extractLeverListings(
           descriptionText:
             sanitizeDescriptionText(record.description) ||
             sanitizeDescriptionText(record.text),
+          summaryText: buildJobSummary(
+            typeof record.description === "string" ? record.description : "",
+            { company: String(surface.metadata.companyName || "") },
+          ),
           tags: sanitizeTags([
             objectString(categories, "team"),
             objectString(categories, "department"),
