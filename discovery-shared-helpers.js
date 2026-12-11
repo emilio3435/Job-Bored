@@ -296,12 +296,14 @@
       );
     }
     if (o.restartsWorker) changes.push("restart your local discovery worker");
-    if (o.redeploysRelay) changes.push("redeploy your discovery relay");
-    const what = changes.length
-      ? changes.join(", and ")
-      : "change your local discovery setup";
     const lead = asString(o.action) ? `${asString(o.action)}: ` : "";
-    return `${lead}JobBored will ${what} on this computer. Continue?`;
+    const local = changes.length ? `${changes.join(", and ")} on this computer` : "";
+    // The relay lives on Cloudflare, not this computer: name it separately.
+    const remote = o.redeploysRelay ? "redeploy your discovery relay on Cloudflare" : "";
+    const what =
+      [local, remote].filter(Boolean).join(", and ") ||
+      "change your local discovery setup on this computer";
+    return `${lead}JobBored will ${what}. Continue?`;
   }
 
   /**

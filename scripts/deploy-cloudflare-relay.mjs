@@ -13,7 +13,9 @@
 import { spawnSync } from "child_process";
 import { randomBytes } from "crypto";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -24,8 +26,12 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
+import { createInterface } from "readline/promises";
 import { fileURLToPath } from "url";
-import { bootstrapStatePath } from "./lib/paths.mjs";
+import {
+  bootstrapStatePath,
+  relayCredentialPath as resolveRelayCredentialPath,
+} from "./lib/paths.mjs";
 
 import { resolveNpmInvocation } from "./lib/spawn-npm.mjs";
 
@@ -484,7 +490,78 @@ function tryAutoLogin() {
   return result.status === 0;
 }
 
-function resolveAccountId(explicitAccountId, autoLogin) {
+/** Numbered "1. Name (id)" lines for a multi-account pick. PURE. */
+function formatAccountChoices(accounts) {
+  return (Array.isArray(accounts) ? accounts : []).map(
+    (account, index) =>
+      `  ${index + 1}. ${(account && account.name) || "Unnamed"} (${(account && account.id) || "no-id"})`,
+  );
+}
+
+/**
+ * How to rerun with a chosen account. It never repeats the command line the
+ * user ran (that can hold a target URL or a secret): it says to run the same
+ * command again with `--account-id <id>` added, one line per account. PURE.
+ */
+function buildAccountIdRerunCommands(accounts) {
+  const ids = (Array.isArray(accounts) ? accounts : []).filter(
+    (account) => account && account.id,
+  );
+  if (!ids.length) return [];
+  return [
+    "Run the same command again with --account-id added at the end, for example:",
+    ...ids.map(
+      (account) => `  ${account.name || "Unnamed"}: --account-id ${account.id}`,
+    ),
+    "Or set CLOUDFLARE_ACCOUNT_ID to one of these ids first.",
+  ];
+}
+
+/**
+ * True for values that are obviously a placeholder someone pasted instead of
+ * the real webhook secret: <...>, YOUR_..., "same secret as before". PURE.
+ */
+function isPlaceholderSecret(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return false;
+  if (/^<.*>$/.test(text)) return true;
+  if (/^(your[_-]|replace[_-]?me|changeme|placeholder)/i.test(text)) return true;
+  if (/same secret as before/i.test(text)) return true;
+  return false;
+}
+
+/**
+ * The account a typed answer picks: a list number (1-based) or an exact
+ * account id. Anything else, including an empty answer, picks nothing; there
+ * is no default and no guessing. PURE.
+ */
+function parseAccountChoice(answer, accounts) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const text = String(answer || "").trim();
+  if (!text) return "";
+  if (/^\d+$/.test(text)) {
+    const picked = list[Number.parseInt(text, 10) - 1];
+    return picked && picked.id ? String(picked.id) : "";
+  }
+  const exact = list.find((account) => account && String(account.id) === text);
+  return exact ? String(exact.id) : "";
+}
+
+async function promptForAccountId(accounts) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log("cloudflare-relay: this Cloudflare login can see more than one account:");
+    for (const line of formatAccountChoices(accounts)) console.log(line);
+    const answer = await rl.question(
+      "Type the number of the account to deploy the relay to (Enter to cancel): ",
+    );
+    return parseAccountChoice(answer, accounts);
+  } finally {
+    rl.close();
+  }
+}
+
+async function resolveAccountId(explicitAccountId, autoLogin, options = {}) {
   const envAccountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
   if (explicitAccountId) return explicitAccountId;
   if (envAccountId) return envAccountId;
@@ -509,13 +586,18 @@ function resolveAccountId(explicitAccountId, autoLogin) {
     return String(accounts[0].id);
   }
   if (accounts.length > 1) {
-    const list = accounts
-      .map(
-        (account) => `${account.name || "Unnamed"} (${account.id || "no-id"})`,
-      )
-      .join(", ");
+    const interactive =
+      !options.json && !!process.stdin.isTTY && !!process.stdout.isTTY;
+    if (interactive) {
+      const picked = await promptForAccountId(accounts);
+      if (picked) return picked;
+    }
     fail(
-      `multiple Cloudflare accounts detected. Re-run with --account-id or set CLOUDFLARE_ACCOUNT_ID. Accounts: ${list}`,
+      [
+        `multiple Cloudflare accounts detected${interactive ? " and none was picked" : ""}. Accounts:`,
+        ...formatAccountChoices(accounts),
+        ...buildAccountIdRerunCommands(accounts),
+      ].join("\n"),
     );
   }
   fail(
@@ -764,8 +846,6 @@ function mintRelayToken() {
   return randomBytes(32).toString("base64url");
 }
 
-const RELAY_CREDENTIAL_DIR = ".jobbored-relay";
-const RELAY_CREDENTIAL_FILE = "credential.json";
 
 /**
  * Where the deployed relay's credential lives. It is its own file because
@@ -776,8 +856,26 @@ const RELAY_CREDENTIAL_FILE = "credential.json";
  * dot-directory is denied by static-path-guard (dot segments are never
  * served) and ignores itself through its own .gitignore.
  */
-function relayCredentialPath(root = repoRoot) {
-  return join(root, RELAY_CREDENTIAL_DIR, RELAY_CREDENTIAL_FILE);
+function relayCredentialPath(root = repoRoot, env = process.env) {
+  // Desktop mode: under ~/.jobbored, because the app bundle is read-only.
+  return resolveRelayCredentialPath({ env, repoRoot: root });
+}
+
+/**
+ * Fails before any Cloudflare change when the credential folder cannot be
+ * written, so a deploy never goes live with a token it cannot save.
+ */
+function ensureRelayCredentialWritable(root = repoRoot, env = process.env) {
+  const dir = dirname(relayCredentialPath(root, env));
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    accessSync(dir, fsConstants.W_OK);
+  } catch (err) {
+    fail(
+      `could not save the relay token to ${dir} (${err && err.message ? err.message : String(err)}). Nothing was changed in Cloudflare; fix the folder permissions and re-run the deploy.`,
+    );
+  }
+  return dir;
 }
 
 function pickRelayBlock(value) {
@@ -800,7 +898,9 @@ function writeRelayCredential(relay, root = repoRoot) {
   const file = relayCredentialPath(root);
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, ".gitignore"), "*\n");
+  // Create the ignore file only when absent: never replace one someone kept.
+  const ignoreFile = join(dir, ".gitignore");
+  if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, "*\n");
   writeFileSync(file, JSON.stringify(relay, null, 2) + "\n", { mode: 0o600 });
   chmodSync(file, 0o600);
   return file;
@@ -1098,10 +1198,18 @@ async function main() {
   if (!targetClassification.ok) {
     fail(describeTargetUrlProblem(targetUrl));
   }
+  if (isPlaceholderSecret(args.discoverySecret)) {
+    fail(
+      "--discovery-secret looks like a placeholder, not your real webhook secret. Leave it out (the deploy reads the saved secret) or pass the real value.",
+    );
+  }
+  // The credential must be writable before anything changes in Cloudflare.
+  ensureRelayCredentialWritable();
   const corsOrigin = normalizeCorsOrigin(args.corsOrigin);
-  const accountId = resolveAccountId(
+  const accountId = await resolveAccountId(
     String(args.accountId || "").trim(),
     args.autoLogin,
+    { json: !!args.json },
   );
   const workerName =
     sanitizeWorkerName(args.workerName) ||
@@ -1401,6 +1509,11 @@ if (__invokedAsCli) {
 // API; they exist so tests can exercise wrangler stdout parsing without
 // running the full deploy pipeline.
 export {
+  buildAccountIdRerunCommands,
+  ensureRelayCredentialWritable,
+  isPlaceholderSecret,
+  formatAccountChoices,
+  parseAccountChoice,
   buildDashboardRelayTokenResponse,
   classifyRelayVerifyResponse,
   readRelayCredential,

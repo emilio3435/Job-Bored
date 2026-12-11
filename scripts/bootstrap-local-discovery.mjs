@@ -22,6 +22,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  rmSync,
   writeFileSync,
 } from "fs";
 import { dirname, join, resolve } from "path";
@@ -29,6 +30,7 @@ import { fileURLToPath } from "url";
 import {
   bootstrapStatePath,
   dashboardConfigPath,
+  isDesktopRuntime,
   resolveJobBoredPaths,
 } from "./lib/paths.mjs";
 import {
@@ -473,14 +475,53 @@ async function sleep(ms) {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function probeHealth(healthUrl) {
+// One HTTP probe never waits longer than this, headers and body together.
+const PROBE_TIMEOUT_MS = 5000;
+
+/**
+ * fetch + JSON body under one deadline. A server that sends headers and then
+ * stalls the body (a half-open tunnel) can no longer hang bootstrap: the
+ * deadline rejects whichever await is pending. Returns { res, body }.
+ */
+async function fetchJsonWithin(url, init = {}, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : PROBE_TIMEOUT_MS;
+  const controller = new AbortController();
+  let timer = null;
+  const expired = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  expired.catch(() => {});
   try {
-    const res = await fetch(healthUrl, {
-      method: "GET",
-      headers: { "ngrok-skip-browser-warning": "1" },
-    });
-    const data = await res.json().catch(() => ({}));
-    const body = data && typeof data === "object" ? data : {};
+    const res = await Promise.race([
+      fetchImpl(url, { ...init, signal: controller.signal }),
+      expired,
+    ]);
+    const data = await Promise.race([
+      Promise.resolve()
+        .then(() => res.json())
+        .catch(() => ({})),
+      expired,
+    ]);
+    return { res, body: data && typeof data === "object" ? data : {} };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function probeHealth(healthUrl, options = {}) {
+  try {
+    const { res, body } = await fetchJsonWithin(
+      healthUrl,
+      {
+        method: "GET",
+        headers: { "ngrok-skip-browser-warning": "1" },
+      },
+      options,
+    );
     return {
       ok: !!res.ok && String(body.status || "").toLowerCase() === "ok",
       reachable: true,
@@ -756,7 +797,7 @@ async function probeWorkerAcceptsSecret(port, secret, origin) {
   if (!secret) return { ok: false, reason: "no_secret" };
   const url = `http://127.0.0.1:${port}/webhook`;
   try {
-    const res = await fetch(url, {
+    const { res } = await fetchJsonWithin(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -980,6 +1021,31 @@ async function ensureBrowserUseWorkerHealth(
     ...(secret ? { [WEBHOOK_SECRET_ENV_KEY]: secret } : {}),
   };
 
+  // The desktop app supervises the worker (desktop/supervisor.mjs): attach to
+  // it, never start a second one. A restart is a kill the supervisor answers
+  // with a respawn that re-reads the env file bootstrap just updated, and the
+  // worker only counts as ready once it accepts this setup's secret + origin.
+  if (
+    isDesktopRuntime(process.env) &&
+    (!initialProbe.reachable || isBrowserUseDiscoveryHealth(initialProbe))
+  ) {
+    const authProbe = () => probeWorkerAcceptsSecret(port, secret, corsOrigin);
+    let secretRestart = false;
+    if (isBrowserUseDiscoveryHealth(initialProbe)) {
+      const first = await authProbe();
+      if (
+        !first.ok &&
+        (first.reason === "wrong_secret" || first.reason === "origin_not_allowed")
+      ) {
+        console.log(
+          `discovery:bootstrap-local: the JobBored app's worker on :${port} needs the new settings; restarting it...`,
+        );
+        await killKnownWorkerProcesses(port);
+        secretRestart = true;
+      }
+    }
+    return waitForDesktopSupervisedWorker(healthUrl, { authProbe, secretRestart });
+  }
   if (isBrowserUseDiscoveryHealth(initialProbe)) {
     // /health is auth-free, but the worker may be running with a different
     // (or no) secret than what bootstrap just resolved. Probe /webhook with
@@ -1091,6 +1157,55 @@ async function ensureBrowserUseWorkerHealth(
   );
 }
 
+const DESKTOP_WORKER_DOWN_MESSAGE =
+  "The JobBored app's discovery worker is not answering. Quit and reopen JobBored, then run setup again.";
+const DESKTOP_WORKER_AUTH_MESSAGE =
+  "The JobBored app's discovery worker is running but does not accept this setup's webhook secret or dashboard address. Quit and reopen JobBored, then run setup again.";
+
+/**
+ * Desktop mode: wait, bounded, for the app-supervised worker to answer /health
+ * AND accept the authenticated webhook probe (this setup's secret + dashboard
+ * origin). Never spawns. Only then is the worker ready to save in state.
+ */
+async function waitForDesktopSupervisedWorker(healthUrl, options = {}) {
+  const intervalMs = Number.isFinite(options.intervalMs) ? options.intervalMs : 1000;
+  const deadlineMs = Number.isFinite(options.deadlineMs) ? options.deadlineMs : 45_000;
+  const maxAttempts = Number.isInteger(options.attempts) ? options.attempts : Infinity;
+  const probe = options.probe || probeHealth;
+  const authProbe = options.authProbe || (async () => ({ ok: false, reason: "no_probe" }));
+  const sleepImpl = options.sleepImpl || sleep;
+  const now = options.now || Date.now;
+  const failImpl = options.failImpl || fail;
+  const stopAt = now() + deadlineMs;
+  let lastProblem = "down";
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const current = await probe(healthUrl);
+    if (isBrowserUseDiscoveryHealth(current)) {
+      const auth = await authProbe();
+      if (auth && auth.ok) {
+        return {
+          ok: true,
+          healthUrl,
+          workerLogPath: browserUseDiscoveryWorkerLogPath,
+          startedGateway: false,
+          secretRestart: !!options.secretRestart,
+          serviceName: current.serviceName,
+          mode: current.mode,
+          platform: current.platform,
+        };
+      }
+      lastProblem = "auth";
+    } else {
+      lastProblem = "down";
+    }
+    if (attempt >= maxAttempts - 1 || now() + intervalMs > stopAt) break;
+    await sleepImpl(intervalMs);
+  }
+  return failImpl(
+    lastProblem === "auth" ? DESKTOP_WORKER_AUTH_MESSAGE : DESKTOP_WORKER_DOWN_MESSAGE,
+  );
+}
+
 async function ensureGatewayHealth(port, autoStartGateway) {
   const healthUrl = `http://127.0.0.1:${port}/health`;
   const initialProbe = await probeHealth(healthUrl);
@@ -1177,9 +1292,8 @@ function normalizeNgrokPublicUrl(raw) {
 
 async function getNgrokTunnels() {
   try {
-    const res = await fetch("http://127.0.0.1:4040/api/tunnels");
+    const { res, body: data } = await fetchJsonWithin("http://127.0.0.1:4040/api/tunnels");
     if (!res.ok) return [];
-    const data = await res.json().catch(() => ({}));
     return Array.isArray(data.tunnels) ? data.tunnels : [];
   } catch (_) {
     return [];
@@ -1390,46 +1504,74 @@ function parseProcessTable(text) {
   return rows;
 }
 
-/**
- * List PIDs of OUR OWN cloudflared quick tunnels for this port. Returns []
- * when the process table can't be enumerated (ps missing on Windows, minimal
- * Linux) — the caller then kills nothing and the reuse path still works via
- * the log URL + health check.
- */
-function listOwnCloudflaredQuickTunnelPids(port, { spawnSyncImpl = spawnSync } = {}) {
-  let result;
+function quickTunnelPidFilePath(logPath = cloudflaredQuickTunnelLogPath) {
+  return `${logPath}.pid.json`;
+}
+
+function readQuickTunnelPidRecord(pidFile, { readFileSyncImpl = readFileSync } = {}) {
   try {
-    result = spawnSyncImpl("ps", ["-ax", "-o", "pid=", "-o", "command="], {
+    const record = JSON.parse(readFileSyncImpl(pidFile, "utf8"));
+    const pid = Number.parseInt(String(record && record.pid), 10);
+    const port = Number.parseInt(String(record && record.port), 10);
+    if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port)) return null;
+    return { pid, port };
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeQuickTunnelPidRecord(pidFile, record) {
+  try {
+    mkdirSync(dirname(pidFile), { recursive: true });
+    writeFileSync(pidFile, `${JSON.stringify(record)}\n`, "utf8");
+  } catch (_) {
+    // Without the record a later cleanup kills nothing, which is the safe side.
+  }
+}
+
+/** The current command line of one PID, or "" when it is gone or unreadable. */
+function readProcessCommand(pid, { spawnSyncImpl = spawnSync } = {}) {
+  try {
+    const result = spawnSyncImpl("ps", ["-o", "command=", "-p", String(pid)], {
       encoding: "utf8",
     });
+    if (!result || result.error || result.status !== 0) return "";
+    return String(result.stdout || "").trim();
   } catch (_) {
-    return [];
+    return "";
   }
-  if (!result || result.error) return [];
-  if (result.status !== 0 && !result.stdout) return [];
-  return parseProcessTable(result.stdout)
-    .filter((row) => isOwnCloudflaredQuickTunnelCommand(row.command, port))
-    .map((row) => row.pid);
 }
 
 /**
- * SIGTERM only OUR OWN stale cloudflared quick-tunnel processes for this port.
- * Returns the killed PIDs. ngrok, named tunnels, and foreign processes never
- * match the ownership predicate above, so they are never signaled.
+ * SIGTERM the quick tunnel THIS bootstrap started earlier for this port, and
+ * nothing else. The PID comes from the record written when bootstrap spawned
+ * it; it is signalled only if that PID still runs our own quick-tunnel argv
+ * for the port (PIDs get reused). A cloudflared the user started themselves,
+ * even with the same argv, has no record and is never touched. Returns the
+ * killed PIDs.
  */
-async function killOwnStaleCloudflaredQuickTunnels(
-  port,
-  { findPids = listOwnCloudflaredQuickTunnelPids, killPid = (pid) => process.kill(pid, "SIGTERM"), sleepImpl = sleep } = {},
-) {
-  const pids = findPids(port) || [];
+async function killOwnStaleCloudflaredQuickTunnels(port, options = {}) {
+  const pidFile = options.pidFile || quickTunnelPidFilePath(options.logPath);
+  const readRecord = options.readPidRecord || ((file) => readQuickTunnelPidRecord(file));
+  const readCommand = options.readCommand || ((pid) => readProcessCommand(pid));
+  const killPid = options.killPid || ((pid) => process.kill(pid, "SIGTERM"));
+  const removeRecord = options.removePidRecord || ((file) => rmSync(file, { force: true }));
+  const sleepImpl = options.sleepImpl || sleep;
+  const record = readRecord(pidFile);
+  if (!record || record.port !== Number.parseInt(String(port), 10)) return [];
   const killed = [];
-  for (const pid of pids) {
+  if (isOwnCloudflaredQuickTunnelCommand(readCommand(record.pid), port)) {
     try {
-      killPid(pid);
-      killed.push(pid);
+      killPid(record.pid);
+      killed.push(record.pid);
     } catch (_) {
       // process may already be gone
     }
+  }
+  try {
+    removeRecord(pidFile);
+  } catch (_) {
+    // a stale record only means the next cleanup re-checks the PID
   }
   // Brief grace period so the OS releases the edge bindings before we respawn.
   if (killed.length) await sleepImpl(800);
@@ -1474,7 +1616,14 @@ async function ensureCloudflareQuickTunnel(port, options = {}) {
   console.log(
     `discovery:bootstrap-local: starting Cloudflare quick tunnel on port ${port}...`,
   );
-  startDetached(command, args, {}, { logPath });
+  const spawnedPid = (options.startDetachedImpl || startDetached)(command, args, {}, { logPath });
+  if (spawnedPid) {
+    writeQuickTunnelPidRecord(options.pidFile || quickTunnelPidFilePath(logPath), {
+      pid: spawnedPid,
+      port: Number.parseInt(String(port), 10),
+      startedAt: new Date().toISOString(),
+    });
+  }
 
   // The log still holds the previous (dead) URL, so only accept a URL that
   // differs from it — otherwise the poll would "succeed" instantly on the
@@ -1488,8 +1637,118 @@ async function ensureCloudflareQuickTunnel(port, options = {}) {
     }
   }
 
-  fail(
-    `cloudflared did not expose a quick tunnel for port ${port}. Check ${logPath}, or rerun with \`--tunnel ngrok\` to use the ngrok fallback.`,
+  const failImpl = options.failImpl || fail;
+  const rateLimited = quickTunnelLogShowsRateLimit(logPath, options);
+  return failImpl(
+    `cloudflared did not expose a quick tunnel for port ${port}.${rateLimited ? " Cloudflare is rate-limiting new quick tunnels (status 429)." : ""} Check ${logPath}, or rerun with \`--tunnel ngrok\` to use the ngrok fallback.`,
+  );
+}
+
+/** Does the newest part of the tunnel log show Cloudflare's 429 refusal? */
+function quickTunnelLogShowsRateLimit(
+  logPath,
+  { existsSyncImpl = existsSync, readFileSyncImpl = readFileSync } = {},
+) {
+  try {
+    if (!existsSyncImpl(logPath)) return false;
+    const tail = String(readFileSyncImpl(logPath, "utf8")).slice(-4000);
+    return /status 429|429 Too Many Requests/i.test(tail);
+  } catch (_) {
+    return false;
+  }
+}
+
+class QuickTunnelUnavailableError extends Error {}
+
+function describePublicHealthFailure(publicHealth) {
+  if (!publicHealth) return "";
+  return [
+    publicHealth.statusCode ? `HTTP ${publicHealth.statusCode}` : "",
+    publicHealth.serviceName ? `service=${publicHealth.serviceName}` : "",
+    publicHealth.workerStatus ? `status=${publicHealth.workerStatus}` : "",
+    !publicHealth.reachable && publicHealth.error ? publicHealth.error : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * Start (or reuse) a Cloudflare quick tunnel and wait, bounded, for its fresh
+ * public URL to serve the worker's /health (a new trycloudflare hostname can
+ * take a few seconds to resolve). With `--tunnel auto` (strict=false) a quick
+ * tunnel that will not provision (429s, timeouts) or never serves /health
+ * falls back to ngrok when ngrok is ready, and the caller gets
+ * { fallbackToNgrok: true }. `--tunnel cloudflare-quick` (strict=true) keeps
+ * the hard failure.
+ *
+ * Returns { publicUrl, startedTunnel, publicHealth } or
+ * { fallbackToNgrok: true, reason }.
+ */
+async function ensureVerifiedQuickTunnel(port, options = {}) {
+  const strict = !!options.strict;
+  const verifyPublicHealth = options.verifyPublicHealth !== false;
+  const ensureQuick = options.ensureQuick || ensureCloudflareQuickTunnel;
+  const verifyIdentity = options.verifyIdentity || verifyPublicWorkerIdentity;
+  const ngrokReady = options.ngrokReady || (() => false);
+  const cleanup = options.cleanup || (() => killOwnStaleCloudflaredQuickTunnels(port));
+  const sleepImpl = options.sleepImpl || sleep;
+  const log = options.log || ((line) => console.log(line));
+  const failImpl = options.failImpl || fail;
+  const attempts = Number.isInteger(options.healthAttempts) ? options.healthAttempts : 8;
+  const intervalMs = Number.isFinite(options.healthIntervalMs) ? options.healthIntervalMs : 5000;
+  const deadlineMs = Number.isFinite(options.healthDeadlineMs) ? options.healthDeadlineMs : 60_000;
+  const now = options.now || Date.now;
+
+  const fallbackOrFail = async (reason) => {
+    if (!strict && (await ngrokReady())) {
+      log(
+        `discovery:bootstrap-local: Cloudflare quick tunnel did not work (${reason}); using ngrok instead.`,
+      );
+      try {
+        await cleanup();
+      } catch (_) {
+        // best effort: a leftover quick tunnel does not block ngrok
+      }
+      return { fallbackToNgrok: true, reason };
+    }
+    return failImpl(reason);
+  };
+
+  let quick;
+  try {
+    quick = await ensureQuick(port, {
+      failImpl: (message) => {
+        throw new QuickTunnelUnavailableError(message);
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof QuickTunnelUnavailableError) && strict) throw err;
+    return fallbackOrFail(err && err.message ? err.message : String(err));
+  }
+  if (!verifyPublicHealth) {
+    return { ...quick, publicHealth: null };
+  }
+  let publicHealth = null;
+  const stopAt = now() + deadlineMs;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      publicHealth = await verifyIdentity(quick.publicUrl);
+    } catch (err) {
+      publicHealth = {
+        ok: false,
+        reachable: false,
+        error: err && err.message ? err.message : String(err),
+      };
+    }
+    if (publicHealth && publicHealth.ok) {
+      return { ...quick, publicHealth };
+    }
+    if (attempt >= attempts - 1 || now() + intervalMs > stopAt) break;
+    await sleepImpl(intervalMs);
+  }
+  const detail = describePublicHealthFailure(publicHealth);
+  return fallbackOrFail(
+    `The Cloudflare quick tunnel ${quick.publicUrl} did not expose the expected browser-use discovery worker at /health${detail ? ` (${detail})` : ""}. Confirm cloudflared is forwarding to port ${port} before saving relay state.`,
   );
 }
 
@@ -1585,6 +1844,28 @@ function buildTransportState({ kind, publicUrl, tunnelName }) {
   return state;
 }
 
+/**
+ * The new state payload plus the previous state's `relay` block, untouched
+ * except that a legacy block with no targetUrl is stamped with the target
+ * the previous state held (the address that relay was deployed against).
+ * PURE.
+ */
+function withPreservedRelayRecord(payload, existingState) {
+  const relay =
+    existingState && existingState.relay && typeof existingState.relay === "object"
+      ? { ...existingState.relay }
+      : null;
+  if (!relay) return payload;
+  if (!(typeof relay.targetUrl === "string" && relay.targetUrl.trim())) {
+    const previousTarget =
+      existingState && typeof existingState.publicTargetUrl === "string"
+        ? existingState.publicTargetUrl.trim()
+        : "";
+    if (previousTarget) relay.targetUrl = previousTarget;
+  }
+  return { ...payload, relay };
+}
+
 function writeBootstrapState(stateFile, payload) {
   mkdirSync(dirname(stateFile), { recursive: true });
   writeFileSync(stateFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -1594,7 +1875,6 @@ async function main() {
   ensureNode24();
   const args = parseArgs(process.argv.slice(2));
   const enginePreference = normalizeEnginePreference(args.engine);
-  ensureCommand("ngrok", ["version"]);
 
   const defaultPort = String(args.port || defaultWorkerPort).trim();
   if (!/^\d+$/.test(defaultPort)) {
@@ -1695,7 +1975,7 @@ async function main() {
   const transportPreference = args.ngrokPublicUrl
     ? TRANSPORT_NGROK
     : normalizeTransportPreference(args.tunnel);
-  const transportKind = selectTransport({
+  let transportKind = selectTransport({
     preference: transportPreference,
     cloudflaredInstalled: !!cloudflared.installed,
     namedTunnelConfigured: namedTunnel.configured,
@@ -1708,6 +1988,8 @@ async function main() {
   // cloudflared instead of ngrok, but the downstream fields stay populated so
   // the dashboard + relay continue to work unchanged.
   let ngrok;
+  // Set when the quick-tunnel path already verified public /health.
+  let quickPublicHealth = null;
 
   if (transportKind === TRANSPORT_CLOUDFLARE_NAMED) {
     if (!namedTunnel.configured) {
@@ -1724,8 +2006,20 @@ async function main() {
         "--tunnel cloudflare-quick requires the `cloudflared` binary on PATH. Install it (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) or rerun with `--tunnel ngrok`.",
       );
     }
-    const quick = await ensureCloudflareQuickTunnel(port);
-    ngrok = { ngrokPublicUrl: quick.publicUrl, startedNgrok: false };
+    const quick = await ensureVerifiedQuickTunnel(port, {
+      strict: transportPreference === TRANSPORT_CLOUDFLARE_QUICK,
+      verifyPublicHealth: engineKind === "browser_use_worker",
+      ngrokReady: async () =>
+        hasNgrokConfig() ||
+        !!args.ngrokAuthtoken ||
+        !!pickNgrokPublicUrl(await getNgrokTunnels(), port),
+    });
+    if (quick.fallbackToNgrok) {
+      transportKind = TRANSPORT_NGROK;
+    } else {
+      ngrok = { ngrokPublicUrl: quick.publicUrl, startedNgrok: false };
+      quickPublicHealth = quick.publicHealth;
+    }
   } else if (transportKind === TRANSPORT_TAILSCALE) {
     // BEAUDIT G9: the tailnet hostname is the stable public URL — read, never
     // created, here. `tailscale serve` for the worker port is the dashboard's
@@ -1737,6 +2031,10 @@ async function main() {
       );
     }
     ngrok = { ngrokPublicUrl: `https://${tailnet.dnsName}`, startedNgrok: false };
+  }
+  // ngrok: chosen outright, or the --tunnel auto fallback from a quick tunnel.
+  if (ngrok) {
+    // public URL already resolved above
   } else if (args.ngrokPublicUrl) {
     ngrok = await ensureNgrokPublicUrl(port, args.ngrokPublicUrl, false);
   } else {
@@ -1757,7 +2055,9 @@ async function main() {
   // is the user's responsibility and a transient edge delay should not abort
   // the bootstrap that already verified local health. Same for Tailscale:
   // `tailscale serve` for the worker port is configured from the dashboard.
-  if (
+  if (quickPublicHealth) {
+    publicHealth = quickPublicHealth;
+  } else if (
     engineKind === "browser_use_worker" &&
     transportKind !== TRANSPORT_CLOUDFLARE_NAMED &&
     transportKind !== TRANSPORT_TAILSCALE
@@ -1884,7 +2184,14 @@ async function main() {
     remediations: buildLocalRemediations(port),
   };
 
-  writeBootstrapState(args.stateFile, payload);
+  // Keep the deployed relay's record (and the target it last confirmed):
+  // rewriting state must never erase it, or a failed relay update looks
+  // like "no update needed" on retry and the legacy token route loses its
+  // token. The --json stdout below stays without it (no token in output).
+  writeBootstrapState(
+    args.stateFile,
+    withPreservedRelayRecord(payload, existingBootstrapState),
+  );
 
   if (args.json) {
     process.stdout.write(
@@ -2026,9 +2333,14 @@ export {
   readLoggedQuickTunnelUrl,
   isOwnCloudflaredQuickTunnelCommand,
   parseProcessTable,
-  listOwnCloudflaredQuickTunnelPids,
   killOwnStaleCloudflaredQuickTunnels,
+  quickTunnelPidFilePath,
+  withPreservedRelayRecord,
+  probeHealth,
+  fetchJsonWithin,
   ensureCloudflareQuickTunnel,
+  ensureVerifiedQuickTunnel,
+  waitForDesktopSupervisedWorker,
   isBrowserUseDiscoveryHealth,
   isTcpPortFree,
   findAvailableWorkerPort,

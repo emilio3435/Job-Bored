@@ -11,7 +11,7 @@
  * decision flows through.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -20,7 +20,6 @@ import {
   ensureCloudflareQuickTunnel,
   isOwnCloudflaredQuickTunnelCommand,
   killOwnStaleCloudflaredQuickTunnels,
-  listOwnCloudflaredQuickTunnelPids,
   parseProcessTable,
   readLoggedQuickTunnelUrl,
 } from "../scripts/bootstrap-local-discovery.mjs";
@@ -115,82 +114,75 @@ describe("parseProcessTable — ps output parsing", () => {
   });
 });
 
-describe("listOwnCloudflaredQuickTunnelPids — process enumeration", () => {
-  const PS_OUTPUT = [
-    "  111 cloudflared tunnel --url http://127.0.0.1:8644",
-    "  222 cloudflared tunnel run jobbored-discovery",
-    "  333 ngrok http 8644",
-    "  444 cloudflared tunnel --url http://127.0.0.1:9999",
-    "  555 cloudflared tunnel --url http://127.0.0.1:8644",
-  ].join("\n");
+describe("killOwnStaleCloudflaredQuickTunnels — only the PID bootstrap spawned", () => {
+  const OWN = "cloudflared tunnel --url http://127.0.0.1:8644";
 
-  it("returns only our own quick-tunnel PIDs for the port", () => {
-    const pids = listOwnCloudflaredQuickTunnelPids(8644, {
-      spawnSyncImpl: () => ({ status: 0, stdout: PS_OUTPUT }),
-    });
-    assert.deepEqual(pids, [111, 555]);
-  });
-
-  it("kills nothing when the process table cannot be enumerated", () => {
-    assert.deepEqual(
-      listOwnCloudflaredQuickTunnelPids(8644, {
-        spawnSyncImpl: () => ({ error: Object.assign(new Error("ENOENT"), { code: "ENOENT" }) }),
-      }),
-      [],
-    );
-    assert.deepEqual(
-      listOwnCloudflaredQuickTunnelPids(8644, {
-        spawnSyncImpl: () => {
-          throw new Error("ps missing");
-        },
-      }),
-      [],
-    );
-  });
-});
-
-describe("killOwnStaleCloudflaredQuickTunnels — kill funnel", () => {
-  it("signals exactly the owned PIDs and reports them", async () => {
+  function run(overrides = {}) {
     const signaled = [];
+    const removed = [];
     let slept = 0;
-    const killed = await killOwnStaleCloudflaredQuickTunnels(8644, {
-      findPids: () => [111, 555],
-      killPid: (pid) => {
-        signaled.push(pid);
-      },
+    const killedPromise = killOwnStaleCloudflaredQuickTunnels(8644, {
+      pidFile: "/tmp/never-read.pid.json",
+      readPidRecord: () => ({ pid: 111, port: 8644 }),
+      readCommand: () => OWN,
+      killPid: (pid) => signaled.push(pid),
+      removePidRecord: (file) => removed.push(file),
       sleepImpl: async (ms) => {
         slept += ms;
       },
+      ...overrides,
     });
-    assert.deepEqual(killed, [111, 555]);
-    assert.deepEqual(signaled, [111, 555]);
-    assert.ok(slept > 0);
+    return { killedPromise, signaled, removed, slept: () => slept };
+  }
+
+  it("signals the recorded PID when it still runs our quick tunnel for the port", async () => {
+    const r = run();
+    assert.deepEqual(await r.killedPromise, [111]);
+    assert.deepEqual(r.signaled, [111]);
+    assert.equal(r.removed.length, 1);
+    assert.ok(r.slept() > 0);
   });
 
-  it("tolerates already-gone processes and sleeps only when something died", async () => {
-    let slept = 0;
-    const killed = await killOwnStaleCloudflaredQuickTunnels(8644, {
-      findPids: () => [111, 222],
-      killPid: (pid) => {
-        if (pid === 222) throw new Error("ESRCH");
-      },
-      sleepImpl: async (ms) => {
-        slept += ms;
+  it("leaves a user-started cloudflared on the same port alone (no record)", async () => {
+    // B7: the user ran the very same argv themselves; bootstrap never spawned
+    // it, so there is no PID record and nothing is signalled.
+    const r = run({
+      readPidRecord: () => null,
+      readCommand: () => {
+        throw new Error("must not look up processes without a record");
       },
     });
-    assert.deepEqual(killed, [111]);
-    assert.ok(slept > 0);
+    assert.deepEqual(await r.killedPromise, []);
+    assert.deepEqual(r.signaled, []);
+  });
 
-    const none = await killOwnStaleCloudflaredQuickTunnels(8644, {
-      findPids: () => [],
+  it("does not signal a reused PID that now runs something else", async () => {
+    const r = run({ readCommand: () => "/usr/bin/some-other-app --serve" });
+    assert.deepEqual(await r.killedPromise, []);
+    assert.deepEqual(r.signaled, []);
+    assert.equal(r.removed.length, 1, "the stale record is dropped");
+  });
+
+  it("ignores a record for another port, and tolerates an already-gone PID", async () => {
+    const other = run({ readPidRecord: () => ({ pid: 111, port: 9999 }) });
+    assert.deepEqual(await other.killedPromise, []);
+    assert.deepEqual(other.signaled, []);
+    const gone = run({
       killPid: () => {
-        throw new Error("must not signal when nothing found");
-      },
-      sleepImpl: async () => {
-        throw new Error("must not sleep when nothing killed");
+        throw new Error("ESRCH");
       },
     });
-    assert.deepEqual(none, []);
+    assert.deepEqual(await gone.killedPromise, []);
+  });
+
+  it("never enumerates the process table", () => {
+    const src = readFileSync(
+      new URL("../scripts/bootstrap-local-discovery.mjs", import.meta.url),
+      "utf8",
+    );
+    const start = src.indexOf("async function killOwnStaleCloudflaredQuickTunnels(");
+    const body = src.slice(start, src.indexOf("\n}\n", start));
+    assert.doesNotMatch(body, /"-ax"|listOwn|parseProcessTable/);
   });
 });
 
