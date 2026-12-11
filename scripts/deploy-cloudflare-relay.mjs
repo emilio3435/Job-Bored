@@ -448,6 +448,14 @@ function extractWranglerJson(stdout) {
   return null;
 }
 
+/** True when spawning npx failed because npx itself is not installed. */
+function isNpxMissing(result) {
+  if (!result) return false;
+  if (result.error && result.error.code === "ENOENT") return true;
+  const stderr = String(result.stderr || "");
+  return result.status === 127 || /npx: (command )?not found|command not found: npx/i.test(stderr);
+}
+
 function parseWranglerWhoAmI() {
   const result = spawnSync(
     NPX.command,
@@ -464,6 +472,13 @@ function parseWranglerWhoAmI() {
       },
     },
   );
+  if (isNpxMissing(result)) {
+    // Without npx there is no wrangler at all; saying "sign in" would send the
+    // user after the wrong fix.
+    fail(
+      "cloudflare-relay: could not run npx, so Cloudflare's wrangler tool is unavailable. Install Node.js from nodejs.org (it includes npx), then run this again.",
+    );
+  }
   if (result.status !== 0) {
     return null;
   }
@@ -1200,7 +1215,7 @@ async function main() {
   }
   if (isPlaceholderSecret(args.discoverySecret)) {
     fail(
-      "--discovery-secret looks like a placeholder, not your real webhook secret. Leave it out (the deploy reads the saved secret) or pass the real value.",
+      "--discovery-secret looks like a placeholder, not your real webhook secret. Pass the real value, or leave it out: the deploy then uses DISCOVERY_WEBHOOK_SECRET or BROWSER_USE_DISCOVERY_WEBHOOK_SECRET from the environment if set, and otherwise keeps the secret already on the relay.",
     );
   }
   // The credential must be writable before anything changes in Cloudflare.
@@ -1512,6 +1527,7 @@ export {
   buildAccountIdRerunCommands,
   ensureRelayCredentialWritable,
   isPlaceholderSecret,
+  isNpxMissing,
   formatAccountChoices,
   parseAccountChoice,
   buildDashboardRelayTokenResponse,

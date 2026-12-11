@@ -17,6 +17,7 @@ import vm from "node:vm";
 
 import {
   buildLocalRuntimeInfo,
+  localRuntimeInfoFor,
   handleDiscoveryRelayToken,
   classifyBootstrapFailure,
   classifyRelayDeployFailure,
@@ -33,6 +34,7 @@ import {
 import {
   buildAccountIdRerunCommands,
   formatAccountChoices,
+  isNpxMissing,
   isPlaceholderSecret,
   parseAccountChoice,
   relayCredentialPath as deployRelayCredentialPath,
@@ -345,6 +347,32 @@ describe("C. Terminal commands always carry the folder", () => {
     );
     // Commands it does not know stay as they are.
     assert.equal(ui.adaptDiscoveryCommandForRuntime("ngrok http 8644", hints), "ngrok http 8644");
+  });
+
+  it("desktop mode with a custom JOBBORED_HOME carries it into the command", () => {
+    const ui = loadUi();
+    const hints = {
+      repoRoot: "/Applications/JobBored.app/Contents/Resources/app-bundle",
+      desktopRuntime: true,
+      jobboredHome: "/Volumes/Data/My JobBored",
+    };
+    assert.equal(
+      ui.adaptDiscoveryCommandForRuntime("npm run cloudflare-relay:deploy -- --worker-name 'w'", hints),
+      'JOBBORED_DESKTOP=1 JOBBORED_HOME="/Volumes/Data/My JobBored" node scripts/deploy-cloudflare-relay.mjs --worker-name \'w\'',
+    );
+  });
+
+  it("runtime info reports a custom desktop JOBBORED_HOME, never in source mode or to tailnet callers", () => {
+    const custom = buildLocalRuntimeInfo(
+      { JOBBORED_DESKTOP: "1", JOBBORED_HOME: "/Volumes/Data/jb/" },
+      "/Users/me/Job-Bored",
+    );
+    assert.equal(custom.jobboredHome, "/Volumes/Data/jb");
+    assert.equal(buildLocalRuntimeInfo({ JOBBORED_HOME: "/Volumes/Data/jb" }, "/r").jobboredHome, "");
+    assert.equal(buildLocalRuntimeInfo({ JOBBORED_DESKTOP: "1", JOBBORED_HOME: "rel/path" }, "/r").jobboredHome, "");
+    const tailnetReq = {}; // not a direct loopback control request
+    const stripped = localRuntimeInfoFor(tailnetReq, custom);
+    assert.equal("jobboredHome" in stripped, false);
   });
 
   it("the relay deploy step uses the run-in-terminal block, not 'opened in the Job-Bored repo'", () => {
@@ -1034,6 +1062,34 @@ describe("Relay deploy needs an explicit, separate opt-in", () => {
     assert.equal(counter.deploys, 0);
   });
 
+  it("a missing npx is reported as missing Node.js, not as a Cloudflare sign-in", async () => {
+    const server = createDevServer({
+      port: 18080,
+      logger: { log() {}, error() {} },
+      fixSetupDeps: {
+        bootstrapRunner: bootstrapOk,
+        readPreviousBootstrap: () => null,
+        readRelayCredential: () => STALE,
+        relayDeployRunner: async () => ({
+          ok: false,
+          code: 1,
+          stdout: "",
+          // The helper prints the login hint before discovering npx is gone.
+          stderr:
+            "Using the browser-login path. Run `npx wrangler login` if needed.\ncloudflare-relay: could not run npx, so Cloudflare's wrangler tool is unavailable.",
+        }),
+      },
+    });
+    const res = await request(server, {
+      method: "POST",
+      url: "/__proxy/fix-setup",
+      body: JSON.stringify({ allowRelayDeploy: true }),
+    });
+    assert.equal(res.body.needsAuth, undefined);
+    assert.equal(res.body.errorCode, "relay_wrangler_missing");
+    assert.match(res.body.message, /Node\.js/);
+  });
+
   it("with the opt-in: exactly one deploy", async () => {
     const { server, counter } = serverWithCounter();
     const res = await request(server, {
@@ -1149,5 +1205,19 @@ describe("relay prompts name Cloudflare; the credential dir is ignored repo-wide
   it(".gitignore excludes .jobbored-relay/ at the repository level", () => {
     const gi = readFileSync(join(ROOT_DIR, ".gitignore"), "utf8");
     assert.match(gi, /^\.jobbored-relay\/$/m);
+  });
+});
+
+describe("isNpxMissing tells a missing npx from a failed wrangler", () => {
+  it("detects ENOENT, exit 127 and shell 'not found' output", () => {
+    assert.equal(isNpxMissing({ error: Object.assign(new Error("spawn npx ENOENT"), { code: "ENOENT" }) }), true);
+    assert.equal(isNpxMissing({ status: 127, stderr: "" }), true);
+    assert.equal(isNpxMissing({ status: 1, stderr: "zsh: command not found: npx" }), true);
+    assert.equal(isNpxMissing({ status: 1, stderr: "/bin/sh: npx: not found" }), true);
+  });
+  it("leaves a real wrangler failure alone", () => {
+    assert.equal(isNpxMissing({ status: 1, stderr: "You are not authenticated. Please run `wrangler login`." }), false);
+    assert.equal(isNpxMissing({ status: 0, stdout: "{}" }), false);
+    assert.equal(isNpxMissing(null), false);
   });
 });

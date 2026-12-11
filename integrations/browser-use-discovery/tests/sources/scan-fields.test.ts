@@ -254,3 +254,63 @@ test("#9: the relaxed pay wording accepts whole amounts or ranges only", () => {
   assert.equal(looksLikeCompensation("Process 25 an hour"), false);
   assert.equal(looksLikeCompensation("Handle 20–25 an hour across queues"), false);
 });
+
+test("currencies with their own symbol survive the pay check; letter symbols show the ISO code", () => {
+  for (const currency of ["PHP", "ILS", "VND", "NGN", "XAF", "XOF", "XPF", "XCG"]) {
+    const text = formatCompensationRange({ currency, min: 125000, max: 375000, interval: "1 MONTH" });
+    assert.ok(text, `${currency} formats`);
+    assert.equal(sanitizeCompensationText(text), text, `${currency} survives normalization: ${text}`);
+  }
+  assert.equal(
+    formatCompensationRange({ currency: "XAF", min: 1000, max: 2000, interval: "1 MONTH" }),
+    "XAF 1,000–XAF 2,000 / month",
+  );
+  assert.equal(
+    formatCompensationRange({ currency: "PHP", min: 125000, max: 375000, interval: "1 MONTH" }),
+    "₱125,000–₱375,000 / month",
+  );
+  // A bare symbol with no amount is still not pay.
+  assert.equal(looksLikeCompensation("Pricing in ₱ available on request"), false);
+});
+
+function ashbyMultiTier(summaryMin: number) {
+  return {
+    jobs: [
+      {
+        id: "a1",
+        title: "Engineer",
+        jobUrl: "https://jobs.ashbyhq.com/acme/a1",
+        compensation: {
+          scrapeableCompensationSalarySummary: "$140K - $180K",
+          summaryComponents: [
+            { compensationType: "Salary", interval: "1 YEAR", currencyCode: "USD", minValue: summaryMin, maxValue: 180000 },
+          ],
+          compensationTiers: [
+            { title: "United States", components: [
+              { compensationType: "Salary", interval: "1 YEAR", currencyCode: "USD", minValue: 140000, maxValue: 180000 },
+            ] },
+            { title: "Canada", components: [
+              { compensationType: "Salary", interval: "1 YEAR", currencyCode: "CAD", minValue: 165000, maxValue: 225000 },
+            ] },
+          ],
+        },
+      },
+    ],
+  };
+}
+
+test("Ashby pay that differs by region and currency names the region it belongs to", async () => {
+  const { fetchImpl } = fetchCapturing(ashbyMultiTier(140000));
+  const result = await fetchAshbyJob({ slug: "acme", jobId: "a1" }, { fetchImpl });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.rawListing.compensationText, "$140,000–$180,000 (United States)");
+});
+
+test("Ashby multi-currency pay with no matching tier leaves Salary empty", async () => {
+  const { fetchImpl } = fetchCapturing(ashbyMultiTier(150000));
+  const result = await fetchAshbyJob({ slug: "acme", jobId: "a1" }, { fetchImpl });
+  assert.equal(result.ok, true);
+  if (!result.ok) return;
+  assert.equal(result.rawListing.compensationText || "", "");
+});

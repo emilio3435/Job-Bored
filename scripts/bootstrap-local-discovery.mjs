@@ -1514,7 +1514,8 @@ function readQuickTunnelPidRecord(pidFile, { readFileSyncImpl = readFileSync } =
     const pid = Number.parseInt(String(record && record.pid), 10);
     const port = Number.parseInt(String(record && record.port), 10);
     if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port)) return null;
-    return { pid, port };
+    const startedAtMs = Date.parse(String((record && record.startedAt) || ""));
+    return { pid, port, startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : NaN };
   } catch (_) {
     return null;
   }
@@ -1542,6 +1543,36 @@ function readProcessCommand(pid, { spawnSyncImpl = spawnSync } = {}) {
   }
 }
 
+/** When one PID started, in ms since the epoch, or NaN when unknown. */
+function readProcessStartMs(pid, { spawnSyncImpl = spawnSync } = {}) {
+  try {
+    const result = spawnSyncImpl("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      env: { ...process.env, LC_ALL: "C" },
+    });
+    if (!result || result.error || result.status !== 0) return NaN;
+    return Date.parse(String(result.stdout || "").trim().replace(/\s+/g, " "));
+  } catch (_) {
+    return NaN;
+  }
+}
+
+/**
+ * A recorded PID is ours only if that process started just before the record
+ * was written (bootstrap writes it right after spawning). A PID the OS has
+ * since reused for a later process, even one running identical cloudflared
+ * argv, started after the record and fails this check. Unknown times fail too.
+ */
+const QUICK_TUNNEL_START_SLACK_MS = 15_000;
+function processStartMatchesRecord(processStartMs, recordStartedAtMs) {
+  if (!Number.isFinite(processStartMs) || !Number.isFinite(recordStartedAtMs)) return false;
+  // ps lstart has 1 s resolution; allow 2 s past the record for rounding.
+  return (
+    processStartMs <= recordStartedAtMs + 2_000 &&
+    processStartMs >= recordStartedAtMs - QUICK_TUNNEL_START_SLACK_MS
+  );
+}
+
 /**
  * SIGTERM the quick tunnel THIS bootstrap started earlier for this port, and
  * nothing else. The PID comes from the record written when bootstrap spawned
@@ -1554,13 +1585,17 @@ async function killOwnStaleCloudflaredQuickTunnels(port, options = {}) {
   const pidFile = options.pidFile || quickTunnelPidFilePath(options.logPath);
   const readRecord = options.readPidRecord || ((file) => readQuickTunnelPidRecord(file));
   const readCommand = options.readCommand || ((pid) => readProcessCommand(pid));
+  const readStartMs = options.readProcessStartMs || ((pid) => readProcessStartMs(pid));
   const killPid = options.killPid || ((pid) => process.kill(pid, "SIGTERM"));
   const removeRecord = options.removePidRecord || ((file) => rmSync(file, { force: true }));
   const sleepImpl = options.sleepImpl || sleep;
   const record = readRecord(pidFile);
   if (!record || record.port !== Number.parseInt(String(port), 10)) return [];
   const killed = [];
-  if (isOwnCloudflaredQuickTunnelCommand(readCommand(record.pid), port)) {
+  if (
+    isOwnCloudflaredQuickTunnelCommand(readCommand(record.pid), port) &&
+    processStartMatchesRecord(readStartMs(record.pid), record.startedAtMs)
+  ) {
     try {
       killPid(record.pid);
       killed.push(record.pid);
@@ -2334,6 +2369,7 @@ export {
   isOwnCloudflaredQuickTunnelCommand,
   parseProcessTable,
   killOwnStaleCloudflaredQuickTunnels,
+  processStartMatchesRecord,
   quickTunnelPidFilePath,
   withPreservedRelayRecord,
   probeHealth,

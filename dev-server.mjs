@@ -1128,7 +1128,16 @@ export function buildLocalRuntimeInfo(env = process.env, root = ROOT, execPath =
     nodeRuntime: resolveNodeRuntime(env, execPath),
     // The relay deploy runs Cloudflare's wrangler through npx (Node.js).
     wranglerAvailable: commandOnPath("npx", env),
+    // A desktop app launched with a custom JOBBORED_HOME keeps its worker env,
+    // state and relay credential there; Terminal commands must use it too.
+    jobboredHome: desktopJobBoredHome(env),
   };
+}
+
+function desktopJobBoredHome(env) {
+  if (!isDesktopRuntime(env)) return "";
+  const home = String((env && env.JOBBORED_HOME) || "").trim();
+  return home.startsWith("/") ? home.replace(/\/+$/, "") || home : "";
 }
 
 /**
@@ -1143,7 +1152,13 @@ export function isDirectLoopbackControl(req) {
 /** Runtime info for this request: tailnet callers get it without paths. */
 export function localRuntimeInfoFor(req, info = buildLocalRuntimeInfo()) {
   if (isDirectLoopbackControl(req)) return info;
-  const { repoRoot: _root, bootstrapStatePath: _state, nodeRuntime, ...rest } = info;
+  const {
+    repoRoot: _root,
+    bootstrapStatePath: _state,
+    jobboredHome: _home,
+    nodeRuntime,
+    ...rest
+  } = info;
   return { ...rest, nodeRuntime: { kind: nodeRuntime ? nodeRuntime.kind : "missing", execPath: "" } };
 }
 
@@ -1596,10 +1611,14 @@ async function handleFixSetup(req, res, options = {}) {
 
   if (!deployResult.ok) {
     const stderrLower = (deployResult.stderr || "").toLowerCase();
+    // A missing npx/wrangler is not a sign-in problem: classify it first.
+    const wranglerMissing =
+      classifyRelayDeployFailure(deployResult).code === "relay_wrangler_missing";
     if (
-      stderrLower.includes("not authenticated") ||
+      !wranglerMissing &&
+      (stderrLower.includes("not authenticated") ||
       stderrLower.includes("wrangler login") ||
-      stderrLower.includes("cloudflare_api_token")
+      stderrLower.includes("cloudflare_api_token"))
     ) {
       emit("needs_cloudflare_auth", {
         message:

@@ -349,7 +349,18 @@ function currencyMinorDigits(currency: string): number {
 function compensationAmount(value: number, currency: string, fractionDigits: number): string {
   const options = { minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits };
   try {
-    return new Intl.NumberFormat("en-US", { style: "currency", currency, ...options })
+    const withSymbol = new Intl.NumberFormat("en-US", { style: "currency", currency, ...options })
+      .format(value)
+      .replace(/\u00a0/g, " ");
+    // Letter "symbols" (FCFA, CFPF, Cg.) read as noise and fail the pay check;
+    // the ISO code ("XAF 1,000") is both clearer and recognised.
+    if (/\p{Sc}/u.test(withSymbol)) return withSymbol;
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency,
+      currencyDisplay: "code",
+      ...options,
+    })
       .format(value)
       .replace(/\u00a0/g, " ");
   } catch {
@@ -480,6 +491,16 @@ function leverCompensation(body: Record<string, unknown>): string {
 function ashbyCompensation(body: Record<string, unknown>): string {
   const compensation = objectField(body, "compensation");
   if (!compensation) return "";
+  // Salary per tier (e.g. "United States" in USD, "Canada" in CAD).
+  const tierSalaries = arrayObjectsField(compensation, "compensationTiers").flatMap((tier) =>
+    arrayObjectsField(tier, "components")
+      .filter((component) => /salary/i.test(stringField(component, "compensationType")))
+      .map((component) => ({ title: stringField(tier, "title"), component })),
+  );
+  const tierCurrencies = new Set(
+    tierSalaries.map(({ component }) => stringField(component, "currencyCode").toUpperCase()),
+  );
+  const multiCurrency = tierCurrencies.size > 1;
   for (const component of arrayObjectsField(compensation, "summaryComponents")) {
     if (!/salary/i.test(stringField(component, "compensationType"))) continue;
     const text = formatCompensationRange({
@@ -488,9 +509,21 @@ function ashbyCompensation(body: Record<string, unknown>): string {
       max: component.maxValue,
       interval: component.interval,
     });
-    if (text) return text;
+    if (!text) continue;
+    if (!multiCurrency) return text;
+    // Pay differs by region and currency: say which region this range is,
+    // or leave Salary empty rather than present one region's pay as the job's.
+    const match = tierSalaries.find(
+      ({ component: tier }) =>
+        stringField(tier, "currencyCode").toUpperCase() ===
+          stringField(component, "currencyCode").toUpperCase() &&
+        tier.minValue === component.minValue &&
+        tier.maxValue === component.maxValue,
+    );
+    return match && match.title ? `${text} (${match.title})` : "";
   }
-  return stringField(compensation, "scrapeableCompensationSalarySummary");
+  // The scraped summary names one currency only; with several it misleads.
+  return multiCurrency ? "" : stringField(compensation, "scrapeableCompensationSalarySummary");
 }
 
 function stringField(record: Record<string, unknown>, key: string): string {

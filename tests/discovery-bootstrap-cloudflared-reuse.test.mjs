@@ -20,6 +20,7 @@ import {
   ensureCloudflareQuickTunnel,
   isOwnCloudflaredQuickTunnelCommand,
   killOwnStaleCloudflaredQuickTunnels,
+  processStartMatchesRecord,
   parseProcessTable,
   readLoggedQuickTunnelUrl,
 } from "../scripts/bootstrap-local-discovery.mjs";
@@ -116,6 +117,7 @@ describe("parseProcessTable — ps output parsing", () => {
 
 describe("killOwnStaleCloudflaredQuickTunnels — only the PID bootstrap spawned", () => {
   const OWN = "cloudflared tunnel --url http://127.0.0.1:8644";
+  const RECORDED_AT = Date.parse("2026-12-11T10:00:00Z");
 
   function run(overrides = {}) {
     const signaled = [];
@@ -123,8 +125,9 @@ describe("killOwnStaleCloudflaredQuickTunnels — only the PID bootstrap spawned
     let slept = 0;
     const killedPromise = killOwnStaleCloudflaredQuickTunnels(8644, {
       pidFile: "/tmp/never-read.pid.json",
-      readPidRecord: () => ({ pid: 111, port: 8644 }),
+      readPidRecord: () => ({ pid: 111, port: 8644, startedAtMs: RECORDED_AT }),
       readCommand: () => OWN,
+      readProcessStartMs: () => RECORDED_AT - 1_000,
       killPid: (pid) => signaled.push(pid),
       removePidRecord: (file) => removed.push(file),
       sleepImpl: async (ms) => {
@@ -161,6 +164,25 @@ describe("killOwnStaleCloudflaredQuickTunnels — only the PID bootstrap spawned
     assert.deepEqual(await r.killedPromise, []);
     assert.deepEqual(r.signaled, []);
     assert.equal(r.removed.length, 1, "the stale record is dropped");
+  });
+
+  it("does not signal a reused PID running identical argv that started after the record", async () => {
+    // The OS reused our old PID for a cloudflared the user started later with
+    // the very same argv: the command matches, the start time does not.
+    const later = run({ readProcessStartMs: () => RECORDED_AT + 60_000 });
+    assert.deepEqual(await later.killedPromise, []);
+    assert.deepEqual(later.signaled, []);
+    const unknown = run({ readProcessStartMs: () => NaN });
+    assert.deepEqual(await unknown.killedPromise, [], "unknown start time kills nothing");
+    const noStamp = run({ readPidRecord: () => ({ pid: 111, port: 8644, startedAtMs: NaN }) });
+    assert.deepEqual(await noStamp.killedPromise, [], "a record without startedAt kills nothing");
+  });
+
+  it("processStartMatchesRecord allows only a start just before the record", () => {
+    assert.equal(processStartMatchesRecord(RECORDED_AT - 1_000, RECORDED_AT), true);
+    assert.equal(processStartMatchesRecord(RECORDED_AT + 1_500, RECORDED_AT), true, "lstart rounding");
+    assert.equal(processStartMatchesRecord(RECORDED_AT + 5_000, RECORDED_AT), false);
+    assert.equal(processStartMatchesRecord(RECORDED_AT - 60_000, RECORDED_AT), false);
   });
 
   it("ignores a record for another port, and tolerates an already-gone PID", async () => {

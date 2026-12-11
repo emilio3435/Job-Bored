@@ -69,7 +69,9 @@ function hasIsoCodeAmount(text: string): boolean {
 export function looksLikeCompensation(text: string): boolean {
   return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
     text,
-  ) || WHOLE_PERIOD_PAY.test(text.trim()) || hasIsoCodeAmount(text);
+  ) || WHOLE_PERIOD_PAY.test(text.trim()) || hasIsoCodeAmount(text) ||
+    // Any Unicode currency symbol beside an amount (₱125,000, ₪, ₫, ₦ …).
+    /\p{Sc}\s?\d|\d\s?\p{Sc}/u.test(text);
 }
 
 export function sanitizeCompensationText(input: string): string {
