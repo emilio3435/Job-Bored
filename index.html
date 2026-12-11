@@ -551,7 +551,7 @@
         <aside class="login-gate__hero" aria-hidden="true">
           <div class="login-gate__mesh"></div>
           <div class="login-gate__hero-inner">
-            <p class="login-gate__eyebrow">JobBored</p>
+            <p class="login-gate__eyebrow"><span class="login-gate__wordmark-job">Job</span><span class="login-gate__wordmark-bored">Bored</span></p>
             <div class="login-gate__showcase">
               <p class="login-gate__tip-label" id="sheetAccessGateTipLabel">
                 Did you know?
@@ -572,28 +572,15 @@
         <div class="login-gate__panel">
           <div class="login-gate__panel-inner" id="sheetAccessGatePanelInner">
             <div class="login-gate__logo-wrap">
-              <!-- Official thinking-pose mascot — transparent + retina-quality
-                   set served from assets/chrome/ (same build pipeline as the
-                   top-bar rocket: trimmed off the off-cream brand-kit canvas
-                   so it sits flat on the gate's parchment surface). WebP first
-                   for sharpness, 1x/2x PNG fallback for non-WebP browsers and
-                   crisp retina rendering. -->
-              <picture>
-                <source
-                  type="image/webp"
-                  srcset="assets/chrome/jobbored-mascot-thinking.webp"
-                />
-                <img
-                  class="login-gate__logo login-gate__logo--mascot"
-                  src="assets/chrome/jobbored-mascot-thinking.png"
-                  srcset="assets/chrome/jobbored-mascot-thinking.png 1x, assets/chrome/jobbored-mascot-thinking@2x.png 2x"
-                  width="280"
-                  height="244"
-                  alt="JobBored"
-                  decoding="async"
-                  fetchpriority="high"
-                />
-              </picture>
+              <!-- PAINT O: the curious bean, vector, follows the theme
+                   (jb-bean.js). The raster thinking-pose files stay in
+                   assets/chrome/ as the brand-kit fallback. -->
+              <jb-bean
+                class="login-gate__logo login-gate__logo--mascot"
+                mood="curious"
+                size="176"
+                label="JobBored"
+              ></jb-bean>
             </div>
             <div id="sheetAccessGateMainFlow">
               <div
@@ -1368,11 +1355,12 @@
           class="onboarding-celebration__confetti"
           aria-hidden="true"
         ></div>
-        <img
+        <jb-bean
           class="onboarding-celebration__mascot"
-          src="assets/jobbored-brand-mascot-kit/exports/04-mascot-poses/pose-07-celebrating.webp"
-          alt=""
-        />
+          mood="proud"
+          size="148"
+          decorative
+        ></jb-bean>
         <p
           id="onboardingCelebrationTitle"
           class="onboarding-celebration__title"

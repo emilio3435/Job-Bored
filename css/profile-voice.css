@@ -46,9 +46,10 @@
   width: 100%;
   min-width: 0;
   padding: var(--jb-space-3, 12px);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   color: var(--jb-ink, var(--text));
   font: inherit;
   font-size: var(--jb-type-body, 0.9375rem);
@@ -78,7 +79,11 @@
 .oneflow-voice .jb-voice__prompt-text:focus-visible,
 .jb-voice-settings .jb-voice__prompt-text:focus-visible,
 .oneflow-voice .jb-voice__guide:focus-visible,
-.jb-voice-settings .jb-voice__guide:focus-visible,
+.jb-voice-settings .jb-voice__guide:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
+}
+
 .oneflow-voice .jb-voice__btn:focus-visible,
 .oneflow-voice .oneflow-voice__tab:focus-visible {
   outline: none;
@@ -231,7 +236,9 @@
   border-color: var(--jb-line, var(--border));
   background: var(--jb-paper, var(--surface));
   color: var(--jb-navy, var(--text));
-  box-shadow: var(--jb-shadow-sm);
+  /* A tab: selection is a fill and an edge, no offset shadow. */
+  border-color: var(--jb-edge);
+  box-shadow: none;
 }
 
 .oneflow-voice .oneflow-voice__panel {
@@ -299,31 +306,56 @@
   justify-content: center;
   min-height: 40px;
   padding: 0 var(--jb-space-4, 16px);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
-  color: var(--jb-ink, var(--text));
+  /* The kit's .jb-btn recipe: ink edge, pop shadow, press. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
+  color: var(--jb-navy, var(--text));
   font: inherit;
   font-size: var(--jb-type-small, 0.8125rem);
   font-weight: 650;
   cursor: pointer;
   filter: none;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
-.oneflow-voice .jb-voice__btn:hover {
-  border-color: var(--jb-ink-3, var(--text-faint));
-  background: var(--jb-paper-2, var(--surface));
+.oneflow-voice .jb-voice__btn:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
 }
 
+.oneflow-voice .jb-voice__btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.oneflow-voice .jb-voice__btn:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+/* Inside the setup flow the beat's own footer holds the one primary
+   (acceptance: one primary per beat), so "Copy the prompt" reads as a
+   secondary kit button here. */
 .oneflow-voice .jb-voice__btn--primary {
-  border-color: var(--jb-action, var(--border));
-  background: var(--jb-action, var(--accent));
-  color: var(--jb-on-action, var(--text));
+  border-color: var(--jb-edge);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
 }
 
-.oneflow-voice .jb-voice__btn--primary:hover {
-  border-color: var(--jb-navy-soft, var(--border));
-  background: var(--jb-navy-soft, var(--accent));
+.oneflow-voice .jb-voice__btn--primary:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oneflow-voice .jb-voice__btn:hover,
+  .oneflow-voice .jb-voice__btn:active {
+    transform: none;
+  }
 }
 
 /* ---------- Settings → Fit Profile ---------- */
@@ -441,9 +473,10 @@
 }
 
 .jb-voice-settings .jb-voice-settings__confirm-yes {
-  border-color: var(--jb-err, var(--border));
-  background: var(--jb-err, var(--accent));
-  color: var(--jb-paper, var(--text));
+  /* Destructive: red text on paper, never a red fill (kit .jb-btn--danger). */
+  border-color: var(--jb-edge);
+  background: var(--jb-paper);
+  color: var(--jb-err);
 }
 
 .jb-voice-settings .jb-voice-settings__editor {

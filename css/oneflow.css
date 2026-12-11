@@ -27,7 +27,7 @@
    behind every wizard; behind warm paper it reads as a different product
    than the board the visitor just came from. */
 .oneflow-root {
-  background: rgba(239, 234, 220, 0.92);
+  background: color-mix(in srgb, var(--jb-paper-3) 92%, transparent);
 }
 
 /* ---------- The 6-beat spine (spec §3.5.1) ----------
@@ -88,7 +88,7 @@
 .discovery-setup-wizard__spine-step--done .discovery-setup-wizard__spine-dot {
   background: var(--jb-mint, var(--accent));
   border-color: var(--jb-mint, var(--accent));
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-accent);
 }
 
 .discovery-setup-wizard__spine-step--current {
@@ -96,9 +96,9 @@
 }
 
 .discovery-setup-wizard__spine-step--current .discovery-setup-wizard__spine-dot {
-  background: var(--jb-navy, var(--text));
+  background: var(--jb-action);
   border-color: var(--jb-navy, var(--text));
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-action);
   box-shadow: 0 0 0 3px var(--jb-mint-soft, rgba(95, 203, 142, 0.25));
 }
 
@@ -134,19 +134,19 @@
 .discovery-setup-wizard__message--info {
   color: var(--jb-navy, var(--text));
   background: var(--jb-paper-2, rgba(148, 163, 184, 0.12));
-  border-color: rgba(148, 163, 184, 0.28);
+  border-color: color-mix(in srgb, var(--jb-ink-3) 28%, transparent);
 }
 
 .discovery-setup-wizard__message--success {
   color: var(--jb-mint-deep, #2f8a5a);
-  background: rgba(95, 203, 142, 0.14);
-  border-color: rgba(95, 203, 142, 0.4);
+  background: color-mix(in srgb, var(--jb-mint) 14%, transparent);
+  border-color: color-mix(in srgb, var(--jb-mint) 40%, transparent);
 }
 
 .discovery-setup-wizard__message--error {
-  color: var(--danger, #b42318);
-  background: rgba(180, 35, 24, 0.08);
-  border-color: rgba(180, 35, 24, 0.32);
+  color: var(--danger, var(--jb-err));
+  background: color-mix(in srgb, var(--jb-err) 8%, transparent);
+  border-color: color-mix(in srgb, var(--jb-err) 32%, transparent);
 }
 
 /* ---------- Busy stages (spec §3.5.3) ----------
@@ -227,12 +227,11 @@
   /* The prototype stages the flow at 860px. The 1120px chassis stretched
      a one-question beat across a whole desk. */
   width: min(56rem, 100%);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-lg, 14px);
-  background: var(--jb-paper, #fffef9);
-  box-shadow:
-    0 1px 0 rgba(14, 58, 78, 0.06),
-    0 8px 24px -14px rgba(14, 58, 78, 0.3);
+  /* PAINT O: the flow floats over the desk — ink edge, float shadow. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-float);
 }
 
 /* The chassis' two decorative blobs bleed a blue haze through warm paper. */
@@ -262,13 +261,13 @@
 
 .discovery-setup-wizard--spine .discovery-setup-wizard__close {
   padding: 0.35rem 0.7rem;
-  border: 1px solid var(--jb-line-soft, var(--border));
-  background: var(--jb-paper-2, transparent);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper);
   font-family: var(--jb-font-mono, inherit);
   font-size: 0.68rem;
   font-weight: 500;
   letter-spacing: 0.06em;
-  color: var(--jb-ink-2, var(--text-muted));
+  color: var(--jb-navy);
 }
 
 /* ---- The spine: six segments over their labels, minutes on the right ---- */
@@ -314,7 +313,7 @@
 .discovery-setup-wizard--spine
   .discovery-setup-wizard__spine-step--current
   .discovery-setup-wizard__spine-dot {
-  background: var(--jb-navy, var(--text));
+  background: var(--jb-action);
   box-shadow: none;
 }
 
@@ -363,7 +362,7 @@
 
 .discovery-setup-wizard--spine .discovery-setup-wizard__frame {
   padding: var(--space-6) calc(var(--space-6) + var(--space-2));
-  border: 1px solid var(--jb-line-soft, var(--border));
+  border: 1px solid var(--jb-line);
   border-radius: var(--jb-radius-md, 12px);
   background: var(--jb-paper-2, var(--surface));
   box-shadow: none;
@@ -530,7 +529,7 @@
       calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
     border-top: 1px solid var(--jb-line-soft, var(--border));
     background: var(--jb-paper, #fffef9);
-    box-shadow: 0 -8px 20px -14px rgba(14, 58, 78, 0.55);
+    box-shadow: 0 -8px 20px -14px rgba(var(--jb-shade), 0.55);
   }
 
   /* The message-slot rule above wraps the footer so the message gets its
@@ -668,9 +667,10 @@
 .oneflow-google .oneflow-google__client-id-save {
   min-height: 28px;
   padding: 4px 10px;
-  border-radius: var(--jb-radius-sm, 8px);
-  border: 1px solid var(--jb-line, var(--border));
-  background: var(--jb-paper, var(--surface));
+  border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-navy, var(--text));
   font: inherit;
   font-size: var(--text-xs);
@@ -771,9 +771,10 @@
   box-sizing: border-box;
   margin-top: var(--space-3);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 10px;
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   color: var(--jb-navy, var(--text));
   font: inherit;
   font-size: var(--text-sm);
@@ -1044,23 +1045,33 @@
   gap: 4px;
   text-align: left;
   padding: var(--space-3) var(--space-3) var(--space-3) calc(var(--space-3) + 4px);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-navy, var(--text));
   font: inherit;
   cursor: pointer;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
 .oneflow-ai .oneflow-ai__card:hover {
-  border-color: var(--jb-navy-soft, var(--border));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
 }
 
-/* Selected: a mint edge and a mint wash — the one place mint is a fill. */
+.oneflow-ai .oneflow-ai__card:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+/* Selected: a mint wash and the pop shadow — the one place mint is a fill. */
 .oneflow-ai .oneflow-ai__card[data-selected="true"] {
-  border-color: var(--jb-mint, var(--accent));
-  background: var(--jb-mint-soft, rgba(95, 203, 142, 0.12));
-  box-shadow: inset 4px 0 0 var(--jb-mint, var(--accent));
+  background: var(--jb-mint-soft);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .oneflow-ai .oneflow-ai__card-label {
@@ -1107,16 +1118,17 @@
   align-items: center;
   min-height: 32px;
   padding: 4px 12px;
-  border: 1px solid var(--jb-navy, var(--text));
-  border-radius: 999px;
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-navy, var(--text));
   font-weight: 600;
   text-decoration: none;
 }
 
 .oneflow-ai .oneflow-ai__signup:hover {
-  background: var(--jb-info-tint, var(--surface));
+  background: var(--jb-paper-2);
 }
 
 .oneflow-ai .oneflow-ai__trouble-link,
@@ -1327,6 +1339,22 @@
   color: var(--jb-ink-2, var(--text-muted));
 }
 
+/* The browser's own "Choose file" button, as a kit secondary button: it
+   was a grey system patch in Night shift. */
+.oneflow-resume .oneflow-resume__file::file-selector-button {
+  margin-right: var(--space-3);
+  min-height: 32px;
+  padding: 0 12px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .oneflow-resume .oneflow-resume__paste {
   display: flex;
   flex-direction: column;
@@ -1411,17 +1439,26 @@
   gap: 4px;
   text-align: left;
   padding: var(--space-3);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-navy, var(--text));
   font: inherit;
   cursor: pointer;
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .oneflow-resume .oneflow-resume__template-card:hover {
-  border-color: var(--jb-navy-soft, var(--border));
-  background: var(--jb-paper-2, var(--surface));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.oneflow-resume .oneflow-resume__template-card:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .oneflow-resume .oneflow-resume__template-name {
@@ -1540,9 +1577,10 @@
   width: 100%;
   min-height: 40px;
   padding: 8px 12px;
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   color: var(--jb-ink, var(--text));
   font: inherit;
   font-size: var(--jb-type-body, 0.9375rem);
@@ -1854,8 +1892,8 @@
 }
 
 .oneflow-fit .oneflow-fit-radio:has(input:checked) {
-  background: var(--jb-navy, var(--text));
-  color: var(--jb-ink-inverse, var(--surface));
+  background: var(--jb-action);
+  color: var(--jb-on-action);
 }
 
 .oneflow-fit .oneflow-fit-salary__box {
@@ -1863,9 +1901,10 @@
   align-items: center;
   gap: 8px;
   padding-left: 12px;
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
 }
 
 .oneflow-fit .oneflow-fit-salary__box:focus-within {
@@ -2029,15 +2068,15 @@
   align-items: center;
   gap: 8px;
   padding: 10px 16px;
-  border-radius: 999px;
-  border: 1px solid var(--jb-navy, var(--text));
-  background: var(--jb-navy, var(--text));
-  box-shadow: 0 16px 30px -18px rgba(14, 58, 78, 0.9);
+  border-radius: var(--jb-radius-pill);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-action);
+  box-shadow: var(--jb-shadow-float);
   font-family: var(--jb-font-body, var(--font-body));
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
-  color: var(--jb-ink-inverse, var(--text-inverse));
+  color: var(--jb-on-action);
   cursor: pointer;
   white-space: nowrap;
 }
@@ -2118,11 +2157,11 @@
   min-height: 40px;
   margin-top: var(--space-3);
   padding: 0 var(--space-4);
-  border: 1px solid var(--jb-navy, var(--text));
-  border-radius: 999px;
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
   color: var(--jb-navy, var(--text));
-  box-shadow: none;
+  box-shadow: var(--jb-shadow-rest);
   font-size: var(--text-sm);
   font-weight: 700;
   text-decoration: none;
@@ -2182,9 +2221,10 @@
    The order is the argument, so they stack rather than sit side by side. */
 .oneflow-panel {
   padding: var(--space-4);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 12px;
-  background: var(--jb-paper, var(--surface));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .oneflow-panel__title {
@@ -2281,11 +2321,12 @@
 .oneflow-field__input {
   width: 100%;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 8px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-inset);
   font: inherit;
   font-size: var(--text-sm);
-  background: var(--jb-paper-2, var(--surface-raised, #fff));
+  background: var(--jb-paper-2, var(--surface-raised, var(--jb-paper)));
   color: var(--jb-navy, var(--text));
 }
 
@@ -2389,33 +2430,21 @@
 
 /* The mark, drawn in CSS rather than pulled from the top bar's inline SVG:
    two eyes on a mint tile, the same lockup at every size it appears. */
+/* PAINT O: the mark holds the one bean (<jb-bean>, added by
+   oneflow-demo-board.js), the same drawing at every size it appears. */
 .oneflow-demo .oneflow-demo__mark {
   position: relative;
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--jb-mint, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(14, 58, 78, 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
 }
 
-.oneflow-demo .oneflow-demo__mark::before,
-.oneflow-demo .oneflow-demo__mark::after {
-  content: "";
-  position: absolute;
-  top: 7px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--jb-navy, var(--text));
-}
-
-.oneflow-demo .oneflow-demo__mark::before {
-  left: 5px;
-}
-
-.oneflow-demo .oneflow-demo__mark::after {
-  right: 5px;
+.oneflow-demo .oneflow-demo__mark jb-bean svg {
+  width: 100%;
+  height: 100%;
 }
 
 /* The honesty line, as an eyebrow rather than a heading. */
@@ -2474,17 +2503,32 @@
   min-height: min(760px, calc(100vh - 150px));
   margin: var(--space-5) auto 0;
   padding: var(--space-4) var(--space-5) var(--space-5);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 16px;
-  background: var(--jb-paper, var(--surface));
-  box-shadow:
-    0 1px 0 var(--jb-line-soft, var(--border)),
-    0 24px 48px -34px rgba(14, 58, 78, 0.55);
+  /* The demo frame is the screen, a hairline group on the desk: the
+     cards inside it are the one edged level (edge budget). */
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  box-shadow: none;
 }
 
 /* Nothing to frame (file:// open, 404): the ask keeps the frame's centre. */
 .oneflow-demo .oneflow-demo__frame--bare {
   min-height: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-5);
+}
+
+/* Nothing to frame: the error state, then the ask, stacked in the centre. */
+.oneflow-demo .oneflow-demo__frame--bare .oneflow-demo__ask {
+  position: static;
+  transform: none;
+}
+
+.oneflow-demo .oneflow-demo__frame--bare .oneflow-demo__ask--open::before {
+  display: none;
 }
 
 .oneflow-demo .oneflow-demo__frame-head {
@@ -2587,25 +2631,34 @@
   flex-direction: column;
   gap: 5px;
   padding: 11px 12px 12px 15px;
-  border: 1px solid var(--jb-line-soft, var(--border));
-  border-radius: 10px;
-  background: var(--jb-paper, var(--surface));
-  box-shadow: inset 3px 0 0 var(--oneflow-demo-stage);
+  /* The real board's card recipe (lane P): ink edge, rest shadow, the
+     stage on a thin rail, lift on hover, press on click. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-left-width: 4px;
+  border-left-color: var(--oneflow-demo-stage);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   text-align: left;
   cursor: pointer;
   transition:
-    box-shadow var(--jb-transition-base, 180ms ease),
-    transform var(--jb-transition-base, 180ms ease),
-    border-color var(--jb-transition-base, 180ms ease);
+    box-shadow var(--jb-transition-fast),
+    transform var(--jb-transition-fast);
 }
 
-.oneflow-demo .oneflow-demo__card:hover,
+.oneflow-demo .oneflow-demo__card:hover {
+  box-shadow: var(--jb-shadow-lift);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+}
+
+.oneflow-demo .oneflow-demo__card:active {
+  box-shadow: var(--jb-shadow-pressed);
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+}
+
 .oneflow-demo .oneflow-demo__card:focus-visible {
-  border-color: var(--jb-line, var(--border));
-  box-shadow:
-    inset 3px 0 0 var(--oneflow-demo-stage),
-    0 10px 22px -14px rgba(14, 58, 78, 0.55);
-  transform: translateY(-1px);
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 /* The one place a stage colour is named — both surfaces that carry it. */
@@ -2727,10 +2780,10 @@
   flex-direction: column;
   gap: 6px;
   padding: var(--space-4);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 14px;
-  background: var(--jb-paper, var(--surface));
-  box-shadow: 0 24px 54px -22px rgba(14, 58, 78, 0.6);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-float);
 }
 
 /* The chip row, and the way out of the panel. */
@@ -2817,7 +2870,7 @@
   background: radial-gradient(
     ellipse at center,
     var(--jb-paper, #fffef9) 56%,
-    rgba(255, 254, 249, 0) 82%
+    color-mix(in srgb, var(--jb-paper) 0%, transparent) 82%
   );
 }
 
@@ -2835,12 +2888,10 @@
   flex-direction: column;
   gap: 10px;
   padding: 22px 24px 20px;
-  border: 2px solid var(--jb-mint, var(--accent));
-  border-radius: 14px;
-  background: var(--jb-paper, var(--surface));
-  box-shadow:
-    0 1px 0 rgba(14, 58, 78, 0.06),
-    0 28px 64px -26px rgba(14, 58, 78, 0.62);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-float);
 }
 
 .oneflow-demo .oneflow-demo__invite-headline {
@@ -2892,33 +2943,45 @@
 }
 
 .oneflow-demo .oneflow-demo__invite-action {
+  min-height: 40px;
   padding: 10px 18px;
-  border-radius: 10px;
-  border: 1px solid var(--jb-line, var(--border));
+  border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   font-family: var(--jb-font-body, var(--font-body));
   font-size: 13.5px;
   font-weight: 700;
   line-height: 1.2;
   cursor: pointer;
-  background: transparent;
+  background: var(--jb-paper);
   color: var(--jb-navy, var(--text));
-  transition: box-shadow var(--jb-transition-base, 180ms ease);
+  box-shadow: var(--jb-shadow-rest);
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
-/* Navy, not mint: paper on mint is a 1.9:1 contrast failure, and the
-   prototype's primary is the navy one. */
+.oneflow-demo .oneflow-demo__invite-action:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.oneflow-demo .oneflow-demo__invite-action:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+/* The one primary: the action fill (navy in Paper, mint in Night). */
 .oneflow-demo .oneflow-demo__invite-action--primary {
-  background: var(--jb-navy, var(--text));
-  border-color: var(--jb-navy, var(--text));
-  color: var(--jb-ink-inverse, var(--text-inverse));
-}
-
-.oneflow-demo .oneflow-demo__invite-action--primary:hover {
-  box-shadow: 0 10px 22px -12px rgba(14, 58, 78, 0.8);
+  background: var(--jb-action);
+  border-color: var(--jb-edge);
+  color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 .oneflow-demo .oneflow-demo__invite-action--ghost {
   background: transparent;
+  border-color: transparent;
+  box-shadow: none;
   font-weight: 500;
   color: var(--jb-ink-2, var(--text-muted));
 }
@@ -2929,23 +2992,21 @@
   gap: 8px;
   padding: 8px 16px 8px 10px;
   border-radius: 999px;
-  border: 1px solid var(--jb-navy, var(--text));
-  background: var(--jb-navy, var(--text));
-  box-shadow: 0 16px 30px -18px rgba(14, 58, 78, 0.9);
+  border: 1px solid var(--jb-edge);
+  background: var(--jb-action);
+  box-shadow: 0 16px 30px -18px rgba(var(--jb-shade), 0.9);
   font-family: var(--jb-font-body, var(--font-body));
   font-size: 13px;
   font-weight: 600;
   line-height: 1;
-  color: var(--jb-ink-inverse, var(--text-inverse));
+  color: var(--jb-on-action);
   cursor: pointer;
   white-space: nowrap;
 }
 
 .oneflow-demo .oneflow-demo__pill-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  box-shadow: inset 0 0 0 1px rgba(255, 254, 249, 0.45);
+  width: 20px;
+  height: 20px;
 }
 
 .oneflow-demo .oneflow-demo__pill-label {
@@ -3007,7 +3068,14 @@
     transition: none;
   }
   .oneflow-demo .oneflow-demo__card:hover,
-  .oneflow-demo .oneflow-demo__card:focus-visible {
+  .oneflow-demo .oneflow-demo__card:active,
+  .oneflow-demo .oneflow-demo__card:focus-visible,
+  .oneflow-demo .oneflow-demo__invite-action:hover,
+  .oneflow-demo .oneflow-demo__invite-action:active,
+  .oneflow-ai .oneflow-ai__card:hover,
+  .oneflow-ai .oneflow-ai__card:active,
+  .oneflow-resume .oneflow-resume__template-card:hover,
+  .oneflow-resume .oneflow-resume__template-card:active {
     transform: none;
   }
 }
@@ -3025,9 +3093,10 @@
 
 .oneflow-payoff__card {
   padding: var(--space-4);
-  border: 1px solid var(--jb-line, var(--border));
-  border-radius: 12px;
-  background: var(--jb-paper-2, rgba(148, 163, 184, 0.08));
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .oneflow-payoff__card-title {

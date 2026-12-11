@@ -727,7 +727,9 @@ describe("wizard shell repaint — warm-paper skin (delight pass)", () => {
     const { readFileSync } = await import("node:fs");
     const css = readFileSync(new URL("../css/discovery-setup-wizard.css", import.meta.url), "utf8");
     assert.match(css, /__seg--done \.discovery-setup-wizard__seg-label::before\s*\{\s*content: "✓ "/s, "completed steps show a checkmark, not just a tint");
-    assert.ok(css.includes("rgba(251, 246, 235, 0.92)"), "the step frame uses the warm cream paper, not slate white");
+    // PAINT O: the warm cream literal became the paper-2 desk token, so the
+    // frame follows Night shift too.
+    assert.match(css, /\.discovery-setup-wizard__frame\s*\{[^}]*background:\s*var\(--jb-paper-2\)/s, "the step frame uses the warm paper desk token, not slate white");
   });
 });
 
