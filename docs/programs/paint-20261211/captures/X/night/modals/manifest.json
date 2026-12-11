@@ -1,0 +1,101 @@
+{
+  "head": "554081e7ce1ce61aca0e62658806b558c31a800d",
+  "timestamp": "2026-12-11T21:50:51.527Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 159.0.8154.6",
+  "theme": "night",
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "x-"
+  ],
+  "shots": [
+    {
+      "id": "x-settings-appearance",
+      "width": 1440,
+      "file": "x-settings-appearance-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-scraper-setup",
+      "width": 1440,
+      "file": "x-scraper-setup-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-expiredReviewModal",
+      "width": 1440,
+      "file": "x-expiredReviewModal-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-ingestManualModal",
+      "width": 1440,
+      "file": "x-ingestManualModal-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-linkedInCaptureModal",
+      "width": 1440,
+      "file": "x-linkedInCaptureModal-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-blocked",
+      "width": 1440,
+      "file": "x-blocked-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-settings-appearance",
+      "width": 390,
+      "file": "x-settings-appearance-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-scraper-setup",
+      "width": 390,
+      "file": "x-scraper-setup-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-expiredReviewModal",
+      "width": 390,
+      "file": "x-expiredReviewModal-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-ingestManualModal",
+      "width": 390,
+      "file": "x-ingestManualModal-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-linkedInCaptureModal",
+      "width": 390,
+      "file": "x-linkedInCaptureModal-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "x-blocked",
+      "width": 390,
+      "file": "x-blocked-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    }
+  ]
+}
