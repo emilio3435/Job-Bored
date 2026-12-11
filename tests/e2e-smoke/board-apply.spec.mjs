@@ -147,6 +147,19 @@ test("should keep the list's 44 px Move target clear of a long title at 375 (AX-
   expect(await under(open, 0.97, 0.8), "Open dossier receives a click at the end of its last line").toBe(true);
   expect(await under(move, 0.5, 0.5), "Move receives a click at its centre").toBe(true);
 
+  // The 44 px star sits beside the pencil, not over it: a click anywhere on
+  // the pencil edits the role and never toggles the favorite.
+  const edit = card.locator(".pipe-sticker__edit");
+  const star = card.locator(".pipe-sticker__favorite");
+  const pencil = await edit.boundingBox();
+  const fav = await star.boundingBox();
+  const beside = pencil.x + pencil.width <= fav.x || fav.x + fav.width <= pencil.x;
+  expect(beside, "the star must not cover the pencil").toBe(true);
+  expect(pencil.x, "the pencil sits right of the Move target").toBeGreaterThanOrEqual(target.x + target.width);
+  expect(await under(edit, 0.5, 0.5), "the pencil receives a click at its centre").toBe(true);
+  expect(await under(edit, 0.93, 0.5), "the pencil receives a click at its right edge").toBe(true);
+  expect(await under(star, 0.07, 0.5), "the star receives a click at its left edge").toBe(true);
+
   // The stage menu opens from the target; nothing is moved.
   await move.click();
   await expect(move).toHaveAttribute("aria-expanded", "true");

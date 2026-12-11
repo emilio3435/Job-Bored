@@ -1668,11 +1668,22 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
     min-height: var(--jb-touch-min, 44px);
   }
 
+  /* The list's star is 44 px wide, so the pencil and the Move target step
+     16 px further left and sit beside it, not under it. :where() keeps the
+     menu rule below the workflow card's own, which lays its menu in flow. */
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__edit {
+    right: 56px;
+  }
+
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:where(:not([data-selected="true"])) .jb-a11y-stage-menu {
+    right: 88px;
+  }
+
   /* At that height the tools reach the title row, so the list's Open
-     dossier button ends before them: they start 134 px from the card's
+     dossier button ends before them: they start 150 px from the card's
      right edge and the title column ends 59 px from it. */
   body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__open {
-    width: calc(100% - 92px);
+    width: calc(100% - 108px);
   }
 
   /* The visible word is "Move"; the accessible name stays "Move to stage —
