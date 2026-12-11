@@ -1339,6 +1339,22 @@
   color: var(--jb-ink-2, var(--text-muted));
 }
 
+/* The browser's own "Choose file" button, as a kit secondary button: it
+   was a grey system patch in Night shift. */
+.oneflow-resume .oneflow-resume__file::file-selector-button {
+  margin-right: var(--space-3);
+  min-height: 32px;
+  padding: 0 12px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .oneflow-resume .oneflow-resume__paste {
   display: flex;
   flex-direction: column;
