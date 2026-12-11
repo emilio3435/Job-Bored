@@ -463,7 +463,7 @@
       .then(function (res) {
         var rows = (res && res.values) || [];
         var hits = [];
-        rows.forEach(function (cells, i) {
+        rows.forEach(function (cells) {
           if (sheetRowIdentity(cells || [], sw) === ref.key) hits.push(cells || []);
         });
         if (hits.length === 0) return { ok: false, reason: "It's no longer in your Sheet. Refresh, then try again." };
