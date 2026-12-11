@@ -210,6 +210,46 @@ function localCalendarDay(value: string | Date): string {
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
+const SOURCE_NAMES: Record<string, string> = {
+  serpapi_google_jobs: "Google Jobs",
+  grounded_web: "web search",
+  greenhouse: "the company's Greenhouse board",
+  lever: "the company's Lever board",
+  ashby: "the company's Ashby board",
+};
+
+/**
+ * Stage 2e (owner decision 2026-12-10): one plain line in Notes saying why a
+ * new row was picked. Written on append only; Notes stays `preserve` on
+ * re-discovery, so the user's own notes are never touched. It deliberately
+ * carries no "[JobBored YYYY-MM-DD]" stamp: expired-job cleanup reads that
+ * stamp as a recent check.
+ */
+export function buildWhyPickedLine(lead: NormalizedLead, remoteBucket: string): string {
+  const parts: string[] = [];
+  if (lead.matchScore != null && Number.isFinite(lead.matchScore)) {
+    parts.push(`matches your target roles (Search Match ${Math.round(lead.matchScore)}/10)`);
+  } else {
+    parts.push("matches your target roles");
+  }
+  if (lead.fitScore != null && Number.isFinite(lead.fitScore)) {
+    parts.push(`profile fit ${Math.round(lead.fitScore)}/10`);
+  }
+  const remote =
+    remoteBucket === "remote"
+      ? "remote"
+      : remoteBucket === "hybrid"
+        ? "hybrid"
+        : remoteBucket === "onsite"
+          ? "on-site"
+          : "remote not stated";
+  parts.push(remote);
+  const source = SOURCE_NAMES[lead.sourceId] || lead.sourceLabel || lead.sourceId || "discovery";
+  const query = String(lead.metadata?.sourceQuery || "").replace(/\s+/g, " ").trim();
+  parts.push(query && query.length <= 120 ? `found via ${source} searching "${query}"` : `found via ${source}`);
+  return `Why picked: ${parts.join("; ")}.`;
+}
+
 function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
   const dateFound = localCalendarDay(lead.discoveredAt || now);
   const fitScore = clampScore(lead.fitScore);
@@ -240,7 +280,9 @@ function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     lead.contact || "",
     "New",
     "",
-    "",
+    // O Notes: the why-picked line on new rows (Stage 2e); `preserve` on
+    // re-discovery, so this never overwrites the user's notes.
+    lead.notes || buildWhyPickedLine(lead, remoteBucket),
     "",
     lead.talkingPoints || "",
     "",
