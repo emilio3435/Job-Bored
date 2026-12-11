@@ -112,6 +112,11 @@ export function desktopTimerStatus({
   if (!Number.isFinite(updatedAt) || age < -60_000 || age > DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS) {
     return { installed: false, reason: "the desktop app's daily timer is not running" };
   }
+  // Same rule as the worker's schedule-status: a heartbeat naming no sheet
+  // certifies nothing.
+  if (!String(beat.sheetId || "").trim()) {
+    return { installed: false, reason: "the desktop app's daily timer is not serving a sheet" };
+  }
   return {
     installed: true,
     sheetId: String(beat.sheetId || ""),

@@ -46,11 +46,11 @@ Under the hood, that one command:
 - **Windows** → registers a **Task Scheduler** task `JobBoredRefresh` that runs `scripts/windows/refresh.ps1`.
 - Each OS path runs `scripts/run-scheduled-discovery.mjs`, which builds the current `command-center.discovery` payload at fire time and posts it to the worker's `/webhook` endpoint.
 
-To uninstall: click **"Copy uninstall command"** and run `npm run schedule:uninstall`.
+To uninstall (Linux/Windows): click **"Copy uninstall command"** and run `npm run schedule:uninstall`.
 
 **Works on:** macOS / Linux / Windows. Detected from the browser.
 **Requires:** the local worker running when the schedule fires (otherwise the POST fails silently — check `state/schedule-installed.json` exists).
-**Downside:** machine must be awake at fire time. Systemd's `Persistent=true` will retry after sleep; macOS/Windows will just skip a missed day.
+**Downside:** the machine must be on. On macOS the desktop app catches up after sleep (it runs once that day as soon as it can); Linux systemd's `Persistent=true` also retries after sleep; Windows skips a missed day. To stop the schedule on macOS, untick **Enable** (there is no uninstall command).
 
 **Secret safety:** local scheduler artifacts run the repo script and read `BROWSER_USE_DISCOVERY_WEBHOOK_SECRET` from `.env` at runtime. macOS launchd, Linux systemd/crontab, and Windows Task Scheduler artifacts should still be treated as local machine config, but they no longer need to embed the webhook secret in the generated command.
 

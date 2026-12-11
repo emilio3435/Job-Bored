@@ -35,7 +35,7 @@ import type {
   WorkerScheduleConfig,
   WorkerScheduleMode,
 } from "../contracts.ts";
-import type { WorkerRuntimeConfig } from "../config.ts";
+import type { StoredWorkerConfigUpsertInput, WorkerRuntimeConfig } from "../config.ts";
 import {
   extractCandidateProfile,
   discoverCompaniesForProfile,
@@ -81,10 +81,7 @@ export type HandleDiscoveryProfileDependencies = {
    */
   upsertStoredWorkerConfig?(
     runtimeConfig: WorkerRuntimeConfig,
-    input: {
-      sheetId: string;
-      mutations: Partial<StoredWorkerConfig>;
-    },
+    input: StoredWorkerConfigUpsertInput,
   ): Promise<StoredWorkerConfig>;
   /**
    * Required for mode:"refresh" and mode:"skip_company". Loads the current
@@ -1309,44 +1306,57 @@ export async function handleDiscoveryProfileWebhook(
       }
       // The dashboard has separate local and GitHub controls over this one
       // schedule. Turning one mode off must not switch off a different mode
-      // that is on (e.g. unticking GitHub stopped the desktop timer).
-      if (
+      // that is on (e.g. unticking GitHub stopped the desktop timer). The
+      // rule runs again inside the serialized write (mutate), so two
+      // overlapping saves cannot both act on a stale schedule.
+      const keepsOtherMode = (prior: WorkerScheduleConfig | undefined) =>
         requestedSchedule.enabled !== true &&
-        requestedSchedule.mode &&
-        priorSchedule.enabled === true &&
-        priorSchedule.mode &&
-        priorSchedule.mode !== requestedSchedule.mode
-      ) {
+        !!requestedSchedule.mode &&
+        prior?.enabled === true &&
+        !!prior.mode &&
+        prior.mode !== requestedSchedule.mode;
+      const buildNext = (prior: WorkerScheduleConfig | undefined): WorkerScheduleConfig => ({
+        ...(prior || { enabled: false }),
+        enabled: requestedSchedule.enabled === true,
+        ...(requestedSchedule.hour !== undefined ? { hour: requestedSchedule.hour } : {}),
+        ...(requestedSchedule.minute !== undefined ? { minute: requestedSchedule.minute } : {}),
+        ...(requestedSchedule.mode ? { mode: requestedSchedule.mode } : {}),
+      });
+      let kept = keepsOtherMode(priorSchedule);
+      if (kept) {
         dependencies.log?.("discovery.profile.schedule_save_kept", {
           keptMode: priorSchedule.mode,
           ignoredDisableFor: requestedSchedule.mode,
         });
         return jsonResponse(200, {
           ok: true,
-          schedule: toScheduleResponse(
-            priorSchedule,
-            priorSchedule.installedAt || null,
-          ),
+          schedule: toScheduleResponse(priorSchedule, priorSchedule.installedAt || null),
         });
       }
-      const nextSchedule: WorkerScheduleConfig = {
-        ...priorSchedule,
-        enabled: requestedSchedule.enabled === true,
-        ...(requestedSchedule.hour !== undefined
-          ? { hour: requestedSchedule.hour }
-          : {}),
-        ...(requestedSchedule.minute !== undefined
-          ? { minute: requestedSchedule.minute }
-          : {}),
-        ...(requestedSchedule.mode ? { mode: requestedSchedule.mode } : {}),
-      };
       const saved = await dependencies.upsertStoredWorkerConfig(
         dependencies.runtimeConfig,
         {
           sheetId: targetSheetId,
-          mutations: { schedule: nextSchedule },
+          mutations: { schedule: buildNext(priorSchedule) },
+          mutate: (current) => {
+            if (keepsOtherMode(current.schedule)) {
+              kept = true;
+              return null;
+            }
+            return { schedule: buildNext(current.schedule) };
+          },
+          // One scheduled sheet per machine: enabling the local schedule
+          // here turns it off on other sheets of a grouped config.
+          exclusiveLocalSchedule:
+            requestedSchedule.enabled === true && requestedSchedule.mode === "local",
         },
       );
+      if (kept) {
+        dependencies.log?.("discovery.profile.schedule_save_kept", {
+          keptMode: saved.schedule.mode ?? null,
+          ignoredDisableFor: requestedSchedule.mode,
+        });
+      }
       dependencies.log?.("discovery.profile.schedule_saved", {
         enabled: saved.schedule.enabled,
         hour: saved.schedule.hour ?? null,
@@ -1422,12 +1432,16 @@ export async function handleDiscoveryProfileWebhook(
         ok: true,
         schedule,
         installed,
-        installedArtifact: breadcrumb
-          ? {
-              platform: breadcrumb.platform,
-              path: breadcrumb.artifactPath,
-            }
-          : null,
+        // The scheduler that actually runs it: the desktop timer when its
+        // heartbeat names this sheet, else whatever an installer recorded.
+        installedArtifact: desktopTimer
+          ? { platform: "desktop", path: "JobBored desktop app (daily timer)" }
+          : breadcrumb
+            ? {
+                platform: breadcrumb.platform,
+                path: breadcrumb.artifactPath,
+              }
+            : null,
       });
     } catch (error) {
       const message =

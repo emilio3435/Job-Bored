@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -507,57 +507,14 @@ describe("rebuild round 1 repairs (v2-B5, v2-B7)", () => {
 });
 
 describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
-  it("v2-B4: the claim step is serialized by a lock; a held lock reads as busy", () => {
-    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
-    try {
-      const now = new Date(2026, 11, 10, 8, 15);
-      mkdirSync(join(dir, "2026-12-10.lock"));
-      assert.equal(claims.claimScheduledDay(dir, now, { lockWaitMs: 50 }).status, "busy");
-      rmSync(join(dir, "2026-12-10.lock"), { recursive: true });
-      assert.equal(claims.claimScheduledDay(dir, now, { lockWaitMs: 50 }).status, "claimed");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("v2-B4: a lock left by a crashed process is cleared", () => {
-    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
-    try {
-      const lock = join(dir, "2026-12-10.lock");
-      mkdirSync(lock);
-      const old = new Date(Date.now() - claims.STALE_LOCK_MS - 5_000);
-      utimesSync(lock, old, old);
-      assert.equal(claims.claimScheduledDay(dir, new Date(2026, 11, 10, 8, 15), { lockWaitMs: 50 }).status, "claimed");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("v2-B4: release and markSent never touch a successor's record", () => {
-    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
-    try {
-      const now = new Date(2026, 11, 10, 8, 15);
-      const first = claims.claimScheduledDay(dir, now, { pid: 111, isAlive: () => false });
-      // A successor took the stale record over.
-      const second = claims.claimScheduledDay(dir, now, { pid: 222, isAlive: () => false });
-      assert.equal(second.status, "claimed");
-      first.handle.release();
-      assert.equal(JSON.parse(readFileSync(join(dir, "2026-12-10.claim"), "utf8")).pid, 222, "the successor's record survives");
-      assert.throws(() => first.handle.markSent(), /no longer held/);
-      second.handle.markSent();
-      assert.equal(claims.scheduledDayState(dir, now), "sent");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
   const dead = () => false;
   const alive = () => true;
+  const day = "2026-12-10";
+  const now = new Date(2026, 11, 10, 8, 15);
 
   it("claims once per local day; markSent makes the day done; release reopens it", () => {
     const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
     try {
-      const now = new Date(2026, 11, 10, 8, 15);
       const a = claims.claimScheduledDay(dir, now, { isAlive: alive });
       assert.equal(a.status, "claimed");
       assert.equal(claims.claimScheduledDay(dir, now, { isAlive: alive }).status, "busy", "B19: pending + alive is busy, not sent");
@@ -574,13 +531,63 @@ describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
     }
   });
 
-  it("B19: a pending claim whose process is gone is taken over", () => {
+  it("v2-B4: a stale attempt is superseded by a new generation; two takeovers cannot both win", () => {
     const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
     try {
-      const now = new Date(2026, 11, 10, 8, 15);
-      claims.claimScheduledDay(dir, now, { pid: 999999 });
-      assert.equal(claims.scheduledDayState(dir, now, { isAlive: dead }), "open");
-      assert.equal(claims.claimScheduledDay(dir, now, { isAlive: dead }).status, "claimed");
+      claims.claimScheduledDay(dir, now, { pid: 999999, isAlive: dead });
+      assert.deepEqual(readdirSync(dir), [`${day}.1.claim`]);
+      // Two runners both saw generation 1 as stale and both try generation 2:
+      // the exclusive create lets exactly one through.
+      let created = 0;
+      let refused = 0;
+      for (const pid of [111, 222]) {
+        try {
+          writeFileSync(join(dir, `${day}.2.claim`), JSON.stringify({ day, generation: 2, pid, state: "pending" }), { flag: "wx" });
+          created += 1;
+        } catch (error) {
+          if (error.code === "EEXIST") refused += 1;
+          else throw error;
+        }
+      }
+      assert.deepEqual([created, refused], [1, 1]);
+      // A third runner now finds generation 2 owned by a live process: busy.
+      assert.equal(claims.claimScheduledDay(dir, now, { isAlive: (pid) => pid === 111 }).status, "busy");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v2-B4: a runner that loses the race to a generation looks again instead of double-claiming", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      claims.claimScheduledDay(dir, now, { pid: 999999, isAlive: dead });
+      let raced = false;
+      const racingWrite = (pathname, text, flag) => {
+        if (!raced && pathname.endsWith(`${day}.2.claim`)) {
+          raced = true;
+          // Another runner creates generation 2 first.
+          writeFileSync(pathname, JSON.stringify({ day, generation: 2, pid: 4242, state: "pending" }), { flag: "wx" });
+        }
+        writeFileSync(pathname, text, { flag });
+      };
+      const result = claims.claimScheduledDay(dir, now, { write: racingWrite, isAlive: (pid) => pid === 4242 });
+      assert.equal(result.status, "busy", "the winner is live, so the loser sends nothing");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("release and markSent only ever touch the caller's own record", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const first = claims.claimScheduledDay(dir, now, { pid: 111, isAlive: dead });
+      const second = claims.claimScheduledDay(dir, now, { pid: 222, isAlive: dead });
+      assert.equal(second.status, "claimed");
+      first.handle.release();
+      assert.ok(existsSync(join(dir, `${day}.2.claim`)), "the successor's record survives");
+      assert.throws(() => first.handle.markSent(), /released/);
+      second.handle.markSent();
+      assert.equal(claims.scheduledDayState(dir, now), "sent");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -589,7 +596,6 @@ describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
   it("B20: a failed claim write leaves no claim behind", () => {
     const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
     try {
-      const now = new Date(2026, 11, 10, 8, 15);
       const failing = (pathname, text, flag) => {
         writeFileSync(pathname, text.slice(0, 5), { flag });
         const error = new Error("no space left on device");
@@ -604,6 +610,31 @@ describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
     }
   });
 
+  it("v2-B11: an explicit day is claimed even after the clock passes midnight", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const afterMidnight = new Date(2026, 11, 11, 0, 0, 0, 50);
+      const result = claims.claimScheduledDay(dir, afterMidnight, { day });
+      assert.equal(result.handle.day, day);
+      assert.deepEqual(readdirSync(dir), [`${day}.1.claim`]);
+      assert.equal(claims.scheduledDayState(dir, new Date(2026, 11, 11, 9, 0)), "open", "tomorrow's slot is untouched");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v2-B12: recordSentDay marks a day done without a run", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      assert.equal(claims.recordSentDay(dir, day, "launchd daily refresh retired today", now), true);
+      assert.equal(claims.scheduledDayState(dir, now), "sent");
+      assert.equal(claims.claimScheduledDay(dir, now).status, "sent");
+      assert.equal(claims.recordSentDay(dir, day, "again", now), false, "already done");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("B9: a sent later day (clock moved back) keeps today done; only old days are pruned", () => {
     const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
     try {
@@ -613,7 +644,7 @@ describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
       assert.equal(claims.claimScheduledDay(dir, new Date(2026, 11, 10, 9, 0)).status, "sent");
       const later = claims.claimScheduledDay(dir, new Date(2026, 11, 30, 8, 15));
       assert.equal(later.status, "claimed");
-      assert.deepEqual(readdirSync(dir).sort(), ["2026-12-30.claim"], "days older than the keep window are pruned");
+      assert.deepEqual(readdirSync(dir).sort(), ["2026-12-30.1.claim"], "days older than the keep window are pruned");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -697,6 +728,8 @@ describe("1c: the desktop daily timer", () => {
         "scheduled-local",
         "--desktop-timer",
         "--no-start-worker",
+        "--day",
+        "2026-12-10",
         "--sheet-id",
         SHEET_A,
       ]);
@@ -846,16 +879,49 @@ describe("1c: the desktop daily timer", () => {
     }
   });
 
-  it("waits for the worker before starting", () => {
+  it("waits for the worker before starting; v2-B3: no heartbeat until it can run", () => {
     const h = harness({ schedule: ON, ready: false });
     try {
       h.timer.start();
       assert.equal(h.spawned.length, 0);
+      assert.equal(existsSync(h.timer.heartbeatPath()), false, "an attached or missing worker is not 'scheduled'");
       h.state.ready = true;
       h.timer.tick();
       assert.equal(h.spawned.length, 1);
+      assert.equal(existsSync(h.timer.heartbeatPath()), true);
+      h.state.ready = false;
+      h.timer.tick();
+      assert.equal(existsSync(h.timer.heartbeatPath()), false, "the heartbeat is withdrawn when the worker goes away");
     } finally {
       h.cleanup();
+    }
+  });
+});
+
+describe("rebuild round 2 repairs (v2-B10)", () => {
+  it("v2-B10: a 5xx may come after the run started, so the day stays spent", async () => {
+    const dir = runnerHome();
+    const server = createServer((req, res) => {
+      if (req.url === "/health") {
+        res.writeHead(200, { "content-type": "application/json", connection: "close" });
+        res.end('{"ok":true}');
+        return;
+      }
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(500, { "content-type": "application/json", connection: "close" });
+        res.end('{"ok":false,"message":"run failed"}');
+      });
+    });
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const result = await runRunner(dir, [...TIMER_ARGS, "--port", String(server.address().port)]);
+      assert.equal(result.code, 1, result.stderr);
+      assert.match(result.stderr, /may have started/);
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "sent");
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -336,6 +336,15 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
     // plist is moved to ~/.jobbored/launchagents-disabled, so it can be put
     // back), whatever was chosen for the other helpers. If it cannot be
     // retired, the timer does not start, so a day never gets two schedulers.
+    const workerSpec = runtimeEnv.resolveWorkerEnv({
+      appRoot,
+      home,
+      execPath: process.execPath,
+      desktop: true,
+      desktopVersion: app.getVersion(),
+      ports: DEFAULT_PORTS,
+      baseEnv,
+    });
     const uid = process.getuid?.() ?? -1;
     if (uid >= 0) {
       const legacy = { home, uid, labels: [LEGACY_REFRESH_LABEL] };
@@ -346,27 +355,30 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
           log("daily discovery timer not started: the old launchd daily refresh could not be retired");
           return;
         }
+        // The old job kept no record of today's run and may already have
+        // sent one: count today as done, so the timer starts tomorrow and
+        // the handoff day never gets a second run.
+        const dispatchDir = claims.scheduledDispatchDir({ env: workerSpec.env, cwd: workerSpec.cwd || appRoot });
+        claims.recordSentDay(dispatchDir, claims.localDay(new Date()), "launchd daily refresh retired today");
       }
     }
     if (quitting) return;
     dailyDiscovery = createDailyDiscovery({
       appRoot,
       home,
-      workerSpec: runtimeEnv.resolveWorkerEnv({
-        appRoot,
-        home,
-        execPath: process.execPath,
-        desktop: true,
-        desktopVersion: app.getVersion(),
-        ports: DEFAULT_PORTS,
-        baseEnv,
-      }),
+      workerSpec,
       configShape,
       claims,
       // Only the worker this app started, from the same spec and config the
       // timer reads. A worker it merely attached to may use another config
       // (another sheet), so scheduled runs wait until the app runs its own.
-      isWorkerReady: () => sup.snapshot().worker?.state === "running",
+      isWorkerReady: () => {
+        const worker = sup.snapshot().worker;
+        // "running" with a pid: the supervisor's own live child. While it
+        // replaces a worker the child is cleared before the state changes,
+        // so a missing pid means "not ours right now".
+        return worker?.state === "running" && Number.isInteger(worker.pid) && worker.pid > 0;
+      },
       onOutput: (chunk) => logs?.child("discovery", chunk),
       log,
     });

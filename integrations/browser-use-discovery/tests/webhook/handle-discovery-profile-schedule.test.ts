@@ -3,6 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
+import { loadStoredWorkerConfig as realLoad, upsertStoredWorkerConfig as realUpsert } from "../../src/config.ts";
+import { readFile as readFileAsync } from "node:fs/promises";
 
 import type {
   StoredWorkerConfig,
@@ -546,6 +548,58 @@ test("POST /discovery-profile mode:schedule-status returns installed:false for s
       platform: "darwin",
       path: "/Users/emilio/Library/LaunchAgents/com.jobbored.refresh.plist",
     });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("STREAMLINE v2-B6: overlapping saves (local on, GitHub off) keep the local schedule", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
+  try {
+    const configPath = join(dir, "worker-config.json");
+    await writeFile(configPath, JSON.stringify({ sheetId: "sheet_abc123", schedule: { enabled: true, mode: "github", hour: 6, minute: 0 } }));
+    const runtimeConfig = makeRuntimeConfig({ workerConfigPath: configPath });
+    const deps = {
+      runtimeConfig,
+      loadStoredWorkerConfig: (sheetId: string) => realLoad(runtimeConfig, sheetId),
+      upsertStoredWorkerConfig: realUpsert,
+    };
+    const save = (schedule: Record<string, unknown>) =>
+      handleDiscoveryProfileWebhook(
+        { method: "POST", headers: { "x-discovery-secret": "secret-xyz" }, bodyText: requestBody({ mode: "schedule-save", sheetId: "sheet_abc123", schedule }) },
+        deps as any,
+      );
+    const [localOn, githubOff] = await Promise.all([
+      save({ enabled: true, mode: "local", hour: 8, minute: 15 }),
+      save({ enabled: false, mode: "github" }),
+    ]);
+    assert.equal(localOn.status, 200);
+    assert.equal(githubOff.status, 200);
+    const stored = JSON.parse(await readFileAsync(configPath, "utf8"));
+    assert.equal(stored.schedule.mode, "local");
+    assert.equal(stored.schedule.enabled, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("STREAMLINE v2-B9: enabling the local schedule for one sheet turns it off on the others", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
+  try {
+    const configPath = join(dir, "worker-config.json");
+    await writeFile(
+      configPath,
+      JSON.stringify({ sheets: { sheetAAAAAAAAAAAAAAAA: { sheetId: "sheetAAAAAAAAAAAAAAAA", schedule: { enabled: true, mode: "local", hour: 8, minute: 0 } }, sheetBBBBBBBBBBBBBBBB: { sheetId: "sheetBBBBBBBBBBBBBBBB", schedule: { enabled: false } } } }),
+    );
+    const runtimeConfig = makeRuntimeConfig({ workerConfigPath: configPath });
+    const response = await handleDiscoveryProfileWebhook(
+      { method: "POST", headers: { "x-discovery-secret": "secret-xyz" }, bodyText: requestBody({ mode: "schedule-save", sheetId: "sheetBBBBBBBBBBBBBBBB", schedule: { enabled: true, mode: "local", hour: 9, minute: 0 } }) },
+      { runtimeConfig, loadStoredWorkerConfig: (id: string) => realLoad(runtimeConfig, id), upsertStoredWorkerConfig: realUpsert } as any,
+    );
+    assert.equal(response.status, 200);
+    const stored = JSON.parse(await readFileAsync(configPath, "utf8"));
+    assert.equal(stored.sheets.sheetBBBBBBBBBBBBBBBB.schedule.enabled, true);
+    assert.equal(stored.sheets.sheetAAAAAAAAAAAAAAAA.schedule.enabled, false, "one scheduled sheet per machine");
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

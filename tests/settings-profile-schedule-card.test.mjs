@@ -1154,6 +1154,7 @@ describe("STREAMLINE-B8: macOS shows no install command (the desktop app runs th
     assert.equal(els.get("settingsProfileScheduleLocalCommand").hidden, true);
     assert.equal(els.get("settingsProfileScheduleLocalCommand").textContent, "");
     assert.equal(els.get("settingsProfileScheduleLocalCopyInstall").hidden, true);
+    assert.equal(els.get("settingsProfileScheduleLocalCopyUninstall").hidden, true, "the checkbox is the off switch on macOS");
     assert.match(els.get("settingsProfileScheduleLocalOsHint").textContent, /desktop app/);
   });
 

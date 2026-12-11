@@ -153,15 +153,18 @@ export function buildEffectiveIntent(input: {
     splitList(profile.locations),
     splitList(snapshot.locations),
   );
+  // intentFromProfile: the request's own remotePolicy/seniority (top level or
+  // its search plan) are the profile's final choices, empty meaning "no
+  // restriction"; the snapshot and mergedUserProfile must not refill them.
+  const fromProfile = profile.intentFromProfile === true;
   const remotePolicy =
     cleanString(query.remotePolicy) ||
     cleanString(profile.remotePolicy) ||
-    cleanString(snapshot.remotePolicy);
+    (fromProfile ? "" : cleanString(snapshot.remotePolicy));
   const seniority =
     cleanString(query.seniority) ||
     cleanString(profile.seniority) ||
-    cleanString(snapshot.seniority) ||
-    cleanString(identity.targetSeniority);
+    (fromProfile ? "" : cleanString(snapshot.seniority) || cleanString(identity.targetSeniority));
   const sourcePreset = cleanString(query.sourcePreset || profile.sourcePreset);
   const groundedWebEnabled =
     profile.groundedWebEnabled === false
