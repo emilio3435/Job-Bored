@@ -380,6 +380,18 @@ test("B49 (s3 r3): only a number in the page margin is a page number", async () 
   // A body line that wrapped its final 2, and a footer folio.
   const text = await read([[72, 700, "Grew accounts in region"], [72, 686, "2"], [72, 660, "Closing line."], [560, 30, "1"]]);
   assert.match(text, /grew accounts in region 2 closing line \.$/, "the body 2 stays and the footer 1 goes");
-  const header = await read([[72, 700, "Body text."], [560, 770, "Page 2 of 3"]]);
+  const header = await read([[72, 700, "Body text."], [560, 770, "Page 1 of 3"]]);
   assert.equal(header, "body text .", "a running page number at the top goes too");
+});
+
+test("B49/B50 (narrowed): a page number must read as that page's number and be the outermost one", async () => {
+  const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
+  const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
+  // Body numbers low on the page, inside the bottom band, above the real footer "1".
+  assert.equal(await read([[72, 700, "Regions"], [72, 46, "2"], [72, 40, "23"], [560, 30, "1"]]), "regions 2 23");
+  // A body "1" in the band stays; only the outermost "1" is the page number.
+  assert.equal(await read([[72, 700, "Rank"], [72, 46, "1"], [560, 30, "1"]]), "rank 1");
+  // A number that isn't this page's own number is never dropped.
+  assert.equal(await read([[72, 700, "Body"], [560, 30, "2"]]), "body 2");
+  assert.equal(await read([[72, 700, "Body"], [560, 30, "1/2"]]), "body");
 });

@@ -33,26 +33,34 @@ function tokenString(text) { return textTokens(text).join(" "); }
    word as printed, the line-end hyphen included, in the same reading
    order, so the PDF is read line by line from there. The documents set no
    automatic hyphenation, so every printed hyphen is part of the text. */
-/* A page number is a short numbering line in the page's top or bottom
-   margin. The same text in the body is part of the document. */
-const FOLIO_TEXT = /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|\d{1,2})\s*$/i;
+/* A page number reads as that page's own number ("1" on page 1, "1/2",
+   "Page 1 of 2"), sits in the page's top or bottom margin, and is the
+   outermost such line there. At most one line per page edge is dropped;
+   any other number, wherever it sits, is part of the document. */
 const FOLIO_MARGIN = 0.08;
+
+/** @param {string} text @param {number} number */
+function readsAsPage(text, number) {
+  const match = /^\s*(?:Page\s+)?(\d+)(?:\s*(?:of|\/)\s*\d+)?\s*$/i.exec(text);
+  return match !== null && Number(match[1]) === number;
+}
 
 /** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
 export function pdfBoxLines(xml) {
   const $ = load(String(xml), { xml: true });
   /** @type {string[]} */
   const lines = [];
-  $("page").each((_index, page) => {
+  $("page").each((pageIndex, page) => {
     const height = Number($(page).attr("height")) || 0;
-    $(page).find("line").each((_at, line) => {
-      const text = $(line).find("word").map((_w, word) => $(word).text()).get().join(" ");
-      const top = Number($(line).attr("yMin"));
-      const bottom = Number($(line).attr("yMax"));
-      const inMargin = height > 0 && (top >= height * (1 - FOLIO_MARGIN) || bottom <= height * FOLIO_MARGIN);
-      if (inMargin && FOLIO_TEXT.test(text)) return;
-      lines.push(text);
-    });
+    const rows = $(page).find("line").map((_at, line) => ({
+      text: $(line).find("word").map((_w, word) => $(word).text()).get().join(" "),
+      top: Number($(line).attr("yMin")),
+      bottom: Number($(line).attr("yMax")),
+    })).get();
+    const candidates = rows.filter((row) => height > 0 && readsAsPage(row.text, pageIndex + 1));
+    const footer = candidates.filter((row) => row.top >= height * (1 - FOLIO_MARGIN)).sort((a, b) => b.top - a.top)[0];
+    const header = candidates.filter((row) => row.bottom <= height * FOLIO_MARGIN).sort((a, b) => a.top - b.top)[0];
+    for (const row of rows) if (row !== footer && row !== header) lines.push(row.text);
   });
   return lines;
 }
