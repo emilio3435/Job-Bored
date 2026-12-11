@@ -403,28 +403,63 @@ export function formatCompensationRange(input: {
 }
 
 /**
+ * The pay period a Greenhouse range names in its title or blurb ("Hourly Pay
+ * Range", "Annual Salary"), as an interval formatCompensationRange reads.
+ * "" when neither names one.
+ */
+export function greenhousePayPeriod(text: string): string {
+  const value = String(text || "").toLowerCase();
+  if (/\bbi-?weekly\b|\bevery (?:two|2) weeks\b/.test(value)) return "biweekly";
+  if (/\bhourly\b|\bper hour\b|\bhour\b|\/\s*(?:hr|hour)\b/.test(value)) return "hour";
+  if (/\bdaily\b|\bper day\b/.test(value)) return "day";
+  if (/\bweekly\b|\bper week\b/.test(value)) return "week";
+  if (/\bmonthly\b|\bper month\b/.test(value)) return "month";
+  if (/\bannual(?:ly)?\b|\byearly\b|\bsalary\b|\bper (?:year|annum)\b/.test(value)) return "year";
+  return "";
+}
+
+/**
  * Greenhouse `pay_input_ranges` (returned with ?pay_transparency=true);
- * amounts are in cents. One range is shown as is. Several ranges (e.g. per
- * location) keep the first, labelled with its title, only when they all share
- * one currency; otherwise the pay is ambiguous and nothing is shown.
+ * amounts are in cents and the pay period lives only in the range's title or
+ * blurb. A range with no named period whose top is under 1,000 is not a
+ * salary we can label, so it is left out rather than shown as annual. One
+ * range is shown as is. Several ranges (e.g. per location) keep the first,
+ * labelled with its title, only when they all share one currency and period;
+ * otherwise the pay is ambiguous and nothing is shown.
  */
 function greenhouseCompensation(body: Record<string, unknown>): string {
   const cents = (value: unknown) => (typeof value === "number" ? value / 100 : undefined);
-  const ranges = arrayObjectsField(body, "pay_input_ranges")
-    .map((range) => ({
-      currency: stringField(range, "currency_type").toUpperCase(),
-      title: stringField(range, "title").replace(/\s+/g, " "),
-      text: formatCompensationRange({
-        currency: range.currency_type,
-        min: cents(range.min_cents),
-        max: cents(range.max_cents),
-      }),
-    }))
-    .filter((range) => range.text);
+  let ranges = arrayObjectsField(body, "pay_input_ranges")
+    .map((range) => {
+      const title = stringField(range, "title").replace(/\s+/g, " ");
+      const period = greenhousePayPeriod(`${title} ${toPlainText(stringField(range, "blurb"))}`);
+      const amounts = [cents(range.min_cents), cents(range.max_cents)]
+        .filter((value): value is number => typeof value === "number" && value > 0);
+      const unlabelledSmall = !period && amounts.length > 0 && Math.max(...amounts) < 1000;
+      return {
+        currency: stringField(range, "currency_type").toUpperCase(),
+        title,
+        period,
+        unlabelledSmall,
+        text: unlabelledSmall
+          ? ""
+          : formatCompensationRange({
+              currency: range.currency_type,
+              min: cents(range.min_cents),
+              max: cents(range.max_cents),
+              interval: period || undefined,
+            }),
+      };
+    });
+  if (ranges.some((range) => range.unlabelledSmall)) return "";
+  ranges = ranges.filter((range) => range.text);
   if (!ranges.length) return "";
   if (ranges.length === 1) return ranges[0].text;
   const [first] = ranges;
-  if (!first.title || ranges.some((range) => range.currency !== first.currency)) return "";
+  if (
+    !first.title ||
+    ranges.some((range) => range.currency !== first.currency || range.period !== first.period)
+  ) return "";
   const title = first.title.length > 40 ? `${first.title.slice(0, 39).trimEnd()}…` : first.title;
   return `${first.text} (${title})`;
 }
