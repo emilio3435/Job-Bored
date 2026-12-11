@@ -31,6 +31,8 @@ export const TICK_MS = 60_000;
 export const RUN_TIMEOUT_MS = 45 * 60_000;
 /** After a run that sent nothing (worker down or busy), retry after. */
 export const RETRY_AFTER_MS = 10 * 60_000;
+/** After any other failure (e.g. the worker rejected the request), retry after. */
+export const RETRY_AFTER_FAILURE_MS = 60 * 60_000;
 /** scripts/run-scheduled-discovery.mjs EXIT_WORKER_UNAVAILABLE: nothing was sent. */
 export const EXIT_WORKER_UNAVAILABLE = 75;
 export const HEARTBEAT_FILE = "desktop-timer.json";
@@ -205,9 +207,10 @@ export function createDailyDiscovery({
         child = null;
         lastResult = { code, error, finishedAt: now().toISOString() };
         const sentNothing = error === "spawn" || code === EXIT_WORKER_UNAVAILABLE;
-        // Anything else that left today's record open (a crash before sending)
-        // is retried after the same back-off; a sent day is never retried.
-        retryAfterMs = now().getTime() + RETRY_AFTER_MS;
+        // A sent day is never retried (the runner's record says so). Anything
+        // that left today open retries: soon when the worker was down or busy,
+        // after an hour for other failures, so a lasting error is not hammered.
+        retryAfterMs = now().getTime() + (sentNothing || code === 0 ? RETRY_AFTER_MS : RETRY_AFTER_FAILURE_MS);
         log(`daily discovery: finished (${sentNothing ? "nothing sent; retrying later" : error ? error : `exit ${code}`})`);
       } catch (err) {
         log(`daily discovery: finish failed (${err instanceof Error ? err.message : String(err)})`);

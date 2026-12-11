@@ -4,9 +4,10 @@
  */
 import { spawnSync } from "child_process";
 import { platform } from "os";
-import { join } from "path";
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
 import { pathToFileURL } from "url";
-import { readScheduleBreadcrumb, repoRoot } from "./lib/schedule.mjs";
+import { readScheduleBreadcrumb, repoRoot, workerConfigPath } from "./lib/schedule.mjs";
 
 const FAIL_PREFIX = "schedule:install";
 
@@ -88,7 +89,53 @@ function parseArgs(argv) {
   return out;
 }
 
+/** Same freshness rule as the worker's schedule-status. */
+export const DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS = 3 * 60_000;
+
+/**
+ * macOS status: the desktop app's timer heartbeat (desktop-timer.json beside
+ * the worker config), not the retired launchd breadcrumb.
+ * @param {{ heartbeatPath?: string, nowMs?: number }} [options]
+ */
+export function desktopTimerStatus({
+  heartbeatPath = join(dirname(workerConfigPath), "desktop-timer.json"),
+  nowMs = Date.now(),
+} = {}) {
+  let beat = null;
+  try {
+    beat = JSON.parse(readFileSync(heartbeatPath, "utf8"));
+  } catch {
+    return { installed: false, reason: "the desktop app's daily timer is not running" };
+  }
+  const updatedAt = Date.parse(String(beat && beat.updatedAt));
+  const age = nowMs - updatedAt;
+  if (!Number.isFinite(updatedAt) || age < -60_000 || age > DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS) {
+    return { installed: false, reason: "the desktop app's daily timer is not running" };
+  }
+  return {
+    installed: true,
+    sheetId: String(beat.sheetId || ""),
+    hour: beat.hour,
+    minute: beat.minute,
+    updatedAt: String(beat.updatedAt),
+  };
+}
+
 function printStatus() {
+  if (platform() === "darwin") {
+    const status = desktopTimerStatus();
+    console.log(`installed: ${status.installed}`);
+    console.log("platform: desktop");
+    if (status.installed) {
+      console.log(`hour: ${String(status.hour ?? "")}`);
+      console.log(`minute: ${String(status.minute ?? "")}`);
+      console.log(`sheetId: ${status.sheetId}`);
+      console.log(`heartbeatAt: ${status.updatedAt}`);
+    } else {
+      console.log(`reason: ${status.reason}`);
+    }
+    return;
+  }
   const breadcrumb = readScheduleBreadcrumb();
   if (!breadcrumb) {
     console.log("installed: false");

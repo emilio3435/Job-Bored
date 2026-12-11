@@ -2110,13 +2110,22 @@
     if (els.scheduleLocalOsHint) {
       els.scheduleLocalOsHint.textContent = describeOsArtifact(platform);
     }
+    // macOS has nothing to install: the desktop app's timer runs the
+    // schedule, so the install command and its copy button are hidden there.
+    var installable = platform !== "darwin";
     if (els.scheduleLocalCommand) {
-      els.scheduleLocalCommand.textContent = buildInstallCommand(
-        platform,
-        state.hour,
-        state.minute,
-        resolveWebhookConfig().sheetId,
-      );
+      els.scheduleLocalCommand.hidden = !installable;
+      els.scheduleLocalCommand.textContent = installable
+        ? buildInstallCommand(
+            platform,
+            state.hour,
+            state.minute,
+            resolveWebhookConfig().sheetId,
+          )
+        : "";
+    }
+    if (els.scheduleLocalCopyInstall) {
+      els.scheduleLocalCopyInstall.hidden = !installable;
     }
   }
 

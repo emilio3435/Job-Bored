@@ -1091,8 +1091,8 @@ function resolveDesktopTimerHeartbeatPath(
 
 /**
  * True when the desktop app's daily timer is alive (heartbeat younger than
- * three minutes) and serves this sheet. A heartbeat without a sheet id comes
- * from a single-sheet config and serves whichever sheet that config holds.
+ * three minutes) and names this sheet. A heartbeat without a sheet id
+ * certifies no sheet.
  */
 async function desktopTimerServes(
   path: string,
@@ -1112,7 +1112,7 @@ async function desktopTimerServes(
   const age = nowMs - updatedAt;
   if (age < -60_000 || age > DESKTOP_TIMER_HEARTBEAT_MAX_AGE_MS) return false;
   const served = typeof beat.sheetId === "string" ? beat.sheetId.trim() : "";
-  return !served || served === sheetId;
+  return !!served && served === sheetId;
 }
 
 async function readScheduleInstalledBreadcrumb(
@@ -1307,6 +1307,28 @@ export async function handleDiscoveryProfileWebhook(
           message: "schedule is required for schedule-save mode.",
         });
       }
+      // The dashboard has separate local and GitHub controls over this one
+      // schedule. Turning one mode off must not switch off a different mode
+      // that is on (e.g. unticking GitHub stopped the desktop timer).
+      if (
+        requestedSchedule.enabled !== true &&
+        requestedSchedule.mode &&
+        priorSchedule.enabled === true &&
+        priorSchedule.mode &&
+        priorSchedule.mode !== requestedSchedule.mode
+      ) {
+        dependencies.log?.("discovery.profile.schedule_save_kept", {
+          keptMode: priorSchedule.mode,
+          ignoredDisableFor: requestedSchedule.mode,
+        });
+        return jsonResponse(200, {
+          ok: true,
+          schedule: toScheduleResponse(
+            priorSchedule,
+            priorSchedule.installedAt || null,
+          ),
+        });
+      }
       const nextSchedule: WorkerScheduleConfig = {
         ...priorSchedule,
         enabled: requestedSchedule.enabled === true,
@@ -1379,13 +1401,17 @@ export async function handleDiscoveryProfileWebhook(
         targetSheetId,
         dependencies.nowMs ? dependencies.nowMs() : Date.now(),
       );
+      // A macOS ("darwin") breadcrumb belongs to the retired launchd refresh,
+      // which no longer runs anything; only Linux and Windows installer
+      // breadcrumbs still mean a scheduler is installed.
+      const installerScheduler = !!breadcrumb && breadcrumb.platform !== "darwin";
       const installed =
-        (!!breadcrumb || desktopTimer) &&
+        (installerScheduler || desktopTimer) &&
         existing?.schedule.enabled === true &&
         existing.schedule.mode === "local";
       const schedule = toScheduleResponse(
         existing?.schedule,
-        installed ? breadcrumb?.installedAt || null : undefined,
+        installed ? (installerScheduler ? breadcrumb?.installedAt : null) || null : undefined,
       );
       dependencies.log?.("discovery.profile.schedule_status", {
         enabled: schedule.enabled,

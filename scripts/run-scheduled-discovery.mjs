@@ -551,7 +551,13 @@ async function main() {
     requestedAt,
     trigger: args.trigger,
   });
-  if (!hasPayloadIntent(payload)) {
+  // A blank profile block is rejected by the worker unless it carries the
+  // profile's explicit choices (intentFromProfile) for a company-only run, so
+  // keep it then: dropping it would let stored config refill "Any".
+  if (
+    !hasPayloadIntent(payload) &&
+    !(payload.discoveryProfile && payload.discoveryProfile.intentFromProfile === true)
+  ) {
     delete payload.discoveryProfile;
   }
 
@@ -678,7 +684,16 @@ async function main() {
     process.exit(EXIT_WORKER_UNAVAILABLE);
   }
   if (!response.ok) {
-    fail(`POST ${url} failed with HTTP ${response.status}: ${redactRunTokens(text)}`);
+    // Non-2xx means the worker accepted nothing (AGENT_CONTRACT.md "Minimum
+    // response"), e.g. a missing Sheets credential (409) or a bad request.
+    // Give the day back so a fix later today still gets its run.
+    if (claim) {
+      sent = false;
+      claim.release();
+    }
+    fail(
+      `POST ${url} failed with HTTP ${response.status}; nothing was accepted: ${redactRunTokens(text)}`,
+    );
   }
   console.log(`${FAIL_PREFIX}: accepted HTTP ${response.status}`);
   if (text) console.log(redactRunTokens(text));

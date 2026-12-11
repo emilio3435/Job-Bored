@@ -52,14 +52,18 @@ function isFile(path) {
 
 /**
  * @typedef {{ label: string, plistPath: string, plistExists: boolean, loaded: boolean }} AgentInfo
- * @param {{ home: string, uid: number, launchctl?: Launchctl }} options
+ * @param {{ home: string, uid: number, launchctl?: Launchctl, labels?: readonly string[] }} options
+ *   labels: an optional subset of JOBBORED_LAUNCH_AGENT_LABELS (others are ignored)
  * @returns {Promise<AgentInfo[]>} only the labels that have a plist or are loaded
  */
-export async function listJobBoredLaunchAgents({ home, uid, launchctl = systemLaunchctl }) {
+export async function listJobBoredLaunchAgents({ home, uid, launchctl = systemLaunchctl, labels }) {
   const v = validate({ home, uid });
+  const wanted = Array.isArray(labels)
+    ? JOBBORED_LAUNCH_AGENT_LABELS.filter((label) => labels.includes(label))
+    : JOBBORED_LAUNCH_AGENT_LABELS;
   /** @type {AgentInfo[]} */
   const found = [];
-  for (const label of JOBBORED_LAUNCH_AGENT_LABELS) {
+  for (const label of wanted) {
     const plistPath = join(v.home, "Library", "LaunchAgents", `${label}.plist`);
     const plistExists = isFile(plistPath);
     const loaded = (await launchctl(["print", `gui/${v.uid}/${label}`])).code === 0;
@@ -82,9 +86,10 @@ function freeBackupPath(dir, label) {
 }
 
 /**
- * @param {{ consent: boolean, home: string, uid: number, launchctl?: Launchctl }} options
+ * @param {{ consent: boolean, home: string, uid: number, launchctl?: Launchctl, labels?: readonly string[] }} options
+ *   labels: an optional subset of JOBBORED_LAUNCH_AGENT_LABELS to migrate
  */
-export async function migrateLaunchAgents({ consent, home, uid, launchctl = systemLaunchctl }) {
+export async function migrateLaunchAgents({ consent, home, uid, launchctl = systemLaunchctl, labels }) {
   const v = validate({ home, uid });
   /** @type {{ label: string, movedTo: string | null }[]} */
   const migrated = [];
@@ -92,7 +97,7 @@ export async function migrateLaunchAgents({ consent, home, uid, launchctl = syst
   const failed = [];
   if (consent !== true) return { declined: true, migrated, failed };
 
-  const agents = await listJobBoredLaunchAgents({ home: v.home, uid: v.uid, launchctl });
+  const agents = await listJobBoredLaunchAgents({ home: v.home, uid: v.uid, launchctl, labels });
   const disabledDir = join(v.home, ".jobbored", "launchagents-disabled");
   for (const agent of agents) {
     if (agent.loaded) {

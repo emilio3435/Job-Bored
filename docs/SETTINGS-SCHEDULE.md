@@ -25,6 +25,8 @@ That's it. While the dashboard tab is open in your browser, it'll re-run discove
 
 **Best for:** you have the discovery worker running locally (`npm run discovery:worker:start-local`) and want a real daily schedule without cloud setup.
 
+**macOS:** there is nothing to install. Turn on **"Runs daily on this computer,"** pick a time, and keep the JobBored desktop app running: its daily timer runs the search once a day after that time (catching up after sleep), and the badge shows **"Installed"** while the app's timer is running. The old launchd job is retired; the app turns off a leftover one, and `npm run schedule:uninstall` removes it by hand. The steps below are for Linux and Windows.
+
 1. In the Schedule card, find **"Runs daily on this computer."**
 2. Pick a time (e.g. `08:00`) — the card tells you which OS it detected.
 3. Click **"Copy install command"** and paste it into a terminal:
@@ -39,7 +41,7 @@ That's it. While the dashboard tab is open in your browser, it'll re-run discove
 
 Under the hood, that one command:
 
-- **macOS** → writes `~/Library/LaunchAgents/com.jobbored.refresh.plist` + `launchctl load`.
+- **macOS** → nothing (prints a pointer to the desktop app; the launchd job is retired).
 - **Linux** → writes a **systemd user timer** at `~/.config/systemd/user/jobbored-refresh.timer` (or falls back to `crontab` if systemd user activation isn't available).
 - **Windows** → registers a **Task Scheduler** task `JobBoredRefresh` that runs `scripts/windows/refresh.ps1`.
 - Each OS path runs `scripts/run-scheduled-discovery.mjs`, which builds the current `command-center.discovery` payload at fire time and posts it to the worker's `/webhook` endpoint.

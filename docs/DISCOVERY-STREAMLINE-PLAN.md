@@ -159,6 +159,22 @@ become the checklist below. Design:
 | B20 | addressed | a failed claim write removes the partial file (test) |
 | ship-later | addressed | `examples/discovery-webhook-request.v1-scheduled-profile.json`, checked by `scripts/test-contract.mjs` |
 
+### v2 ledger
+
+Round 1 on bc7b3576: BLOCK, 8 blocking. Repairs in the next commit, each with
+a test.
+
+| Id | Claim | Repair | Status |
+|---|---|---|---|
+| v2-B1 | Timer dispatches through a worker the app only attached to (other config, other sheet) | Timer runs only while the supervisor's own worker is `running` | open (repaired r1) |
+| v2-B2 | A kept launchd job from an older checkout still dispatches | App retires `com.jobbored.refresh` on every start (moved to `~/.jobbored/launchagents-disabled`); timer does not start if it cannot | open (repaired r1) |
+| v2-B3 | Retired darwin breadcrumb / blank-sheet heartbeat report "Installed"; CLI status ignores the timer | darwin breadcrumbs ignored; heartbeat must name the sheet; `schedule:status` on macOS reads the heartbeat | open (repaired r1) |
+| v2-B4 | Concurrent stale-claim takeover lets two runners send; exit hook can delete a successor's claim | Read-decide-write under an exclusive `<day>.lock` (stale after 30 s); `markSent`/`release` check ownership | open (repaired r1) |
+| v2-B5 | A pre-acceptance refusal (e.g. 409 missing Sheets credential) spends the day | Any non-2xx releases the day; timer retries in 1 h (10 min when the worker was down or busy) | open (repaired r1) |
+| v2-B6 | Turning GitHub off turns the desktop schedule off | schedule-save ignores a disable for a different mode than the enabled one | open (repaired r1) |
+| v2-B7 | Company-only run drops the profile block and its explicit Any | Runner keeps a profile-marked blank block; parser defers to the company preflight (contract updated) | open (repaired r1) |
+| v2-B8 | Mac walkthrough and card still point at the retired installer | Card hides the command and copy button on macOS; SETTINGS-SCHEDULE.md macOS note | open (repaired r1) |
+
 ## Progress log
 
 - 2026-12-10: plan written; Stage 1 code for 1a, 1b, 1c landed on

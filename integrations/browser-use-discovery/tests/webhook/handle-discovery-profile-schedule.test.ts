@@ -128,6 +128,38 @@ test("POST /discovery-profile mode:schedule-save writes schedule config", async 
   });
 });
 
+test("POST /discovery-profile mode:schedule-save: turning GitHub off keeps an enabled local schedule", async () => {
+  let upserts = 0;
+  const local = { enabled: true, hour: 8, minute: 15, mode: "local" as const };
+  const save = (schedule: Record<string, unknown>) =>
+    handleDiscoveryProfileWebhook(
+      {
+        method: "POST",
+        headers: { "x-discovery-secret": "secret-xyz" },
+        bodyText: requestBody({ mode: "schedule-save", sheetId: "sheet_abc123", schedule }),
+      },
+      {
+        runtimeConfig: makeRuntimeConfig(),
+        loadStoredWorkerConfig: async () => makeStoredConfig({ schedule: local }),
+        upsertStoredWorkerConfig: async (_runtimeConfig, input) => {
+          upserts += 1;
+          return makeStoredConfig({ sheetId: input.sheetId, schedule: input.mutations.schedule || { enabled: false } });
+        },
+      },
+    );
+
+  const off = await save({ enabled: false, mode: "github" });
+  assert.equal(off.status, 200);
+  assert.equal(upserts, 0, "nothing written");
+  assert.equal(JSON.parse(off.body).schedule.mode, "local");
+  assert.equal(JSON.parse(off.body).schedule.enabled, true);
+
+  const localOff = await save({ enabled: false, mode: "local" });
+  assert.equal(localOff.status, 200);
+  assert.equal(upserts, 1, "turning the local schedule itself off still saves");
+  assert.equal(JSON.parse(localOff.body).schedule.enabled, false);
+});
+
 test("POST /discovery-profile mode:schedule-save rejects invalid input", async () => {
   const cases: Array<{
     name: string;
@@ -266,6 +298,9 @@ test("POST /discovery-profile mode:schedule-status counts a live desktop timer s
     assert.equal((await statusFor({ ...local, enabled: false })).installed, false);
     assert.equal((await statusFor({ ...local, mode: "github" })).installed, false);
     assert.equal((await statusFor(local, "sheet_other456")).installed, false, "timer serves another sheet");
+    await beat(30_000, "");
+    assert.equal((await statusFor(local)).installed, false, "a heartbeat naming no sheet certifies none");
+    await beat(30_000, "sheet_abc123");
     await beat(10 * 60_000, "sheet_abc123");
     assert.equal((await statusFor(local)).installed, false, "stale heartbeat: the app is not running");
   } finally {
@@ -341,7 +376,68 @@ test("POST /discovery-profile mode:refresh resolves sheetId from worker-config w
   }
 });
 
-test("POST /discovery-profile mode:schedule-status returns installed:true when breadcrumb is present", async () => {
+test("POST /discovery-profile mode:schedule-status returns installed:true when a Linux/Windows installer breadcrumb is present", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
+  const breadcrumbPath = join(dir, "schedule-installed.json");
+  try {
+    await writeFile(
+      breadcrumbPath,
+      `${JSON.stringify({
+        platform: "linux",
+        installedAt: "2026-04-21T14:32:10.000Z",
+        artifactPath: "/home/emilio/.config/systemd/user/jobbored-refresh.timer",
+        hour: 8,
+        minute: 0,
+        port: 8644,
+      })}\n`,
+      "utf8",
+    );
+
+    const response = await handleDiscoveryProfileWebhook(
+      {
+        method: "POST",
+        headers: { "x-discovery-secret": "secret-xyz" },
+        bodyText: requestBody({
+          mode: "schedule-status",
+          sheetId: "sheet_abc123",
+        }),
+      },
+      {
+        runtimeConfig: makeRuntimeConfig(),
+        scheduleInstalledPath: breadcrumbPath,
+        loadStoredWorkerConfig: async () =>
+          makeStoredConfig({
+            schedule: {
+              enabled: true,
+              hour: 8,
+              minute: 0,
+              mode: "local",
+            },
+          }),
+      },
+    );
+
+    assert.equal(response.status, 200);
+    const body = JSON.parse(response.body);
+    assert.equal(body.ok, true);
+    assert.deepEqual(body.schedule, {
+      enabled: true,
+      hour: 8,
+      minute: 0,
+      mode: "local",
+      installedAt: "2026-04-21T14:32:10.000Z",
+    });
+    assert.equal(body.installed, true);
+    assert.deepEqual(body.installedArtifact, {
+      platform: "linux",
+      path: "/home/emilio/.config/systemd/user/jobbored-refresh.timer",
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("POST /discovery-profile mode:schedule-status ignores a retired macOS launchd breadcrumb", async () => {
   const dir = await mkdtemp(join(tmpdir(), "jobbored-schedule-"));
   const breadcrumbPath = join(dir, "schedule-installed.json");
   try {
@@ -385,14 +481,7 @@ test("POST /discovery-profile mode:schedule-status returns installed:true when b
     assert.equal(response.status, 200);
     const body = JSON.parse(response.body);
     assert.equal(body.ok, true);
-    assert.deepEqual(body.schedule, {
-      enabled: true,
-      hour: 8,
-      minute: 0,
-      mode: "local",
-      installedAt: "2026-04-21T14:32:10.000Z",
-    });
-    assert.equal(body.installed, true);
+    assert.equal(body.installed, false, "the launchd refresh is retired");
     assert.deepEqual(body.installedArtifact, {
       platform: "darwin",
       path: "/Users/emilio/Library/LaunchAgents/com.jobbored.refresh.plist",

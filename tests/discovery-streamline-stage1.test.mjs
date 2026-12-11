@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -329,6 +329,11 @@ async function fakeWorker(mode) {
         res.end(JSON.stringify({ ok: false, reason: "run_active", code: "run_active", message: "busy" }));
         return;
       }
+      if (mode === "reject") {
+        res.writeHead(409, { "content-type": "application/json", connection: "close" });
+        res.end(JSON.stringify({ ok: false, reason: "sheets_credential_missing", code: "sheets_credential_missing", message: "no credential" }));
+        return;
+      }
       res.writeHead(202, { "content-type": "application/json", connection: "close" });
       res.end(JSON.stringify({ ok: true, kind: "accepted_async", runId: "run_1", statusPath: "/runs/run_1?statusToken=tok-secret" }));
     });
@@ -451,7 +456,101 @@ describe("1b/1c: the runner end to end", () => {
   });
 });
 
+describe("rebuild round 1 repairs (v2-B5, v2-B7)", () => {
+  it("v2-B5: a worker that refuses before accepting (missing Sheets credential) leaves the day open", async () => {
+    const dir = runnerHome();
+    const worker = await fakeWorker("reject");
+    try {
+      const result = await runRunner(dir, [...TIMER_ARGS, "--port", String(worker.port)]);
+      assert.equal(result.code, 1, result.stderr);
+      assert.match(result.stderr, /nothing was accepted/);
+      assert.equal(claims.scheduledDayState(join(dir, "scheduled-dispatch"), new Date()), "open");
+    } finally {
+      worker.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v2-B7: a company-only run keeps the profile's explicit Any instead of dropping it", async () => {
+    const dir = runnerHome();
+    try {
+      writeFileSync(
+        join(dir, "worker-config.json"),
+        JSON.stringify({ sheetId: SHEET_A, companies: [{ name: "Acme", companyKey: "acme" }], remotePolicy: "onsite", seniority: "senior" }),
+      );
+      writeFileSync(
+        join(dir, "profile.json"),
+        JSON.stringify(withProfile({ identity: { targetRoles: [], targetSeniority: "any" }, hardConstraints: { workMode: "any" } })),
+      );
+      const result = await runRunner(dir, ["--dry-run"]);
+      assert.equal(result.code, 0, result.stderr);
+      const payload = JSON.parse(result.stdout.slice(result.stdout.indexOf("{")));
+      assert.equal(payload.discoveryProfile.intentFromProfile, true);
+      assert.equal(payload.discoveryProfile.remotePolicy, "");
+      assert.equal(payload.discoveryProfile.seniority, "");
+      const settings = mergeDiscoveryConfig(
+        /** @type {any} */ ({
+          sheetId: SHEET_A, mode: "local", timezone: "America/Chicago",
+          companies: [{ name: "Acme", companyKey: "acme" }], atsCompanies: [],
+          includeKeywords: [], excludeKeywords: [], targetRoles: [], locations: [],
+          remotePolicy: "onsite", seniority: "senior", maxLeadsPerRun: 15,
+          enabledSources: ["greenhouse"], schedule: { enabled: false },
+        }),
+        payload,
+      );
+      assert.equal(settings.remotePolicy, "", "stored onsite is not refilled");
+      assert.equal(settings.seniority, "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("today's run record (scripts/lib/scheduled-claim.mjs)", () => {
+  it("v2-B4: the claim step is serialized by a lock; a held lock reads as busy", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const now = new Date(2026, 11, 10, 8, 15);
+      mkdirSync(join(dir, "2026-12-10.lock"));
+      assert.equal(claims.claimScheduledDay(dir, now, { lockWaitMs: 50 }).status, "busy");
+      rmSync(join(dir, "2026-12-10.lock"), { recursive: true });
+      assert.equal(claims.claimScheduledDay(dir, now, { lockWaitMs: 50 }).status, "claimed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v2-B4: a lock left by a crashed process is cleared", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const lock = join(dir, "2026-12-10.lock");
+      mkdirSync(lock);
+      const old = new Date(Date.now() - claims.STALE_LOCK_MS - 5_000);
+      utimesSync(lock, old, old);
+      assert.equal(claims.claimScheduledDay(dir, new Date(2026, 11, 10, 8, 15), { lockWaitMs: 50 }).status, "claimed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("v2-B4: release and markSent never touch a successor's record", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jb-claim-"));
+    try {
+      const now = new Date(2026, 11, 10, 8, 15);
+      const first = claims.claimScheduledDay(dir, now, { pid: 111, isAlive: () => false });
+      // A successor took the stale record over.
+      const second = claims.claimScheduledDay(dir, now, { pid: 222, isAlive: () => false });
+      assert.equal(second.status, "claimed");
+      first.handle.release();
+      assert.equal(JSON.parse(readFileSync(join(dir, "2026-12-10.claim"), "utf8")).pid, 222, "the successor's record survives");
+      assert.throws(() => first.handle.markSent(), /no longer held/);
+      second.handle.markSent();
+      assert.equal(claims.scheduledDayState(dir, now), "sent");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   const dead = () => false;
   const alive = () => true;
 

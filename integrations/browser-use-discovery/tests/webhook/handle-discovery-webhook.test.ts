@@ -4325,3 +4325,38 @@ test("STREAMLINE-B10: intentFromProfile survives parser normalize", async () => 
   assert.ok([200, 202].includes(response.status), response.body);
   assert.equal(received?.discoveryProfile?.intentFromProfile, true);
 });
+
+test("STREAMLINE v2-B7: a profile-marked block without roles passes the parser; an unmarked one does not", async () => {
+  const send = async (discoveryProfile: Record<string, unknown>) => {
+    const dependencies = makeDependencies({
+      runSynchronously: true,
+      runDependencies: {
+        ...makeDependencies().runDependencies,
+        runtimeConfig: {
+          ...makeDependencies().runDependencies.runtimeConfig,
+          webhookSecret: SHARED_HEADER_VALUE,
+        },
+      },
+    });
+    return handleDiscoveryWebhook(
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-discovery-secret": SHARED_HEADER_VALUE },
+        bodyText: JSON.stringify({
+          event: DISCOVERY_WEBHOOK_EVENT,
+          schemaVersion: DISCOVERY_WEBHOOK_SCHEMA_VERSION,
+          sheetId: "sheet_123",
+          variationKey: "var_blank_profile",
+          requestedAt: "2026-12-10T12:00:00.000Z",
+          discoveryProfile,
+        }),
+      },
+      dependencies,
+    );
+  };
+  const unmarked = await send({ targetRoles: "", remotePolicy: "", seniority: "" });
+  assert.equal(unmarked.status, 400);
+  assert.match(unmarked.body, /cannot both be blank/);
+  const marked = await send({ targetRoles: "", remotePolicy: "", seniority: "", intentFromProfile: true });
+  assert.doesNotMatch(marked.body, /cannot both be blank/, "the parser defers to the company preflight");
+});

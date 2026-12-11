@@ -1093,3 +1093,74 @@ describe("F2C-SETUP02-BIND: schedule controls bind without the removed Fit Profi
     );
   });
 });
+
+describe("STREAMLINE-B8: macOS shows no install command (the desktop app runs the schedule)", () => {
+  async function boundElements(navigator) {
+    const els = new Map();
+    const makeEl = (id) => {
+      if (els.has(id)) return els.get(id);
+      const el = {
+        id,
+        value: id.includes("Time") ? "08:00" : "",
+        checked: false,
+        textContent: "",
+        hidden: false,
+        disabled: false,
+        innerHTML: "",
+        dataset: {},
+        style: {},
+        addEventListener() {},
+        removeEventListener() {},
+        setAttribute() {},
+        classList: { add() {}, remove() {}, toggle() {}, contains() { return false; } },
+      };
+      els.set(id, el);
+      return el;
+    };
+    const document = {
+      readyState: "loading",
+      addEventListener() {},
+      getElementById(id) {
+        if (id.startsWith("settingsProfileSchedule") || id.startsWith("settingsProfileAutoRefresh")) {
+          return makeEl(id);
+        }
+        return null;
+      },
+      createElement() {
+        return { style: {}, setAttribute() {}, appendChild() {} };
+      },
+      body: { appendChild() {}, removeChild() {} },
+      execCommand() {
+        return true;
+      },
+    };
+    const { module } = await loadScheduleModule({
+      document,
+      navigator,
+      window: {
+        setTimeout() {
+          return 0;
+        },
+        clearTimeout() {},
+      },
+    });
+    module.autoRefresh.writeAutoRefreshState({ enabled: false });
+    module.bind();
+    return els;
+  }
+
+  it("hides the install command and its copy button on macOS", async () => {
+    const els = await boundElements({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel" });
+    assert.equal(els.get("settingsProfileScheduleLocalCommand").hidden, true);
+    assert.equal(els.get("settingsProfileScheduleLocalCommand").textContent, "");
+    assert.equal(els.get("settingsProfileScheduleLocalCopyInstall").hidden, true);
+    assert.match(els.get("settingsProfileScheduleLocalOsHint").textContent, /desktop app/);
+  });
+
+  it("keeps the install command on Linux", async () => {
+    const els = await boundElements({ userAgent: "Mozilla/5.0 (X11; Linux x86_64)", platform: "Linux x86_64" });
+    assert.equal(els.get("settingsProfileScheduleLocalCommand").hidden, false);
+    assert.match(els.get("settingsProfileScheduleLocalCommand").textContent, /npm run schedule:install/);
+    assert.equal(els.get("settingsProfileScheduleLocalCopyInstall").hidden, false);
+  });
+});

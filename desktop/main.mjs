@@ -228,7 +228,8 @@ async function firstRunOffers(/** @type {string} */ home, /** @type {string} */ 
         detail:
           `An earlier setup left ${agents.length} background helper${agents.length === 1 ? "" : "s"} running ` +
           `(${agents.map((a) => a.label).join(", ")}). The app can turn them off and keep JobBored running itself. ` +
-          "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back.",
+          "Their files are moved to ~/.jobbored/launchagents-disabled, so you can put them back. " +
+          "The old daily refresh (com.jobbored.refresh) is turned off either way: the app's own daily timer replaces it.",
         buttons: ["Turn them off", "Keep them"],
         defaultId: 0,
         cancelId: 1,
@@ -316,6 +317,8 @@ async function runApp() {
   }
 }
 
+const LEGACY_REFRESH_LABEL = "com.jobbored.refresh";
+
 /**
  * Starts the daily discovery timer, the only local scheduler on macOS (the
  * runner refuses scheduled-local runs it did not start).
@@ -327,6 +330,24 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
     if (!sup) return;
     const lib = (name) => import(pathToFileURL(join(appRoot, "scripts", "lib", name)).href);
     const [configShape, claims] = await Promise.all([lib("worker-config-shape.mjs"), lib("scheduled-claim.mjs")]);
+    if (quitting) return;
+    // The launchd daily refresh is retired: this timer is the only local
+    // scheduler. Retire a leftover com.jobbored.refresh on every start (its
+    // plist is moved to ~/.jobbored/launchagents-disabled, so it can be put
+    // back), whatever was chosen for the other helpers. If it cannot be
+    // retired, the timer does not start, so a day never gets two schedulers.
+    const uid = process.getuid?.() ?? -1;
+    if (uid >= 0) {
+      const legacy = { home, uid, labels: [LEGACY_REFRESH_LABEL] };
+      if ((await listJobBoredLaunchAgents(legacy)).length) {
+        const result = await migrateLaunchAgents({ ...legacy, consent: true });
+        log(`retired the launchd daily refresh: ${result.migrated.map((m) => m.movedTo || m.label).join(", ") || "nothing moved"}`);
+        if ((await listJobBoredLaunchAgents(legacy)).length) {
+          log("daily discovery timer not started: the old launchd daily refresh could not be retired");
+          return;
+        }
+      }
+    }
     if (quitting) return;
     dailyDiscovery = createDailyDiscovery({
       appRoot,
@@ -342,10 +363,10 @@ async function startDailyDiscovery({ appRoot, home, runtimeEnv, baseEnv }) {
       }),
       configShape,
       claims,
-      isWorkerReady: () => {
-        const state = sup.snapshot().worker?.state;
-        return state === "running" || state === "attached";
-      },
+      // Only the worker this app started, from the same spec and config the
+      // timer reads. A worker it merely attached to may use another config
+      // (another sheet), so scheduled runs wait until the app runs its own.
+      isWorkerReady: () => sup.snapshot().worker?.state === "running",
       onOutput: (chunk) => logs?.child("discovery", chunk),
       log,
     });

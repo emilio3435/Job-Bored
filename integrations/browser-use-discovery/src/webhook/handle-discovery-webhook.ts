@@ -877,7 +877,10 @@ function parseWebhookRequest(
         ? payload.mergedUserProfile
         : null,
     });
-    if (effectiveIntent.blank) {
+    // intentFromProfile: a profile-driven request may carry only explicit
+    // choices (e.g. "Any" work mode) for a company-only run. Defer to the
+    // preflight, which still rejects blank intent when no companies are set.
+    if (effectiveIntent.blank && profile.intentFromProfile !== true) {
       return {
         ok: false,
         message:
