@@ -41,10 +41,11 @@ body.jb-v2 [data-region="role"] *::after { box-sizing: border-box; }
 
 /* .jb-role-divider had no renderer left; removed (UX01 DS-09). */
 /* The empty-state shelf (.jb-shelf, .jb-hint) moved to flowing-chrome.css
-   (UX01 DS-09). PAINT D: role.js wraps its heading block in a .jb-empty with the curious
-   bean; the shelf keeps its own spacing over the kit's padding. */
-body.jb-v2 [data-region="role"] .jb-shelf .jb-shelf__empty { max-width: none; padding: 0; color: inherit; gap: 0; }
-body.jb-v2 [data-region="role"] .jb-shelf .jb-empty__bean { margin: 0 auto var(--jb-space-3); }
+   (UX01 DS-09). PAINT D: role.js wraps the shelf's heading block in a .jb-empty
+   (.role-shelf-empty) with the curious bean; it keeps the shelf's own
+   spacing over the kit's padding. */
+body.jb-v2 [data-region="role"] .role-shelf-empty { max-width: none; padding: 0; color: inherit; gap: 0; }
+body.jb-v2 [data-region="role"] .role-shelf-empty > .jb-empty__bean { margin: 0 auto var(--jb-space-3); }
 /* ════════════════════════════════════════════════════════
    Dossier — Direction F two-card layout
    ════════════════════════════════════════════════════════ */

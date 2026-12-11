@@ -177,7 +177,7 @@ describe("PAINT D · claim 3: every empty and waiting state is a .jb-empty with 
   it("the shelf (no role open) is a .jb-empty with a curious bean", () => {
     const src = read("role.js");
     const fn = src.slice(src.indexOf("function renderEmpty"), src.indexOf("function renderEmpty") + 1600);
-    assert.match(fn, /class="jb-shelf"[\s\S]*?class="jb-empty jb-shelf__empty"/);
+    assert.match(fn, /class="jb-shelf"[\s\S]*?class="jb-empty role-shelf-empty"/);
     assert.match(fn, /<jb-bean class="jb-empty__bean" mood="curious"[^>]*decorative/);
   });
 });

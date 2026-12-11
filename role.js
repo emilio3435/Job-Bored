@@ -76,7 +76,7 @@
     region.innerHTML = '' +
       '<div class="jb-shelf">' +
         '<div class="jb-shelf__rule"></div>' +
-        '<div class="jb-empty jb-shelf__empty">' +
+        '<div class="jb-empty role-shelf-empty">' +
           '<jb-bean class="jb-empty__bean" mood="curious" size="lg" decorative></jb-bean>' +
           '<div class="jb-shelf__num">PART <em>03</em> · WAITING</div>' +
           '<h2 class="jb-shelf__title">Open a role to <em>read</em>.</h2>' +
