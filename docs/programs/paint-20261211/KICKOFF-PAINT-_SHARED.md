@@ -48,7 +48,7 @@ npm run lint:repo
 npm run typecheck:repo
 npm test -- <the test files your kickoff names> tests/paint-<lane>.test.mjs
 ```
-The full unit suite is not yours to run: the integrator runs `npm test` for your branch on the M1 before merging (your lane cannot reach the M1). Then the hermetic Playwright specs your kickoff names, then your captures, then stage your fence (`git add <paths>`) and run `gitleaks protect --staged --redact`.
+then, once, before `DONE`, the full unit suite: `npm test` (about 80 seconds here). Two tests fail on the base and are not yours: "persists and can remove the canonical submission evidence record" and "service path validates proposal, stream, commit … and stale PDF without loopback". Any other failure is yours to explain. Then the hermetic Playwright specs your kickoff names, then your captures, then stage your fence (`git add <paths>`) and run `gitleaks protect --staged --redact`.
 
 `npm run lint:tokens` passes when your files' literal counts only go down; do **not** run `--update-baseline` and do not commit the baseline. Run Playwright with `--ignore-snapshots`: screenshot baselines change with the repaint and the integrator regenerates them once. Do not update snapshots; list the specs that have them in report §5. You may update an existing test that pins your fenced files, but only the assertions whose pinned value genuinely moved. A suite red for a reason you did not cause: paste it in report §5 with the failing test name and continue; the integrator decides. Known reds before this program: `tests/e2e-visual/scribe-v2.spec.mjs`, and the unit test "service SSE emits blocked shape…". Your first line stays `DONE` when your own claims are green.
 
