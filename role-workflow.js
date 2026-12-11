@@ -242,10 +242,11 @@
         const result = await api("/actions", item);
         if (result.role) cache(sid).roles.set(item.roleId, result.role);
         remove(entry);
-        /* A later action of the same kind that went through supersedes an
-           earlier failure, so its recovery advice stops showing. */
+        /* A later action of the same slot that went through supersedes an
+           earlier failure, so its recovery advice stops showing; a failure
+           elsewhere (the other document, another retried job) stays. */
         for (const older of readEntries(sid)) {
-          if (older.status === "failed" && older.action.roleId === item.roleId && older.action.type === item.type && older.createdAt < entry.createdAt) {
+          if (older.status === "failed" && older.action.roleId === item.roleId && slotOf(older) === slotOf(entry) && older.createdAt < entry.createdAt) {
             try { remove(older); } catch (_) {}
           }
         }
@@ -324,7 +325,15 @@
     return next.finally(() => { if (locks.get(key) === next) locks.delete(key); });
   }
 
-  async function request(value, type, input) {
+  /* What an action changes: a later success clears only an earlier failure
+     of the same slot (the same retried job, the same edited document). */
+  function slotOf(entry) {
+    if (entry.slot) return String(entry.slot);
+    const input = entry.action.input || {};
+    return entry.action.type + (input.job ? ":" + input.job : "");
+  }
+
+  async function request(value, type, input, options = {}) {
     if (!enabled()) return { ok: false, code: "workflow_disabled" };
     const job = jobOf(value);
     const sid = sheetId();
@@ -363,7 +372,7 @@
         return { ok: true, queued: false, role: current };
       }
       try {
-        write({ action: action(sid, roleId, type, role, { input }), status: "ready", createdAt: nextActionTime(sid) });
+        write({ action: action(sid, roleId, type, role, { input }), status: "ready", createdAt: nextActionTime(sid), ...(options.slot ? { slot: String(options.slot) } : {}) });
       } catch (_) {
         return { ok: false, code: "outbox_unavailable" };
       }

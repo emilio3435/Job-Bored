@@ -130,8 +130,12 @@
     return Boolean(selected && (handoff.requiredGrants || []).every(function (grant) { return selected.indexOf(grant) !== -1; }));
   }
 
+  /* Permission, the prompt and the files belong only to a handoff that is
+     ready for review; a stale one offers none of them. */
+  function usable(handoff) { return Boolean(handoff && handoff.prompt && handoff.status === "ready-for-review"); }
+
   function approvalDetails(handoff, approval, interactive) {
-    if (!handoff.prompt) return "";
+    if (!usable(handoff)) return "";
     var grants = handoff.allowedGrants || [];
     var confirmed = approval && approval.version === handoff.version;
     var complete = permitted(handoff, approval);
@@ -150,7 +154,7 @@
   }
 
   function handoffDetails(handoff) {
-    if (!handoff.prompt) return "";
+    if (!usable(handoff)) return "";
     return '<details class="case__disclosure" data-case-disclosure="handoff"><summary>Computer-use handoff</summary><p>Bound to this exact version. It stops before the final submission control.</p>' +
       '<label>Version-bound prompt<textarea class="case__fact-input" aria-label="Version-bound computer-use prompt" rows="9" readonly data-applying-prompt>' + esc(handoff.prompt) + "</textarea></label>" + button("copy", "Copy handoff") + "</details>";
   }
@@ -161,7 +165,7 @@
       return '<div class="case__receipt" data-recorded="' + (recorded ? "true" : "false") + '"><h5>Submission</h5><p>' + (recorded ? "Submitted · recorded in your tracker" : "Submitted · recording pending") + "</p>" +
         (!recorded && options.recordReceipt !== false ? button("record", "Retry tracker recording") : "") + "</div>";
     }
-    if (!handoff.prompt || !approval || approval.version !== handoff.version || options.confirmReceipt === false) return "";
+    if (!usable(handoff) || !approval || approval.version !== handoff.version || options.confirmReceipt === false) return "";
     var selected = new Set(approval.grants || []);
     if (!(handoff.requiredGrants || []).every(function (grant) { return selected.has(grant); })) return "";
     var files = selected.has("attachments") ? handoff.files || [] : [];
@@ -185,7 +189,7 @@
     var preparing = applying.status === "preparing" || [jobs.form, jobs.audit].some(function (job) {
       return job && ["queued", "running"].includes(job.status);
     });
-    var files = handoff.files || [];
+    var files = usable(handoff) ? handoff.files || [] : [];
     var decisions = (handoff.ownerDecisions || []).filter(function (item, index, all) { return all.indexOf(item) === index; });
     var retry = options.retry !== false;
     var overall = preparing ? "preparing" : handoff.status;

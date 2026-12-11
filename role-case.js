@@ -1242,9 +1242,14 @@
       /* Drafting is deterministic, so a current packet is changed through the
          review editors rather than regenerated to the same result. */
       var reviewable = Boolean(packet.preview && packet.preview.resume && packet.preview.letter && packet.reviewContract >= 2);
-      var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"' + (packet.version ? ' data-packet-version="' + attr(packet.version) + '"' : "")) : "";
-      var savedEdits = packet.revision && (packet.revision.resume || packet.revision.letter);
-      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before the current review checks. Create updated documents to read, edit and check them here.' + (savedEdits ? " Your saved edits are kept." : "") + "</p>";
+      /* Saved edits carry over only within the same dossier: after new
+         research they were made against evidence that may have changed, so
+         the update starts from the current evidence instead. */
+      var savedEdits = Boolean(packet.revision && (packet.revision.resume || packet.revision.letter));
+      var carry = savedEdits && s.current;
+      var create = s.ready && (!s.current || !reviewable) && !s.drafting && !transport.offline ? workflowButton("draft", packet.version ? "Create updated documents" : "Create résumé and cover letter", ' data-tone="primary" data-dossier-version="' + attr(s.dossier.version) + '"' + (packet.version ? ' data-packet-version="' + attr(packet.version) + '"' : "") + (carry ? " data-carry-edits" : "")) : "";
+      if (s.current && !reviewable && create) html += '<p class="case__materials-copy">These documents were made before the current review checks. Create updated documents to read, edit and check them here.' + (carry ? " Your saved edits are kept." : "") + "</p>";
+      if (!s.current && savedEdits && create) html += '<p class="case__materials-copy">The research changed since your edits, so updated documents start from the current evidence. Edit them again afterwards.</p>';
       if (prepare || create) html += '<div class="case__workflow-actions">' + prepare + create + "</div>";
     }
     return html + '<p class="case__hint" data-workflow-message role="status"></p></section>';
@@ -1280,12 +1285,12 @@
       }).join("") + "</details></div></div>";
   }
 
-  function workflowRequest(jobKey, type, input) {
+  function workflowRequest(jobKey, type, input, options) {
     var core = root.JobBoredApp && root.JobBoredApp.core;
     var app = root.JBRoleWorkflow;
     var job = core && core.getJobByStableKey && core.getJobByStableKey(jobKey);
     if (!app || !job) return Promise.resolve({ ok: false, message: "This role is no longer available on the loaded board." });
-    return app.request(job, type, input);
+    return app.request(job, type, input, options);
   }
 
   function workflowRole(jobKey) {
@@ -1355,8 +1360,8 @@
          packet it replaces, so it can't replace newer documents. */
       var draftInput = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version") };
       var basePacket = button.getAttribute("data-packet-version");
-      if (basePacket) {
-        draftInput.basePacketVersion = basePacket;
+      if (basePacket) draftInput.basePacketVersion = basePacket;
+      if (basePacket && button.hasAttribute && button.hasAttribute("data-carry-edits")) {
         var savedRole = workflowRole(jobKey);
         var saved = savedRole && savedRole.packet && savedRole.packet.version === basePacket && savedRole.packet.revision || {};
         var carried = {};
@@ -1391,7 +1396,7 @@
       var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version"), basePacketVersion: button.getAttribute("data-packet-version") };
       if (revision.resume || revision.letter) payload.revision = revision;
       if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
-      request = workflowRequest(jobKey, "draft", payload);
+      request = workflowRequest(jobKey, "draft", payload, { slot: "draft:" + doc });
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
     }

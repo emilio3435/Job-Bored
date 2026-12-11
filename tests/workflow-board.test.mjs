@@ -284,3 +284,27 @@ test("B26 (r2): a later draft that goes through clears an earlier refused draft'
   await h.runtime.sync();
   assert.equal(h.runtime.statusFor(jobs[2]).error, "", "the superseded failure no longer shows");
 });
+
+test("B33 (r3): a success clears only a failure of the same document or retried job", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  const send = h.window.fetch;
+  const refuse = new Set(["letter-edit", "audit"]);
+  h.window.fetch = async (url, options) => {
+    const action = options?.body && JSON.parse(options.body);
+    const tag = action?.input?.tag || action?.input?.job;
+    if (tag && refuse.has(tag)) { refuse.delete(tag); return response({ error: "Refused " + tag + "." }, 409); }
+    return send(url, options);
+  };
+  await h.runtime.request(jobs[2], "draft", { tag: "letter-edit" }, { slot: "draft:coverLetter" });
+  await h.runtime.sync();
+  await h.runtime.request(jobs[2], "draft", { tag: "resume-edit" }, { slot: "draft:resume" });
+  await h.runtime.sync();
+  assert.match(h.runtime.statusFor(jobs[2]).error, /Refused letter-edit/, "a résumé edit leaves the failed letter edit");
+  await h.runtime.request(jobs[2], "retry", { job: "audit" });
+  await h.runtime.sync();
+  await h.runtime.request(jobs[2], "retry", { job: "form" });
+  await h.runtime.sync();
+  const failures = [...Array(h.storage.length).keys()].map((index) => JSON.parse(h.storage.getItem(h.storage.key(index)) || "null")).filter((entry) => entry && entry.status === "failed");
+  assert.deepEqual(failures.map((entry) => entry.action.input.tag || entry.action.input.job).sort(), ["audit", "letter-edit"]);
+});

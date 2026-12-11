@@ -69,7 +69,8 @@ function projectRole(role, apiBase) {
     ? {
       ...role.applying,
       ...(role.applying.status === "ready-for-review" ? { status: "stale-audit", approval: null } : {}),
-      ...(role.applying.handoff?.status === "ready-for-review" ? { handoff: { ...role.applying.handoff, status: "stale-audit", detail: stale } } : {}),
+      /* The stale handoff keeps no prompt or files to copy or attach. */
+      ...(role.applying.handoff?.status === "ready-for-review" ? { handoff: { roleId: role.applying.handoff.roleId, status: "stale-audit", detail: stale, approvalRequired: true, allowedGrants: [], requiredGrants: [], files: [], ownerDecisions: role.applying.handoff.ownerDecisions || [] } } : {}),
       audit: { ...audit, status: "needs-evidence", issues: [...(Array.isArray(audit.issues) ? audit.issues : []), { status: "needs-evidence", code: "audit_predates_owner_check", message: "Recheck the factual audit. It ran before JobBored tracked your own wording separately." }] },
     }
     : role.applying;

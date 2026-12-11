@@ -129,7 +129,7 @@ test("a résumé selection controls every line, the summary included", async (t)
 function stored(overrides = {}) {
   return {
     sheetId: "sheet-1", roleId: "role-1", snapshot: {}, stage: "Researching",
-    dossier: { version: "dossier-1", status: "ready" }, packet: { version: "packet-1" }, packetHistory: [],
+    dossier: { version: "dossier-1", status: "ready" }, packet: { version: "packet-1", dossierVersion: "dossier-1" }, packetHistory: [],
     applying: null, decision: null, receipt: null, jobs: { research: null, draft: null, form: null, audit: null }, ...overrides,
   };
 }
@@ -265,10 +265,10 @@ test("B27/B29/B30/B31 (r2): logos are looked up only for printed employers, same
     calls += 1;
     if (calls === 1) return { ...(await renderWithoutPdf(args)), continuation: { page: ["Cedar Works"], word: [] } };
     if (calls <= 4) throw Object.assign(new Error("Check the exported PDF page count."), { code: "editorial_pdf_invalid" });
-    return { ...(await renderWithoutPdf(args)), continuation: { page: ["Cedar Works"], word: [] } };
+    throw Object.assign(new Error("Start the configured local Chromium."), { code: "editorial_browser_unavailable" });
   };
   const kept = await prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office }, workDir: join(directory, "flaky"), renderPacket: flaky });
-  assert.equal(calls, 5, "every compact try failed, then the full version was printed again");
+  assert.equal(calls, 4, "every compact try failed and the first print was kept without printing again");
   assert.ok(kept.files.length);
 });
 
@@ -283,4 +283,62 @@ test("B28 (r2): a logo that can't be drawn drops out of every format instead of 
   assert.equal(print.documents.resume.sections[0].entries[0].logo, undefined);
   assert.equal(model.documents.resume.sections[0].entries[0].logo, undefined, "the Word model drops it too");
   assert.ok(print.documents.resume.sections[0].entries[1].logo);
+});
+
+test("B34 (r3): edits can't ride into documents for new research, and a chosen line that left the evidence is refused", async (t) => {
+  const letter = { paragraphs: ["One."] };
+  const fresh = stored({ dossier: { version: "dossier-2", status: "ready" }, packet: { version: "packet-1", dossierVersion: "dossier-1" } });
+  assert.throws(() => applyWorkflowAction(fresh, action("draft", { dossierVersion: "dossier-2", basePacketVersion: "packet-1", revision: { letter } }, 9), NOW), /research changed/);
+  assert.equal(applyWorkflowAction(fresh, action("draft", { dossierVersion: "dossier-2", basePacketVersion: "packet-1" }, 10), NOW).jobs.draft.status, "queued", "a plain update still works");
+  const { directory, office, evidence } = await inputs(t);
+  const { role, dossier } = opportunity(evidence);
+  await assert.rejects(prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office, revision: { resume: { claimIds: ["owned", "withdrawn"] } } }, workDir: join(directory, "gone"), renderPacket: renderWithoutPdf }), /no longer in your approved evidence/);
+});
+
+test("B24/B35 (r3): a PDF break is matched to its own place, and a line left off by its entry's limit removes nothing elsewhere", async (t) => {
+  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
+  const tokens = ["managed", "1012", "accounts", "reviewed", "1012", "reports"];
+  assert.deepEqual(splitLineBreaks(tokens, pdfLineBreaks("Managed 1012 accounts\nReviewed 10-\n12 reports")), ["managed", "1012", "accounts", "reviewed", "10", "-", "12", "reports"]);
+  const { buildWorkflowResume } = await import("../server/workflow-office-editorial.mjs");
+  const ledger = { ...LEDGER, claims: [
+    ...LEDGER.claims,
+    ...Array.from({ length: 6 }, (_, index) => ({ id: `lead-${index}`, kind: "achievement", verified: true, employerId: "work", text: `Built weekly campaign attribution reporting for the growth team, part ${index + 1}.`, sourceRefs: [`resume#lead-${index}`] })),
+    { id: "late", kind: "achievement", verified: true, employerId: "work", text: "Built weekly campaign attribution reporting for the growth team.", sourceRefs: ["resume#late"], overlaps: ["weekly"] },
+  ] };
+  const { evidence } = await inputs(t, ledger);
+  const { dossier, role } = opportunity(evidence);
+  const { workflowBrief } = await import("../server/workflow-office-evidence.mjs");
+  const resume = buildWorkflowResume(evidence, workflowBrief(role, dossier));
+  const printed = resume.experience.flatMap((entry) => entry.bullets.map((span) => span.claimId)).concat(resume.summary.claimId);
+  assert.ok(!printed.includes("late"), "the higher-ranked line is past the lead entry's limit");
+  assert.ok(printed.includes("weekly"), "so it can't remove the earlier employer's only line");
+});
+
+test("B27 (r3): an employer only the unchosen version prints is never looked up", async (t) => {
+  const projects = ["Alpha Build", "Beta Build", "Gamma Build"].map((name, index) => ({ id: `p-${index}`, name, scope: "project", title: "Builder", start: "2025" }));
+  const ledger = { ...LEDGER, employers: [...LEDGER.employers, ...projects], claims: [
+    ...LEDGER.claims,
+    { id: "p-0-line", kind: "achievement", verified: true, employerId: "p-0", text: "Built weekly campaign attribution reporting for a growth team.", sourceRefs: ["resume#p0"] },
+    { id: "p-1-line", kind: "achievement", verified: true, employerId: "p-1", text: "Built weekly attribution reporting for a team.", sourceRefs: ["resume#p1"] },
+    { id: "p-2-line", kind: "achievement", verified: true, employerId: "p-2", text: "Built weekly reporting.", sourceRefs: ["resume#p2"] },
+  ] };
+  const { directory, office, evidence } = await inputs(t, ledger);
+  const { role, dossier } = opportunity(evidence);
+  const { targetSlug } = await import("../server/brand-logos.mjs");
+  const asked = [];
+  const loadMarks = async (names) => { asked.push(...names); return names.map((name) => ({ slug: targetSlug(name), src: "data:image/png;base64,iVBORw0KGgo=", alt: name + " logo" })); };
+  let calls = 0;
+  let printed = null;
+  const spillThenFit = async (args) => {
+    calls += 1;
+    printed = args.prepared;
+    const rendered = await renderWithoutPdf(args);
+    return calls === 1 ? { ...rendered, continuation: { page: ["Cedar Works"], word: [] } } : rendered;
+  };
+  await prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office }, workDir: join(directory, "compact"), loadMarks, renderPacket: spillThenFit });
+  const kept = printed.resume.projects.map((entry) => entry.organization);
+  assert.equal(kept.length, 2, "the compact version keeps two projects");
+  const dropped = projects.map((entry) => entry.name).find((name) => !kept.includes(name));
+  assert.ok(!asked.includes(dropped), "the project it dropped was never looked up");
+  assert.ok(asked.includes("Juniper Labs"));
 });

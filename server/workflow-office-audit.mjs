@@ -29,38 +29,58 @@ function tokenString(text) { return textTokens(text).join(" "); }
 
 /* pdftotext drops the hyphen of a compound word broken across lines:
    "emerging-" at a line end and "search" on the next become one word,
-   "emergingsearch". The raw extraction keeps that hyphen at the line end,
-   so a joined word is split back only where the raw text shows the break.
+   "emergingsearch". The raw extraction keeps that hyphen at the line end.
+   Each break is located by the letters and digits around it, which both
+   extractions share, and only the word at that exact place is split back.
    A word printed without its hyphen on one line ("1012" for "10-12") has
-   no break to point to and still fails the exact match. */
-/** @param {string} raw @returns {Array<{left: string, right: string}>} */
+   no break at its place and still fails the exact match, even when the
+   same word is broken correctly elsewhere in the file. */
+const BREAK_CONTEXT = 32;
+const ALNUM = /[\p{L}\p{N}]/gu;
+
+/** @param {string} text */
+function alnumOf(text) { return (String(text).normalize("NFKC").toLowerCase().match(ALNUM) || []).join(""); }
+
+/** @param {string} raw @returns {Array<{before: string, after: string}>} */
 export function pdfLineBreaks(raw) {
-  const lines = String(raw).normalize("NFKC").toLowerCase().split(/\r?\n|\f/u);
-  /** @type {Array<{left: string, right: string}>} */
+  const lines = String(raw).split(/\r?\n|\f/u);
+  /** @type {Array<{before: string, after: string}>} */
   const breaks = [];
-  for (let index = 0; index + 1 < lines.length; index++) {
-    const left = /([\p{L}\p{N}]+)[-\u2010\u2011]\s*$/u.exec(lines[index])?.[1];
-    const right = /^\s*([\p{L}\p{N}]+)/u.exec(lines[index + 1])?.[1];
-    if (left && right) breaks.push({ left, right });
+  let seen = "";
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    seen += alnumOf(line);
+    const next = lines[index + 1];
+    if (next === undefined || !/[\p{L}\p{N}][-\u2010\u2011]\s*$/u.test(line.normalize("NFKC")) || !/^\s*[\p{L}\p{N}]/u.test(next.normalize("NFKC"))) continue;
+    const rest = alnumOf(lines.slice(index + 1).join("\n").slice(0, BREAK_CONTEXT * 8));
+    breaks.push({ before: seen.slice(-BREAK_CONTEXT), after: rest.slice(0, BREAK_CONTEXT) });
   }
   return breaks;
 }
 
-/** @param {string[]} tokens @param {Array<{left: string, right: string}>} breaks */
+/** @param {string[]} tokens @param {Array<{before: string, after: string}>} breaks */
 export function splitLineBreaks(tokens, breaks) {
   if (!breaks.length) return tokens;
-  const unused = [...breaks];
+  const stream = tokens.filter((token) => /^[\p{L}\p{N}]+$/u.test(token)).join("");
+  /** @type {Set<number>} */
+  const cuts = new Set();
+  for (const { before, after } of breaks) {
+    const key = before + after;
+    const at = stream.indexOf(key);
+    // Only a break whose surroundings appear exactly once is trusted.
+    if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
+    cuts.add(at + before.length);
+  }
   /** @type {string[]} */
   const out = [];
+  let offset = 0;
   for (const token of tokens) {
-    let split = false;
-    if (/^[\p{L}\p{N}]{2,}$/u.test(token)) {
-      for (let at = 1; at < token.length && !split; at++) {
-        const index = unused.findIndex(({ left, right }) => left.endsWith(token.slice(0, at)) && right.startsWith(token.slice(at)));
-        if (index >= 0) { out.push(token.slice(0, at), "-", token.slice(at)); unused.splice(index, 1); split = true; }
-      }
-    }
-    if (!split) out.push(token);
+    if (!/^[\p{L}\p{N}]+$/u.test(token)) { out.push(token); continue; }
+    const inside = [...cuts].filter((cut) => cut > offset && cut < offset + token.length).sort((a, b) => a - b);
+    let from = 0;
+    for (const cut of inside) { out.push(token.slice(from, cut - offset), "-"); from = cut - offset; }
+    out.push(token.slice(from));
+    offset += token.length;
   }
   return out;
 }
@@ -99,7 +119,7 @@ function extractWith(command, args, bytes, signal) {
   });
 }
 
-/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[], breaks?: Array<{left: string, right: string}>}>} */
+/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[], breaks?: Array<{before: string, after: string}>}>} */
 export async function extractWorkflowArtifact(bytes, format, signal) {
   signal?.throwIfAborted();
   if (format === "docx") {
@@ -136,7 +156,7 @@ function canonicalLink(value) {
   } catch { return ""; }
 }
 
-/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId @param {Array<{left: string, right: string}>} [breaks] PDF line-end hyphen breaks from the raw extraction */
+/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId @param {Array<{before: string, after: string}>} [breaks] PDF line-end hyphen breaks from the raw extraction */
 function matchSpans(lines, expected, presentation, fileId, breaks = []) {
   const tokenString = (/** @type {string} */ text) => textTokens(text).join(" ");
   /** @type {Issue[]} */

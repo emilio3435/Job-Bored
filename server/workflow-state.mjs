@@ -261,6 +261,11 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if ((input.revision || input.basePacketVersion) && (role.packet?.version !== input.basePacketVersion || (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)))) {
         throw workflowError("workflow_packet_changed", "These documents changed since you opened them. Reload, then make the change again.");
       }
+      /* Edits are made against one dossier's evidence; after new research
+         they would carry wording the evidence may no longer support. */
+      if (input.revision && role.packet?.dossierVersion !== role.dossier?.version) {
+        throw workflowError("workflow_revision_stale", "The research changed since these documents. Create updated documents, then edit them again.");
+      }
       beginJob(role, "draft", action, now, { pinned });
       break;
     case "applying":

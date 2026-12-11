@@ -1,9 +1,10 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { auditWorkflowAnswers, auditWorkflowFile, readWorkflowFile } from "./workflow-office-audit.mjs";
 import { RESUME_LINES_COMPACT, buildWorkflowResume, composeWorkflowEditorial } from "./workflow-office-editorial.mjs";
 import { evidenceText, loadWorkflowEvidence, workflowBrief } from "./workflow-office-evidence.mjs";
 import { targetSlug } from "./brand-logos.mjs";
+import { companyDomainHint } from "./materials-monogram.mjs";
 
 /* Real employer logos for the résumé entries: the loader reads the local
    cache first and may look a missing one up. A logo never fails a draft;
@@ -30,7 +31,9 @@ function printedEmployers(prepared) {
   }
   const ambiguous = new Set([...bySlug].filter(([, names]) => names.size > 1).map(([slug]) => slug));
   const names = [...new Set(resumeEntries(prepared).map(({ organization }) => String(organization || "").trim()))]
-    .filter((name) => name && targetSlug(name) && !ambiguous.has(targetSlug(name)));
+    /* The cache can't tell which company a name with a website was
+       resolved for, so such a name keeps its monogram. */
+    .filter((name) => name && targetSlug(name) && !ambiguous.has(targetSlug(name)) && !companyDomainHint(name));
   return { names, ambiguous };
 }
 
@@ -175,32 +178,70 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   }
   const style = appliedVoice ? officeStyleMetadata(appliedVoice) : { id: LEGACY_STYLE_ID, revision: "local-composition-v1", hash: workflowSha256("local-composition-v1"), scope: ["resume", "coverLetter"] };
   const revision = normalizeRevision(input.revision);
-  const composed = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
-  const printed = printedEmployers(composed);
-  /** @type {Map<string, {src: string, alt: string, shape?: string}>} */
-  const marks = new Map(typeof loadMarks === "function" && printed.names.length
-    ? (await Promise.resolve().then(() => loadMarks(printed.names)).catch(() => []) || []).map((/** @type {any} */ mark) => [mark.slug, mark])
-    : []);
-  let prepared = attachMarks(composed, marks, printed.ambiguous);
+  /* A chosen line that left the approved evidence is never swapped for
+     JobBored's own picks behind the owner's back. */
+  if (revision?.resume?.claimIds.some((id) => !evidence.claims.some((claim) => claim.id === id))) {
+    throw workflowOfficeError("revision_evidence_changed", "Some chosen résumé lines are no longer in your approved evidence. Choose the lines again.", 409);
+  }
   const version = suppliedVersion || input.packetVersion || basename(workDir);
   if (!packetId || !version || !dossier.version) throw workflowOfficeError("packet_identity_required", "Drafting needs a saved opportunity, dossier revision and packet version.");
   await mkdir(workDir, { recursive: true, mode: 0o700 });
   signal?.throwIfAborted();
-  let rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
-  /* When JobBored chose the lines and they spill onto page two, try the
-     compact line budget; keep it only if the résumé then fits one page. */
-  if (!revision?.resume && rendered.continuation?.page?.length) {
-    let fitted = false;
-    for (const lines of RESUME_LINES_COMPACT) {
-      const compact = attachMarks(composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines), marks, printed.ambiguous);
-      /* A compact attempt is optional: if it fails, the good two-page
-         result is printed again rather than the draft being lost. */
-      let onePage;
-      try { onePage = await renderPacket({ workDir, packetId, role, dossier, brief, prepared: compact, signal }); }
-      catch { signal?.throwIfAborted(); continue; }
-      if (!onePage.continuation?.page?.length) { prepared = compact; rendered = onePage; fitted = true; break; }
+  /* When JobBored chose the lines, a résumé that spills onto page two is
+     tried again with the compact line budgets; one is kept only if it fits
+     one page. Every version is known before printing, so logos are looked
+     up first only for employers printed in all of them; an employer that
+     only the chosen version prints is looked up after the choice. */
+  const full = composeWorkflowEditorial(evidence, brief, appliedVoice, revision);
+  const compacts = revision?.resume ? [] : RESUME_LINES_COMPACT.map((lines) => composeWorkflowEditorial(evidence, brief, appliedVoice, revision, lines));
+  const everyVersion = [full, ...compacts].map(printedEmployers);
+  const ambiguous = new Set(everyVersion.flatMap(({ ambiguous: names }) => [...names]));
+  const sure = everyVersion[0].names.filter((name) => everyVersion.every(({ names }) => names.includes(name)) && !ambiguous.has(targetSlug(name)));
+  /** @param {string[]} names @returns {Promise<Array<[string, {src: string, alt: string, shape?: string}]>>} */
+  const lookUp = async (names) => typeof loadMarks === "function" && names.length
+    ? (await Promise.resolve().then(() => loadMarks(names)).catch(() => []) || []).map((/** @type {any} */ mark) => [mark.slug, mark])
+    : [];
+  /** @type {Map<string, {src: string, alt: string, shape?: string}>} */
+  const marks = new Map(await lookUp(sure));
+  /* An optional print goes to its own folder and replaces the kept files
+     only once it succeeds, so a failed attempt never costs the good draft. */
+  let attempts = 0;
+  /** @param {any} candidate */
+  const tryPrint = async (candidate) => {
+    const side = join(workDir, `.attempt-${++attempts}`);
+    try {
+      await mkdir(side, { recursive: true, mode: 0o700 });
+      const result = await renderPacket({ workDir: side, packetId, role, dossier, brief, prepared: candidate, signal });
+      return { result, side };
+    } catch {
+      signal?.throwIfAborted();
+      await rm(side, { recursive: true, force: true });
+      return null;
     }
-    if (!fitted) rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  };
+  /** @param {{result: Awaited<ReturnType<typeof renderPacket>>, side: string}} attempt */
+  const keep = async ({ result, side }) => {
+    for (const file of result.files) await rename(join(side, file.name), join(workDir, file.name));
+    await rm(side, { recursive: true, force: true });
+    return result;
+  };
+  let prepared = attachMarks(full, marks, ambiguous);
+  let rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  if (rendered.continuation?.page?.length) {
+    for (const compact of compacts) {
+      const attempt = await tryPrint(attachMarks(compact, marks, ambiguous));
+      if (!attempt) continue;
+      if (!attempt.result.continuation?.page?.length) { prepared = compact; rendered = await keep(attempt); break; }
+      await rm(attempt.side, { recursive: true, force: true });
+    }
+  }
+  const extra = printedEmployers(prepared).names.filter((name) => !sure.includes(name) && !ambiguous.has(targetSlug(name)));
+  const more = new Map(await lookUp(extra));
+  if (more.size) {
+    const withLogos = attachMarks(structuredClone(prepared), more, ambiguous);
+    const attempt = await tryPrint(withLogos);
+    if (attempt && Boolean(attempt.result.continuation?.page?.length) === Boolean(rendered.continuation?.page?.length)) { prepared = withLogos; rendered = await keep(attempt); }
+    else if (attempt) await rm(attempt.side, { recursive: true, force: true });
   }
   signal?.throwIfAborted();
   requirePacketFiles(rendered.files);

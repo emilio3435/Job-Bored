@@ -72,40 +72,43 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
   const sortClaims = (/** @type {ApprovedClaim[]} */ claims) => claims.sort((a, b) => (rank.get(a.id)?.index || 0) - (rank.get(b.id)?.index || 0));
   const summaryClaim = featured || pool.find(({ claim }) => claim.employerId)?.claim || pool[0]?.claim || evidence.claims[0];
   /* The summary already says its line, so the bullets skip it when the
-     entry has another line to show. JobBored's own picks also skip a line
-     the ledger marks as overlapping one already chosen (two lines carrying
-     the same "$10M+"), keeping the higher-ranked of the two across the
-     whole résumé, whatever order the employers print in. The owner's
-     selection is kept as chosen, apart from the summary repeat. */
+     entry has another line to show. JobBored's own picks fill every entry
+     from the highest-ranked line down, across the whole résumé, skipping a
+     line the ledger marks as overlapping one already printed (two lines
+     carrying the same "$10M+"). Only a printed line can push another out,
+     so a line left off by an entry's limit never removes a bullet
+     elsewhere. The owner's selection is kept as chosen, apart from the
+     summary repeat. */
   const overlapping = (/** @type {ApprovedClaim} */ a, /** @type {ApprovedClaim} */ b) =>
     (Array.isArray(a.overlaps) && a.overlaps.includes(b.id)) || (Array.isArray(b.overlaps) && b.overlaps.includes(a.id));
-  /** @type {ApprovedClaim[]} */
-  const winners = master || !summaryClaim ? [] : [summaryClaim];
-  const suppressed = new Set();
-  if (!master) {
+  // Expanding the master's source coverage must not silently invent a match
+  // on the targeted CV. A project below the relevance threshold stays out.
+  const projectPool = master ? projectEvidence : chosenIds ? projectEvidence
+    : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : lines.projects);
+  /** @type {Map<string, number>} */
+  const capacity = new Map();
+  employment.forEach((entry, index) => capacity.set(entry.id, index === 0 ? lines.lead : index < 3 ? lines.recent : lines.earlier));
+  projectPool.forEach(({ entry }) => capacity.set(entry.id, lines.project));
+  /** @type {Map<string, ApprovedClaim[]>} */
+  const picks = new Map();
+  if (!master && !chosenIds) {
+    /** @type {ApprovedClaim[]} */
+    const printed = summaryClaim ? [summaryClaim] : [];
     for (const { claim } of ranked) {
-      if (claim.id === summaryClaim?.id) continue;
-      if (winners.some((winner) => overlapping(claim, winner))) suppressed.add(claim.id);
-      else winners.push(claim);
+      const employerId = claim.employerId;
+      if (!employerId || !capacity.has(employerId) || claim.id === summaryClaim?.id) continue;
+      const list = picks.get(employerId) || [];
+      if (list.length >= (capacity.get(employerId) || 0) || printed.some((other) => overlapping(claim, other))) continue;
+      list.push(claim);
+      picks.set(employerId, list);
+      printed.push(claim);
     }
   }
-  const overlaps = (/** @type {ApprovedClaim} */ claim) => suppressed.has(claim.id);
-  /** @param {ApprovedClaim[]} claims @param {number} limit */
-  const distinct = (claims, limit) => {
-    /** @type {ApprovedClaim[]} */
-    const picked = [];
-    for (const claim of claims) {
-      if (picked.length >= limit) break;
-      if (claim.id === summaryClaim?.id || overlaps(claim)) continue;
-      picked.push(claim);
-    }
-    /* An entry whose only line is the summary, or overlaps one already
-       shown, keeps its heading and prints no bullet. */
-    return picked.length || claims.every((claim) => claim.id === summaryClaim?.id || overlaps(claim)) ? picked : claims.slice(0, Math.min(1, limit));
-  };
   /** @param {ApprovedClaim[]} picked */
   const withoutSummary = (picked) => picked.length > 1 ? picked.filter((claim) => claim.id !== summaryClaim?.id) : picked;
-  const experience = employment.flatMap((entry, index) => {
+  /* An entry whose lines are all in the summary or overlap printed ones
+     keeps its heading, sourced from its approved lines, and prints no bullet. */
+  const experience = employment.flatMap((entry) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
     if (chosenIds) {
@@ -113,20 +116,12 @@ export function buildWorkflowResume(evidence, brief, { master = false, ownership
       return picked.length ? [employmentEntry(entry, picked)] : [];
     }
     if (master) return [employmentEntry(entry, sortClaims(eligible))];
-    const limit = index === 0 ? lines.lead : index < 3 ? lines.recent : lines.earlier;
-    return [employmentEntry(entry, distinct(sortClaims(eligible), limit), eligible)];
+    return [employmentEntry(entry, sortClaims(picks.get(entry.id) || []), eligible)];
   });
-  // Expanding the master's source coverage must not silently invent a match
-  // on the targeted CV. A project below the relevance threshold stays out.
-  const projectPool = master ? projectEvidence : chosenIds ? projectEvidence
-    : projectEvidence.filter(({ score }) => score > 0).slice(0, brief?.audience === "prospect" ? 1 : lines.projects);
   const projects = projectPool.flatMap(({ entry }) => {
     const eligible = evidence.claims.filter((claim) => claim.employerId === entry.id);
     if (!eligible.length) return [];
-    const limit = master ? eligible.length : lines.project;
-    const chosen = chosenIds ? withoutSummary(eligible.filter((claim) => chosenIds.has(claim.id))) : master ? eligible : distinct(sortClaims(eligible), limit);
-    /* A project whose lines are all in the summary keeps its heading, so a
-       résumé of one project still has a section. */
+    const chosen = chosenIds ? withoutSummary(eligible.filter((claim) => chosenIds.has(claim.id))) : master ? eligible : picks.get(entry.id) || [];
     if (!chosen.length) return chosenIds ? [] : [employmentEntry(entry, [], eligible)];
     // In the approved source order, the test description precedes its result.
     return [employmentEntry(entry, eligible.sort((a, b) => evidence.claims.indexOf(a) - evidence.claims.indexOf(b)).filter((claim) => chosen.includes(claim)))];

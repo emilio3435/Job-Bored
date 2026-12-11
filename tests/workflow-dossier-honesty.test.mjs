@@ -274,7 +274,8 @@ describe("workflow dossier says only what its data establishes", () => {
     WIN.JBRoleWorkflow = { getRole: () => ({ packet: legacy }), request: (job, type, input) => { sent.push({ type, input }); return Promise.resolve({ ok: true }); } };
     const attrs = { "data-dossier-version": "dossier-1", "data-packet-version": "packet-old" };
     const region = { querySelector: () => null };
-    Case.handleWorkflowClick(region, { getAttribute: (name) => attrs[name] ?? null, closest: () => null, disabled: false }, "draft", "job-1");
+    assert.match(html, /data-packet-version="packet-old" data-carry-edits/);
+    Case.handleWorkflowClick(region, { getAttribute: (name) => attrs[name] ?? null, hasAttribute: (name) => name === "data-carry-edits", closest: () => null, disabled: false }, "draft", "job-1");
     await Promise.resolve();
     assert.equal(sent[0].input.basePacketVersion, "packet-old");
     assert.equal(JSON.stringify(sent[0].input.revision), JSON.stringify(legacy.revision));
@@ -311,5 +312,14 @@ describe("workflow dossier says only what its data establishes", () => {
     cancelIn("coverLetter");
     Case.render(mount, failed);
     assert.doesNotMatch(mount.innerHTML, /Failed letter attempt/, "cancelling the letter editor discards it");
+  });
+
+  it("B11 (r3): a stale handoff offers no approval, prompt copy or files", () => {
+    const stale = { status: "stale-audit", version: "h-1", prompt: "Fill the form.", detail: "Recheck the current packet.", allowedGrants: ["profile"], requiredGrants: ["profile"], files: [{ fieldId: "resume", id: "resume-pdf", sha256: "a".repeat(64), filename: "Resume.pdf", url: "/f/Resume.pdf", required: true }], ownerDecisions: [] };
+    const html = render(model({ role: { dossier: ready(), applying: { status: "stale-audit", handoff: stale, approval: null, audit: { status: "needs-evidence", files: [{ id: "resume-pdf" }] } }, jobs: {} }, transport: {} }));
+    assert.doesNotMatch(html, /Approve preparation|data-applying-action="approve"/);
+    assert.doesNotMatch(html, /data-applying-prompt|Copy handoff/);
+    assert.doesNotMatch(html, /Resume\.pdf/);
+    assert.doesNotMatch(html, /exact export checked/);
   });
 });
