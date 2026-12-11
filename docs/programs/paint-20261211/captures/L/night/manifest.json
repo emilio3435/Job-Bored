@@ -1,0 +1,76 @@
+{
+  "head": "b74eb3d0c13c4de44881553a754c14ddf1e6cac6",
+  "timestamp": "2026-12-11T21:50:16.903Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 159.0.8154.6",
+  "theme": "night",
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "leads",
+    "discovery-drawer",
+    "hunts",
+    "runs-log"
+  ],
+  "shots": [
+    {
+      "id": "leads",
+      "width": 1440,
+      "file": "leads-1440.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "discovery-drawer",
+      "width": 1440,
+      "file": "discovery-drawer-1440.png",
+      "ok": true,
+      "note": "viewport shot: the drawer is a fixed overlay; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "hunts",
+      "width": 1440,
+      "file": "hunts-1440.png",
+      "ok": true,
+      "note": "viewport shot: Hunts sub-tab of the drawer; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "runs-log",
+      "width": 1440,
+      "file": "runs-log-1440.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "leads",
+      "width": 390,
+      "file": "leads-390.png",
+      "ok": true,
+      "note": "page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "discovery-drawer",
+      "width": 390,
+      "file": "discovery-drawer-390.png",
+      "ok": true,
+      "note": "viewport shot: the drawer is a fixed overlay; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "hunts",
+      "width": 390,
+      "file": "hunts-390.png",
+      "ok": true,
+      "note": "viewport shot: Hunts sub-tab of the drawer; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    },
+    {
+      "id": "runs-log",
+      "width": 390,
+      "file": "runs-log-390.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal; page errors: Cannot read properties of null (reading 'dataset') | Cannot read properties of null (reading 'dataset')"
+    }
+  ]
+}
