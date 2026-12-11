@@ -1,0 +1,53 @@
+// Stage 2c (owner decision 2026-12-10): with a "Remote only" profile, leads
+// that do not say whether they are remote are kept, tagged, and ranked after
+// every confirmed-remote lead.
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  REMOTE_NOT_STATED_TAG,
+  compareNormalizedLeads,
+  flagRemoteNotStated,
+  isRemoteNotStated,
+} from "../../src/run/lead-ranking.ts";
+
+const lead = (title: string, location: string, fitScore: number, remoteBucket?: string) =>
+  ({
+    title,
+    company: "Acme",
+    location,
+    fitScore,
+    priority: "",
+    tags: [],
+    metadata: remoteBucket ? { remoteBucket } : {},
+  }) as any;
+
+test("2c: remote_only tags leads whose remote status is unknown, and only those", () => {
+  const leads = [
+    lead("Director of Growth", "Remote - US", 6),
+    lead("Head of Growth", "New York, NY", 9),
+    lead("VP Marketing", "", 8),
+    lead("Director, Paid Social", "Austin, TX", 7, "remote"),
+  ];
+  const tagged = flagRemoteNotStated(leads, "remote_only");
+  assert.deepEqual(tagged.map(isRemoteNotStated), [false, true, true, false]);
+  assert.deepEqual(tagged[1].tags, [REMOTE_NOT_STATED_TAG]);
+  assert.equal(flagRemoteNotStated(leads, "any"), leads, "other work modes are untouched");
+  assert.equal(flagRemoteNotStated(tagged, "remote_only")[1].tags.length, 1, "tagging is idempotent");
+});
+
+test("2c: flagged leads rank after every confirmed-remote lead, then by fit", () => {
+  const ranked = flagRemoteNotStated(
+    [
+      lead("Head of Growth", "New York, NY", 9),
+      lead("Director of Growth", "Remote", 5),
+      lead("VP Marketing", "", 8),
+      lead("Director, Paid Social", "Remote, US", 7),
+    ],
+    "remote_only",
+  ).sort(compareNormalizedLeads);
+  assert.deepEqual(
+    ranked.map((l: any) => l.title),
+    ["Director, Paid Social", "Director of Growth", "Head of Growth", "VP Marketing"],
+  );
+});

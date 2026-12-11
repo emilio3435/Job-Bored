@@ -36,8 +36,20 @@ function reasonFor(listing: RawListing, p: UserProfile) {
   return preFilterRejection(result);
 }
 
-test("should label a remote-only miss with unknown remote status as remote_unknown", () => {
-  const rejection = reasonFor(raw({ location: "" }), profile({ workMode: "remote_only" }));
+test("Stage 2c: unknown remote status under remote_only is kept and flagged, not rejected", () => {
+  const result = runPreFilter(raw({ location: "" }), profile({ workMode: "remote_only" }));
+  assert.equal(result.pass, true);
+  if (result.pass) assert.deepEqual(result.flags, ["remote_not_stated"]);
+});
+
+test("a work_mode_mismatch with an unknown bucket still maps to remote_unknown", () => {
+  // Kept for older stored decisions and the rescore path's labels.
+  const rejection = preFilterRejection({
+    pass: false,
+    reason: "work_mode_mismatch",
+    detail: "Profile requires remote_only; listing remoteBucket=unknown.",
+    remoteBucket: "unknown",
+  });
   assert.equal(rejection.reason, "remote_unknown");
   assert.equal(rejection.matchedKeywords, undefined);
 });

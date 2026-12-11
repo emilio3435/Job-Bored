@@ -1,16 +1,53 @@
 import type { NormalizedLead } from "../contracts.ts";
+import { inferRemoteBucket } from "../../../../server/shared/listing-prefilter.mjs";
 
 /**
- * The one lead order the run uses to pick what reaches the Sheet: fit score
- * first (unknown fit after every known one), then priority, tag count,
- * company, title. Fresh selection and backlog promotion both rank with it,
- * so a backlog lead can never outrank a better-fitting one on a secondary
- * signal.
+ * Stage 2c (owner decision 2026-12-10): with a "Remote only" profile, a lead
+ * that does not say whether it is remote is kept, tagged with this, and
+ * ranked after every confirmed-remote lead. The tag lands in the Pipeline's
+ * Tags column, so the flag is visible in the sheet and the dashboard.
+ */
+export const REMOTE_NOT_STATED_TAG = "Remote not stated";
+
+export function isRemoteNotStated(lead: NormalizedLead): boolean {
+  return Array.isArray(lead.tags) && lead.tags.includes(REMOTE_NOT_STATED_TAG);
+}
+
+/**
+ * Tag leads whose remote status is unknown when the profile is remote_only.
+ * Returns new lead objects; leads that need no tag are returned as is.
+ */
+export function flagRemoteNotStated(
+  leads: NormalizedLead[],
+  workMode: unknown,
+): NormalizedLead[] {
+  if (workMode !== "remote_only") return leads;
+  return leads.map((lead) => {
+    if (isRemoteNotStated(lead)) return lead;
+    const bucket = inferRemoteBucket({
+      remoteBucket: lead.metadata?.remoteBucket,
+      location: lead.location,
+      title: lead.title,
+    });
+    if (bucket !== "unknown") return lead;
+    return { ...lead, tags: [...(lead.tags || []), REMOTE_NOT_STATED_TAG] };
+  });
+}
+
+/**
+ * The one lead order the run uses to pick what reaches the Sheet: leads
+ * flagged "Remote not stated" after the rest, then fit score (unknown fit
+ * after every known one), then priority, tag count, company, title. Fresh
+ * selection and backlog promotion both rank with it, so a backlog lead can
+ * never outrank a better-fitting one on a secondary signal.
  */
 export function compareNormalizedLeads(
   left: NormalizedLead,
   right: NormalizedLead,
 ): number {
+  const flagDelta = Number(isRemoteNotStated(left)) - Number(isRemoteNotStated(right));
+  if (flagDelta !== 0) return flagDelta;
+
   const fitDelta = (right.fitScore ?? -1) - (left.fitScore ?? -1);
   if (fitDelta !== 0) return fitDelta;
 

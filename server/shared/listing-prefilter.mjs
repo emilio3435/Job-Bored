@@ -285,7 +285,13 @@ const SPONSORSHIP_DENY_PHRASES = [
  */
 
 /**
- * @typedef {{ pass: true } | {
+ * A pass that the profile wants marked: `remote_not_stated` when a
+ * remote_only profile keeps a listing that does not say whether it is remote.
+ * @typedef {"remote_not_stated"} PreFilterFlag
+ */
+
+/**
+ * @typedef {{ pass: true, flags?: PreFilterFlag[] } | {
  *   pass: false,
  *   reason: "skip_title_match" | "work_mode_mismatch" | "location_outside_acceptable" | "work_auth_mismatch" | "salary_below_floor" | "salary_missing_but_required",
  *   detail: string,
@@ -318,11 +324,17 @@ export function runPreFilter(rawListing, profile) {
     }
   }
 
-  // 2. remote_only needs an explicit or inferred "remote"; "unknown" fails
-  //    and says so rather than reading as "onsite".
+  // 2. remote_only rejects a listing that says it is hybrid or on-site. A
+  //    listing that does not say ("unknown") is kept and flagged
+  //    `remote_not_stated` (Stage 2c, owner decision 2026-12-10) instead of
+  //    dropped; ranking puts flagged leads after confirmed-remote ones.
+  /** @type {PreFilterFlag[]} */
+  const flags = [];
   const remoteBucket = inferRemoteBucket(rawListing);
   if (hc.workMode === "remote_only") {
-    if (remoteBucket !== "remote") {
+    if (remoteBucket === "unknown") {
+      flags.push("remote_not_stated");
+    } else if (remoteBucket !== "remote") {
       return {
         pass: false,
         reason: "work_mode_mismatch",
@@ -383,5 +395,5 @@ export function runPreFilter(rawListing, profile) {
     };
   }
 
-  return { pass: true };
+  return flags.length > 0 ? { pass: true, flags } : { pass: true };
 }

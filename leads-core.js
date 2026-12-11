@@ -167,7 +167,9 @@
 
     if (hc.workMode === "remote_only") {
       const bucket = remoteBucketFor(row);
-      if (bucket !== "remote") {
+      // Stage 2c: "remote not stated" is kept (and tagged by discovery);
+      // only a listing that says hybrid or on-site is hidden.
+      if (bucket !== "remote" && bucket !== "unknown") {
         return {
           reason: "work_mode_mismatch",
           detail: `Profile requires remote_only; listing remoteBucket=${bucket}.`,
