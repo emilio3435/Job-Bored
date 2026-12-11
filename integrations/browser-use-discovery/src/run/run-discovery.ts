@@ -1968,15 +1968,22 @@ export async function runDiscovery(
     leadsToWrite = [...leadsToWrite, ...backlogPromotion.leads];
   }
   if (deferUnstated) {
-    // Confirmed-remote leads (fresh, then promoted) keep their slots; the
-    // remaining slots go to the best unstated leads, fresh or promoted,
-    // under the usual concentration limits.
+    // Every confirmed-remote lead (fresh, promoted, then one written before
+    // and seen again) outranks every unstated lead (r2 B23). The remaining
+    // slots go to the best unstated leads, fresh or promoted, under the
+    // usual concentration limits.
     flagRemoteNotStated(leadsToWrite, "remote_only");
-    const confirmed = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
-    const unstated = [...deferredUnstated, ...leadsToWrite.filter(isRemoteNotStated)];
-    if (unstated.length > 0) {
-      leadsToWrite = selectLeadsForWrite(unstated, config, confirmed);
+    flagRemoteNotStated(reseenLeads, "remote_only");
+    let confirmed = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
+    const confirmedReseen = reseenLeads.filter((lead) => !isRemoteNotStated(lead));
+    if (confirmedReseen.length > 0 && confirmed.length < config.maxLeadsPerRun) {
+      confirmed = selectLeadsForWrite(confirmedReseen, config, confirmed);
     }
+    const unstated = [...deferredUnstated, ...leadsToWrite.filter(isRemoteNotStated)];
+    leadsToWrite =
+      unstated.length > 0 && confirmed.length < config.maxLeadsPerRun
+        ? selectLeadsForWrite(unstated, config, confirmed)
+        : confirmed;
   }
   if (backlogPromotion.leads.length > 0) {
     dependencies.log?.("discovery.run.backlog_promoted", {
@@ -1987,8 +1994,10 @@ export async function runDiscovery(
   }
   if (config.maxLeadsPerRun > 0 && reseenLeads.length > 0) {
     const beforeReseen = leadsToWrite.length;
-    if (beforeReseen < config.maxLeadsPerRun) {
-      leadsToWrite = selectLeadsForWrite(reseenLeads, config, leadsToWrite);
+    const alreadySelected = new Set(leadsToWrite);
+    const remainingReseen = reseenLeads.filter((lead) => !alreadySelected.has(lead));
+    if (beforeReseen < config.maxLeadsPerRun && remainingReseen.length > 0) {
+      leadsToWrite = selectLeadsForWrite(remainingReseen, config, leadsToWrite);
     }
     dependencies.log?.("discovery.run.write_selection_novelty", {
       runId,

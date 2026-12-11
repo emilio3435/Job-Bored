@@ -52,6 +52,7 @@ export function deniesRemote(input: {
   fitAssessment?: string;
   title?: string;
 }): boolean;
+export function deniesRemoteInSentences(text: string): boolean;
 export function matchesPhrase(text: string, phrase: string, suffix?: string): boolean;
 export function parseSalaryMax(text: string): number | null;
 export function runPreFilter(

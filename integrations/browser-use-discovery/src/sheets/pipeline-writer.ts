@@ -226,7 +226,10 @@ const SOURCE_NAMES: Record<string, string> = {
  * carries no "[JobBored YYYY-MM-DD]" stamp: expired-job cleanup reads that
  * stamp as a recent check.
  */
-const ROLE_FILLER_WORDS = new Set(["of", "and", "the", "for", "a", "an", "in", "to", "senior", "sr", "jr"]);
+const ROLE_FILLER_WORDS = new Set(["of", "and", "the", "for", "a", "an", "in", "to"]);
+// A title at one of these levels is not the target unless the target says so
+// ("Junior Backend Engineer" for a "Backend Engineer" search, r2 B19).
+const JUNIOR_WORDS = ["junior", "jr", "intern", "internship", "assistant", "coordinator", "trainee", "apprentice", "entry"];
 
 function roleWords(text: string): string[] {
   return String(text || "")
@@ -243,7 +246,14 @@ export function titleMatchesTargetRoles(title: string, targetRoles: string[]): b
   const words = new Set(roleWords(title));
   return targetRoles
     .map(roleWords)
-    .some((target) => target.length > 0 && target.every((word) => words.has(word)));
+    .some(
+      (target) =>
+        target.length > 0 &&
+        target.every((word) => words.has(word)) &&
+        !JUNIOR_WORDS.some((word) => words.has(word) && !target.includes(word)) &&
+        // "Associate Director" is a director title, not a junior one.
+        !(words.has("associate") && !target.includes("associate") && !words.has("director")),
+    );
 }
 
 export function buildWhyPickedLine(
@@ -423,6 +433,14 @@ export function mergeExistingRow(
         throw new Error(`Unknown discoveryMerge: ${String(unknownMerge)}`);
       }
     }
+  }
+  // The marker is the worker's own: once a sighting is no longer unstated,
+  // drop a marker an earlier run left in Tags (r2 B24). Other tags stay.
+  if (
+    !skipIndexes.has(PIPELINE_COL.tags) &&
+    !String(leadRow[PIPELINE_COL.tags] || "").split(",").some((tag) => tag.trim() === REMOTE_NOT_STATED_TAG)
+  ) {
+    merged[PIPELINE_COL.tags] = withoutRemoteNotStatedTag(String(merged[PIPELINE_COL.tags] || ""));
   }
   // A fresh sighting offers an Expired row for reopening without changing
   // its status or erasing notes. The browser already reads Notes (O).

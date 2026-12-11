@@ -79,6 +79,9 @@ test("2d: finance and intern titles do not join through a growth adjacent (r2 B1
     "Paid Search Lead",
     "Director of Growth Accounting",
     "Director of Growth - Real Estate",
+    // r2 B18
+    "Assistant to the Director of Paid Search",
+    "Director of Growth - M&A",
   ]) {
     const decision = scoreListingMatch(
       { title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
@@ -113,6 +116,10 @@ test("2d: specialty acronyms stay in the title; a City, ST suffix is a place (ve
   // r1 B8: a bare city, or a lowercase state code, is not role evidence.
   assert.equal(withTarget("Clinical Analyst - San Diego", "San Diego Market Manager"), "reject");
   assert.equal(withTarget("Clinical Analyst - Kansas City, mo", "Kansas City Market Manager"), "reject");
+  // r2 B8: an all-caps city and a full state name are places too.
+  assert.equal(withTarget("Clinical Analyst - SAN DIEGO", "San Diego Market Manager"), "reject");
+  assert.equal(withTarget("Clinical Analyst - San Diego, California", "San Diego Market Manager"), "reject");
+  assert.notEqual(withTarget("Director - SEO, SEM", "SEO Strategist"), "reject");
   assert.equal(isLocationLikeTitleSegment("SEO, SEM"), false);
   assert.equal(isLocationLikeTitleSegment("San Diego, CA"), true);
 });

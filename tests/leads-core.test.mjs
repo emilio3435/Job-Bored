@@ -153,6 +153,14 @@ describe("leads-core: profile layer mirrors runPreFilter", () => {
     // Stage 2c: remote not stated is kept (discovery tags it), not hidden.
     assert.equal(core.hideReason(row({ location: "Chicago, IL" }), remoteOnly), null);
     assert.equal(core.hideReason(row({ location: "Remote" }), remoteOnly), null);
+    // A listing that mentions remote work only to deny it stays hidden (r2 B4).
+    for (const description of ["Telecommuting is prohibited.", "Telecommuting is not available for this role."]) {
+      assert.equal(
+        core.hideReason(row({ location: "Chicago, IL", descriptionText: description }), remoteOnly).reason,
+        "work_mode_mismatch",
+        description,
+      );
+    }
     // hybrid_ok and onsite_ok never reject on the remote bucket.
     assert.equal(core.hideReason(row({ location: "On-site, NYC" }), profileWith({ workMode: "hybrid_ok" })), null);
     assert.equal(core.hideReason(row({ location: "Remote" }), profileWith({ workMode: "onsite_ok" })), null);

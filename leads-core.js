@@ -59,10 +59,8 @@
    * title. runPreFilter's remote_only check reads this wider text, so the
    * profile layer does too.
    */
-  function remoteBucketFor(row) {
-    const column = columnWorkMode(row);
-    if (column) return column;
-    const haystack = [
+  function remoteHaystackFor(row) {
+    return [
       row && row.location,
       descriptionOf(row),
       row && row.fitAssessment,
@@ -71,7 +69,25 @@
       .map((part) => String(part || "").trim())
       .filter(Boolean)
       .join(" ");
-    return parseLocation(haystack) || "unknown";
+  }
+
+  function remoteBucketFor(row) {
+    const column = columnWorkMode(row);
+    if (column) return column;
+    return parseLocation(remoteHaystackFor(row)) || "unknown";
+  }
+
+  // Same patterns as listing-prefilter.mjs deniesRemoteInSentences.
+  const REMOTE_WORD_PATTERN =
+    /\b(?:remote|remotely|telecommut\w*|telework\w*|work(?:ing)? from home|wfh)\b/i;
+  const NEGATION_PATTERN =
+    /\b(?:no|not|never|cannot|non|without|unable|prohibited|forbidden|disallowed|unavailable|ineligible)\b|n['’]t\b/i;
+
+  function deniesRemoteInSentences(text) {
+    return String(text || "")
+      .replace(/(?<=[a-z])-(?=[a-z])/gi, " ")
+      .split(/[.!?;\n\r\u2022]+/)
+      .some((sentence) => REMOTE_WORD_PATTERN.test(sentence) && NEGATION_PATTERN.test(sentence));
   }
 
   function descriptionOf(row) {
@@ -169,6 +185,15 @@
       const bucket = remoteBucketFor(row);
       // Stage 2c: "remote not stated" is kept (and tagged by discovery);
       // only a listing that says hybrid or on-site is hidden.
+      // A listing that mentions remote work only to deny it is hidden, as
+      // on main (mirrors deniesRemoteInSentences, listing-prefilter.mjs).
+      if (bucket === "unknown" && deniesRemoteInSentences(remoteHaystackFor(row))) {
+        return {
+          reason: "work_mode_mismatch",
+          detail: "Profile requires remote_only; listing denies remote work.",
+          remoteBucket: bucket,
+        };
+      }
       if (bucket !== "remote" && bucket !== "unknown") {
         return {
           reason: "work_mode_mismatch",

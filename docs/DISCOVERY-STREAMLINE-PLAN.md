@@ -152,6 +152,23 @@ legacy `remotePolicy: remote` backlog prefilter, older fit-prose remote
 buckets, "work-from-home position" read as unstated, `Marketing Manager`
 ladder variants; nit: inner query-loop indentation.
 
+Round 2 on 15aba228: FIX-THEN-PASS, 6 blocking. Fixed: B20, B21, B22.
+Repaired after r2, each as a class rather than the quoted phrase: B4 (any
+sentence that mentions remote work and negates it denies remote, in the
+shared prefilter and mirrored in the dashboard's leads-core.js), B8 (a
+trailing suffix is kept only for role words, specialty words or an acronym
+list; "SAN DIEGO" and "San Diego, California" drop), B18 (junior and
+support titles, M&A and mergers never join through the growth rule), B19
+(seniority words count; a junior title never claims a match). New and
+repaired: B23 (a confirmed-remote posting seen before outranks a new
+unstated one), B24 (a later confirmed-remote sighting clears a stale
+marker from Tags). Also fixed the ship-later doc drift (changelog and
+scoring contract now describe the Tags marker). Ship-later still open:
+legacy backlog prefilter, older fit-prose remote buckets, "work-from-home
+position" read as unstated, `Marketing Manager` ladder variants, older
+profiles holding `groundedWebEnabled: false`, the warning summary omitting
+a 429, the cap log counting deferred leads; nit: loop indentation.
+
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for
 non-marketing titles under a remote policy.

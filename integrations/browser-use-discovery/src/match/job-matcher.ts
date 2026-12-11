@@ -73,7 +73,9 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
     titleOnly: true,
     // r2 B18: "Director of Growth Equity" is finance and "Paid Social
     // Intern" is not a director's role; neither joins through an adjacent.
-    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate)\b/,
+    // Junior and support titles ("Assistant to the Director of Paid Search")
+    // and finance/M&A titles never join through this rule (r2 B18).
+    excludeTitle: /\b(intern|internship|assistant|coordinator|specialist|analyst|apprentice|trainee|junior|jr|associate(?! director)|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate|m\s*&\s*a|mergers?)\b/,
     // Sol r3 B18: the adjacents are leadership titles. "Paid Search
     // Specialist", "Paid Social Associate" or "Digital Marketing
     // Coordinator" do not join a director's family through them.
@@ -940,10 +942,18 @@ const REGION_CODES = new Set(
 function isRoleBearingTitleSegment(segment: string): boolean {
   const text = cleanText(segment);
   if (!text || isLocationLikeTitleSegment(text)) return false;
-  if (ROLE_WORD_PATTERN.test(text)) return true;
-  if ((text.match(/\b[A-Z][A-Z0-9&]{1,5}\b/g) || []).some((code) => !REGION_CODES.has(code))) return true;
-  return text.includes(",") && !/^[A-Za-z][A-Za-z .'-]*,\s*[A-Za-z]{2,3}$/.test(text);
+  if (ROLE_WORD_PATTERN.test(text) || SPECIALTY_WORD_PATTERN.test(text)) return true;
+  // A segment made only of acronyms ("SEO", "SEO, SEM", "B2B"), at least one
+  // of them not a region code. "SAN DIEGO" is two words, not an acronym
+  // list, so it is dropped (r2 B8).
+  if (/^[A-Z][A-Z0-9&+]{1,5}(?:\s*[,/&+]\s*[A-Z][A-Z0-9&+]{1,5})*$/.test(text)) {
+    return (text.match(/[A-Z][A-Z0-9&+]{1,5}/g) || []).some((code) => !REGION_CODES.has(code));
+  }
+  return false;
 }
+
+const SPECIALTY_WORD_PATTERN =
+  /\b(privacy|compliance|legal|security|risk|e-?commerce|saas|enterprise|smb|creative|communications|events|community|influencer|affiliate|email|programmatic|digital|mobile|web|ux|ui|ai|ml|cloud|platform|infrastructure|backend|frontend|full[- ]stack|devops|people|talent|recruiting|finance|accounting)\b/i;
 
 function cleanTitleForMatching(title: string): string {
   let out = cleanText(title);

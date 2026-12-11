@@ -718,6 +718,34 @@ test("2c: unstated leads do not use up a company's limit before its confirmed-re
   }
 });
 
+test("2c: a confirmed-remote posting seen before outranks a new unstated one (r2 B23)", async () => {
+  const { store, close } = openStore();
+  try {
+    const remoteRun = {
+      maxLeadsPerRun: 1,
+      storedConfig: { remotePolicy: "remote", locations: [] },
+      request: {
+        discoveryProfile: { targetRoles: "Backend Engineer", keywordsInclude: "node", sourcePreset: "ats_only", remotePolicy: "remote" },
+      },
+    };
+    const first = makeRun({ listings: [listing("Acme", "Backend Engineer", "1")], store, ...remoteRun });
+    await first.run();
+    assert.deepEqual(first.written.map((lead) => lead.company), ["Acme"]);
+    const second = makeRun({
+      listings: [
+        listing("Acme", "Backend Engineer", "1"),
+        { ...listing("Initech", "Backend Engineer", "3", "Build node typescript services for AI marketing and adtech sales."), location: "Austin, TX" } as Listing,
+      ],
+      store,
+      ...remoteRun,
+    });
+    await second.run();
+    assert.deepEqual(second.written.map((lead) => lead.company), ["Acme"]);
+  } finally {
+    close();
+  }
+});
+
 test("should write novel leads before re-sighted written ones so backlog drains", async () => {
   const { raw, store, close } = openStore();
   try {

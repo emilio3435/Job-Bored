@@ -186,19 +186,29 @@ export function deniesRemote(input) {
   if (REMOTE_LOCATION_PATTERN.test(haystack)) {
     return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
   }
-  // Wording the bucket patterns do not read as remote at all ("cannot be
-  // performed remotely", "no telecommuting"): a negation a few words before
-  // it is a denial (Sol r3 B4). Only reached for an "unknown" listing, which
-  // has no positive remote signal anywhere.
-  return REMOTE_DENIAL_PATTERN.test(haystack) || REMOTE_DENIAL_AFTER_PATTERN.test(haystack);
+  // Wording the bucket patterns do not read as remote at all: a listing
+  // with no positive remote signal that mentions remote work in a negated
+  // sentence ("Telecommuting is prohibited", "does not provide the option
+  // to work remotely") denies it (Sol r3/r1/r2 B4). Mirrored in leads-core.js.
+  return deniesRemoteInSentences(haystack);
 }
 
-// "Working remotely is not allowed", "remote work isn't an option" (r1 B4).
-const REMOTE_DENIAL_AFTER_PATTERN =
-  /\b(?:remotely|remote|telecommut\w*|work(?:ing)? from home|wfh)\b(?:\W+\w+){0,4}?\W+(?:not|never|isn['’]?t|aren['’]?t|won['’]?t)\W+(?:\w+\W+)?(?:allowed|permitted|possible|available|an option|option|supported|offered|eligible|considered)\b/i;
+const REMOTE_WORD_PATTERN =
+  /\b(?:remote|remotely|telecommut\w*|telework\w*|work(?:ing)? from home|wfh)\b/i;
+const NEGATION_PATTERN =
+  /\b(?:no|not|never|cannot|non|without|unable|prohibited|forbidden|disallowed|unavailable|ineligible)\b|n['’]t\b/i;
 
-const REMOTE_DENIAL_PATTERN =
-  /\b(?:no|not|never|cannot|can['’]?t|non|without|unable to)\b(?:\W+\w+){0,4}?\W+(?:remotely|remote|telecommut\w*|work(?:ing)? from home|wfh)\b/i;
+/**
+ * True when some sentence mentions remote work and also negates something.
+ * Callers use it only for a listing with no positive remote signal.
+ * @param {string} text
+ */
+export function deniesRemoteInSentences(text) {
+  return String(text || "")
+    .replace(/(?<=[a-z])-(?=[a-z])/gi, " ")
+    .split(/[.!?;\n\r\u2022]+/)
+    .some((sentence) => REMOTE_WORD_PATTERN.test(sentence) && NEGATION_PATTERN.test(sentence));
+}
 
 /** @param {{ location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input */
 function remoteHaystack(input) {

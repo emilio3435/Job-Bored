@@ -68,6 +68,16 @@ test("2c: a new row shows Remote not stated in Tags; an existing row's Tags neve
   assert.equal(mergeExistingRow(existing, onlyMarker)[PIPELINE_COL.tags], "");
 });
 
+test("2c: a later confirmed-remote sighting clears the stale marker, keeping other tags (r2 B24)", () => {
+  const first = row({ tags: ["Growth", "Remote not stated"], location: "" });
+  const confirmed = row({ tags: ["Growth"], location: "Remote" });
+  const merged = mergeExistingRow(first, confirmed);
+  assert.equal(merged[PIPELINE_COL.tags], "Growth");
+  assert.equal(merged[PIPELINE_COL.workMode], "remote");
+  // Still unstated: the marker stays.
+  assert.equal(mergeExistingRow(first, first)[PIPELINE_COL.tags], "Growth, Remote not stated");
+});
+
 test("2c: Work Mode comes from the posting, not generated fit-assessment prose (r2 B17)", () => {
   const cells = row({
     location: "",
@@ -93,4 +103,8 @@ test("2e: a role match is claimed only when the title carries the target's words
   assert.equal(titleMatchesTargetRoles("Senior Backend Engineer", ["Backend Engineer"]), true);
   assert.equal(titleMatchesTargetRoles("Director, Performance Marketing", ["Director of Performance Marketing"]), true);
   assert.equal(titleMatchesTargetRoles("Director of Growth", ["Director of Performance Marketing"]), false);
+  // r2 B19: seniority counts.
+  assert.equal(titleMatchesTargetRoles("Junior Backend Engineer", ["Senior Backend Engineer"]), false);
+  assert.equal(titleMatchesTargetRoles("Junior Backend Engineer", ["Backend Engineer"]), false);
+  assert.equal(titleMatchesTargetRoles("Associate Director, Paid Search", ["Director Paid Search"]), true);
 });
