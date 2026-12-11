@@ -43,3 +43,7 @@ export const PIPELINE_COLUMNS: readonly PipelineColumn[] = [
   { id: "lastSeen", letter: "AB", headerLabel: "Last Seen", sheetIndex: 27, discoveryMerge: "overwrite" },
   { id: "possibleDuplicate", letter: "AC", headerLabel: "Possible Duplicate", sheetIndex: 28, discoveryMerge: "preserve" },
 ];
+
+// Worker-managed column outside headerRow/columns (schema: workerAppendColumns).
+// Written only when the worker appends a row; see docs/DISCOVERY-JOB-SUMMARY-SPEC.md.
+export const PIPELINE_SUMMARY_COLUMN = { id: "summary", letter: "AD", headerLabel: "Summary", sheetIndex: 29 } as const;

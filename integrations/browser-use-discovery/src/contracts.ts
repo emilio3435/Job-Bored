@@ -716,6 +716,11 @@ export type NormalizedLead = {
   talkingPoints: string;
   logoUrl: string;
   /**
+   * One plain-text line (at most 160 code points) describing the job, for
+   * Pipeline column AD Summary. Written only when the row is appended.
+   */
+  summary?: string;
+  /**
    * Gate 1 approval marker for the JHOS apply flow. Set to "Approved" by
    * Emilio in the Pipeline tab before an agent may advance an apply card.
    * Workers read this field to determine whether submission is permitted.
@@ -1363,6 +1368,12 @@ export type RawListing = {
   compensationText?: string;
   contact?: string;
   descriptionText?: string;
+  /**
+   * One-line job summary built from the description while its structure
+   * (HTML blocks, line breaks) was still available. Written to Pipeline
+   * column AD on append only; see docs/DISCOVERY-JOB-SUMMARY-SPEC.md.
+   */
+  summaryText?: string;
   tags?: string[];
   metadata?: Record<string, unknown>;
   providerType?: AtsSourceId;
