@@ -281,6 +281,42 @@ describe("BRIEF-MOVES · since you last looked (row snapshot)", () => {
   });
 });
 
+describe("BRIEF-MOVES · the recap snapshot holds no readable Pipeline data", () => {
+  const rows = [
+    card({ key: "1", stage: "applied", title: "Staff Engineer", company: "Initech", replied: "Yes" }),
+    card({ key: "2", stage: "new", title: "Analyst", company: "Hooli" }),
+  ];
+
+  it("should store only hashes: no titles, companies or links", () => {
+    const linked = [{ ...rows[0] }];
+    const snap = brief(rows).snapshot;
+    const text = JSON.stringify(snap);
+    for (const needle of ["Staff", "Engineer", "Initech", "Hooli", "Analyst", "initech", "hooli", "http"]) {
+      assert.equal(text.includes(needle), false, needle + " must not be stored");
+    }
+    assert.equal(Object.keys(snap.rows).length, 2);
+    assert.ok(linked.length);
+  });
+
+  it("should treat another Sheet's snapshot as no snapshot", () => {
+    const seen = brief(rows, { sheet: "sheet-A" }).snapshot;
+    const r = brief([...rows, card({ key: "3", stage: "new", title: "New", company: "Umbrella", found: "2026-05-01" })], { seen, sheet: "sheet-B" }).recap;
+    assert.equal(r.sinceLabel, "in the last day", "falls back to the first-visit view");
+    const same = brief([...rows, card({ key: "3", stage: "new", title: "New", company: "Umbrella" })], { seen, sheet: "sheet-A" }).recap;
+    assert.equal(same.newCount, 1);
+  });
+});
+
+describe("BRIEF-MOVES · rows the writes cannot tell apart", () => {
+  it("should flag a cold application whose identity another row shares", () => {
+    const twin = { stage: "applied", title: "Ops", company: "Globex", applied: "2026-03-01" };
+    const v = brief([card({ key: "1", ...twin }), card({ key: "2", ...twin, stage: "interviewing" }), card({ key: "3", stage: "applied", title: "Ops", company: "Acme", applied: "2026-03-01" })]);
+    const byCo = Object.fromEntries(Array.from(v.letGo.items).map((i) => [i.company, i]));
+    assert.equal(byCo.Globex.duplicate, true);
+    assert.equal(byCo.Acme.duplicate, false);
+  });
+});
+
 describe("BRIEF-MOVES · board filters do not change the brief", () => {
   it("should read every pipeline row, not the filtered board", () => {
     const rows = [
@@ -296,6 +332,14 @@ describe("BRIEF-MOVES · board filters do not change the brief", () => {
     assert.equal(byKey.followUps.done, 1);
     assert.deepEqual(Array.from(v.leads).map((l) => l.company), ["C"]);
     assert.equal(v.leads[0].key, "2", "keys are pipeline indexes, the key the dossier opens");
+  });
+
+  it("should not call the pipeline empty when only the board is filtered empty", () => {
+    const { api } = loadLive([raw({ status: "Applied", company: "Cold", appliedDate: "2026-03-01" })], []);
+    const v = api.getDawnViewModel({ now: NOW });
+    assert.equal(v.pipelineEmpty, false);
+    assert.doesNotMatch(v.deckCopy, /empty pipeline/);
+    assert.equal(v.letGo.items.length, 1);
   });
 });
 

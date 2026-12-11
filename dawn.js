@@ -284,7 +284,7 @@
     if (sessionSeen !== undefined) return sessionSeen;
     try {
       var parsed = JSON.parse(storageGet(SEEN_KEY) || "null");
-      sessionSeen = parsed && parsed.v === 1 && parsed.rows && Number.isFinite(parsed.at) ? parsed : null;
+      sessionSeen = parsed && parsed.v === 2 && parsed.rows && Number.isFinite(parsed.at) ? parsed : null;
     } catch (_) {
       sessionSeen = null;
     }
@@ -413,60 +413,114 @@
     ].join("");
   }
 
-  /* ---- Let these go: writes settle from their results, never optimistically.
-     "Let it go" is the canonical Passed transition (pipeline-transition-
-     adapter.js): it plans the atomic batch, syncs the loaded row and keeps
-     the rollback, so Undo replays that rollback against the SAME job, found
-     by ref, never by position. */
-  var letGoEntries = []; // { key, ref, company, status, planned, error }
-  var waiting = Object.create(null); // key -> { ref, value }
+  /* ---- Let these go: every write targets a job captured AT RENDER, never a
+     position read at click time. The list and these refs come from the same
+     rows in the same tick (scheduleRender), so a Sheet sort or refresh
+     between render and click can't retarget a button. sheets-writeback's
+     guarded writes then re-check the row's identity on the Sheet itself.
+     "Let it go" is the canonical Passed transition
+     (pipeline-transition-adapter.js); Undo replays that transition's own
+     rollback, and only while the role is still Passed. */
+  var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var letGoEntries = [];              // { id, ref, company, status, planned, error }
+  var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
   var waitErrors = Object.create(null);
 
-  function entryFor(key) {
+  function refId(ref, fallback) {
+    return (ref && ref.key) || ("idx:" + fallback);
+  }
+
+  function captureRowRefs(vm) {
+    var next = Object.create(null);
+    var items = (vm && vm.letGo && vm.letGo.items) || [];
+    items.forEach(function (it) {
+      if (!it.duplicate) next[String(it.key)] = refAt(it.key);
+    });
+    rowRefs = next;
+  }
+
+  function entryById(id) {
     for (var i = 0; i < letGoEntries.length; i++) {
-      if (letGoEntries[i].key === String(key)) return letGoEntries[i];
+      if (letGoEntries[i].id === id) return letGoEntries[i];
     }
     return null;
   }
 
-  function closeRole(key, company) {
-    var existing = entryFor(key);
-    if (existing && existing.status !== "failed") return;
-    var entry = { key: String(key), ref: refAt(key), company: company || "This role", status: "saving", planned: null, error: "" };
-    letGoEntries = [entry].concat(letGoEntries.filter(function (e) { return e.key !== entry.key; })).slice(0, 5);
+  function failEntry(entry, message) {
+    entry.status = "failed";
+    entry.error = message;
     scheduleRender();
+  }
+
+  function startClose(entry) {
+    entry.status = "saving";
+    entry.error = "";
+    scheduleRender();
+    var cur = keyOfRef(entry.ref, null);
+    if (cur == null) return failEntry(entry, "It moved or changed in your Sheet. Refresh, then try again.");
     var adapter = root.JobBoredPipelineTransitionAdapter;
-    if (!adapter || typeof adapter.move !== "function") {
-      entry.status = "failed";
-      entry.error = "Couldn't move it here. Use the board.";
-      scheduleRender();
-      return;
-    }
+    if (!adapter || typeof adapter.move !== "function") return failEntry(entry, "Couldn't move it here. Use the board.");
     Promise.resolve()
       .then(function () {
-        return adapter.move({ jobKey: entry.key, fromStage: "applied", toStage: "passed", source: "brief", announce: false });
+        return adapter.move({ jobKey: String(cur), fromStage: "applied", toStage: "passed", source: "brief", announce: false });
       })
       .then(function (res) {
         if (res && res.ok && typeof res.undo === "function") {
           entry.status = "done";
           entry.planned = res;
+          scheduleRender();
         } else if (res && res.ok && res.fellBack) {
           entry.status = "sent"; // the event-channel writer owns it and reports its own result
+          scheduleRender();
         } else {
-          entry.status = "failed";
-          entry.error = "Couldn't save to the Sheet.";
+          failEntry(entry, "Couldn't save to the Sheet.");
         }
-        scheduleRender();
       }, function () {
-        entry.status = "failed";
-        entry.error = "Couldn't save to the Sheet.";
-        scheduleRender();
+        failEntry(entry, "Couldn't save to the Sheet.");
       });
   }
 
-  function undoClose(key) {
-    var entry = entryFor(key);
+  function closeRole(itemKey, company) {
+    var ref = rowRefs[String(itemKey)];
+    if (!ref) return;
+    var id = refId(ref, itemKey);
+    var existing = entryById(id);
+    if (existing && existing.status !== "failed") return;
+    var entry = existing || { id: id, ref: ref, company: company || "This role", status: "saving", planned: null, error: "" };
+    if (!existing) letGoEntries = [entry].concat(letGoEntries).slice(0, 5);
+    startClose(entry);
+  }
+
+  /** Try again reuses the entry's own ref: the same job, wherever it is now. */
+  function retryClose(id) {
+    var entry = entryById(id);
+    if (!entry || entry.status !== "failed") return;
+    startClose(entry);
+  }
+
+  function currentStageOf(ref) {
+    var cur = keyOfRef(ref, null);
+    if (cur == null) return null;
+    var api = root.JobBored;
+    var rows = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() || [] : [];
+    var row = rows[Number(cur)];
+    if (!row) return null;
+    var reg = root.JobBoredStages;
+    var status = String(row.status == null ? "" : row.status);
+    return reg && typeof reg.toKey === "function" ? reg.toKey(status) : status.trim().toLowerCase();
+  }
+
+  function undoClose(id) {
+    var entry = entryById(id);
     if (!entry || entry.status !== "done" || !entry.planned) return;
+    /* An old Undo must not overwrite a later change: roll back only while
+       the role is still Passed where the page last read it. */
+    if (currentStageOf(entry.ref) !== "passed") {
+      entry.status = "stale";
+      entry.error = "";
+      scheduleRender();
+      return;
+    }
     entry.status = "undoing";
     entry.error = "";
     scheduleRender();
@@ -487,53 +541,58 @@
       });
   }
 
-  function keepWaiting(key) {
-    key = String(key);
-    if (waiting[key]) return;
-    var value = isoDayFromNow(14);
-    waiting[key] = { ref: refAt(key), value: value };
-    delete waitErrors[key];
-    scheduleRender();
-    try {
-      document.dispatchEvent(new CustomEvent("jb:role:writeback", {
-        detail: { jobKey: key, field: "followupAt", value: value },
-        bubbles: true,
-        cancelable: true,
-      }));
-    } catch (_) {
-      delete waiting[key];
-      waitErrors[key] = "Couldn't save the follow-up date.";
+  /** Keep waiting: one guarded follow-up write for the captured job, then
+   *  the same date in the loaded row so the role leaves this list and Today
+   *  schedules it. Repeats are blocked per job, not per position. */
+  function keepWaiting(itemKey) {
+    var ref = rowRefs[String(itemKey)];
+    if (!ref) return;
+    var id = refId(ref, itemKey);
+    if (waiting[id]) return;
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.applyCells !== "function") {
+      waitErrors[id] = "Couldn't save the follow-up date here. Use the board.";
       scheduleRender();
+      return;
     }
-  }
-
-  /* flowing-writes.js reports the follow-up write on document. On success
-     the saved date goes into the loaded row too, so the role leaves this
-     list and Today schedules it; the Sheet and the page agree. */
-  function onWaitResult(ok, e) {
-    var d = (e && e.detail) || {};
-    if (d.kind !== "followupAt") return;
-    var key = String(d.jobKey);
-    var pending = waiting[key];
-    if (!pending) return;
-    delete waiting[key];
-    if (ok) {
-      var cur = keyOfRef(pending.ref, key);
-      var app = root.JobBoredApp;
-      var ctrl = app && app.pipelineController;
-      if (cur != null && ctrl && typeof ctrl.applyPipelineCellPatches === "function") {
-        try { ctrl.applyPipelineCellPatches(cur, [{ column: "P", value: pending.value }]); } catch (_) {}
-      }
-    } else {
-      waitErrors[key] = "Couldn't save the follow-up date.";
-    }
+    var value = isoDayFromNow(14);
+    waiting[id] = true;
+    delete waitErrors[id];
     scheduleRender();
+    Promise.resolve()
+      .then(function () { return sw.applyCells([{ column: "P", value: value }], { jobRef: ref }); })
+      .then(function (ok) {
+        delete waiting[id];
+        if (ok === false) {
+          waitErrors[id] = "Couldn't save the follow-up date.";
+        } else {
+          var cur = keyOfRef(ref, null);
+          var app = root.JobBoredApp;
+          var ctrl = app && app.pipelineController;
+          if (cur != null && ctrl && typeof ctrl.applyPipelineCellPatches === "function") {
+            try { ctrl.applyPipelineCellPatches(cur, [{ column: "P", value: value }]); } catch (_) {}
+          }
+        }
+        scheduleRender();
+      }, function () {
+        delete waiting[id];
+        waitErrors[id] = "Couldn't save the follow-up date.";
+        scheduleRender();
+      });
   }
 
   function letGoRowHtml(it) {
     var key = escapeHtml(String(it.key));
-    var busy = !!waiting[String(it.key)];
-    var err = waitErrors[String(it.key)];
+    var ref = rowRefs[String(it.key)];
+    var id = ref ? refId(ref, it.key) : "";
+    var busy = !!(id && waiting[id]);
+    var err = id ? waitErrors[id] : "";
+    var acts = it.duplicate || !ref
+      ? '<span class="brief-letgo__note">' + (it.duplicate ? "Listed twice in your Sheet. Close it from the board." : "Open it to update.") + '</span>'
+      : [
+          '<button type="button" class="brief-btn brief-btn--small" data-letgo-id="close:', key, '" data-company="', escapeHtml(it.company), '"', busy ? ' disabled' : '', '>Let it go</button>',
+          '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
+        ].join("");
     return [
       '<div class="brief-letgo__row">',
       '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
@@ -541,41 +600,38 @@
       '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
       '    <span class="brief-letgo__detail">', escapeHtml(err || it.detail), '</span>',
       '  </button>',
-      '  <div class="brief-letgo__acts">',
-      '    <button type="button" class="brief-btn brief-btn--small" data-letgo-id="close:', key, '" data-company="', escapeHtml(it.company), '"', busy ? ' disabled' : '', '>Let it go</button>',
-      '    <button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
-      '  </div>',
+      '  <div class="brief-letgo__acts">', acts, '</div>',
       '</div>',
     ].join("");
   }
 
   function letGoEntryHtml(e) {
     var who = escapeHtml(e.company);
-    var key = escapeHtml(e.key);
+    var id = escapeHtml(e.id);
     var text;
     var act = "";
     if (e.status === "saving") text = "Moving " + who + " to Passed…";
     else if (e.status === "sent") text = "Moving " + who + " to Passed.";
     else if (e.status === "undoing") text = "Putting " + who + " back in Applied…";
+    else if (e.status === "stale") text = who + " changed since you closed it, so Undo is off. Use the board.";
     else if (e.status === "failed") {
       text = who + " is still in Applied. " + escapeHtml(e.error);
-      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="close:' + key + '" data-company="' + who + '">Try again</button>';
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="retry:' + id + '">Try again</button>';
     } else {
       text = who + " moved to Passed." + (e.error ? " " + escapeHtml(e.error) : "");
-      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="undo:' + key + '">Undo</button>';
+      act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="undo:' + id + '">Undo</button>';
     }
     return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
   }
 
   function letGoHtml(letGo) {
     var all = (letGo && letGo.items) || [];
-    var entryKeys = Object.create(null);
-    letGoEntries.forEach(function (e) {
-      var cur = e.ref ? keyOfRef(e.ref, e.key) : e.key;
-      if (cur != null) entryKeys[String(cur)] = true;
-      entryKeys[e.key] = true;
+    var hidden = Object.create(null);
+    letGoEntries.forEach(function (e) { hidden[e.id] = true; });
+    var items = all.filter(function (it) {
+      var ref = rowRefs[String(it.key)];
+      return !(ref && hidden[refId(ref, it.key)]);
     });
-    var items = all.filter(function (it) { return !entryKeys[String(it.key)]; });
     var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
     var body;
     if (!items.length && !letGoEntries.length) {
@@ -595,11 +651,23 @@
   }
 
   function handleLetGo(id, company) {
-    var m = String(id || "").match(/^(close|wait|undo):(.+)$/);
+    var m = String(id || "").match(/^(close|wait|undo|retry):(.+)$/);
     if (!m) return;
     if (m[1] === "close") closeRole(m[2], company);
     else if (m[1] === "wait") keepWaiting(m[2]);
+    else if (m[1] === "retry") retryClose(m[2]);
     else undoClose(m[2]);
+  }
+
+  /** Sign-out (auth-session.js) drops what this surface keeps about the
+   *  Sheet: the recap snapshot and any pending let-go state. */
+  function clearPrivateState() {
+    try { if (root.localStorage) root.localStorage.removeItem(SEEN_KEY); } catch (_) {}
+    sessionSeen = null;
+    rowRefs = Object.create(null);
+    letGoEntries = [];
+    waiting = Object.create(null);
+    waitErrors = Object.create(null);
   }
 
   /** Compose the brief: masthead, what changed since the last visit, then
@@ -624,7 +692,7 @@
       '  </div>',
       '  <aside class="brief-main__right">',
       momentumHtml(vm.momentum),
-      vm.isEmpty ? '' : letGoHtml(vm.letGo),
+      (vm.pipelineEmpty != null ? vm.pipelineEmpty : vm.isEmpty) ? '' : letGoHtml(vm.letGo),
       '  </aside>',
       '</div>',
     ].join("");
@@ -900,7 +968,10 @@
         if (!shouldRun()) return; // flag may have flipped while idle
         var dataApi = root.JobBoredDawn && root.JobBoredDawn.data;
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
-        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals() });
+        var sheet = "";
+        try { sheet = (root.JobBored && typeof root.JobBored.getSheetId === "function" && root.JobBored.getSheetId()) || ""; } catch (_) { sheet = ""; }
+        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet });
+        captureRowRefs(vm);
         /* Only a successful read becomes the next visit's baseline. */
         if (dataState === "loaded" && vm && vm.snapshot) saveSeen(vm.snapshot);
         var html = buildHtml(vm);
@@ -929,6 +1000,9 @@
    *  legacy #briefStats / #briefHeadline; a write lands as
    *  jb:write:succeeded (flowing-writes.js) and a pipeline change as
    *  jb:pipeline:rendered. */
+  root.JobBoredDawn = root.JobBoredDawn || {};
+  root.JobBoredDawn.clearPrivateState = clearPrivateState;
+
   function observeLegacy() {
     // TR-20: pipeline changes arrive as jb:pipeline:rendered (pipeline-render.js
     // dispatches it at the end of every render), not as mutations of the
@@ -937,12 +1011,6 @@
     if (!root.JobBoredDawn._pipelineListener) {
       root.JobBoredDawn._pipelineListener = function () { scheduleRender(); };
       document.addEventListener("jb:pipeline:rendered", root.JobBoredDawn._pipelineListener);
-    }
-
-    if (!root.JobBoredDawn._waitListeners) {
-      root.JobBoredDawn._waitListeners = true;
-      document.addEventListener("jb:write:succeeded", function (e) { onWaitResult(true, e); });
-      document.addEventListener("jb:write:failed", function (e) { onWaitResult(false, e); });
     }
 
     if (!root.JobBoredDawn._writeListener) {

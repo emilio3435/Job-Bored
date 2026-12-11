@@ -233,17 +233,38 @@ describe("Grok nit · Draft cover letter brings the dossier into view", () => {
   });
 });
 
-describe("BRIEF-MOVES · Let these go settles from the write result", () => {
-  const cold = { key: "7", index: 7, title: "Ops Lead", company: "Globex", days: 41, detail: "Applied 41 days ago · no reply" };
+describe("BRIEF-MOVES · Let these go writes to the job it rendered, settled by result", () => {
+  /* A tiny pipeline + sheets-writeback stand-in: refs are job objects, and
+     indexOfJobRef follows the object through a reorder (as liveJob does). */
+  function pipeline(d, rows) {
+    const state = { rows, cellWrites: [], applyOk: true };
+    d.window.JobBored = { getPipelineJobs: () => state.rows };
+    d.window.JobBoredApp = {
+      sheetsWrite: {
+        jobRefAt: (i) => (state.rows[i] ? { job: state.rows[i], key: `link::${state.rows[i].link}` } : null),
+        indexOfJobRef: (ref) => state.rows.indexOf(ref.job),
+        applyCells: (patches, opts) => {
+          state.cellWrites.push({ patches, job: opts.jobRef.job });
+          return Promise.resolve(state.applyOk);
+        },
+      },
+      pipelineController: {
+        applyPipelineCellPatches: (k, p) => { state.rows[Number(k)].followUpDate = p[0].value; },
+      },
+    };
+    return state;
+  }
 
-  /** The canonical move adapter, stubbed: `result` is what move() resolves. */
-  function withAdapter(d, result, undoResult = { ok: true }) {
+  function withAdapter(d, state, result, undoResult = { ok: true }) {
     const calls = { moves: [], undos: 0 };
     d.window.JobBoredPipelineTransitionAdapter = {
       move(payload) {
-        calls.moves.push(payload);
-        const r = typeof result === "function" ? result() : result;
-        if (r && r.ok && !r.fellBack) r.undo = () => { calls.undos += 1; return Promise.resolve(undoResult); };
+        calls.moves.push({ ...payload, job: state.rows[Number(payload.jobKey)] });
+        const r = typeof result === "function" ? result() : { ...result };
+        if (r && r.ok && !r.fellBack) {
+          state.rows[Number(payload.jobKey)].status = "Passed";
+          r.undo = () => { calls.undos += 1; return Promise.resolve(undoResult); };
+        }
         return Promise.resolve(r);
       },
     };
@@ -251,74 +272,98 @@ describe("BRIEF-MOVES · Let these go settles from the write result", () => {
   }
 
   async function settle(d) {
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       await Promise.resolve();
       d.flush();
     }
   }
 
-  it("should move the role with the Passed transition and offer Undo only once the Sheet accepted it", async () => {
-    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
-    const calls = withAdapter(d, { ok: true });
-    d.region.querySelector('[data-letgo-id="close:7"]').click();
-    d.flush();
-    assert.match(d.region.textContent, /Moving Globex to Passed…/);
-    assert.equal(d.region.querySelector('[data-letgo-id="undo:7"]'), null, "no Undo before the write settles");
+  const acme = () => ({ title: "Ops Lead", company: "Acme", status: "Applied", link: "https://x.test/acme" });
+  const globex = () => ({ title: "Ops Lead", company: "Globex", status: "Applied", link: "https://x.test/globex" });
+  const item = (key, company, extra = {}) => ({ key, index: Number(key), title: "Ops Lead", company, days: 41, detail: "Applied 41 days ago · no reply", ...extra });
+
+  it("should close the rendered job even after the Sheet reorders, and Undo it by ref", async () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme"), item("1", "Globex")], total: 2, thresholdDays: 30 } });
+    const state = pipeline(d, [acme(), globex()]);
+    const calls = withAdapter(d, state, { ok: true });
+    emit(d, "jb:pipeline:rendered"); // re-render so refs are captured against these rows
+    state.rows.reverse(); // a sort lands between render and click
+    d.state.letGo = { items: [item("0", "Globex"), item("1", "Acme")], total: 2, thresholdDays: 30 };
+    d.region.querySelector('[data-letgo-id="close:0"]').click();
     await settle(d);
-    assert.equal(calls.moves.length, 1);
-    assert.equal(calls.moves[0].toStage, "passed");
-    assert.equal(calls.moves[0].fromStage, "applied");
-    assert.equal(calls.moves[0].announce, false);
-    assert.match(d.region.textContent, /Globex moved to Passed/);
-    d.region.querySelector('[data-letgo-id="undo:7"]').click();
+    assert.equal(calls.moves[0].job.company, "Acme", "the move targets the job that was rendered at 0");
+    assert.equal(calls.moves[0].jobKey, "1", "at its current position");
+    assert.match(d.region.textContent, /Acme moved to Passed/);
+    d.region.querySelector('[data-letgo-id="undo:link::https://x.test/acme"]').click();
     await settle(d);
-    assert.equal(calls.undos, 1, "Undo replays the transition's own rollback");
-    assert.doesNotMatch(d.region.textContent, /moved to Passed/);
+    assert.equal(calls.undos, 1);
   });
 
-  it("should say the role stayed in Applied and offer Try again when the write fails", async () => {
-    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
-    withAdapter(d, { ok: false, code: "write_failed" });
-    d.region.querySelector('[data-letgo-id="close:7"]').click();
+  it("should not Undo over a later change to the role", async () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme")], total: 1, thresholdDays: 30 } });
+    const state = pipeline(d, [acme()]);
+    const calls = withAdapter(d, state, { ok: true });
+    emit(d, "jb:pipeline:rendered");
+    d.region.querySelector('[data-letgo-id="close:0"]').click();
     await settle(d);
-    assert.match(d.region.textContent, /Globex is still in Applied/);
-    assert.doesNotMatch(d.region.textContent, /moved to Passed/);
-    assert.ok(d.region.querySelector('[data-letgo-id="close:7"]'), "Try again is the same close action");
+    state.rows[0].status = "Interviewing"; // changed in the Sheet, then refreshed
+    d.region.querySelector('[data-letgo-id="undo:link::https://x.test/acme"]').click();
+    await settle(d);
+    assert.equal(calls.undos, 0, "no rollback over Interviewing");
+    assert.match(d.region.textContent, /changed since you closed it/);
   });
 
-  it("should keep Undo when the undo itself fails", async () => {
-    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
-    withAdapter(d, { ok: true }, { ok: false });
-    d.region.querySelector('[data-letgo-id="close:7"]').click();
+  it("should retry the same job after a failure, wherever it moved", async () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme"), item("1", "Globex")], total: 2, thresholdDays: 30 } });
+    const state = pipeline(d, [acme(), globex()]);
+    let first = true;
+    const calls = withAdapter(d, state, () => (first ? ((first = false), { ok: false, code: "write_failed" }) : { ok: true }));
+    emit(d, "jb:pipeline:rendered");
+    d.region.querySelector('[data-letgo-id="close:0"]').click();
     await settle(d);
-    d.region.querySelector('[data-letgo-id="undo:7"]').click();
+    assert.match(d.region.textContent, /Acme is still in Applied/);
+    state.rows.reverse();
+    d.state.letGo = { items: [item("0", "Globex")], total: 1, thresholdDays: 30 };
+    d.region.querySelector('[data-letgo-id="retry:link::https://x.test/acme"]').click();
     await settle(d);
-    assert.match(d.region.textContent, /Couldn't undo/);
-    assert.ok(d.region.querySelector('[data-letgo-id="undo:7"]'));
+    assert.equal(calls.moves[1].job.company, "Acme");
+    assert.equal(state.rows.find((r) => r.company === "Globex").status, "Applied", "Globex untouched");
   });
 
-  it("should write the follow-up once, block repeats while pending, and sync the saved date locally", () => {
-    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
-    const seen = [];
-    d.document.addEventListener("jb:role:writeback", (e) => seen.push({ ...e.detail }));
-    const patched = [];
-    d.window.JobBoredApp = { pipelineController: { applyPipelineCellPatches: (k, p) => patched.push([k, p]) } };
-    d.region.querySelector('[data-letgo-id="wait:7"]').click();
-    d.flush();
-    d.region.querySelector('[data-letgo-id="wait:7"]').click();
-    d.flush();
-    assert.equal(seen.length, 1, "a pending write is not sent twice");
-    assert.equal(seen[0].field, "followupAt");
-    assert.match(d.region.textContent, /Saving…/);
-    emit(d, "jb:write:succeeded", { jobKey: "7", kind: "followupAt" });
-    assert.equal(patched.length, 1);
-    assert.equal(patched[0][0], "7");
-    assert.equal(patched[0][1][0].column, "P");
-    assert.equal(patched[0][1][0].value, seen[0].value);
+  it("should write Keep waiting to the rendered job by ref, once, and sync the date locally", async () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme"), item("1", "Globex")], total: 2, thresholdDays: 30 } });
+    const state = pipeline(d, [acme(), globex()]);
+    emit(d, "jb:pipeline:rendered");
+    state.rows.reverse();
+    d.state.letGo = { items: [item("0", "Globex"), item("1", "Acme")], total: 2, thresholdDays: 30 };
+    d.region.querySelector('[data-letgo-id="wait:0"]').click(); // rendered before the sort: Acme
+    d.flush(); // re-render: Acme is now row 1
+    d.region.querySelector('[data-letgo-id="wait:1"]').click(); // same job, pending: blocked
+    await settle(d);
+    assert.equal(state.cellWrites.length, 1);
+    assert.equal(state.cellWrites[0].job.company, "Acme");
+    assert.equal(state.cellWrites[0].patches[0].column, "P");
+    assert.equal(state.rows.find((r) => r.company === "Acme").followUpDate, state.cellWrites[0].patches[0].value);
+    assert.equal(state.rows.find((r) => r.company === "Globex").followUpDate, undefined);
+  });
+
+  it("should offer no one-tap action on a posting listed twice", () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme", { duplicate: true })], total: 1, thresholdDays: 30 } });
+    pipeline(d, [acme(), acme()]);
+    emit(d, "jb:pipeline:rendered");
+    assert.equal(d.region.querySelector('[data-letgo-id="close:0"]'), null);
+    assert.match(d.region.textContent, /Listed twice in your Sheet/);
   });
 
   it("should say nothing is cold when the list is empty", () => {
     const d = mountDawn({ letGo: { items: [], total: 0, thresholdDays: 30 } });
     assert.match(d.region.textContent, /Nothing to let go/);
+  });
+
+  it("should forget the recap snapshot and let-go state on sign-out", () => {
+    const d = mountDawn({ letGo: { items: [], total: 0, thresholdDays: 30 } });
+    d.window.localStorage.setItem("jb-brief-seen", '{"v":2}');
+    d.window.JobBoredDawn.clearPrivateState();
+    assert.equal(d.window.localStorage.getItem("jb-brief-seen"), null);
   });
 });

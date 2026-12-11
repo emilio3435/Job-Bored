@@ -404,6 +404,14 @@ body.jb-v2 [data-region="dawn"] .brief-letgo__acts {
   flex: 0 0 auto;
 }
 
+body.jb-v2 [data-region="dawn"] .brief-letgo__note {
+  max-width: 22ch;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--jb-ink-3);
+  text-align: end;
+}
+
 body.jb-v2 [data-region="dawn"] .brief-letgo__closed {
   font-size: 12.5px;
   color: var(--jb-ink-3);

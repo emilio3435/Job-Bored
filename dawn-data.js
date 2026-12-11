@@ -686,8 +686,13 @@
   }
 
   /** Cold applications, oldest first: a list to close in one tap. */
-  function buildLetGo(jobs, nowDate, max) {
+  function buildLetGo(jobs, nowDate, max, allJobs) {
     var cap = Number.isFinite(max) && max > 0 ? Math.floor(max) : 5;
+    var idCount = Object.create(null);
+    (Array.isArray(allJobs) ? allJobs : (Array.isArray(jobs) ? jobs : [])).forEach(function (j) {
+      var id = identityOf(j);
+      if (id) idCount[id] = (idCount[id] || 0) + 1;
+    });
     var cold = (Array.isArray(jobs) ? jobs : []).filter(function (j) {
       return isColdApplication(j, nowDate);
     }).map(function (j) {
@@ -699,20 +704,53 @@
         company: j.company || "Unknown company",
         days: days,
         detail: "Applied " + days + " days ago · no reply",
+        /* Two rows with one identity can't be told apart by any write, so
+           the Brief offers no one-tap action on them. */
+        duplicate: (idCount[identityOf(j)] || 0) > 1,
       };
     });
     cold.sort(function (a, b) { return b.days - a.days; });
     return { items: cold.slice(0, cap), total: cold.length, thresholdDays: LET_GO_DAYS };
   }
 
-  /** A row's identity across reloads: the posting link, else company and
-   *  title. Row position is not an identity — rows move when the Sheet
-   *  changes. */
+  /** A row's identity across reloads, the same key sheets-writeback.js
+   *  finds a job by (jobKeyOf): its normalized Link, else company + title.
+   *  Row position is not an identity — rows move when the Sheet changes. */
   function identityOf(job) {
-    var link = String((job && job.jobUrl) || "").trim().toLowerCase();
-    if (link) return "u:" + link;
-    return "t:" + String((job && job.company) || "").trim().toLowerCase() + "|" +
-      String((job && job.title) || "").trim().toLowerCase();
+    var sw = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    var rawLink = String((job && job.jobUrl) || "").trim();
+    var link = "";
+    if (rawLink) {
+      try {
+        link = sw && typeof sw.normalizeLeadUrlClient === "function" ? sw.normalizeLeadUrlClient(rawLink) : rawLink.toLowerCase();
+      } catch (_) {
+        link = rawLink.toLowerCase();
+      }
+    }
+    if (link) return "link::" + link;
+    var title = String((job && job.title) || "").trim().toLowerCase();
+    var company = String((job && job.company) || "").trim().toLowerCase();
+    return title || company ? "synthetic::" + company + "::" + title : "";
+  }
+
+  /** cyrb53: a fast 53-bit string hash. The recap snapshot stores only these,
+   *  never a posting URL, title or company. */
+  function hashText(str) {
+    var h1 = 0xdeadbeef;
+    var h2 = 0x41c6ce57;
+    for (var i = 0; i < str.length; i++) {
+      var ch = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ ch, 2654435761);
+      h2 = Math.imul(h2 ^ ch, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
+  function seenKeyOf(job) {
+    var id = identityOf(job);
+    return id ? hashText(id) : "";
   }
 
   function isReplied(job) {
@@ -722,10 +760,13 @@
   /** What the user has seen: every row's identity and whether it showed a
    *  reply. dawn.js saves one after each successful Sheet read and passes
    *  the previous one back as `seen`. */
-  function snapshotOf(jobs, nowDate) {
+  function snapshotOf(jobs, nowDate, sheet) {
     var rows = {};
-    (Array.isArray(jobs) ? jobs : []).forEach(function (j) { rows[identityOf(j)] = isReplied(j) ? 1 : 0; });
-    return { v: 1, at: nowDate.getTime(), rows: rows };
+    (Array.isArray(jobs) ? jobs : []).forEach(function (j) {
+      var k = seenKeyOf(j);
+      if (k) rows[k] = isReplied(j) ? 1 : 0;
+    });
+    return { v: 2, at: nowDate.getTime(), sheet: sheet ? hashText(String(sheet)) : "", rows: rows };
   }
 
   /** What changed since the last visit, compared row by row with the
@@ -734,18 +775,21 @@
    *    replies    rows that now show a reply and did not then
    *  With no snapshot (first visit) it falls back to roles found in the
    *  last day and claims no replies. */
-  function buildRecap(jobs, nowDate, seen) {
+  function buildRecap(jobs, nowDate, seen, sheet) {
     var nowMs = nowDate.getTime();
     var list = (Array.isArray(jobs) ? jobs : []).filter(function (j) { return !j.dismissedAt; });
-    var hasSeen = !!(seen && seen.rows && typeof seen.rows === "object" && Number.isFinite(seen.at));
+    /* A snapshot of a different Sheet says nothing about this one. */
+    var sameSheet = !seen || !seen.sheet || !sheet || seen.sheet === hashText(String(sheet));
+    var hasSeen = !!(sameSheet && seen && seen.v === 2 && seen.rows && typeof seen.rows === "object" && Number.isFinite(seen.at));
     var fresh;
     var replies = [];
     if (hasSeen) {
       fresh = list.filter(function (j) {
-        return FRESH_LEAD_STAGES[j.stage] && !Object.prototype.hasOwnProperty.call(seen.rows, identityOf(j));
+        var k = seenKeyOf(j);
+        return FRESH_LEAD_STAGES[j.stage] && !!k && !Object.prototype.hasOwnProperty.call(seen.rows, k);
       });
       replies = list.filter(function (j) {
-        return isReplied(j) && seen.rows[identityOf(j)] === 0;
+        return isReplied(j) && seen.rows[seenKeyOf(j)] === 0;
       });
     } else {
       fresh = list.filter(function (j) {
@@ -909,9 +953,10 @@
     var today = todayQueue.items;
     var notOnToday = live.filter(function (j) { return !todayQueue.visible[String(j.key)]; });
     var leads = buildLeads(notOnToday, nowDate, 5);
-    var recap = buildRecap(live, nowDate, opts && opts.seen);
+    var sheet = opts && opts.sheet ? String(opts.sheet) : "";
+    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet);
     var momentum = buildMomentum(records, nowDate, opts && opts.goals);
-    var letGo = buildLetGo(notOnToday, nowDate, 5);
+    var letGo = buildLetGo(notOnToday, nowDate, 5, records);
 
     return {
       date: readDate(doc),
@@ -932,13 +977,15 @@
       edition: buildEdition(nowDate),
       readTime: buildReadTime(jobs.length),
       title: "The Daily Brief",
-      deckCopy: isEmpty ? "An empty pipeline today. Start a discovery run, or add a role to start the day." : buildDeck(recap, momentum, leads),
+      deckCopy: live.length === 0 ? "An empty pipeline today. Start a discovery run, or add a role to start the day." : buildDeck(recap, momentum, leads),
       leads: leads,
       today: today,
       recap: recap,
       momentum: momentum,
       letGo: letGo,
-      snapshot: snapshotOf(live, nowDate),
+      snapshot: snapshotOf(live, nowDate, sheet),
+      /* The brief's own emptiness: every live row, not the filtered board. */
+      pipelineEmpty: live.length === 0,
     };
   }
 
