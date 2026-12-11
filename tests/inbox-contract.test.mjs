@@ -47,6 +47,12 @@ function provider(getState = () => state()) {
   return { version: 1, getState, refresh: async () => {}, act: async () => ({ ok: true }) };
 }
 
+function without(obj, key) {
+  const copy = { ...obj };
+  delete copy[key];
+  return copy;
+}
+
 /** One error, and it names the field. */
 function rejects(errors, field) {
   assert.ok(errors.length > 0, `expected an error about ${field}`);
@@ -112,13 +118,13 @@ describe("inbox contract · valid shapes pass", () => {
 describe("inbox contract · drift is rejected", () => {
   it("should reject a sending item, and a missing sends", () => {
     rejects(validateInboxItem(item({ sends: true })), "sends");
-    const { sends, ...noSends } = item();
+    const noSends = without(item(), "sends");
     rejects(validateInboxItem(noSends), "sends");
     assert.throws(() => assertInboxItem(item({ sends: true })), /sends must be the literal false/);
   });
 
   it("should reject a missing or blank approveEffect", () => {
-    const { approveEffect, ...none } = item();
+    const none = without(item(), "approveEffect");
     rejects(validateInboxItem(none), "approveEffect");
     rejects(validateInboxItem(item({ approveEffect: "  " })), "approveEffect");
   });
@@ -161,7 +167,7 @@ describe("inbox contract · drift is rejected", () => {
   });
 
   it("should reject missing applications and non-array items", () => {
-    const { applications, ...noApps } = state();
+    const noApps = without(state(), "applications");
     rejects(validateInboxState(noApps), "applications");
     rejects(validateInboxState(state({ items: null })), "items");
   });
@@ -178,7 +184,7 @@ describe("inbox contract · drift is rejected", () => {
 describe("inbox contract · the provider object", () => {
   it("should reject a wrong version and missing functions", () => {
     rejects(validateInboxProvider({ ...provider(), version: 2 }), "version");
-    const { act, ...noAct } = provider();
+    const noAct = without(provider(), "act");
     rejects(validateInboxProvider(noAct), "act");
     rejects(validateInboxProvider(null), "JobBoredInbox");
   });
