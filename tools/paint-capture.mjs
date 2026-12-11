@@ -623,6 +623,21 @@ const SURFACES = [
     },
   },
   {
+    // Opt-in (extra): not part of the default set, run with --only linkedin-capture.
+    id: "linkedin-capture",
+    extra: true,
+    async run(page, ctx) {
+      await bootSignedIn(page, ctx);
+      await page.evaluate(() => {
+        const modal = document.getElementById("linkedInCaptureModal");
+        if (modal) modal.style.display = "flex";
+      });
+      await page.locator("#linkedInCaptureModal .profile-modal--capture").waitFor({ state: "visible" });
+      await settle(page);
+      return { fullPage: false };
+    },
+  },
+  {
     id: "legal-privacy",
     async run(page, ctx) {
       await installHermeticNetworkFence(page, { baseUrl: ctx.baseUrl });
@@ -840,7 +855,7 @@ async function main() {
   }
   const out = resolve(process.cwd(), args.out);
   mkdirSync(out, { recursive: true });
-  const surfaces = SURFACES.filter((s) => selected(s.id, args.only));
+  const surfaces = SURFACES.filter((s) => selected(s.id, args.only) && (!s.extra || args.only.includes(s.id)));
   if (!surfaces.length) {
     console.error(`no surface matches --only ${args.only.join(",")} (try --list)`);
     process.exit(2);
