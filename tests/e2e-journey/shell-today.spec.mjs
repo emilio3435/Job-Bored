@@ -320,20 +320,20 @@ test("should show the dossier again when the role already open is opened from an
 test("should not call a loading or failed pipeline empty in the Brief", async ({ page }) => {
   await bootSignedIn(page, []);
   const dawn = page.locator('[data-region="dawn"]');
-  await expect(dawn).toContainText("No active roles to lead with today.");
+  await expect(dawn).toContainText("No untouched roles waiting.");
 
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("jb:data:loading")));
-  await expect(dawn).not.toContainText("No active roles to lead with today.");
+  await expect(dawn).not.toContainText("No untouched roles waiting.");
   await expect(dawn.locator("[data-brief-empty]")).toHaveCount(0);
   await expect(dawn).toContainText("Loading your pipeline");
 
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("jb:data:load-failed")));
-  await expect(dawn).not.toContainText("No active roles to lead with today.");
+  await expect(dawn).not.toContainText("No untouched roles waiting.");
   await expect(dawn.locator("[data-brief-empty]")).toHaveCount(0);
   await expect(dawn).toContainText("didn't load");
 
   await page.evaluate(() => document.dispatchEvent(new CustomEvent("jb:data:loaded")));
-  await expect(dawn).toContainText("No active roles to lead with today.");
+  await expect(dawn).toContainText("No untouched roles waiting.");
 });
 
 test("should move a snoozed reply with no Last contact out of You owe an answer", async ({ page }) => {

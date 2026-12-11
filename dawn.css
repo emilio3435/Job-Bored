@@ -200,25 +200,17 @@ body.jb-v2 [data-region="dawn"] .brief-lead__actions {
   flex-wrap: wrap;
 }
 
-/* 3b. STATS COLUMN ---------------------------------------- */
-body.jb-v2 [data-region="dawn"] .brief-stats-col {
-  display: grid;
-  grid-template-rows: auto 1fr;
-  gap: var(--space-5, 18px);
-  min-width: 0;
-}
-
-body.jb-v2 [data-region="dawn"] .brief-stats-card,
-body.jb-v2 [data-region="dawn"] .brief-funnel-card {
+/* 3b. RIGHT COLUMN — this week's moves + let these go ------- */
+body.jb-v2 [data-region="dawn"] .brief-momentum-card,
+body.jb-v2 [data-region="dawn"] .brief-letgo-card {
   position: relative;
+  padding: var(--space-6, 22px);
 }
 
-/* Colored kicker rules — mint above By the numbers (forward-looking
-   activity), violet above Funnel (process snapshot). Mirrors the
-   amber kicker on the active lead card to give the brief a coherent
-   newspaper-deck cadence across the whole page. */
-body.jb-v2 [data-region="dawn"] .brief-stats-card::before,
-body.jb-v2 [data-region="dawn"] .brief-funnel-card::before {
+/* Colored kicker rules: mint above the week (your own progress),
+   violet above the let-go list (housekeeping). */
+body.jb-v2 [data-region="dawn"] .brief-momentum-card::before,
+body.jb-v2 [data-region="dawn"] .brief-letgo-card::before {
   content: "";
   position: absolute;
   inset-inline: 0;
@@ -226,32 +218,20 @@ body.jb-v2 [data-region="dawn"] .brief-funnel-card::before {
   height: 3px;
   border-top-left-radius: var(--jb-radius-lg);
   border-top-right-radius: var(--jb-radius-lg);
-}
-
-body.jb-v2 [data-region="dawn"] .brief-stats-card::before {
   background: var(--jb-mint);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel-card::before {
+body.jb-v2 [data-region="dawn"] .brief-letgo-card::before {
   background: var(--jb-violet);
-}
-
-body.jb-v2 [data-region="dawn"] .brief-stats-card {
-  padding: var(--space-6, 22px);
 }
 
 /* Hairline rule under the right-column eyebrows so the labels feel
    like newspaper kickers (matches the lead-header rule pattern). */
-body.jb-v2 [data-region="dawn"] .brief-stats-card__eyebrow,
-body.jb-v2 [data-region="dawn"] .brief-funnel-card__title {
+body.jb-v2 [data-region="dawn"] .brief-stats-card__eyebrow {
   display: block;
   padding-block-end: var(--space-2, 8px);
   border-block-end: 1px solid var(--jb-line-soft);
-  margin-block-end: var(--space-3, 12px);
-}
-
-body.jb-v2 [data-region="dawn"] .brief-stats-card__eyebrow,
-body.jb-v2 [data-region="dawn"] .brief-funnel-card__title {
+  margin-block-end: var(--space-4, 14px);
   font-family: var(--jb-font-mono);
   font-size: 10px;
   letter-spacing: 0.18em;
@@ -259,102 +239,302 @@ body.jb-v2 [data-region="dawn"] .brief-funnel-card__title {
   text-transform: uppercase;
 }
 
-body.jb-v2 [data-region="dawn"] .brief-stats-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-4, 14px);
-  margin-block-start: var(--space-3, 12px);
+/* Weekly goals ------------------------------------------------ */
+body.jb-v2 [data-region="dawn"] .brief-goal + .brief-goal {
+  margin-block-start: var(--space-4, 16px);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-stat__n {
+body.jb-v2 [data-region="dawn"] .brief-goal__top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2, 8px);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal__n {
   font-family: var(--jb-font-display);
-  font-size: 44px;
+  font-size: 40px;
   line-height: 1;
   color: var(--jb-navy);
   font-weight: 600;
 }
 
-body.jb-v2 [data-region="dawn"] .brief-stat__n--mint  { color: var(--jb-mint-deep); }
-body.jb-v2 [data-region="dawn"] .brief-stat__n--amber { color: var(--jb-amber); }
-
-body.jb-v2 [data-region="dawn"] .brief-stat__label {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--jb-navy);
-  margin-block-start: 2px;
-}
-
-body.jb-v2 [data-region="dawn"] .brief-stat__delta {
+body.jb-v2 [data-region="dawn"] .brief-goal__of {
+  font-size: 22px;
   color: var(--jb-ink-3);
-  font-size: 10.5px;
-  margin-block-start: 2px;
 }
 
-/* Funnel card ---------------------------------------------- */
-body.jb-v2 [data-region="dawn"] .brief-funnel-card {
-  padding: var(--space-5, 18px);
+body.jb-v2 [data-region="dawn"] .brief-goal--met .brief-goal__n {
+  color: var(--jb-mint-deep);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel-card__title {
-  margin-block-end: var(--space-3, 10px);
+body.jb-v2 [data-region="dawn"] .brief-goal__step {
+  display: inline-flex;
+  gap: 4px;
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__row {
-  display: grid;
-  grid-template-columns: 92px 1fr 28px;
-  align-items: center;
-  gap: var(--space-2, 8px);
-  padding-block: 4px;
-  background: transparent;
-  border: 0;
-  text-align: start;
+body.jb-v2 [data-region="dawn"] .brief-goal__btn {
+  inline-size: 28px;
+  block-size: 28px;
+  border-radius: var(--jb-radius-sm, 6px);
+  border: 1px solid var(--jb-line-soft);
+  background: var(--jb-paper);
+  color: var(--jb-ink-3);
+  font: 600 14px/1 var(--jb-font-body);
   cursor: pointer;
-  width: 100%;
-  border-radius: var(--jb-radius-xs);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__row:hover,
-body.jb-v2 [data-region="dawn"] .brief-funnel__row:focus-visible {
-  background: var(--jb-paper-2);
+body.jb-v2 [data-region="dawn"] .brief-goal__btn:hover {
+  background: var(--jb-paper-3);
+  color: var(--jb-navy);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__row:focus-visible {
+body.jb-v2 [data-region="dawn"] .brief-goal__btn:focus-visible {
   outline: none;
   box-shadow: var(--jb-shadow-focus);
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__label {
-  font-family: var(--jb-font-mono);
-  font-size: 10.5px;
-  color: var(--jb-navy-soft);
-}
-
-body.jb-v2 [data-region="dawn"] .brief-funnel__bar {
-  display: flex;
-  gap: 2px;
+body.jb-v2 [data-region="dawn"] .brief-goal__bar {
+  margin-block-start: var(--space-2, 8px);
+  block-size: 6px;
+  border-radius: 999px;
+  background: var(--jb-paper-3);
   overflow: hidden;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal__bar > span {
+  display: block;
+  block-size: 100%;
+  background: var(--jb-amber);
+  border-radius: inherit;
+  transition: width var(--jb-transition-fast);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal--met .brief-goal__bar > span {
+  background: var(--jb-mint);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal__label {
+  margin-block-start: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--jb-navy);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-goal__vs {
+  color: var(--jb-ink-3);
+  font-weight: 400;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-momentum__msg {
+  margin: var(--space-4, 16px) 0 0;
+  padding-block-start: var(--space-3, 12px);
+  border-block-start: 1px dashed var(--jb-line-soft);
+  font-size: 13px;
+  color: var(--jb-ink-2);
+  font-style: italic;
+}
+
+/* Let these go ------------------------------------------------ */
+body.jb-v2 [data-region="dawn"] .brief-letgo__lede,
+body.jb-v2 [data-region="dawn"] .brief-letgo__empty,
+body.jb-v2 [data-region="dawn"] .brief-letgo__more {
+  margin: 0 0 var(--space-3, 12px);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__more {
+  margin: var(--space-3, 12px) 0 0;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+  padding-block: var(--space-2, 10px);
+  border-block-start: 1px solid var(--jb-line-soft);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__role {
+  display: grid;
+  gap: 1px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  color: inherit;
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick {
+body.jb-v2 [data-region="dawn"] .brief-letgo__role:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+  border-radius: var(--jb-radius-xs);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__company {
+  font-family: var(--jb-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--jb-navy);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__detail {
+  font-size: 11.5px;
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-letgo__acts {
+  display: flex;
+  gap: 6px;
   flex: 0 0 auto;
-  width: 4px;
-  height: 12px;
-  background: var(--jb-navy);
-  border-radius: 1px;
 }
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick--violet { background: var(--jb-violet); }
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick--amber  { background: var(--jb-amber); }
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick--cyan   { background: var(--jb-cyan); }
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick--mint   { background: var(--jb-mint); }
-body.jb-v2 [data-region="dawn"] .brief-funnel__tick--green  { background: var(--jb-green); }
+body.jb-v2 [data-region="dawn"] .brief-letgo__note {
+  max-width: 22ch;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--jb-ink-3);
+  text-align: end;
+}
 
-body.jb-v2 [data-region="dawn"] .brief-funnel__count {
+body.jb-v2 [data-region="dawn"] .brief-letgo__closed {
+  font-size: 12.5px;
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-btn--small {
+  min-height: 30px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-btn--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--jb-ink-3);
+}
+
+/* Recap strip — since you last looked ------------------------- */
+body.jb-v2 [data-region="dawn"] .brief-recap {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 6px var(--space-5, 18px);
+  margin-block-end: var(--space-6, 22px);
+  padding: var(--space-4, 14px) var(--space-5, 18px);
+  border: 1px solid var(--jb-line-soft);
+  border-inline-start: 3px solid var(--jb-mint);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__eyebrow {
+  font-family: var(--jb-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--jb-mint-deep);
+  font-weight: 700;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__line {
+  margin: 0;
+  font-size: 14px;
+  color: var(--jb-navy);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chips {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 4px 12px;
+  border: 1px solid var(--jb-line-soft);
+  border-radius: 999px;
+  background: var(--jb-paper-2, var(--jb-paper));
+  color: var(--jb-navy);
+  font: 500 12.5px/1.2 var(--jb-font-body);
+  cursor: pointer;
+  text-align: start;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip:hover {
+  background: var(--jb-paper-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip-co {
+  font-weight: 700;
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip-fit,
+body.jb-v2 [data-region="dawn"] .brief-recap__chip-tag {
   font-family: var(--jb-font-mono);
   font-size: 10.5px;
-  color: var(--jb-navy);
-  text-align: end;
+  color: var(--jb-mint-deep);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-recap__chip-tag {
+  color: var(--jb-amber);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+/* Freshness chip on the lead card ------------------------------ */
+body.jb-v2 [data-region="dawn"] .brief-fresh {
+  display: inline-block;
+  margin-block-end: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-family: var(--jb-font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--jb-line-soft);
+  color: var(--jb-ink-3);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-fresh--fresh {
+  color: var(--jb-mint-deep);
+  border-color: color-mix(in srgb, var(--jb-mint) 55%, transparent);
+  background: color-mix(in srgb, var(--jb-mint) 12%, transparent);
+}
+
+body.jb-v2 [data-region="dawn"] .brief-fresh--aging {
+  color: var(--jb-amber);
+  border-color: color-mix(in srgb, var(--jb-amber) 45%, transparent);
+  background: color-mix(in srgb, var(--jb-amber) 10%, transparent);
 }
 
 /* --- 4. "Also today" three-card row -------------------------- */
@@ -480,13 +660,15 @@ body.jb-v2 [data-region="dawn"] .brief-btn--primary:hover:not(:disabled) {
   body.jb-v2 [data-region="dawn"] .brief-also-grid {
     grid-template-columns: 1fr;
   }
-  body.jb-v2 [data-region="dawn"] .brief-stats-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  body.jb-v2 [data-region="dawn"] .brief-recap {
+    grid-template-columns: 1fr;
   }
-  body.jb-v2 [data-region="dawn"] .brief-funnel__row {
-    grid-template-columns: 80px 1fr 24px;
-    /* Rows are buttons; 24px was too thin a tap target for thumbs. */
-    min-height: 40px;
+  body.jb-v2 [data-region="dawn"] .brief-letgo__row {
+    flex-wrap: wrap;
+  }
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn {
+    inline-size: 40px;
+    block-size: 40px;
   }
   body.jb-v2 [data-region="dawn"] .brief-title {
     font-size: 38px;
@@ -530,11 +712,10 @@ body.jb-v2 [data-region="dawn"] .brief-main__right {
   gap: var(--space-5, 18px);
 }
 
-/* When the right column needs to grow, let the funnel card take
-   the slack — it has the most density and benefits from extra
-   vertical room more than the stats card does. */
-body.jb-v2 [data-region="dawn"] .brief-main__right > .brief-funnel-card {
-  flex: 1 1 auto;
+/* Right-column cards size to their content; a short let-go list
+   should not stretch into an empty block beside a long lead queue. */
+body.jb-v2 [data-region="dawn"] .brief-main__right {
+  align-self: start;
 }
 
 /* --- Lead stepper (left column) ----------------------------- */
@@ -579,6 +760,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-title__after {
 /* Unified nav pill — chevrons + counter inside one rounded
    outline container, with internal hairline dividers. */
 body.jb-v2 [data-region="dawn"] .brief-leads-nav {
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: stretch;
   gap: 0;
@@ -597,6 +779,7 @@ body.jb-v2 [data-region="dawn"] .brief-leads-nav__counter {
   letter-spacing: 0.10em;
   color: var(--jb-navy);
   text-transform: uppercase;
+  white-space: nowrap;
   min-width: 6ch;
   padding-inline: var(--space-3, 12px);
   border-inline: 1px solid var(--jb-line-soft);

@@ -237,7 +237,9 @@ it("S4: judge gets 240 seconds within the materials job deadline and provider ce
   } finally {
     AbortSignal.timeout = originalTimeout;
   }
-  assert.ok(timeouts.includes(240_000), `timeouts: ${timeouts.join(", ")}`);
+  /* The judge's 240 s runs down from a deadline, so a loaded runner can read
+     it a few ms in (239998); "240 s" means within a second of it. */
+  assert.ok(timeouts.some((ms) => ms <= 240_000 && ms > 239_000), `timeouts: ${timeouts.join(", ")}`);
   assert.equal(JUDGE_TIMEOUT_MS, 240_000);
   assert.equal(clampTimeoutMs(240_000, JUDGE_TIMEOUT_MS), 240_000);
   assert.equal(clampTimeoutMs(240_000), MAX_PROVIDER_TIMEOUT_MS, "the generic ceiling stays 120 s");

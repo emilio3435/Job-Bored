@@ -1238,6 +1238,14 @@ function endSessionLocally(message) {
   host().setPipelineRawRows(null);
   host().setPipelineData([]);
   host().setDashboardDataHydrated(false);
+  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
+  // per-role let-go state; a signed-out session keeps neither.
+  try {
+    const dawn = window.JobBoredDawn;
+    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
+  } catch (e) {
+    /* best effort: the region may not be on this page */
+  }
   try {
     host().renderPipeline();
   } catch (e) {
