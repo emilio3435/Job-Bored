@@ -417,15 +417,22 @@ test("should return from a Today-opened dossier to the same scroll position and 
   });
   expect(key, "a visible Open and reply").not.toBeNull();
   const opener = today.locator(`[data-today-action="open-role"][data-today-key="${key}"]`);
+  /* Playwright may nudge the page a few pixels to click; the position to
+     come back to is the one the owner pressed at. */
+  await page.evaluate(() => {
+    document.addEventListener("pointerdown", () => { window.__jbYAtPress = window.scrollY; }, { capture: true, once: true });
+  });
   await opener.click();
   await expect(page.locator(ROLE)).toBeVisible();
   await expect(page.locator("body")).toHaveAttribute("data-jb-view-origin", "today");
+  const yAtPress = await page.evaluate(() => window.__jbYAtPress);
+  expect(yAtPress, "opened from well down the page").toBeGreaterThan(500);
 
   await page.locator(ROLE).getByRole("button", { name: "Close this role" }).click();
   await expect(today).toBeVisible();
   await expect(opener).toBeFocused();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(y0 - 2);
-  expect(Math.abs((await page.evaluate(() => window.scrollY)) - y0)).toBeLessThanOrEqual(2);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(yAtPress - 2);
+  expect(Math.abs((await page.evaluate(() => window.scrollY)) - yAtPress)).toBeLessThanOrEqual(2);
 });
 
 test("should close the dossier on Escape from its heading, but not from a text field", async ({ page }) => {

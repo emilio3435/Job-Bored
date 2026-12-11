@@ -487,7 +487,10 @@
     setActive(id);
     setMenuOpen(false);
     if (changed && o.scroll !== false && typeof root.scrollTo === "function") {
-      try { root.scrollTo({ top: 0, behavior: "auto" }); } catch (_) { root.scrollTo(0, 0); }
+      /* "instant", not "auto": a page-level smooth scroll-behavior would
+         otherwise animate every view change, under reduced motion too, and
+         an in-place return could land mid-animation. */
+      try { root.scrollTo({ top: 0, behavior: "instant" }); } catch (_) { root.scrollTo(0, 0); }
     }
     if (o.focus) focusView(id);
     dispatchViewChange(id);
