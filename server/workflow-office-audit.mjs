@@ -36,6 +36,7 @@ function tokenString(text) { return textTokens(text).join(" "); }
    no break at its place and still fails the exact match, even when the
    same word is broken correctly elsewhere in the file. */
 const BREAK_CONTEXT = 32;
+const BREAK_WINDOWS = [[32, 32], [32, 16], [16, 32], [32, 8], [8, 32], [16, 8], [8, 16], [32, 4], [4, 32], [8, 4], [4, 8]];
 const ALNUM = /[\p{L}\p{N}]/gu;
 
 /** @param {string} text */
@@ -65,11 +66,20 @@ export function splitLineBreaks(tokens, breaks) {
   /** @type {Set<number>} */
   const cuts = new Set();
   for (const { before, after } of breaks) {
-    const key = before + after;
-    const at = stream.indexOf(key);
-    // Only a break whose surroundings appear exactly once is trusted.
-    if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
-    cuts.add(at + before.length);
+    /* Only a break whose surroundings appear exactly once is trusted. The
+       widest context is tried first; a narrower one on either side covers
+       a page number or a running head that the two extractions place
+       differently (the letter's folio follows its last line in raw mode). */
+    for (const [left, right] of BREAK_WINDOWS) {
+      const head = before.slice(-left);
+      const tail = after.slice(0, right);
+      if (head.length + tail.length < 12) continue;
+      const key = head + tail;
+      const at = stream.indexOf(key);
+      if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
+      cuts.add(at + head.length);
+      break;
+    }
   }
   /** @type {string[]} */
   const out = [];

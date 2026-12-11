@@ -308,3 +308,21 @@ test("B33 (r3): a success clears only a failure of the same document or retried 
   const failures = [...Array(h.storage.length).keys()].map((index) => JSON.parse(h.storage.getItem(h.storage.key(index)) || "null")).filter((entry) => entry && entry.status === "failed");
   assert.deepEqual(failures.map((entry) => entry.action.input.tag || entry.action.input.job).sort(), ["audit", "letter-edit"]);
 });
+
+test("B37 (r4): a draft failure saved before slots existed clears once a later draft goes through", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  const send = h.window.fetch;
+  let refuse = true;
+  h.window.fetch = async (url, options) => {
+    const action = options?.body && JSON.parse(options.body);
+    if (refuse && action?.type === "draft") { refuse = false; return response({ error: "Legacy letter edit refused." }, 409); }
+    return send(url, options);
+  };
+  await h.runtime.request(jobs[2], "draft", { tag: "legacy" });
+  await h.runtime.sync();
+  assert.match(h.runtime.statusFor(jobs[2]).error, /Legacy letter edit refused/);
+  await h.runtime.request(jobs[2], "draft", { tag: "letter" }, { slot: "draft:coverLetter" });
+  await h.runtime.sync();
+  assert.equal(h.runtime.statusFor(jobs[2]).error, "");
+});

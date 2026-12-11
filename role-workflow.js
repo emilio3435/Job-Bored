@@ -246,7 +246,10 @@
            earlier failure, so its recovery advice stops showing; a failure
            elsewhere (the other document, another retried job) stays. */
         for (const older of readEntries(sid)) {
-          if (older.status === "failed" && older.action.roleId === item.roleId && slotOf(older) === slotOf(entry) && older.createdAt < entry.createdAt) {
+          /* A draft failure saved before slots existed can't say which
+             document it edited, so any later draft that went through clears it. */
+          const legacyDraft = !older.slot && older.action.type === "draft" && item.type === "draft";
+          if (older.status === "failed" && older.action.roleId === item.roleId && (legacyDraft || slotOf(older) === slotOf(entry)) && older.createdAt < entry.createdAt) {
             try { remove(older); } catch (_) {}
           }
         }

@@ -1136,6 +1136,17 @@
      its inputs; a successful one changes the packet and lets this go. */
   var reviseDrafts = {};
 
+  /* Whether a saved attempt is what the current packet now holds. */
+  function attemptLanded(stash, revision) {
+    revision = revision || {};
+    if (stash.kind === "resume") {
+      var ids = (revision.resume && revision.resume.claimIds) || [];
+      return Boolean(stash.claimIds) && ids.length === stash.claimIds.length && stash.claimIds.every(function (id) { return ids.indexOf(id) !== -1; });
+    }
+    var paragraphs = (revision.letter && revision.letter.paragraphs) || [];
+    return Boolean(stash.paragraphs) && JSON.stringify(paragraphs) === JSON.stringify(stash.paragraphs);
+  }
+
   function resumeEditor(preview, mine) {
     var groups = preview.evidence || [];
     if (!groups.length) return "<p>No approved evidence lines are available to choose from.</p>";
@@ -1173,8 +1184,12 @@
     var edited = resume ? edits.resumeSelection > 0 : edits.letterParagraphs > 0;
     var canEdit = s.active && s.current && !s.drafting && !s.receipt && !s.applying && !s.transport.offline;
     /* Each document keeps its own failed attempt, so working on one never erases the other's. */
-    var stash = reviseDrafts[m.jobKey + "|" + kind];
-    var mine = canEdit && stash && stash.packet === s.packet.version && stash.kind === kind ? stash : null;
+    /* An attempt stays until it lands or is cancelled: a later packet from
+       an edit to the other document (same dossier) keeps it on screen. */
+    var stashKey = m.jobKey + "|" + kind;
+    var stash = reviseDrafts[stashKey];
+    if (stash && stash.packet !== s.packet.version && attemptLanded(stash, s.packet.revision)) { delete reviseDrafts[stashKey]; stash = null; }
+    var mine = canEdit && stash && stash.kind === kind && (stash.packet === s.packet.version || (stash.dossier && stash.dossier === s.dossier.version)) ? stash : null;
     var review = s.packet.review || {};
     var guided = review.route && review.route !== "simple-local";
     var checkWords = { nameSwap: "Uses a detail from this posting", plainLanguage: "Avoids phrases your voice rules out", oneAsk: "At most one question" };
@@ -1395,7 +1410,7 @@
          was made from, so it can't replace newer documents. */
       var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version"), basePacketVersion: button.getAttribute("data-packet-version") };
       if (revision.resume || revision.letter) payload.revision = revision;
-      if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
+      if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, dossier: payload.dossierVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
       request = workflowRequest(jobKey, "draft", payload, { slot: "draft:" + doc });
     } else if (action === "decision") {
       request = workflowRequest(jobKey, "decision", { decision: button.getAttribute("data-value") });
@@ -1768,9 +1783,8 @@
             var notice = editor.querySelector(".case__notice");
             if (notice) notice.remove();
             var panel = edit.closest("[data-doc-review]");
-            var panelVersion = panel && panel.getAttribute("data-packet-version");
             var panelDoc = panel && panel.getAttribute("data-doc-review");
-            Object.keys(reviseDrafts).forEach(function (key) { if (reviseDrafts[key].packet === panelVersion && reviseDrafts[key].kind === panelDoc) delete reviseDrafts[key]; });
+            if (panelDoc) delete reviseDrafts[jobKey + "|" + panelDoc];
           }
           editor.hidden = !open;
           toggle.hidden = open;

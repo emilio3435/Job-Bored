@@ -224,7 +224,7 @@ test("B24 (r2): a PDF word is split back at a hyphen only where the raw text sho
   assert.deepEqual(splitLineBreaks(["peers", "on", "emergingsearch", "strategy"], broken), ["peers", "on", "emerging", "-", "search", "strategy"]);
   assert.deepEqual(splitLineBreaks(["managed", "1012", "accounts"], pdfLineBreaks("Managed 1012 accounts")), ["managed", "1012", "accounts"], "a missing hyphen on one line stays a mismatch");
   assert.deepEqual(splitLineBreaks(["resign", "the", "accounts"], pdfLineBreaks("resign the accounts\nnext line")), ["resign", "the", "accounts"]);
-  assert.deepEqual(splitLineBreaks(["resign"], pdfLineBreaks("re-\nsign")), ["re", "-", "sign"]);
+  assert.deepEqual(splitLineBreaks(["asked", "them", "to", "resign", "the", "renewal"], pdfLineBreaks("Asked them to re-\nsign the renewal")), ["asked", "them", "to", "re", "-", "sign", "the", "renewal"]);
 });
 
 test("B27/B29/B30/B31 (r2): logos are looked up only for printed employers, same-name employers get none, a one-project résumé drafts, and a failed compact try keeps the good draft", async (t) => {
@@ -341,4 +341,21 @@ test("B27 (r3): an employer only the unchosen version prints is never looked up"
   const dropped = projects.map((entry) => entry.name).find((name) => !kept.includes(name));
   assert.ok(!asked.includes(dropped), "the project it dropped was never looked up");
   assert.ok(asked.includes("Juniper Labs"));
+});
+
+test("B34/B36 (r4): a retried revision keeps its binding, and a letter folio doesn't hide a real line break", async () => {
+  const letter = { paragraphs: ["One."] };
+  const revise = action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-1", revision: { letter } }, 11);
+  const failed = applyWorkflowAction(stored(), revise, NOW);
+  failed.jobs.draft = { ...failed.jobs.draft, status: "failed" };
+  const moved = { ...failed, dossier: { version: "dossier-2", status: "ready" } };
+  assert.throws(() => applyWorkflowAction(structuredClone(moved), action("retry", { job: "draft" }, 12), NOW), /research changed/);
+  const replaced = { ...failed, packet: { version: "packet-2", dossierVersion: "dossier-1" } };
+  assert.throws(() => applyWorkflowAction(structuredClone(replaced), action("retry", { job: "draft" }, 13), NOW), /changed since you opened them/);
+  assert.equal(applyWorkflowAction(structuredClone(failed), action("retry", { job: "draft" }, 14), NOW).jobs.draft.status, "queued", "an unchanged retry still runs");
+
+  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
+  const raw = "Thanks for reading.\nReviewed 10-\n12 reports\nGrowth Analyst 1";
+  const normal = ["thanks", "for", "reading", ".", "reviewed", "1012", "reports", "growth", "analyst"];
+  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw)), ["thanks", "for", "reading", ".", "reviewed", "10", "-", "12", "reports", "growth", "analyst"]);
 });

@@ -286,6 +286,17 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if (!previous || ACTIVE_JOB.has(previous.status) || (input.job === "draft" && previous.status === "complete")) break;
       requireResearching(role);
       if (input.job === "draft" && !canDraft(role)) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
+      /* A retried revision is held to the same binding as the first try:
+         the dossier and the packet it was made from must still be current. */
+      const saved = input.job === "draft" ? previous.context?.input : null;
+      if (saved && (saved.revision || saved.basePacketVersion)) {
+        if (saved.dossierVersion !== role.dossier?.version || (saved.revision && role.packet?.dossierVersion !== role.dossier?.version)) {
+          throw workflowError("workflow_revision_stale", "The research changed since these documents. Create updated documents, then edit them again.");
+        }
+        if (role.packet?.version !== saved.basePacketVersion) {
+          throw workflowError("workflow_packet_changed", "These documents changed since you opened them. Reload, then make the change again.");
+        }
+      }
       if (input.job === "audit") {
         queueAudit(role, action, now);
       } else if (input.job !== "form" || (role.applying && role.applying.status !== "superseded")) {

@@ -322,4 +322,28 @@ describe("workflow dossier says only what its data establishes", () => {
     assert.doesNotMatch(html, /Resume\.pdf/);
     assert.doesNotMatch(html, /exact export checked/);
   });
+
+  it("B38 (r4): a résumé edit that lands keeps the letter's failed attempt on screen until it lands or is cancelled", async () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
+      letter: { salutation: "Hi,", paragraphs: [{ text: "Saved opening.", owner: false }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [{ organization: "Sample Studio", title: "Analyst", claims: [{ id: "c-1", text: "Ran weekly reporting.", included: true }] }],
+    };
+    const first = { version: "packet-21", dossierVersion: "dossier-1", audience: "job", files, preview, edits: {}, reviewContract: 2 };
+    WIN.JobBoredApp = { core: { getJobByStableKey: () => ({ id: "job-1" }) } };
+    WIN.JBRoleWorkflow = { getRole: () => ({ packet: first }), request: () => Promise.resolve({ ok: true }) };
+    const areas = [{ value: "Letter attempt that failed." }];
+    const review = { querySelectorAll: (sel) => /paragraph/.test(sel) ? areas : [] };
+    const attrs = { "data-doc": "coverLetter", "data-dossier-version": "dossier-1", "data-packet-version": "packet-21" };
+    Case.handleWorkflowClick({ querySelector: () => null }, { getAttribute: (name) => attrs[name] ?? null, closest: (sel) => /doc-review/.test(sel) ? review : null, disabled: false }, "revise", "job-1");
+    await Promise.resolve();
+    const second = { ...first, version: "packet-22", revision: { resume: { claimIds: ["c-1"] } }, edits: { resumeSelection: 1 } };
+    const after = render(model({ role: { dossier: ready(), packet: second, jobs: { draft: { status: "complete" } } }, transport: {} }));
+    assert.match(after, />Letter attempt that failed\.<\/textarea>/, "the failed letter attempt survives the résumé's new packet");
+    const landed = { ...second, version: "packet-23", revision: { resume: { claimIds: ["c-1"] }, letter: { paragraphs: ["Letter attempt that failed."] } } };
+    render(model({ role: { dossier: ready(), packet: landed, jobs: { draft: { status: "complete" } } }, transport: {} }));
+    const later = render(model({ role: { dossier: ready(), packet: { ...landed, version: "packet-24" }, jobs: {} }, transport: {} }));
+    assert.doesNotMatch(later, /Your last change didn’t go through/, "once the letter edit lands its attempt is dropped");
+  });
 });
