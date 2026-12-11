@@ -1,6 +1,6 @@
 // jb-density.js — Board density (roomy / compact) (PAINT, owner: lane P; SPEC §3.5)
 // ------------------------------------------------------------
-// Mounts a Roomy / Compact choice into [data-jb-host="density"] in the
+// Mounts one icon toggle ("Compact cards", aria-pressed) into [data-jb-host="density"] in the
 // pipeline toolbar (pipeline.js buildToolbar places the host and calls
 // mount() after each shell build), applies the choice as data-density on the
 // pipeline region, and remembers it in localStorage["jb-board-density"].
@@ -12,10 +12,9 @@
   if (!root) return;
 
   var STORAGE_KEY = "jb-board-density";
-  var CHOICES = [
-    { key: "roomy", label: "Roomy" },
-    { key: "compact", label: "Compact" },
-  ];
+  var LABEL = "Compact cards";
+  var ICON = '<svg viewBox="0 0 16 16" width="16" height="16" focusable="false" aria-hidden="true" fill="none" ' +
+    'stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 4h10M3 8h10M3 12h10"></path></svg>';
 
   function read() {
     try {
@@ -34,20 +33,16 @@
 
   function apply(region, choice) {
     region.setAttribute("data-density", choice);
-    var buttons = region.querySelectorAll("[data-density-choice]");
+    var buttons = region.querySelectorAll("[data-density-toggle]");
     for (var i = 0; i < buttons.length; i++) {
-      var on = buttons[i].getAttribute("data-density-choice") === choice;
-      buttons[i].setAttribute("aria-pressed", on ? "true" : "false");
+      buttons[i].setAttribute("aria-pressed", choice === "compact" ? "true" : "false");
     }
   }
 
+  /* One quiet icon toggle: pressed = compact, released = roomy (default). */
   function controlHtml() {
-    return '<div class="pipe-density" role="group" aria-label="Card density">' +
-      CHOICES.map(function (c) {
-        return '<button type="button" class="pipe-tool__chip pipe-tool__chip--density" data-density-choice="' +
-          c.key + '" aria-pressed="false">' + c.label + "</button>";
-      }).join("") +
-      "</div>";
+    return '<button type="button" class="pipe-tool__chip pipe-tool__chip--density" data-density-toggle' +
+      ' aria-pressed="false" aria-label="' + LABEL + '" title="' + LABEL + '">' + ICON + "</button>";
   }
 
   /** Fill the region's density host (once per host) and apply the stored choice. */
@@ -55,12 +50,12 @@
     try {
       if (!region || typeof region.querySelector !== "function") return false;
       var host = region.querySelector('[data-jb-host="density"]');
-      if (host && !host.querySelector("[data-density-choice]")) {
+      if (host && !host.querySelector("[data-density-toggle]")) {
         host.innerHTML = controlHtml();
         host.addEventListener("click", function (e) {
-          var btn = e.target && e.target.closest ? e.target.closest("[data-density-choice]") : null;
+          var btn = e.target && e.target.closest ? e.target.closest("[data-density-toggle]") : null;
           if (!btn) return;
-          var next = btn.getAttribute("data-density-choice") === "compact" ? "compact" : "roomy";
+          var next = btn.getAttribute("aria-pressed") === "true" ? "roomy" : "compact";
           store(next);
           apply(region, next);
         });

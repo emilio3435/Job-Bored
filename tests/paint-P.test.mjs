@@ -167,6 +167,38 @@ describe("PAINT P · Fresh ink recipe (SPEC §2.3)", () => {
   });
 });
 
+describe("PAINT P · polish: the pop shadow is for the one main action", () => {
+  const quiet = [
+    `${R} .pipe-tool__chip`,
+    `${R} .pipe-col__toggle`,
+    `${R} .pipe-closed .pipe-col--closed[data-stage] .pipe-closed__chip`,
+  ];
+  for (const sel of quiet) {
+    it(`${sel.replace(R, "").trim()} wears the ink edge with no offset shadow at rest`, () => {
+      const body = ruleBody(pipelineCss, sel);
+      assert.match(body, /border:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/);
+      assert.match(body, /box-shadow:\s*none/);
+      assert.doesNotMatch(body, /--jb-shadow-pop/);
+    });
+  }
+  it("the column count is inked, without a shadow", () => {
+    const body = ruleBody(pipelineCss, `${R} .pipe-col__count`);
+    assert.match(body, /border:\s*var\(--jb-edge-w\) solid var\(--jb-edge\)/);
+    assert.doesNotMatch(body, /box-shadow/);
+  });
+  it("only + Add job from URL keeps the pop shadow in the toolbar", () => {
+    assert.match(ruleBody(pipelineCss, `${R} .pipe-tool__btn`), /box-shadow:\s*var\(--jb-shadow-pop\)/);
+    const pops = [...pipelineCss.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*--jb-shadow-pop[^{}]*)\}/g)]
+      .map((m) => m[1].trim())
+      .filter((s) => /pipe-tool__chip|pipe-col__toggle|pipe-closed__chip|pipe-col__count/.test(s) && !/focus-visible/.test(s));
+    assert.deepEqual(pops, []);
+  });
+  it("a flag straddling the card top has room inside the scrolling column", () => {
+    const body = ruleBody(pipelineCss, `${R} .pipe-col__body`);
+    assert.match(body, /padding-block-start:\s*10px/);
+  });
+});
+
 describe("PAINT P · Paper and Night contrast for the fills this lane paints", () => {
   const pairs = [
     ["pressed sort chip", "--jb-mint", "--jb-on-accent", `${R} .pipe-tool__chip[aria-pressed="true"]`],
@@ -283,19 +315,33 @@ describe("PAINT P · #181 follow-up 2: list-view tools sit on one measured spaci
 });
 
 describe("PAINT P · density", () => {
-  it("mounts Roomy / Compact into the toolbar host, defaults to roomy and persists", () => {
+  it("mounts one quiet icon toggle ('Compact cards') into the host, defaults to roomy and persists", () => {
     const { env, w, region } = mountBoard([DISCOVERED], { density: true });
     const host = region.querySelector('[data-jb-host="density"]');
-    const roomy = host.querySelector('[data-density-choice="roomy"]');
-    const compact = host.querySelector('[data-density-choice="compact"]');
-    assert.ok(roomy && compact, "both choices render");
+    const buttons = host.querySelectorAll("button");
+    assert.equal(buttons.length, 1, "a single toggle, not a segmented pair");
+    const toggle = buttons[0];
+    assert.equal(toggle.getAttribute("aria-label"), "Compact cards");
+    assert.equal(toggle.getAttribute("title"), "Compact cards");
+    assert.ok(toggle.querySelector("svg"), "an icon");
+    assert.equal(toggle.textContent.trim(), "", "no text label");
     assert.equal(region.getAttribute("data-density"), "roomy");
-    assert.equal(roomy.getAttribute("aria-pressed"), "true");
-    compact.click();
+    assert.equal(toggle.getAttribute("aria-pressed"), "false");
+    toggle.click();
     env.flush();
     assert.equal(region.getAttribute("data-density"), "compact");
-    assert.equal(compact.getAttribute("aria-pressed"), "true");
+    assert.equal(toggle.getAttribute("aria-pressed"), "true");
     assert.equal(w.localStorage.getItem("jb-board-density"), "compact");
+    toggle.click();
+    assert.equal(region.getAttribute("data-density"), "roomy");
+    assert.equal(w.localStorage.getItem("jb-board-density"), "roomy");
+  });
+
+  it("the density host sits immediately before the Board / List group", () => {
+    const { region } = mountBoard([DISCOVERED], { density: true });
+    const host = region.querySelector('[data-jb-host="density"]');
+    const kids = host.parentNode.children;
+    assert.equal(kids[kids.indexOf(host) + 1].getAttribute("class"), "pipe-tool__view");
   });
   it("reads a stored choice on load", () => {
     const env = createBoardEnv({ html: '<section data-region="pipeline"></section>' });
