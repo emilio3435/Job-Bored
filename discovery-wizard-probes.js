@@ -1108,7 +1108,13 @@
       };
     }
     try {
-      const res = await fetch(url, { method: "POST" });
+      // The confirmation above names the relay redeploy, so this request
+      // opts in to it explicitly (the dev server never deploys otherwise).
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ allowRelayDeploy: true }),
+      });
       return await res.json();
     } catch (err) {
       return {

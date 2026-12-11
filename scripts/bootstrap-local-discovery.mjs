@@ -1844,6 +1844,28 @@ function buildTransportState({ kind, publicUrl, tunnelName }) {
   return state;
 }
 
+/**
+ * The new state payload plus the previous state's `relay` block, untouched
+ * except that a legacy block with no targetUrl is stamped with the target
+ * the previous state held (the address that relay was deployed against).
+ * PURE.
+ */
+function withPreservedRelayRecord(payload, existingState) {
+  const relay =
+    existingState && existingState.relay && typeof existingState.relay === "object"
+      ? { ...existingState.relay }
+      : null;
+  if (!relay) return payload;
+  if (!(typeof relay.targetUrl === "string" && relay.targetUrl.trim())) {
+    const previousTarget =
+      existingState && typeof existingState.publicTargetUrl === "string"
+        ? existingState.publicTargetUrl.trim()
+        : "";
+    if (previousTarget) relay.targetUrl = previousTarget;
+  }
+  return { ...payload, relay };
+}
+
 function writeBootstrapState(stateFile, payload) {
   mkdirSync(dirname(stateFile), { recursive: true });
   writeFileSync(stateFile, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
@@ -2162,7 +2184,14 @@ async function main() {
     remediations: buildLocalRemediations(port),
   };
 
-  writeBootstrapState(args.stateFile, payload);
+  // Keep the deployed relay's record (and the target it last confirmed):
+  // rewriting state must never erase it, or a failed relay update looks
+  // like "no update needed" on retry and the legacy token route loses its
+  // token. The --json stdout below stays without it (no token in output).
+  writeBootstrapState(
+    args.stateFile,
+    withPreservedRelayRecord(payload, existingBootstrapState),
+  );
 
   if (args.json) {
     process.stdout.write(
@@ -2306,6 +2335,7 @@ export {
   parseProcessTable,
   killOwnStaleCloudflaredQuickTunnels,
   quickTunnelPidFilePath,
+  withPreservedRelayRecord,
   probeHealth,
   fetchJsonWithin,
   ensureCloudflareQuickTunnel,

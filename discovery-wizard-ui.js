@@ -4118,10 +4118,11 @@ async function handleDiscoveryWizardAction(actionId) {
         "info",
       );
       try {
+        // The confirmation above names the relay redeploy: opt in to it.
         const resp = await fetch("/__proxy/fix-setup", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: "{}",
+          body: JSON.stringify({ allowRelayDeploy: true }),
         });
         const body = await resp.json().catch(() => ({}));
         if (resp.ok && body && body.ok) {

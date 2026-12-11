@@ -1273,6 +1273,66 @@ export function classifyRelayDeployFailure({ stdout = "", stderr = "" } = {}) {
       };
 }
 
+// Bootstrap fields a non-loopback (tailnet) caller may see: URLs and status,
+// never filesystem paths, secrets or commands.
+const REMOTE_BOOTSTRAP_FIELDS = [
+  "schemaVersion",
+  "bootstrapVersion",
+  "generatedAt",
+  "routeName",
+  "localWebhookUrl",
+  "localHealthUrl",
+  "localPort",
+  "tunnelPublicUrl",
+  "ngrokPublicUrl",
+  "publicTargetUrl",
+  "transport",
+  "corsOrigin",
+  "workerName",
+  "status",
+];
+
+function looksLikeLocalPath(value) {
+  const text = String(value || "");
+  return /^(\/|~\/|[A-Za-z]:[\\/])/.test(text) || (!!ROOT && text.includes(String(ROOT).replace(/[\\/]+$/, "")));
+}
+
+/** Recursively drop path-named keys and path-looking string values. */
+function scrubLocalPaths(value) {
+  if (Array.isArray(value)) {
+    return value.map(scrubLocalPaths).filter((item) => item !== undefined);
+  }
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (/(path|logfile|logdir)$|^repoRoot$|^execPath$/i.test(key)) continue;
+      const cleaned = scrubLocalPaths(item);
+      if (cleaned !== undefined) out[key] = cleaned;
+    }
+    return out;
+  }
+  if (typeof value === "string" && looksLikeLocalPath(value)) return undefined;
+  return value;
+}
+
+/**
+ * Every Fix setup response goes through here. A direct loopback caller gets
+ * it as is; anyone else (a Tailscale Serve owner) gets an allowlisted
+ * bootstrap and no filesystem paths anywhere in the body.
+ */
+export function shapeFixSetupResponse(req, payload) {
+  if (isDirectLoopbackControl(req)) return payload;
+  const body = { ...(payload || {}) };
+  if (body.bootstrap && typeof body.bootstrap === "object") {
+    const picked = {};
+    for (const key of REMOTE_BOOTSTRAP_FIELDS) {
+      if (key in body.bootstrap) picked[key] = body.bootstrap[key];
+    }
+    body.bootstrap = picked;
+  }
+  return scrubLocalPaths(body);
+}
+
 /**
  * The relay target Cloudflare last CONFIRMED: the credential file is written
  * only by a deploy that went live. Fix setup compares the current tunnel's
@@ -1345,6 +1405,21 @@ function parseJsonObjectFromScriptOutput(raw) {
   return null;
 }
 
+/** True only for a JSON body of exactly {"allowRelayDeploy": true}-style opt-in. */
+async function readFixSetupOptIn(req) {
+  try {
+    let raw = "";
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 4096) return false;
+    }
+    const parsed = raw ? JSON.parse(raw) : {};
+    return !!(parsed && typeof parsed === "object" && parsed.allowRelayDeploy === true);
+  } catch (_) {
+    return false;
+  }
+}
+
 async function handleFixSetup(req, res, options = {}) {
   if (!isLocalOrigin(req)) {
     res.writeHead(403, { "content-type": "application/json" });
@@ -1353,6 +1428,10 @@ async function handleFixSetup(req, res, options = {}) {
   }
 
   const corsHeaders = jsonCorsHeaders(req);
+  const reply = (status, payload) => {
+    res.writeHead(status, corsHeaders);
+    res.end(JSON.stringify(shapeFixSetupResponse(req, payload)));
+  };
   // The desktop app supervises only the worker process; nothing else there
   // creates the tunnel or writes the bootstrap state, so Fix setup runs in
   // desktop mode too. JOBBORED_DESKTOP=1 flows to the child through
@@ -1372,15 +1451,14 @@ async function handleFixSetup(req, res, options = {}) {
   const readPrevious =
     typeof deps.readPreviousBootstrap === "function" ? deps.readPreviousBootstrap : readBootstrapJson;
   if (!deps.bootstrapRunner && !existsSync(bootstrapScript)) {
-    res.writeHead(409, corsHeaders);
-    res.end(JSON.stringify({
+    reply(409, {
       ok: false,
       reason: "bootstrap_unavailable",
       errorCode: "bootstrap_missing",
       message:
         "This JobBored build cannot set up the tunnel by itself. Run the setup command from a JobBored source folder instead.",
       ...localRuntimeInfoFor(req),
-    }));
+    });
     return;
   }
 
@@ -1403,8 +1481,7 @@ async function handleFixSetup(req, res, options = {}) {
   if (!bootstrapResult.ok) {
     const failure = classifyBootstrapFailure(bootstrapResult);
     emit("bootstrap_failed", { message: failure.message, errorCode: failure.code });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({
+    reply(500, {
       ok: false,
       phase: "bootstrap_failed",
       errorCode: failure.code,
@@ -1412,15 +1489,14 @@ async function handleFixSetup(req, res, options = {}) {
       failureReason: failure.message,
       phases,
       ...localRuntimeInfoFor(req),
-    }));
+    });
     return;
   }
 
   const bootstrapData = parseJsonObjectFromScriptOutput(bootstrapResult.stdout);
   if (!bootstrapData) {
     emit("bootstrap_failed", { message: "Bootstrap output was not valid JSON." });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, phases }));
+    reply(500, { ok: false, phases });
     return;
   }
 
@@ -1457,8 +1533,25 @@ async function handleFixSetup(req, res, options = {}) {
 
   if (!needsRelayRedeploy) {
     emit("verified", { message: "Setup restored. No relay update needed." });
-    res.writeHead(200, corsHeaders);
-    res.end(JSON.stringify({ ok: true, phases, bootstrap: bootstrapData }));
+    reply(200, { ok: true, phases, bootstrap: bootstrapData });
+    return;
+  }
+
+  // Updating the Cloudflare relay is a remote write: it happens only when the
+  // caller explicitly opted in after asking the person. Otherwise report it.
+  if (options.allowRelayDeploy !== true) {
+    const message =
+      "Your local setup is restored, but your Cloudflare relay still points at the old address. Confirm the Cloudflare relay update to fix it.";
+    emit("relay_update_needed", { message, errorCode: "relay_update_needs_confirmation" });
+    reply(200, {
+      ok: true,
+      relayRedeployed: false,
+      relayUpdateNeeded: true,
+      errorCode: "relay_update_needs_confirmation",
+      message,
+      phases,
+      bootstrap: bootstrapData,
+    });
     return;
   }
 
@@ -1476,13 +1569,12 @@ async function handleFixSetup(req, res, options = {}) {
     emit("needs_manual_redeploy", {
       message: "Cannot determine the relay target URL. Redeploy manually.",
     });
-    res.writeHead(200, corsHeaders);
-    res.end(JSON.stringify({
+    reply(200, {
       ok: true,
       relayRedeployed: false,
       phases,
       bootstrap: bootstrapData,
-    }));
+    });
     return;
   }
 
@@ -1513,8 +1605,7 @@ async function handleFixSetup(req, res, options = {}) {
         message:
           "Cloudflare auth is needed to update the relay behind your saved Worker URL. Run `npx wrangler login` in a terminal, then click Fix setup again.",
       });
-      res.writeHead(200, corsHeaders);
-      res.end(JSON.stringify({
+      reply(200, {
         ok: true,
         relayRedeployed: false,
         needsAuth: true,
@@ -1522,14 +1613,13 @@ async function handleFixSetup(req, res, options = {}) {
         errorCode: "relay_auth_needed",
         phases,
         bootstrap: bootstrapData,
-      }));
+      });
       return;
     }
 
     const relayFailure = classifyRelayDeployFailure(deployResult);
     emit("relay_deploy_failed", { message: relayFailure.message, errorCode: relayFailure.code });
-    res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({
+    reply(500, {
       ok: false,
       relayRedeployed: false,
       relayUpdateNeeded: true,
@@ -1537,7 +1627,7 @@ async function handleFixSetup(req, res, options = {}) {
       message: relayFailure.message,
       phases,
       bootstrap: bootstrapData,
-    }));
+    });
     return;
   }
 
@@ -1553,14 +1643,13 @@ async function handleFixSetup(req, res, options = {}) {
     workerUrl: deployData && deployData.workerUrl ? deployData.workerUrl : "",
   });
 
-  res.writeHead(200, corsHeaders);
-  res.end(JSON.stringify({
+  reply(200, {
     ok: true,
     relayRedeployed: true,
     phases,
     bootstrap: bootstrapData,
     deploy: deployData,
-  }));
+  });
 }
 
 /**
@@ -3634,11 +3723,15 @@ function createRequestHandler({
     }
 
     if (req.method === "POST" && pathname === "/__proxy/fix-setup") {
-      handleFixSetup(req, res, {
-        workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
-        dashboardOrigin: resolveDashboardOrigin(req, currentPort),
-        deps: fixSetupDeps,
-      }).catch((err) => {
+      readFixSetupOptIn(req)
+        .then((allowRelayDeploy) =>
+          handleFixSetup(req, res, {
+            workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
+            dashboardOrigin: resolveDashboardOrigin(req, currentPort),
+            deps: fixSetupDeps,
+            allowRelayDeploy,
+          }),
+        ).catch((err) => {
         logError("  Fix-setup error:", err);
         if (!res.headersSent) {
           res.writeHead(500, jsonCorsHeaders(req));

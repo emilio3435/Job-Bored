@@ -8,7 +8,8 @@
  * No network, tunnels, wrangler or real workers: every effect is injected.
  */
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -16,6 +17,7 @@ import vm from "node:vm";
 
 import {
   buildLocalRuntimeInfo,
+  handleDiscoveryRelayToken,
   classifyBootstrapFailure,
   classifyRelayDeployFailure,
   confirmedRelayTarget,
@@ -26,6 +28,7 @@ import {
   ensureVerifiedQuickTunnel,
   probeHealth,
   waitForDesktopSupervisedWorker,
+  withPreservedRelayRecord,
 } from "../scripts/bootstrap-local-discovery.mjs";
 import {
   buildAccountIdRerunCommands,
@@ -33,6 +36,7 @@ import {
   isPlaceholderSecret,
   parseAccountChoice,
   relayCredentialPath as deployRelayCredentialPath,
+  writeRelayCredential,
 } from "../scripts/deploy-cloudflare-relay.mjs";
 import { relayCredentialPath } from "../scripts/lib/paths.mjs";
 
@@ -53,13 +57,16 @@ const healthyWorker = {
 };
 const downWorker = { ok: false, reachable: false, statusCode: 0, error: "ECONNREFUSED" };
 
-function request(server, { method = "GET", url, origin = "http://127.0.0.1:18080" }) {
+function request(server, { method = "GET", url, origin = "http://127.0.0.1:18080", body = "", headers = null }) {
   return new Promise((resolve) => {
     const req = {
       method,
       url,
-      headers: { host: "127.0.0.1:18080", ...(origin ? { origin } : {}) },
-      socket: { remoteAddress: "127.0.0.1", localPort: 18080, encrypted: false },
+      headers: headers || { host: "127.0.0.1:18080", ...(origin ? { origin } : {}) },
+      socket: { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1", localPort: 18080, encrypted: false },
+      async *[Symbol.asyncIterator]() {
+        if (body) yield body;
+      },
     };
     const res = {
       status: 0,
@@ -642,22 +649,23 @@ describe("B8. a failed relay update is retried, not forgotten", () => {
         },
       },
     });
-    const first = await request(server, { method: "POST", url: "/__proxy/fix-setup" });
+    const optIn = JSON.stringify({ allowRelayDeploy: true });
+    const first = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
     assert.equal(first.status, 500);
     assert.equal(first.body.relayUpdateNeeded, true);
     assert.equal(first.body.errorCode, "relay_account_selection");
     assert.doesNotMatch(JSON.stringify(first.body), /\(abc\)/);
 
-    const retry = await request(server, { method: "POST", url: "/__proxy/fix-setup" });
+    const retry = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
     assert.equal(deploys, 2, "the retry deploys again instead of reporting no update needed");
     assert.equal(retry.body.relayUpdateNeeded, true);
 
     deployOk = true;
-    const fixed = await request(server, { method: "POST", url: "/__proxy/fix-setup" });
+    const fixed = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
     assert.equal(fixed.body.ok, true);
     assert.equal(fixed.body.relayRedeployed, true);
 
-    const after = await request(server, { method: "POST", url: "/__proxy/fix-setup" });
+    const after = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
     assert.equal(deploys, 3, "a confirmed target needs no further deploy");
     assert.equal(after.body.ok, true);
   });
@@ -814,5 +822,280 @@ describe("B11. desktop commands run on the app's own Node", () => {
       internal.discoveryCommandPrerequisiteNote("npm run discovery:bootstrap-local", hints),
       "",
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Sol round 2 (DSQ-B4, DSQ-B8, credential path, relay opt-in).
+// ---------------------------------------------------------------------------
+
+function findLocalPaths(value, trail = "$", found = []) {
+  if (Array.isArray(value)) {
+    value.forEach((item, i) => findLocalPaths(item, `${trail}[${i}]`, found));
+  } else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) findLocalPaths(item, `${trail}.${key}`, found);
+  } else if (typeof value === "string" && (value.startsWith("/") || value.includes(root))) {
+    found.push(`${trail}=${value}`);
+  }
+  return found;
+}
+
+describe("DSQ-B4. Fix setup responses never give tailnet callers local paths", () => {
+  const DNS = "mac.tailnet.ts.net";
+  const OWNER = "owner@example.com";
+  const tailnetHeaders = { host: DNS, origin: `https://${DNS}`, "tailscale-user-login": OWNER };
+  const fullPayload = {
+    schemaVersion: 1,
+    repoRoot: root,
+    localWebhookUrl: "http://127.0.0.1:8644/webhook",
+    localHealthUrl: "http://127.0.0.1:8644/health",
+    tunnelPublicUrl: "https://same.ngrok.app/",
+    publicTargetUrl: "https://same.ngrok.app/webhook",
+    workerName: "jobbored-discovery-relay-x",
+    cloudflareDeployCommand: `cd ${root} && npm run cloudflare-relay:deploy`,
+    diagnostics: { workerLogPath: "/Users/me/.jobbored/browser-use-discovery/logs/worker.log", gatewayHealthy: true },
+  };
+
+  it("a successful desktop Fix setup from the tailnet owner carries no path anywhere", async () => {
+    const prior = process.env.JOBBORED_DESKTOP;
+    process.env.JOBBORED_DESKTOP = "1";
+    try {
+      const server = createDevServer({
+        port: 8080,
+        logger: { log() {}, error() {} },
+        tailnetStatusResolver: () => ({ ok: true, dnsName: DNS, ownerLogin: OWNER }),
+        fixSetupDeps: {
+          bootstrapRunner: async () => ({ ok: true, code: 0, stdout: JSON.stringify(fullPayload), stderr: "" }),
+          readPreviousBootstrap: () => ({ tunnelPublicUrl: "https://same.ngrok.app/" }),
+          readRelayCredential: () => ({ targetUrl: "https://same.ngrok.app/webhook" }),
+        },
+      });
+      const res = await request(server, { method: "POST", url: "/__proxy/fix-setup", headers: tailnetHeaders });
+      assert.equal(res.status, 200, JSON.stringify(res.body));
+      assert.equal(res.body.ok, true);
+      assert.deepEqual(findLocalPaths(res.body), []);
+      assert.equal(res.body.bootstrap.repoRoot, undefined);
+      assert.equal(res.body.bootstrap.diagnostics, undefined);
+      assert.equal(res.body.bootstrap.tunnelPublicUrl, "https://same.ngrok.app/");
+
+      // The same request over direct loopback still gets the full payload.
+      const local = await request(server, { method: "POST", url: "/__proxy/fix-setup" });
+      assert.equal(local.body.bootstrap.repoRoot, root);
+    } finally {
+      if (prior === undefined) delete process.env.JOBBORED_DESKTOP;
+      else process.env.JOBBORED_DESKTOP = prior;
+    }
+  });
+});
+
+describe("DSQ-B8. a legacy relay record survives a failed update", () => {
+  const OLD_TUNNEL = "https://old-cat.ngrok.app/";
+  const OLD_TARGET = "https://old-cat.ngrok.app/webhook";
+  const NEW_TUNNEL = "https://new-fox.ngrok.app/";
+  const NEW_TARGET = "https://new-fox.ngrok.app/webhook";
+  const TOKEN = "legacy-token-abcdefghijklmnopqrstuvwxyz0123456789";
+
+  it("withPreservedRelayRecord keeps the block and stamps the target it served", () => {
+    const kept = withPreservedRelayRecord(
+      { tunnelPublicUrl: NEW_TUNNEL, publicTargetUrl: NEW_TARGET },
+      { publicTargetUrl: OLD_TARGET, relay: { workerName: "w", relayToken: TOKEN } },
+    );
+    assert.equal(kept.relay.relayToken, TOKEN);
+    assert.equal(kept.relay.targetUrl, OLD_TARGET);
+    assert.equal(kept.publicTargetUrl, NEW_TARGET);
+    const confirmed = withPreservedRelayRecord({}, { relay: { targetUrl: "https://x/webhook" }, publicTargetUrl: OLD_TARGET });
+    assert.equal(confirmed.relay.targetUrl, "https://x/webhook");
+    assert.equal(withPreservedRelayRecord({ a: 1 }, null).relay, undefined);
+  });
+
+  it("token readable, first deploy fails, retry deploys again, token still works", async () => {
+    // The bootstrap state file, as the real bootstrap rewrites it.
+    let state = {
+      tunnelPublicUrl: OLD_TUNNEL,
+      publicTargetUrl: OLD_TARGET,
+      relay: { workerName: "jobbored-relay", workerUrl: "https://r.workers.dev/", relayToken: TOKEN, relayLocked: true },
+    };
+    const tokenNow = () =>
+      new Promise((resolve) => {
+        handleDiscoveryRelayToken(
+          { headers: { host: "127.0.0.1:18080", origin: "http://127.0.0.1:18080" }, socket: { remoteAddress: "127.0.0.1", localPort: 18080 } },
+          { writeHead() {}, end(body) { resolve(JSON.parse(body)); } },
+          { readBootstrap: () => state, readCredential: () => null },
+        );
+      });
+    const before = await tokenNow();
+    assert.equal(before.relay.relayToken, TOKEN, JSON.stringify(before));
+
+    let deploys = 0;
+    const server = createDevServer({
+      port: 18080,
+      logger: { log() {}, error() {} },
+      fixSetupDeps: {
+        readPreviousBootstrap: () => state,
+        readRelayCredential: () => null,
+        bootstrapRunner: async () => {
+          const payload = { tunnelPublicUrl: NEW_TUNNEL, publicTargetUrl: NEW_TARGET, workerName: "jobbored-relay" };
+          state = withPreservedRelayRecord(payload, state);
+          return { ok: true, code: 0, stdout: JSON.stringify(payload), stderr: "" };
+        },
+        relayDeployRunner: async () => {
+          deploys += 1;
+          return { ok: false, code: 1, stdout: "", stderr: "cloudflare-relay: wrangler deploy failed" };
+        },
+      },
+    });
+    const optIn = JSON.stringify({ allowRelayDeploy: true });
+    const first = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
+    assert.equal(first.status, 500);
+    assert.equal(deploys, 1);
+    const during = await tokenNow();
+    assert.equal(during.relay && during.relay.relayToken, TOKEN, "a failed deploy must not erase the relay record");
+
+    const retry = await request(server, { method: "POST", url: "/__proxy/fix-setup", body: optIn });
+    assert.equal(deploys, 2, "retry must redeploy, not report 'No relay update needed'");
+    assert.equal(retry.body.relayUpdateNeeded, true);
+    assert.equal((await tokenNow()).relay.relayToken, TOKEN);
+  });
+});
+
+describe("Credential location: no override, ignore file kept", () => {
+  it("JOBBORED_RELAY_CREDENTIAL_PATH no longer moves the credential", () => {
+    assert.equal(
+      relayCredentialPath({ env: { JOBBORED_RELAY_CREDENTIAL_PATH: "/tmp/served/credential.json" }, repoRoot: "/Users/me/Job-Bored" }),
+      "/Users/me/Job-Bored/.jobbored-relay/credential.json",
+    );
+    assert.equal(
+      relayCredentialPath({
+        env: { JOBBORED_DESKTOP: "1", JOBBORED_HOME: "/Users/me/.jobbored", JOBBORED_RELAY_CREDENTIAL_PATH: "/tmp/x.json" },
+        repoRoot: "/bundle",
+      }),
+      "/Users/me/.jobbored/.jobbored-relay/credential.json",
+    );
+  });
+
+  it("the writer creates .gitignore only when absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "jobbored-cred-"));
+    try {
+      mkdirSync(join(dir, ".jobbored-relay"), { mode: 0o700 });
+      writeFileSync(join(dir, ".jobbored-relay", ".gitignore"), "keep-me\n");
+      writeRelayCredential({ workerName: "w", relayToken: "t".repeat(40) }, dir);
+      assert.equal(readFileSync(join(dir, ".jobbored-relay", ".gitignore"), "utf8"), "keep-me\n");
+      const fresh = mkdtempSync(join(tmpdir(), "jobbored-cred-fresh-"));
+      try {
+        writeRelayCredential({ workerName: "w", relayToken: "t".repeat(40) }, fresh);
+        assert.equal(readFileSync(join(fresh, ".jobbored-relay", ".gitignore"), "utf8"), "*\n");
+      } finally {
+        rmSync(fresh, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Relay deploy needs an explicit, separate opt-in", () => {
+  const STALE = { targetUrl: "https://old-cat.ngrok.app/webhook", relayToken: "x".repeat(40) };
+  const bootstrapOk = async () => ({
+    ok: true,
+    code: 0,
+    stdout: JSON.stringify({ tunnelPublicUrl: "https://new-fox.ngrok.app/", publicTargetUrl: "https://new-fox.ngrok.app/webhook", workerName: "w" }),
+    stderr: "",
+  });
+
+  function serverWithCounter() {
+    const counter = { deploys: 0 };
+    const server = createDevServer({
+      port: 18080,
+      logger: { log() {}, error() {} },
+      fixSetupDeps: {
+        bootstrapRunner: bootstrapOk,
+        // No previous bootstrap file; only a saved credential with a stale target.
+        readPreviousBootstrap: () => null,
+        readRelayCredential: () => STALE,
+        relayDeployRunner: async () => {
+          counter.deploys += 1;
+          return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, workerUrl: "https://r.workers.dev/" }), stderr: "" };
+        },
+      },
+    });
+    return { server, counter };
+  }
+
+  it("without the opt-in: zero deploys, ok with relayUpdateNeeded", async () => {
+    const { server, counter } = serverWithCounter();
+    for (const body of ["", "{}", JSON.stringify({ allowRelayDeploy: "yes" })]) {
+      const res = await request(server, { method: "POST", url: "/__proxy/fix-setup", body });
+      assert.equal(res.status, 200);
+      assert.equal(res.body.ok, true);
+      assert.equal(res.body.relayUpdateNeeded, true);
+      assert.equal(res.body.errorCode, "relay_update_needs_confirmation");
+      assert.match(res.body.message, /Cloudflare relay/);
+    }
+    assert.equal(counter.deploys, 0);
+  });
+
+  it("with the opt-in: exactly one deploy", async () => {
+    const { server, counter } = serverWithCounter();
+    const res = await request(server, {
+      method: "POST",
+      url: "/__proxy/fix-setup",
+      body: JSON.stringify({ allowRelayDeploy: true }),
+    });
+    assert.equal(res.body.relayRedeployed, true);
+    assert.equal(counter.deploys, 1);
+  });
+
+  async function runWizard(answer) {
+    const source = readFileSync(join(root, "discovery-wizard-local.js"), "utf8");
+    const questions = [];
+    const window = {
+      location: { hostname: "localhost" },
+      JobBoredDiscoveryWizard: {},
+      JobBoredDiscoveryHelpers: {},
+      setTimeout,
+      clearTimeout,
+      confirm: (question) => {
+        questions.push(question);
+        return /Cloudflare relay/.test(question) ? answer : true;
+      },
+    };
+    const posts = [];
+    let reads = 0;
+    const fetch = async (url, init = {}) => {
+      const path = String(url);
+      if (path === "discovery-local-bootstrap.json") {
+        reads += 1;
+        return reads === 1
+          ? { ok: false, status: 404, json: async () => ({}) }
+          : { ok: true, status: 200, json: async () => ({ localWebhookUrl: "http://127.0.0.1:8644/webhook", localHealthUrl: "http://127.0.0.1:8644/health", tunnelPublicUrl: "https://new-fox.ngrok.app/", publicTargetUrl: "https://new-fox.ngrok.app/webhook" }) };
+      }
+      if (path === "/__proxy/fix-setup") {
+        const optedIn = JSON.parse(init.body || "{}").allowRelayDeploy === true;
+        posts.push(optedIn);
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            optedIn
+              ? { ok: true, relayRedeployed: true, bootstrap: {} }
+              : { ok: true, relayUpdateNeeded: true, errorCode: "relay_update_needs_confirmation", message: "Confirm the Cloudflare relay update.", bootstrap: {} },
+        };
+      }
+      throw new Error(`unexpected fetch: ${path}`);
+    };
+    vm.runInNewContext(source, { window, fetch, URL, AbortController, console: { warn() {}, error() {}, log() {} } }, { filename: "discovery-wizard-local.js" });
+    await window.JobBoredDiscoveryWizard.local.runLocalWizardAction("local_bootstrap_refresh", { snapshot: {}, wizardState: {} });
+    return { questions, posts };
+  }
+
+  it("the wizard asks a separate question naming the Cloudflare relay, then opts in", async () => {
+    const yes = await runWizard(true);
+    const relayQuestion = yes.questions.find((q) => /Cloudflare relay/.test(q));
+    assert.ok(relayQuestion, `asked: ${JSON.stringify(yes.questions)}`);
+    assert.match(relayQuestion, /Update your Cloudflare relay so it points at the new address\?/);
+    assert.deepEqual(yes.posts, [false, true]);
+
+    const no = await runWizard(false);
+    assert.deepEqual(no.posts, [false], "declining never sends the opt-in");
   });
 });

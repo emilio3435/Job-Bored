@@ -309,6 +309,35 @@
     return true;
   }
 
+  const RELAY_UPDATE_QUESTION =
+    "Update your Cloudflare relay so it points at the new address? This changes your relay on Cloudflare, not just this computer.";
+
+  /** Explicit yes only; with no way to ask, the answer is no. */
+  function confirmRelayUpdate() {
+    if (typeof window !== "undefined" && typeof window.confirm === "function") {
+      try {
+        return !!window.confirm(RELAY_UPDATE_QUESTION);
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  async function postFixSetup(allowRelayDeploy) {
+    const res = await fetch("/__proxy/fix-setup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: allowRelayDeploy ? JSON.stringify({ allowRelayDeploy: true }) : "{}",
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: !!(res.ok && data && data.ok),
+      status: res.status,
+      ...(data && typeof data === "object" ? data : {}),
+    };
+  }
+
   async function requestLocalAutoSetup() {
     if (!isLocalDashboard()) {
       return {
@@ -332,17 +361,18 @@
       };
     }
     try {
-      const res = await fetch("/__proxy/fix-setup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const data = await res.json().catch(() => ({}));
-      return {
-        ok: !!(res.ok && data && data.ok),
-        status: res.status,
-        ...(data && typeof data === "object" ? data : {}),
-      };
+      const first = await postFixSetup(false);
+      // Updating the Cloudflare relay is a remote change, so the dev server
+      // never does it on this request. Ask separately, naming it, and only
+      // then re-run with the explicit opt-in.
+      if (
+        first.relayUpdateNeeded &&
+        first.errorCode === "relay_update_needs_confirmation" &&
+        confirmRelayUpdate()
+      ) {
+        return await postFixSetup(true);
+      }
+      return first;
     } catch (err) {
       return {
         ok: false,
@@ -1066,6 +1096,7 @@
     hydrateLocalBootstrapState: fetchLocalBootstrapState,
     fetchLocalBootstrapState,
     describeLocalSetupFailure,
+    RELAY_UPDATE_QUESTION,
     detectNgrokLocalApi: probeNgrokLocalApi,
     probeNgrokLocalApi,
     probeLocalHealthUrl,

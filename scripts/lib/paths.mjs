@@ -152,18 +152,17 @@ export function tlsCacheDir({
 
 /**
  * The deployed relay's owner-only credential (.jobbored-relay/credential.json).
- * JOBBORED_RELAY_CREDENTIAL_PATH wins; the desktop app keeps it under
- * ~/.jobbored (its bundle is read-only); source mode keeps it at the repo
- * root, as it always was. The deploy (writer) and the dashboard token route
- * (reader) both resolve it here.
+ * The desktop app keeps it under ~/.jobbored (its bundle is read-only);
+ * source mode keeps it at the repo root, as it always was. There is no
+ * override: the bearer must stay in this private, never-served location.
+ * The deploy (writer) and the dashboard token route (reader) both resolve
+ * it here.
  */
 export function relayCredentialPath({
   env = process.env,
   repoRoot = "",
   cwd = process.cwd(),
 } = {}) {
-  const explicit = clean(env.JOBBORED_RELAY_CREDENTIAL_PATH);
-  if (explicit) return expandUserPath(explicit, { cwd });
   if (isDesktopRuntime(env)) {
     return join(jobBoredHomeFrom(env, cwd), ".jobbored-relay", "credential.json");
   }

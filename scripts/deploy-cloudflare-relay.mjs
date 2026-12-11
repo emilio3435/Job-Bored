@@ -898,7 +898,9 @@ function writeRelayCredential(relay, root = repoRoot) {
   const file = relayCredentialPath(root);
   const dir = dirname(file);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(dir, ".gitignore"), "*\n");
+  // Create the ignore file only when absent: never replace one someone kept.
+  const ignoreFile = join(dir, ".gitignore");
+  if (!existsSync(ignoreFile)) writeFileSync(ignoreFile, "*\n");
   writeFileSync(file, JSON.stringify(relay, null, 2) + "\n", { mode: 0o600 });
   chmodSync(file, 0o600);
   return file;
