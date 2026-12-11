@@ -479,13 +479,21 @@ export function createPipelineWriter(
     leads: NormalizedLead[],
     accessToken: string,
   ): Promise<PipelineWriteResult> {
+    const isGridLimit = (error: unknown) =>
+      error instanceof SheetsHttpError && error.status === 400 &&
+      /grid limits|exceeds|out of bounds/i.test(error.body || error.message);
+    // An A–Y grid (from before Work Mode) has no Z: read what it holds, and
+    // the header upgrade below grows it.
     const headerValues = await getSheetValues(
       sheetId,
       `${sheetName}!A1:Z1`,
       accessToken,
       fetchImpl,
       retry,
-    );
+    ).catch((error) => {
+      if (!isGridLimit(error)) throw error;
+      return getSheetValues(sheetId, `${sheetName}!A1:Y1`, accessToken, fetchImpl, retry);
+    });
     // A legacy grid may end at Z. Read extensions separately so a missing
     // grid can be grown below without making the initial header read fail.
     try {
