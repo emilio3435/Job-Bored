@@ -39,8 +39,8 @@ scheduling, ship the search improvements on their own.**
 
 | What | Where | Status |
 |---|---|---|
-| Search quality for Find jobs: 2a-1 grounded web default, 2a Google Jobs by title, 2d title cleaner (keeps role words; named companies are a preference), 2f honest run labels | this branch, `feat/discovery-search-quality` (from main) | scope `discovery-search-quality`: 3 rounds used, narrowed by Emilio, verification round pending |
-| 2c keep-and-flag remote not stated, 2d adjacent growth-title list, 2e why-picked Notes | `feat/discovery-search-quality-followup` (580e8726) | deferred (Emilio, 2026-12-10); new scope with 3 fresh rounds; carries Sol r3 B4, B5, B18, B19 and the r3 ship-later items as open |
+| Ship now: 2a-1 grounded web default, 2a Google Jobs by title (with B9, B10, B22 repairs), 2f honest run labels (with B12 repair) | `feat/discovery-search-quality` (from main) | Emilio cut to these after the follow-up scope's 3 rounds (2026-12-11); one verification round pending |
+| Parked for a spec-first redesign: 2c keep-and-flag remote not stated, 2d title cleaner + adjacent growth titles, 2e why-picked Notes | `feat/discovery-search-quality-followup` (2260cc5a) | carries r3 B4, B8, B18, B19, B25, B26 as open; restart as a new scope only after a written spec for remote-denial, title-suffix and role-claim rules |
 | Stage 1: profile-driven scheduled runs, launchd retirement, one-sheet rule; plus scheduled-run parts of Stage 2 (runner sends `mergedUserProfile`, 2b `companyScope`) | `fix/discovery-streamline` (837e1ef0) and `feat/discovery-better-leads` | deferred to the scheduling program; carried open ids listed above |
 | Desktop daily timer, day record, status UI | `feat/desktop-daily-timer` (31bcea16) | deferred to the scheduling program; carries v2-B3, v2-B4, v2-B12, v2-B14, v2-B16, v2-B17, v2-B18, B14/B18 as open |
 
@@ -118,6 +118,68 @@ versions again; the follow-up branch `feat/discovery-search-quality-followup`
 at 580e8726 holds them with every repair so far. Kept: 2a-1, 2a (B9, B10
 repairs), 2d title cleaner (B8 repair) and AI-prompt wording, 2f (B12
 repair). Next: one Sol verification round on the narrowed revision.
+
+Verification round on the narrowed revision 24054daf: BLOCK, 3 blocking
+(B8 `Director — SEO` loses "SEO" as a region code, and `Clinical Analyst -
+San Diego, CA` keeps the city and matches a "San Diego Market Manager"
+target; B10 `Director of Growth Finance` gets marketing queries; B12 a
+grounded-search zero-result advisory plus a Sheet duplicate warning reads
+`source_degraded`). **Emilio's decision (2026-12-10): ship nothing now; fold
+the narrowed release and the deferred features into one follow-up scope
+`discovery-search-followup` with 3 fresh rounds on
+`feat/discovery-search-quality-followup`.**
+
+### Sol ledger, scope `discovery-search-followup`
+
+Carried open at start: B4, B5, B18, B19 (from r3 on 580e8726) and B8, B10,
+B12 (from the verification round). Also carried as ship-later: r3 notes
+(peripheral query expansion, legacy remote-policy backlog, older backlog
+rows with fit-prose remote, `Director - SEO, SEM`, "This is a work-from-home
+position" read as unstated, ranking-comment nit).
+
+Round 1 on 8c8ff9e0: FIX-THEN-PASS, 7 blocking. Fixed: B5, B10, B12. Still
+open and repaired after r1: B4 (negation after the remote wording, "Working
+remotely is not allowed"), B8 (a bare city or lowercase state suffix; the
+cleaner now drops a suffix unless it carries role words, an acronym or a
+specialty list, as main always dropped it), B18 (`lead` is not leadership
+level; accounting and real estate excluded, checked against the full title),
+B19 (a role match needs every target-role word in the title; a web-search
+query is named only when exactly one ran). New and repaired: B20 (unstated
+leads sit out the first selection so they cannot use a company's limit),
+B21 (new rows show "Remote not stated" in Tags; existing rows never take
+it), B22 (a target's own searches come before adjacent titles). Ship-later:
+legacy `remotePolicy: remote` backlog prefilter, older fit-prose remote
+buckets, "work-from-home position" read as unstated, `Marketing Manager`
+ladder variants; nit: inner query-loop indentation.
+
+Round 2 on 15aba228: FIX-THEN-PASS, 6 blocking. Fixed: B20, B21, B22.
+Repaired after r2, each as a class rather than the quoted phrase: B4 (any
+sentence that mentions remote work and negates it denies remote, in the
+shared prefilter and mirrored in the dashboard's leads-core.js), B8 (a
+trailing suffix is kept only for role words, specialty words or an acronym
+list; "SAN DIEGO" and "San Diego, California" drop), B18 (junior and
+support titles, M&A and mergers never join through the growth rule), B19
+(seniority words count; a junior title never claims a match). New and
+repaired: B23 (a confirmed-remote posting seen before outranks a new
+unstated one), B24 (a later confirmed-remote sighting clears a stale
+marker from Tags). Also fixed the ship-later doc drift (changelog and
+scoring contract now describe the Tags marker). Ship-later still open:
+legacy backlog prefilter, older fit-prose remote buckets, "work-from-home
+position" read as unstated, `Marketing Manager` ladder variants, older
+profiles holding `groundedWebEnabled: false`, the warning summary omitting
+a 429, the cap log counting deferred leads; nit: loop indentation.
+
+Round 3 on 2260cc5a: BLOCK, 6 blocking. Fixed: B23, B24. Open: B25
+(new-from-fix: the B24 Tags cleanup rewrites populated Tags cells, so a
+formula becomes text), B4 ("Work-from-home is prohibited", "Telework
+eligible? No."), B26 (deduplication keeps a copy without the remote
+evidence before remote-first selection), B18 (reporting lines, corporate
+development), B8 ("BANGOR, MAINE" read as acronyms), B19 ("Executive
+Secretary to the Director of ..."). **Emilio's decision (2026-12-11): ship
+only 2a-1, 2a and 2f on `feat/discovery-search-quality` after one
+verification round; park 2c, 2d and 2e for a spec-first redesign.** The
+text heuristics kept yielding new phrasings each round, so the next
+attempt starts from a written rule set, not more patches.
 
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for

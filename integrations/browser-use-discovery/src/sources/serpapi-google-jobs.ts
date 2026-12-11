@@ -239,7 +239,9 @@ function buildQueries(
   for (const group of groups) {
     queries = [];
     seen.clear();
-    for (const role of group) {
+    let ownCount = 0;
+    for (const [roleIndex, role] of group.entries()) {
+    if (roleIndex === 1) ownCount = queries.length;
     const broadenedRole = broadenRoleQuery(role);
     const keywordFocus = includeKeywords.slice(0, 2);
     const seniority = normalizeSeniority(profile.seniority || "");
@@ -299,14 +301,21 @@ function buildQueries(
       }
     }
     }
-    // The group's first query is its target title's own search; it always
-    // leads, so every target title is searched. Only the rest of the
-    // ladder rotates by the daily seed (review r1 B9).
+    if (group.length === 1) ownCount = queries.length;
+    // The target title's own search leads, then the rest of its own ladder,
+    // then adjacent titles, so adjacents never use up the target's
+    // exact-title coverage (r1 B9, B22). Each part rotates by the daily seed.
     if (queries.length) {
+      const own = queries.slice(0, ownCount);
+      const adjacent = queries.slice(ownCount);
       const headKey = (locationSuffix ? `${group[0]} ${locationSuffix}` : `${group[0]} remote`).toLowerCase();
-      const headIndex = Math.max(0, queries.findIndex((query) => query.toLowerCase() === headKey));
-      const rest = queries.filter((_query, index) => index !== headIndex);
-      perRole.push([queries[headIndex], ...applySeededQueryOrder(rest, options.querySeed)]);
+      const headIndex = Math.max(0, own.findIndex((query) => query.toLowerCase() === headKey));
+      const ownRest = own.filter((_query, index) => index !== headIndex);
+      perRole.push([
+        ...(own.length ? [own[headIndex]] : []),
+        ...applySeededQueryOrder(ownRest, options.querySeed),
+        ...applySeededQueryOrder(adjacent, options.querySeed),
+      ]);
     }
   }
 
@@ -435,7 +444,7 @@ export function expandRoleCandidates(inputRoles: string[], seniority = ""): stri
     isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
   for (const role of roles) {
     const normalized = role.toLowerCase();
-    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets/.test(normalized)) {
+    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate/.test(normalized)) {
       for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
       continue;
     }

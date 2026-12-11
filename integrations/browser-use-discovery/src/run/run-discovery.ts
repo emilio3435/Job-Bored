@@ -2562,6 +2562,7 @@ export async function runDiscovery(
     loopCounters,
     warnings,
     config.effectiveSources,
+    lifecycleWarnings,
   );
   const logError = resolveDiscoveryRunLogError({
     status: logStatus,
@@ -4162,6 +4163,12 @@ export function classifyFailureReason(
   loopCounters: LoopCounters,
   warnings: string[],
   effectiveSources: SupportedSourceId[],
+  /**
+   * The warnings that decided the lifecycle state (advisories such as a
+   * zero-result grounded search are already left out). Only these can
+   * blame a source; defaults to `warnings`.
+   */
+  degradingWarnings: string[] = warnings,
 ): { reasonCode?: string; reasonMessage?: string; failureClass?: LoopFailureClass } {
   // Success: no failure attribution needed
   if (lifecycleState === "completed") {
@@ -4204,7 +4211,9 @@ export function classifyFailureReason(
     // Warnings the Sheet writer raised (a possible duplicate to review) are
     // not a source problem; only blame sources when one of theirs is present.
     const sheetWarnings = new Set(writeResult.warnings || []);
-    const sourceWarnings = warnings.filter(
+    // Advisories and intentional opt-outs are not source problems either
+    // (verify-round B12).
+    const sourceWarnings = degradingWarnings.filter(
       (warning) => !sheetWarnings.has(warning) && !isInformationalLifecycleWarning(warning),
     );
     return {

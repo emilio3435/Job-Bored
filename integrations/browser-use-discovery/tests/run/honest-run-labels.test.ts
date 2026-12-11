@@ -73,6 +73,16 @@ test("2f: an intentional opt-out is not a source failure either (r2 B12)", () =>
   );
 });
 
+test("2f: an advisory left out of the lifecycle does not blame a source (verify B12)", () => {
+  const dup = "Possible duplicate: Head of Growth at Acme resembles Pipeline row 3";
+  const advisory = "Grounded web search returned no results for query 2.";
+  assert.equal(
+    classifyFailureReason("partial", { ...write(1), warnings: [dup] }, counters(), [advisory, dup], ["greenhouse"] as any, [dup])
+      .failureClass,
+    "sheet_review",
+  );
+});
+
 test("2f: nothing saved keeps the existing diagnoses", () => {
   assert.equal(
     classifyFailureReason("partial", write(0), counters(), [], ["greenhouse"] as any).failureClass,
