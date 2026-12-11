@@ -58,6 +58,22 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
       "marketing lead",
       "marketing manager",
       "marketing operations",
+      // Stage 2d: adjacent growth/acquisition titles a performance-marketing
+      // director also fits.
+      "head of growth",
+      "vp of growth",
+      "vp growth",
+      "director of growth",
+      "growth lead",
+      "user acquisition",
+      "acquisition marketing",
+      "customer acquisition",
+      "paid social",
+      "paid search",
+      "digital marketing",
+      "media buying",
+      "director of marketing",
+      "marketing director",
     ],
   },
   {
@@ -533,7 +549,9 @@ function buildAiMatchPrompt(
     (keyword) => !excludeScopes.anywhere.includes(keyword),
   );
   return [
-    `Company target set: ${run.config.companies.map((company) => company.name).join(", ")}`,
+    // Stage 2d: a preference, not a requirement. The old "Company target
+    // set" wording made the model reject good roles as "not in target set".
+    `Companies the user named (a preference; a strong role at another company still qualifies): ${joinOrAny(run.config.companies.map((company) => company.name))}`,
     `Target roles: ${joinOrAny(run.config.targetRoles)}`,
     `Include keywords: ${joinOrAny(run.config.includeKeywords)}`,
     `Exclude keywords (job title only): ${joinOrAny(titleOnlyExcludes)}`,
@@ -836,11 +854,43 @@ function extractLocationFromTitle(title: string): string {
   return "";
 }
 
+/**
+ * True when a trailing title segment reads as a place or work mode
+ * ("Remote", "New York, NY", "US", "EMEA"), not part of the role
+ * ("Performance Marketing", "Paid Social").
+ */
+export function isLocationLikeTitleSegment(segment: string): boolean {
+  const text = cleanText(segment);
+  if (!text) return false;
+  if (/,/.test(text)) return true; // "Austin, TX", "Remote, US"
+  return /\b(remote|hybrid|on-?site|in[- ]office|anywhere|worldwide|global|usa?|united states|u\.s\.|uk|united kingdom|canada|emea|apac|latam|europe|americas|north america|nyc|new york|san francisco|sf bay area|bay area|london|toronto|chicago|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas)\b/i.test(
+    text,
+  );
+}
+
+/**
+ * The title without a trailing location: "Senior Director - Performance
+ * Marketing (Remote)" -> "Senior Director - Performance Marketing". A
+ * trailing " - X" / " | X" / "(X)" is dropped only when X reads as a place or
+ * work mode; before Stage 2d any trailing segment was dropped, which cut
+ * "Senior Director - Performance Marketing" down to "Senior Director".
+ */
 function cleanTitleForMatching(title: string): string {
-  return cleanText(title)
-    .replace(/\(([^()]{2,80})\)\s*$/g, "")
-    .replace(/\s[-|]\s([^-|]{2,80})$/g, "")
-    .trim();
+  let out = cleanText(title);
+  for (let i = 0; i < 2; i += 1) {
+    const paren = out.match(/\s*\(([^()]{2,80})\)\s*$/);
+    if (paren && isLocationLikeTitleSegment(paren[1])) {
+      out = out.slice(0, paren.index).trim();
+      continue;
+    }
+    const dash = out.match(/\s[-|–—]\s([^-|–—]{2,80})$/);
+    if (dash && isLocationLikeTitleSegment(dash[1])) {
+      out = out.slice(0, dash.index).trim();
+      continue;
+    }
+    break;
+  }
+  return out.trim();
 }
 
 function findMatchedPhrases(haystack: string, phrases: string[]): string[] {
