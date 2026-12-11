@@ -241,6 +241,13 @@
   box-shadow: none;
 }
 
+/* The selected tab's "no offset shadow" above out-ranks the shared focus
+   rule, so its ring is restated here (lane U). */
+.oneflow-voice .oneflow-voice__tab[aria-selected="true"]:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
 .oneflow-voice .oneflow-voice__panel {
   display: grid;
   gap: var(--jb-space-4, 16px);

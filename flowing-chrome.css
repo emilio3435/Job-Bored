@@ -636,6 +636,12 @@ body.jb-v2 .page-nav__pill.is-active {
     box-shadow var(--jb-transition-base);
   box-shadow: none;
 }
+/* The rule above clears the shadow at the same specificity as the pill's
+   focus ring; restate the ring for the active pill (lane U). */
+body.jb-v2 .page-nav__pill.is-active:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
 
 /* ════════════════════════════════════════════════════════
    UX01 C18 — views, not one long scroll

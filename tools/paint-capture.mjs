@@ -53,7 +53,7 @@ import { applyOps, deriveNodes } from "../server/materials-nodes.mjs";
 /* ------------------------------------------------------------------ */
 
 function parseArgs(argv) {
-  const out = { out: "", only: [], theme: "", widths: [1440, 390], list: false };
+  const out = { out: "", only: [], theme: "", widths: [1440, 390], list: false, focusAudit: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -68,6 +68,7 @@ function parseArgs(argv) {
     else if (arg === "--widths") {
       out.widths = next().split(",").map((s) => Number.parseInt(s, 10)).filter((n) => n > 0);
     } else if (arg === "--list") out.list = true;
+    else if (arg === "--focus-audit") out.focusAudit = true;
     else if (arg === "--help" || arg === "-h") out.help = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -696,6 +697,44 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * --focus-audit: after the shot, give every visible control keyboard focus
+ * and report the ones whose :focus-visible state draws no ring (no outline of
+ * 2px or more and no box-shadow that differs from the resting one).
+ */
+async function auditFocusRings(page) {
+  await page.keyboard.press("Tab").catch(() => {});
+  return page.evaluate(() => {
+    const sel = 'button, [role="button"], [role="tab"], [role="switch"], a[href], summary, input[type="checkbox"], input[type="radio"], select';
+    const seen = new Set();
+    const misses = [];
+    let checked = 0;
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.getClientRects().length || el.closest("[hidden], [inert]")) continue;
+      if (document.activeElement === el) el.blur();
+      const cs0 = getComputedStyle(el);
+      if (cs0.visibility === "hidden" || cs0.display === "none") continue;
+      if (el.disabled || el.tabIndex < 0 && !el.matches("[role=tab]")) continue;
+      const rest = { shadow: cs0.boxShadow };
+      el.focus({ preventScroll: true });
+      if (document.activeElement !== el) continue;
+      const cs = getComputedStyle(el);
+      const fv = el.matches(":focus-visible");
+      const outline = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 2;
+      const shadow = cs.boxShadow !== "none" && cs.boxShadow !== rest.shadow;
+      checked += 1;
+      if (fv && (outline || shadow)) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+      const key = el.tagName.toLowerCase() + (cls ? "." + cls : "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      misses.push({ key, text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 40), fv });
+    }
+    document.activeElement?.blur?.();
+    return { checked, misses };
+  });
+}
+
 async function captureOne(browser, surface, width, opts) {
   const viewport = { width, height: HEIGHTS[width] || 900 };
   const context = await browser.newContext({
@@ -742,7 +781,8 @@ async function captureOne(browser, surface, width, opts) {
       await page.screenshot({ ...shotOpts, fullPage: result.fullPage !== false });
     }
     const notes = [result.note, pageErrors.length ? `page errors: ${pageErrors.join(" | ")}` : ""].filter(Boolean);
-    return { id: surface.id, width, file, ok: true, note: notes.join("; ") };
+    const focus = opts.focusAudit ? await auditFocusRings(page) : undefined;
+    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}) };
   } catch (err) {
     const msg = String(err && err.message ? err.message : err).split("\n")[0].slice(0, 300);
     return { id: surface.id, width, file: null, ok: false, note: msg };
@@ -788,7 +828,7 @@ async function main() {
     const ctx = { baseUrl: app.baseUrl, scribeModel: scribeModel() };
     for (const width of args.widths) {
       for (const surface of surfaces) {
-        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx });
+        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit });
         shots.push(shot);
         console.log(`${shot.ok ? "ok  " : "FAIL"} ${String(width).padStart(4)} ${surface.id}${shot.ok ? "" : `  ${shot.note}`}`);
       }

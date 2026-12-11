@@ -96,6 +96,17 @@ jb-scribe.scribe .scribe__btn--ghost:active:not([aria-disabled="true"]) { backgr
 jb-scribe.scribe .scribe__btn--small { min-height: 36px; padding: 0 var(--jb-space-3); }
 jb-scribe.scribe [aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
 jb-scribe.scribe .scribe__btn[aria-disabled="true"] { box-shadow: none; }
+/* Focus ring wins over every resting, pop and edge-only shadow above. Those
+   rules out-rank the sheet-wide :focus-visible, so the ring is restated here
+   for each button family (lane U). */
+jb-scribe.scribe .scribe__btn:focus-visible,
+jb-scribe.scribe .scribe__btn[aria-disabled="true"]:focus-visible,
+jb-scribe.scribe .scribe__recover [data-action]:focus-visible,
+jb-scribe.scribe .scribe__status-action:focus-visible { box-shadow: var(--jb-shadow-focus); }
+jb-scribe.scribe .scribe__btn--primary:not([aria-disabled="true"]):focus-visible,
+jb-scribe.scribe .scribe__recover [data-action="review-request"]:focus-visible,
+jb-scribe.scribe .scribe__recover [data-action="continue-request"]:focus-visible,
+jb-scribe.scribe .scribe__status-action:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 @media (prefers-reduced-motion: reduce) {
   jb-scribe.scribe .scribe__btn { transition: none; }
   jb-scribe.scribe .scribe__btn:is(:hover, :active) { transform: none; }

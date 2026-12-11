@@ -1787,6 +1787,13 @@ body.jb-v2 [data-region="pipeline"] .pipe-closed .pipe-col--closed[data-drop-act
   box-shadow: 0 0 0 2px var(--pipe-stage);
 }
 
+/* The chip rules above clear box-shadow at a higher specificity than the
+   column toggle's focus ring; restate it for the chip (lane U). */
+body.jb-v2 [data-region="pipeline"] .pipe-closed .pipe-col--closed[data-stage] .pipe-closed__chip:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
 @media (pointer: coarse) {
   body.jb-v2 [data-region="pipeline"] .pipe-closed .pipe-col--closed[data-stage] .pipe-closed__chip {
     min-height: var(--jb-touch-min, 44px);
