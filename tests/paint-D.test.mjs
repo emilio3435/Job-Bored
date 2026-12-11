@@ -51,8 +51,8 @@ describe("PAINT D · claim 1: zero colour literals in the dossier sheets", () =>
 describe("PAINT D · claim 2: objects follow the Fresh ink recipe", () => {
   const edged = [
     ["role-case.css", ".case", "--jb-shadow-rest"],
-    ["role-case.css", ".case .case__btn", "--jb-shadow-pop"],
-    ["workflow-ui.css", ".case--workflow :is(button.case__btn, .case__btn:disabled, .case__doc-open)", "--jb-shadow-pop"],
+    ["role-case.css", ".case .case__btn", "--jb-shadow-rest"],
+    ["workflow-ui.css", ".case--workflow :is(button.case__btn, .case__btn:disabled, .case__doc-open)", "--jb-shadow-rest"],
   ];
   for (const [f, sel, shadow] of edged) {
     it(sel + " has the ink edge and " + shadow, () => {
@@ -61,8 +61,20 @@ describe("PAINT D · claim 2: objects follow the Fresh ink recipe", () => {
       assert.match(body, new RegExp("var\\(" + shadow + "\\)"), sel + " " + shadow);
     });
   }
+  it("shadow hierarchy: only the main action wears the dark pop shadow", () => {
+    assert.match(rulesFor("role-case.css", ".case .case__btn--primary"), /box-shadow: var\(--jb-shadow-pop\)/);
+    assert.match(rulesFor("workflow-ui.css", ".case--workflow :is(.case__btn--primary, .case__btn[data-tone=\"primary\"], .case__doc-open)"), /box-shadow: var\(--jb-shadow-pop\)/);
+    assert.match(rulesFor("role.css", ".brief-materials__btn--primary"), /box-shadow: var\(--jb-shadow-pop\)/);
+    assert.match(rulesFor("role.css", ".brief-materials__btn"), /box-shadow: var\(--jb-shadow-rest\)/);
+    assert.match(rulesFor("role-case.css", ".case .case__btn--icon"), /box-shadow: none/);
+    for (const [f, sel] of [["role-case.css", ".case .case__seg-b"], ["workflow-ui.css", ".case--workflow .case__seg-b"]]) {
+      const body = rulesFor(f, sel);
+      assert.match(body, /var\(--jb-edge-w\) solid var\(--jb-edge\)/, sel + " has the ink edge");
+      assert.doesNotMatch(body, /--jb-shadow-(?:rest|pop|lift)/, sel + " has no offset shadow");
+    }
+  });
   it("pressable dossier buttons lift on hover and press into the shadow", () => {
-    assert.match(rulesFor("role-case.css", ".case .case__btn:hover:not(:disabled)"), /--jb-shadow-lift/);
+    assert.match(rulesFor("role-case.css", ".case .case__btn--primary:hover:not(:disabled)"), /--jb-shadow-lift/);
     assert.match(rulesFor("role-case.css", ".case .case__btn:active:not(:disabled)"), /--jb-shadow-pressed/);
   });
   it("nested groups sit on a hairline, not a second edge (edge budget)", () => {

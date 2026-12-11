@@ -841,7 +841,7 @@ body.jb-v2 .brief-materials {
   border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   letter-spacing: normal;
   text-transform: none;
@@ -852,6 +852,9 @@ body.jb-v2 .brief-materials {
   transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 .brief-materials__btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+}
+.brief-materials__btn--primary:hover:not(:disabled) {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
   box-shadow: var(--jb-shadow-lift);
 }
@@ -866,6 +869,7 @@ body.jb-v2 .brief-materials {
   background: var(--jb-action);
   color: var(--jb-on-action);
   border: var(--jb-edge-w) solid var(--jb-edge);
+  box-shadow: var(--jb-shadow-pop);
 }
 .brief-materials__btn--primary:hover {
   background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));

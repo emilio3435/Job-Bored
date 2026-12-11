@@ -136,17 +136,20 @@ body.jb-v2 [data-region="role"] .case .case__docket { position: sticky; top: var
   body.jb-v2 [data-region="role"] .case .case__docket { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 }
 body.jb-v2 [data-region="role"] .case .case__docket-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-body.jb-v2 [data-region="role"] .case .case__btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--jb-space-2); box-sizing: border-box; min-height: 36px; padding: 0 14px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); background: var(--jb-paper); box-shadow: var(--jb-shadow-pop); cursor: pointer; font: 600 var(--jb-type-small)/1 var(--jb-font-body); letter-spacing: normal; text-transform: none; color: var(--jb-navy); white-space: nowrap; transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast), color var(--jb-transition-fast); }
-body.jb-v2 [data-region="role"] .case .case__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
-body.jb-v2 [data-region="role"] .case .case__btn--icon { width: 36px; padding: 0; font-size: 15px; line-height: 1; color: var(--jb-ink-2); }
-body.jb-v2 [data-region="role"] .case .case__btn:hover:not(:disabled) { transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1)); box-shadow: var(--jb-shadow-lift); background: var(--jb-paper-2); }
+body.jb-v2 [data-region="role"] .case .case__btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--jb-space-2); box-sizing: border-box; min-height: 36px; padding: 0 14px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); background: var(--jb-paper); box-shadow: var(--jb-shadow-rest); cursor: pointer; font: 600 var(--jb-type-small)/1 var(--jb-font-body); letter-spacing: normal; text-transform: none; color: var(--jb-navy); white-space: nowrap; transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast), color var(--jb-transition-fast); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+body.jb-v2 [data-region="role"] .case .case__btn--icon { width: 36px; padding: 0; font-size: 15px; line-height: 1; color: var(--jb-ink-2); box-shadow: none; }
+body.jb-v2 [data-region="role"] .case .case__btn:hover:not(:disabled) { transform: translate(-1px, -1px); background: var(--jb-paper-2); }
+body.jb-v2 [data-region="role"] .case .case__btn--icon:hover:not(:disabled) { transform: none; color: var(--jb-ink); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary:hover:not(:disabled) { transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1)); box-shadow: var(--jb-shadow-lift); }
 body.jb-v2 [data-region="role"] .case .case__btn:active:not(:disabled) { transform: translate(var(--jb-press-shift), var(--jb-press-shift)); box-shadow: var(--jb-shadow-pressed); }
 @media (prefers-reduced-motion: reduce) {
   body.jb-v2 [data-region="role"] .case .case__btn:hover:not(:disabled),
   body.jb-v2 [data-region="role"] .case .case__btn:active:not(:disabled) { transform: none; }
 }
 body.jb-v2 [data-region="role"] .case .case__btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); color: var(--jb-on-action); }
-body.jb-v2 [data-region="role"] .case .case__btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+body.jb-v2 [data-region="role"] .case .case__btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 /* The in-flight run, mirrored from the same manifest the ledger row reads.
    While a draft is running this is the only place the reader has to look —
    the fix for materials state having two homes that did not agree. */
@@ -440,7 +443,7 @@ body.jb-v2 [data-region="role"] .case .case__date input.case__v--edit[value=""] 
    stays a ledger line; the ::after stretches the hit area to the 44px the
    a11y floor asks for without growing the chip. */
 body.jb-v2 [data-region="role"] .case .case__seg { display: inline-flex; gap: 4px; }
-body.jb-v2 [data-region="role"] .case .case__seg-b { position: relative; min-height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: var(--jb-radius-xs); background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
+body.jb-v2 [data-region="role"] .case .case__seg-b { position: relative; min-height: 28px; padding: 0 10px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-xs); background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
 body.jb-v2 [data-region="role"] .case .case__seg-b::after { content: ""; position: absolute; inset: -8px 0; min-height: 44px; }
 body.jb-v2 [data-region="role"] .case .case__seg-b--on { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
 body.jb-v2 [data-region="role"] .case .case__seg-b:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
