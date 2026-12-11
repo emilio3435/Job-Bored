@@ -1,0 +1,25 @@
+#!/bin/bash
+# Final integrated floor for PAINT, run on the M1 (pinned Playwright Chromium lives there).
+# Regenerates only the screenshot baselines the repaint changed and prints them as a base64 tarball.
+set -u
+D=.paint-floor; mkdir -p $D
+npm ci > $D/ci.txt 2>&1; echo "NPM_CI_EXIT=$?"
+npm --prefix server ci > $D/ci-server.txt 2>&1; echo "SERVER_CI_EXIT=$?"
+npm run lint:repo > $D/lint.txt 2>&1; echo "LINT_EXIT=$?"; tail -1 $D/lint.txt
+npm run typecheck:repo > $D/typecheck.txt 2>&1; echo "TYPECHECK_EXIT=$?"
+npm test > $D/unit.txt 2>&1; echo "TEST_EXIT=$?"
+grep -E "^ℹ (tests|pass|fail|skipped|todo)" $D/unit.txt | tr '\n' ' '; echo
+grep -E "^✖" $D/unit.txt | sed -E 's/ \([0-9.]+ms\)//' | sort -u
+npm run test:contract:all > $D/contract.txt 2>&1; echo "CONTRACT_EXIT=$?"
+for s in smoke journey onboarding; do
+  npm run test:e2e-$s > $D/e2e-$s.txt 2>&1; echo "SUITE_${s}_EXIT=$?"
+  grep -E "^ +[0-9]+ (passed|failed|flaky|skipped|did not run)" $D/e2e-$s.txt
+  grep -E "^ +[0-9]+\) " $D/e2e-$s.txt | sort -u | head -20
+done
+npm run test:e2e-visual -- --update-snapshots=changed > $D/e2e-visual.txt 2>&1; echo "SUITE_visual_EXIT=$?"
+grep -E "^ +[0-9]+ (passed|failed|flaky|skipped|did not run)" $D/e2e-visual.txt
+grep -E "^ +[0-9]+\) " $D/e2e-visual.txt | sort -u | head -20
+echo "SNAPSHOT_STATUS:"; git status --short tests | head -40
+echo "<<<SNAPSHOTS-BEGIN"
+tar czf - tests/e2e-visual/*-snapshots | base64 -b 76
+echo "SNAPSHOTS-END>>>"
