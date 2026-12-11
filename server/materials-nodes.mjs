@@ -255,6 +255,10 @@ export function applyOps(model, ops, { scope = "all", plainTextOpIds = [], befor
   if (!Array.isArray(ops) || !Array.isArray(scope) && scope !== "all") throw new MaterialsEditError("invalid_model", "invalid edit batch or scope");
   const base = validateRenderModel(model);
   if (!base.ok) throw new MaterialsEditError("invalid_model", base.errors.join("; "));
+  // A letter under three paragraphs was never editable here: the render-model
+  // schema refused it until it also admitted shorter workflow letters.
+  const baseLetter = model.documents?.coverLetter;
+  if (baseLetter && baseLetter.paragraphs.length < 3) throw new MaterialsEditError("invalid_model", `letter has ${baseLetter.paragraphs.length} paragraphs; expected 3–4`);
   const out = structuredClone(model);
   const tokens = metricTokens(model);
   const seen = new Set();

@@ -124,7 +124,7 @@ test("joins independent checks and preserves approval for an unchanged form whil
   const nextHandoff = composeWorkflowHandoff({ role, dossier, form: changed, packet, audit });
   assert.equal(nextHandoff.files[0].id, "resume-pdf");
   assert.notEqual(nextHandoff.version, handoff.version);
-  assert.equal(validateWorkflowApproval({ handoff: nextHandoff, approval: approval.approval }).code, "stale-handoff");
+  assert.equal(validateWorkflowApproval({ handoff: nextHandoff, approval: approval.approval }).code, "stale_handoff");
 });
 
 test("changed files, changed answers and changed field constraints remain separately actionable", async () => {
@@ -158,10 +158,10 @@ test("records only separately confirmed, exact-version submission receipts and d
     confirmationId: "CONF-2026-123", confirmedAt: laterAt, files: [handoff.files[0]],
   };
   const now = () => new Date(laterAt);
-  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, ownerConfirmed: false }, now }).code, "unconfirmed-submission");
-  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, destination: wrongUrl }, now }).code, "unconfirmed-submission");
-  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, files: [] }, now }).code, "file-receipt-mismatch");
-  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, files: [{ ...receipt.files[0], sha256: sha256("wrong file") }] }, now }).code, "file-receipt-mismatch");
+  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, ownerConfirmed: false }, now }).code, "unconfirmed_submission");
+  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, destination: wrongUrl }, now }).code, "unconfirmed_submission");
+  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, files: [] }, now }).code, "file_receipt_mismatch");
+  assert.equal(validateWorkflowReceipt({ handoff, approval, receipt: { ...receipt, files: [{ ...receipt.files[0], sha256: sha256("wrong file") }] }, now }).code, "file_receipt_mismatch");
   const result = validateWorkflowReceipt({ handoff, approval, receipt, now });
   assert.equal(result.ok, true);
   assert.equal(result.receipt.status, "recording-pending");

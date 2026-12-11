@@ -156,7 +156,7 @@ function dossier({ role, source, facts, evidence, now, previous, reason = "", re
   const comparison = compareEvidence(requirements, evidence);
   if (!source.text) comparison.gaps.unshift({ text: "Read the posting or add its description to compare requirements." });
   const pinnedEvidence = { revision: line(evidence.revision), filename: line(evidence.filename) };
-  const { checkedAt, checkedUrl, verifiedAt, warnings, ...stableSource } = source;
+  const { checkedAt: _checkedAt, checkedUrl: _checkedUrl, verifiedAt: _verifiedAt, warnings: _warnings, ...stableSource } = source;
   const version = `dossier-${digest({ role: { ...role, url: source.url }, source: stableSource, facts, evidence: pinnedEvidence, matches: comparison.matches, requirements }).slice(0, 20)}`;
   return {
     version, createdAt: previous?.version === version ? previous.createdAt || now : now,

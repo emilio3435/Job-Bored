@@ -1621,7 +1621,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
 /* On a fine pointer the card's tools (edit, favorite, Move to stage) sit
    out of the flow at the card's foot and appear on hover or keyboard focus,
    so a resting card is only as tall as its facts. A favorited star stays. */
-@media (pointer: fine) and (min-width: 761px) {
+@media (pointer: fine) {
   body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__head {
     grid-template-columns: minmax(0, 1fr) auto;
   }

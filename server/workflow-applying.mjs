@@ -513,11 +513,11 @@ export function composeWorkflowHandoff({ role, dossier, packet, form, audit, ans
 /** @param {{handoff?:Handoff,approval?:Partial<Approval>,now?:()=>Date}} context */
 export function validateWorkflowApproval({ handoff, approval, now = () => new Date() }) {
   if (handoff?.status !== "ready-for-review" || !handoff.version || approval?.version !== handoff.version) {
-    return { ok: false, code: "stale-handoff", detail: "Recheck the current form and audited packet before approving preparation." };
+    return { ok: false, code: "stale_handoff", detail: "Recheck the current form and audited packet before approving preparation." };
   }
   const grants = approval.grants;
   if (!Array.isArray(grants) || grants.some((grant) => !handoff.allowedGrants.includes(grant))) {
-    return { ok: false, code: "invalid-grants", detail: "Choose the profile, answer or file permissions available on this handoff." };
+    return { ok: false, code: "invalid_grants", detail: "Choose the profile, answer or file permissions available on this handoff." };
   }
   return { ok: true, approval: { version: handoff.version, grants: GRANTS.filter((grant) => grants.includes(grant)), approvedAt: now().toISOString() } };
 }
@@ -525,20 +525,20 @@ export function validateWorkflowApproval({ handoff, approval, now = () => new Da
 /** @param {{handoff?:Handoff,approval?:Partial<Approval>,receipt?:ReceiptInput,now?:()=>Date}} context */
 export function validateWorkflowReceipt({ handoff, approval, receipt, now = () => new Date() }) {
   if (handoff?.status !== "ready-for-review" || !handoff.version || receipt?.version !== handoff.version || approval?.version !== handoff.version || !approval.approvedAt) {
-    return { ok: false, code: "stale-handoff", detail: "The submission must refer to the current prepared and approved handoff." };
+    return { ok: false, code: "stale_handoff", detail: "The submission must refer to the current prepared and approved handoff." };
   }
   if (receipt.ownerConfirmed !== true || receipt.destination !== handoff.destination) {
-    return { ok: false, code: "unconfirmed-submission", detail: "Confirm the completed external submission and the matching destination." };
+    return { ok: false, code: "unconfirmed_submission", detail: "Confirm the completed external submission and the matching destination." };
   }
   const confirmationId = text(receipt.confirmationId, 121);
   const confirmedAt = typeof receipt.confirmedAt === "string" ? Date.parse(receipt.confirmedAt) : NaN;
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(confirmationId) || !Number.isFinite(confirmedAt) ||
     confirmedAt + 60_000 < Date.parse(approval.approvedAt) || confirmedAt > now().getTime() + 60_000) {
-    return { ok: false, code: "invalid-confirmation", detail: "Enter the confirmation reference and time shown for the submitted application." };
+    return { ok: false, code: "invalid_confirmation", detail: "Enter the confirmation reference and time shown for the submitted application." };
   }
   const grants = approval.grants || [];
   if (!handoff.requiredGrants.every((grant) => grants.includes(grant))) {
-    return { ok: false, code: "missing-grants", detail: "The approved handoff does not include all required preparation permissions." };
+    return { ok: false, code: "missing_grants", detail: "The approved handoff does not include all required preparation permissions." };
   }
   const files = receipt.files || [];
   if (!Array.isArray(files) || new Set(files.map((file) => file?.fieldId)).size !== files.length ||
@@ -546,7 +546,7 @@ export function validateWorkflowReceipt({ handoff, approval, receipt, now = () =
     !files.every((file) => handoff.files.some((checked) => file?.fieldId === checked.fieldId && file?.id === checked.id &&
       file?.sha256 === checked.sha256 && file?.filename === checked.filename)) ||
     handoff.files.some((checked) => checked.required && !files.some((file) => file.fieldId === checked.fieldId))) {
-    return { ok: false, code: "file-receipt-mismatch", detail: "Confirm the exact reviewed files attached in their matching form slots." };
+    return { ok: false, code: "file_receipt_mismatch", detail: "Confirm the exact reviewed files attached in their matching form slots." };
   }
   return {
     ok: true,

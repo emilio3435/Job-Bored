@@ -29,6 +29,9 @@ describe("HOLES HOST S9 — playwright-core is a server dependency", () => {
   });
 });
 
+/** Every launch keeps Chromium's own background requests off. */
+const LAUNCH_ARGS = ["--disable-background-networking"];
+
 /** A Playwright stand-in that records every launch call. */
 function fakePlaywright() {
   /** @type {unknown[]} */
@@ -92,7 +95,7 @@ describe("HOLES HOST S9 — JOBBORED_CHROMIUM_PATH", () => {
     const session = await openPdfSession({ playwrightImport: fake.importer });
     assert.ok(session, "a session opens");
     await session.close();
-    assert.deepEqual(fake.launches, [{ headless: true, executablePath: "/usr/bin/chromium" }]);
+    assert.deepEqual(fake.launches, [{ headless: true, executablePath: "/usr/bin/chromium", args: LAUNCH_ARGS }]);
   });
 
   it("renderPdfIfPossible launches the configured system Chromium", async () => {
@@ -100,7 +103,7 @@ describe("HOLES HOST S9 — JOBBORED_CHROMIUM_PATH", () => {
     const fake = fakePlaywright();
     const result = await renderPdfIfPossible("<p>hi</p>", join(scratch, "out.pdf"), { playwrightImport: fake.importer });
     assert.equal(result.skipped, false);
-    assert.deepEqual(fake.launches, [{ headless: true, executablePath: "/usr/bin/chromium" }]);
+    assert.deepEqual(fake.launches, [{ headless: true, executablePath: "/usr/bin/chromium", args: LAUNCH_ARGS }]);
   });
 
   it("launches Playwright's own browser when no path is configured", async () => {
@@ -109,6 +112,6 @@ describe("HOLES HOST S9 — JOBBORED_CHROMIUM_PATH", () => {
     const session = await openPdfSession({ playwrightImport: fake.importer });
     assert.ok(session);
     await session.close();
-    assert.deepEqual(fake.launches, [{ headless: true }]);
+    assert.deepEqual(fake.launches, [{ headless: true, args: LAUNCH_ARGS }]);
   });
 });

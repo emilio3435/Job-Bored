@@ -2,7 +2,8 @@
    reference fixture docs/materials-v3/mocks/3e-ai-marketing-analytics-manager/editorial/.
    Faces: Bodoni Moda (roman + italic) and Source Sans 3, both vendored. */
 /* The vendored Latin subsets omit horizontal arrows. Choose a static local
-   face for those glyphs so employer excerpts stay searchable in the PDF. */
+   face for those glyphs so employer excerpts stay searchable in the PDF. It
+   follows the vendored face in each stack, which stays the primary face. */
 @font-face {
   font-family: "Editorial Arrows";
   src: local("Arial"), local("Liberation Sans"), local("DejaVu Sans");
@@ -16,8 +17,8 @@
   --ink-3: #6a6980;
   --hair: #dddce8;
   --volt: #4a24ff;
-  --display: "Editorial Arrows", "Bodoni Moda", "Bodoni 72", Didot, Georgia, serif;
-  --text: "Editorial Arrows", "Source Sans 3", "Helvetica Neue", Arial, sans-serif;
+  --display: "Bodoni Moda", "Editorial Arrows", "Bodoni 72", Didot, Georgia, serif;
+  --text: "Source Sans 3", "Editorial Arrows", "Helvetica Neue", Arial, sans-serif;
   --gutter: 0.98in;
 }
 .sheet[data-accent="ink"] { --volt: #15142a; }

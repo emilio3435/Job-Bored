@@ -33,6 +33,14 @@
     return apiBase() !== null;
   }
 
+  /* E4: API calls go through the one hosted-auth transport, which attaches
+     the configured token only to the JobBored API's own origin. */
+  function apiFetch(url, init) {
+    const auth = root.JobBoredHostedApiAuth;
+    if (auth && typeof auth.apiFetch === "function") return auth.apiFetch(url, init);
+    return root.fetch(url, init);
+  }
+
   function sheets() {
     return root.JobBoredApp && root.JobBoredApp.sheetsWrite;
   }
@@ -204,7 +212,7 @@
   async function api(path, item) {
     const base = apiBase();
     if (base === null) throw new Error("Workflow is disabled.");
-    const response = await root.fetch(base + "/api/workflow" + path, item ? {
+    const response = await apiFetch(base + "/api/workflow" + path, item ? {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(item),

@@ -152,7 +152,7 @@ async function createOperations({ env, preview }) {
     validateReceipt({ handoff, approval, ...args }) {
       const result = validateWorkflowReceipt({ ...args, handoff: handoff ?? undefined, approval: approval ?? undefined });
       if (!result.receipt) return { ok: false, code: result.code, detail: result.detail };
-      if (!result.receipt.destination) return { ok: false, code: "unconfirmed-submission", detail: "Verify the submission destination." };
+      if (!result.receipt.destination) return { ok: false, code: "unconfirmed_submission", detail: "Verify the submission destination." };
       return { ok: true, receipt: { ...result.receipt, destination: result.receipt.destination } };
     },
   };
