@@ -1,13 +1,206 @@
 // jb-momentum.js — Momentum strip (PAINT, owner: lane T; SPEC §3.5)
 // ------------------------------------------------------------
-// Stub committed by lane F0 so index.html loads it once and later
-// lanes only fill it in. Mounts into [data-jb-host="momentum"] in the top bar.
-// Rules for the owner: classic script (no import/export), attach to
-// window, off-by-failure (a thrown error must not break the page), no
-// network, no Sheet writes.
+// Days in a row on the board, plus this week (Mon–Sun) as seven dots,
+// mounted into [data-jb-host="momentum"] in the top bar.
+//
+// Where the data comes from (keep this working when the morning page
+// is rebuilt):
+//   - An "active day" is a local calendar day on which the document saw
+//     at least one `jb:write:succeeded` event (flowing-writes.js emitResult,
+//     pipeline-transition-adapter.js settleSuccess — stage moves arrive as
+//     kind "pipeline:move"). Any successful write counts: it is the person
+//     changing something on the board.
+//   - Stored only here: localStorage["jb-toy-momentum"] =
+//     { v: 1, days: ["YYYY-MM-DD", ...] } (local days, newest 70 kept).
+//   - The host is rebuilt with the top bar (flowing-chrome.js
+//     buildPaintHosts); a MutationObserver refills it when it comes back.
+// Hidden until there is an active day this week or a live streak. A
+// missed day resets the streak silently: no copy about the break.
+// Classic script, off-by-failure, no network, no Sheet writes.
 (function (root) {
   "use strict";
   if (!root) return;
+  var STORE = "jb-toy-momentum";
+  var KEEP = 70;
+  var doc = root.document;
+
+  function warn(err) {
+    try { root.console && root.console.warn("[jb-toys] momentum", err); } catch (_) { /* */ }
+  }
+  function safe(fn) {
+    return function () {
+      try { return fn.apply(this, arguments); } catch (err) { warn(err); return undefined; }
+    };
+  }
+  function pad(n) { return (n < 10 ? "0" : "") + n; }
+  function keyOfDate(d) { return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+  /** Local calendar day "YYYY-MM-DD" for a timestamp. */
+  function dayKey(ms) { return keyOfDate(new Date(ms)); }
+  function parseKey(key) {
+    var p = String(key).split("-");
+    return new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+  }
+  /** Shift a day key by whole local days (built from parts, so DST-safe). */
+  function addDays(key, n) {
+    var d = parseKey(key);
+    return keyOfDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() + n));
+  }
+  function validKey(k) { return typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k); }
+
+  function read() {
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(STORE);
+      var data = raw ? JSON.parse(raw) : null;
+      var days = data && Array.isArray(data.days) ? data.days.filter(validKey) : [];
+      return { v: 1, days: days };
+    } catch (_) {
+      return { v: 1, days: [] };
+    }
+  }
+  function save(state) {
+    try { root.localStorage.setItem(STORE, JSON.stringify(state)); } catch (_) { /* storage blocked */ }
+  }
+
+  /** Add the day of `ms` to the state (sorted, unique, newest KEEP). */
+  function record(state, ms) {
+    var days = (state && Array.isArray(state.days) ? state.days.slice() : []).filter(validKey);
+    var k = dayKey(ms);
+    if (days.indexOf(k) === -1) days.push(k);
+    days.sort();
+    if (days.length > KEEP) days = days.slice(days.length - KEEP);
+    return { v: 1, days: days };
+  }
+
+  /** Consecutive active days ending today, or yesterday while today is still open. */
+  function streak(days, today) {
+    var set = {};
+    (days || []).forEach(function (k) { set[k] = true; });
+    var k = set[today] ? today : addDays(today, -1);
+    var n = 0;
+    while (set[k]) { n += 1; k = addDays(k, -1); }
+    return n;
+  }
+
+  /** This week, Monday first: [{ key, active, today, future }] x 7. */
+  function weekDots(days, today) {
+    var set = {};
+    (days || []).forEach(function (k) { set[k] = true; });
+    var dow = (parseKey(today).getDay() + 6) % 7;
+    var monday = addDays(today, -dow);
+    var out = [];
+    for (var i = 0; i < 7; i += 1) {
+      var k = addDays(monday, i);
+      out.push({ key: k, active: !!set[k], today: k === today, future: k > today });
+    }
+    return out;
+  }
+
+  /** What the strip shows, or null when there is nothing true to show. */
+  function view(state, nowMs) {
+    var days = state && state.days ? state.days : [];
+    var today = dayKey(nowMs);
+    var run = streak(days, today);
+    var dots = weekDots(days, today);
+    var activeWeek = dots.filter(function (d) { return d.active; }).length;
+    if (run === 0 && activeWeek === 0) return null;
+    var text = "";
+    if (run >= 2) text = run + " days in a row";
+    else if (run === 1) text = days.indexOf(today) !== -1 ? "Active today" : "Active yesterday";
+    var week = activeWeek + " of 7 days this week";
+    return {
+      streak: run,
+      text: text,
+      dots: dots,
+      activeThisWeek: activeWeek,
+      label: (text ? text + ". " : "") + "Active " + week + ".",
+    };
+  }
+
+  function html(model, justKey) {
+    if (!model) return "";
+    var dots = model.dots.map(function (d) {
+      var st = d.active ? "on" : d.future ? "future" : "off";
+      return '<span class="jb-momentum__dot" data-state="' + st + '"' +
+        (d.today ? ' data-today=""' : "") +
+        (d.active && d.key === justKey ? ' data-just=""' : "") + "></span>";
+    }).join("");
+    return '<div class="jb-momentum" data-streak="' + model.streak + '">' +
+      '<span class="jb-toy-sr">' + model.label + "</span>" +
+      (model.streak >= 2 ? '<jb-bean class="jb-momentum__bean" mood="stoked" size="24" decorative></jb-bean>' : "") +
+      (model.text ? '<span class="jb-momentum__text" aria-hidden="true">' + model.text + "</span>" : "") +
+      '<span class="jb-momentum__dots" aria-hidden="true">' + dots + "</span>" +
+      "</div>";
+  }
+
+
+  function hostEl() {
+    return doc && typeof doc.querySelector === "function" ? doc.querySelector('[data-jb-host="momentum"]') : null;
+  }
+
+  var render = safe(function (justKey) {
+    var host = hostEl();
+    if (!host) return;
+    var markup = html(view(read(), Date.now()), justKey);
+    // Compare with what we last wrote (jb-bean expands its own markup, so
+    // host.innerHTML never equals the string we set).
+    if (!justKey && host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
+    host.innerHTML = markup;
+    host._jbToyMarkup = markup;
+  });
+
+  var onWrite = safe(function () {
+    var now = Date.now();
+    var before = read();
+    var k = dayKey(now);
+    var fresh = before.days.indexOf(k) === -1;
+    save(record(before, now));
+    render(fresh ? k : undefined);
+  });
+
+  var pending = false;
+  function schedule() {
+    if (pending) return;
+    pending = true;
+    root.setTimeout(function () {
+      pending = false;
+      var host = hostEl();
+      // Refill only a host the top bar rebuilt empty; our own writes leave it full.
+      if (host && !host.firstChild) render();
+    }, 60);
+  }
+
+  var start = safe(function () {
+    if (!doc || typeof doc.addEventListener !== "function") return;
+    doc.addEventListener("jb:write:succeeded", onWrite);
+    if (typeof root.addEventListener === "function") {
+      root.addEventListener("storage", safe(function (e) { if (!e || e.key === STORE) render(); }));
+    }
+    if (typeof root.MutationObserver === "function" && doc.body) {
+      new root.MutationObserver(schedule).observe(doc.body, { childList: true, subtree: true });
+    }
+    // Day rollover: recheck once a minute (cheap: one storage read).
+    if (typeof root.setInterval === "function") root.setInterval(render, 60000);
+    render();
+  });
+
   root.JobBoredPaint = root.JobBoredPaint || {};
-  root.JobBoredPaint.momentum = root.JobBoredPaint.momentum || { ready: false };
+  root.JobBoredPaint.momentum = {
+    ready: true,
+    dayKey: dayKey,
+    addDays: addDays,
+    record: record,
+    streak: streak,
+    weekDots: weekDots,
+    view: view,
+    html: html,
+    render: render,
+    _onWrite: onWrite,
+    storeKey: STORE,
+  };
+
+  if (doc && doc.readyState === "loading" && typeof doc.addEventListener === "function") {
+    doc.addEventListener("DOMContentLoaded", start);
+  } else {
+    start();
+  }
 })(typeof window !== "undefined" ? window : this);
