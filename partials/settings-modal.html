@@ -396,7 +396,10 @@
               hidden
             >
               <!-- Editor mounts here on DOMContentLoaded. Loading state until JS attaches. -->
-              <p class="settings-tab-panel__lede">Loading your Fit Profile…</p>
+              <div class="jb-empty settings-fit-loading" role="status">
+                <jb-bean class="jb-empty__bean" mood="sleepy" size="md" decorative></jb-bean>
+                <p class="settings-tab-panel__lede jb-empty__body">Loading your Fit Profile…</p>
+              </div>
             </div>
 
 
