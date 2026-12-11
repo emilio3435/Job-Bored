@@ -1078,11 +1078,101 @@ async function handleBootstrapStateFile(req, res) {
     data = await readFile(bootstrapStatePath({ repoRoot: ROOT }));
   } catch {
     res.writeHead(404, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
-    res.end(JSON.stringify({ ok: false, reason: "not_found" }));
+    // The runtime hints let the wizard print a complete Terminal command
+    // (cd into the right folder, write where this server reads) exactly when
+    // the state file is missing and the user needs that command.
+    res.end(JSON.stringify({ ok: false, reason: "not_found", ...buildLocalRuntimeInfo() }));
     return;
   }
   res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
   res.end(data);
+}
+
+/**
+ * Where this dev server runs from and where it reads the bootstrap state.
+ * Loopback-only callers (GET /__proxy/local-runtime, the 404 body of GET
+ * /discovery-local-bootstrap.json) use it to build a Terminal command that
+ * works from any folder and lands its state where the dashboard looks.
+ */
+export function buildLocalRuntimeInfo(env = process.env, root = ROOT) {
+  const repoRoot = String(root || "").replace(/[\\/]+$/, "") || String(root || "");
+  return {
+    repoRoot,
+    desktopRuntime: isDesktopRuntime(env),
+    bootstrapStatePath: bootstrapStatePath({ env, repoRoot }),
+  };
+}
+
+const SECRET_PATTERNS = [
+  /(--ngrok-authtoken\s+)("[^"]*"|'[^']*'|\S+)/gi,
+  /\b(authtoken|token|secret|api[_-]?key|password)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi,
+  /\b(Bearer\s+)\S+/gi,
+];
+
+/** Masks anything that looks like a credential in a line we show the user. */
+export function redactSecretsInText(raw) {
+  let text = String(raw || "");
+  text = text.replace(SECRET_PATTERNS[0], (_m, flag) => `${flag}[redacted]`);
+  text = text.replace(SECRET_PATTERNS[1], (_m, key, sep) => `${key}${sep}[redacted]`);
+  text = text.replace(SECRET_PATTERNS[2], (_m, prefix) => `${prefix}[redacted]`);
+  // Long opaque tokens (mixed letters and digits, 32+ chars): ngrok
+  // authtokens, hex webhook secrets, API keys.
+  text = text.replace(
+    /(?<![\w/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}(?![\w/.-])/g,
+    "[redacted]",
+  );
+  return text;
+}
+
+const BOOTSTRAP_LOG_PREFIX = "discovery:bootstrap-local:";
+const MAX_FAILURE_REASON_CHARS = 600;
+
+/**
+ * A short, human-readable reason a bootstrap run failed. Prefers a structured
+ * error/message in the --json stdout; otherwise the last lines the script
+ * printed with its `discovery:bootstrap-local:` prefix on stderr (that is
+ * where fail() writes); otherwise the last few stderr lines. Secrets are
+ * redacted. Returns "" when there is nothing useful to show.
+ */
+export function summarizeBootstrapFailure({ stdout = "", stderr = "" } = {}) {
+  const parsed = parseJsonObjectFromScriptOutput(stdout);
+  let reason = "";
+  if (parsed && typeof parsed === "object") {
+    const fromJson = parsed.error && typeof parsed.error === "object"
+      ? parsed.error.message
+      : parsed.error || parsed.message;
+    if (typeof fromJson === "string") reason = fromJson.trim();
+  }
+  if (!reason) {
+    const lines = String(stderr || "")
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    let lastPrefixed = -1;
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (lines[i].startsWith(BOOTSTRAP_LOG_PREFIX)) {
+        lastPrefixed = i;
+        break;
+      }
+    }
+    if (lastPrefixed >= 0) {
+      // fail() messages can wrap onto continuation lines (e.g. the ngrok
+      // authtoken hint); keep up to two of them.
+      reason = lines
+        .slice(lastPrefixed, lastPrefixed + 3)
+        .map((line) => line.startsWith(BOOTSTRAP_LOG_PREFIX)
+          ? line.slice(BOOTSTRAP_LOG_PREFIX.length).trim()
+          : line)
+        .join(" ");
+    } else {
+      reason = lines.slice(-3).join(" ");
+    }
+  }
+  reason = redactSecretsInText(reason).replace(/\s+/g, " ").trim();
+  if (reason.length > MAX_FAILURE_REASON_CHARS) {
+    reason = `${reason.slice(0, MAX_FAILURE_REASON_CHARS - 1)}…`;
+  }
+  return reason;
 }
 
 function readBootstrapJson() {
@@ -1151,9 +1241,24 @@ async function handleFixSetup(req, res, options = {}) {
   }
 
   const corsHeaders = jsonCorsHeaders(req);
-  if (isDesktopRuntime()) {
+  // The desktop app supervises only the worker process; nothing else there
+  // creates the tunnel or writes the bootstrap state, so Fix setup runs in
+  // desktop mode too. JOBBORED_DESKTOP=1 flows to the child through
+  // process.env: the state lands in ~/.jobbored and the script attaches to
+  // the app's worker instead of starting a second one. The only refusal left
+  // is a build that does not ship the bootstrap script.
+  const bootstrapScript = join(ROOT, "scripts", "bootstrap-local-discovery.mjs");
+  const bootstrapRunner =
+    typeof options.bootstrapRunner === "function" ? options.bootstrapRunner : runScript;
+  if (!options.bootstrapRunner && !existsSync(bootstrapScript)) {
     res.writeHead(409, corsHeaders);
-    res.end(JSON.stringify({ ok: false, reason: "desktop_managed", message: "Discovery is managed by the JobBored app." }));
+    res.end(JSON.stringify({
+      ok: false,
+      reason: "bootstrap_unavailable",
+      message:
+        "This JobBored build cannot set up the tunnel by itself. Run the setup command from a JobBored source folder instead.",
+      ...buildLocalRuntimeInfo(),
+    }));
     return;
   }
 
@@ -1171,17 +1276,25 @@ async function handleFixSetup(req, res, options = {}) {
   if (dashboardOrigin) {
     bootstrapArgs.push("--cors-origin", dashboardOrigin);
   }
-  const bootstrapResult = await runScript(
-    join(ROOT, "scripts", "bootstrap-local-discovery.mjs"),
-    bootstrapArgs,
-  );
+  const bootstrapResult = await bootstrapRunner(bootstrapScript, bootstrapArgs);
 
   if (!bootstrapResult.ok) {
+    const failureReason = summarizeBootstrapFailure(bootstrapResult);
     emit("bootstrap_failed", {
       message: "Bootstrap script failed.",
+      ...(failureReason ? { detail: failureReason } : {}),
     });
     res.writeHead(500, corsHeaders);
-    res.end(JSON.stringify({ ok: false, phases }));
+    res.end(JSON.stringify({
+      ok: false,
+      phase: "bootstrap_failed",
+      message: failureReason
+        ? `Setup stopped: ${failureReason}`
+        : "Bootstrap script failed.",
+      ...(failureReason ? { failureReason } : {}),
+      phases,
+      ...buildLocalRuntimeInfo(),
+    }));
     return;
   }
 
@@ -3254,6 +3367,7 @@ function createRequestHandler({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
+  bootstrapRunner,
 }) {
   const log =
     logger && typeof logger.log === "function" ? logger.log.bind(logger) : () => {};
@@ -3378,10 +3492,21 @@ function createRequestHandler({
       return;
     }
 
+    if (req.method === "GET" && pathname === "/__proxy/local-runtime") {
+      if (!isLocalOrigin(req)) {
+        denyNonLocalControl(res);
+        return;
+      }
+      res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
+      res.end(JSON.stringify({ ok: true, ...buildLocalRuntimeInfo() }));
+      return;
+    }
+
     if (req.method === "POST" && pathname === "/__proxy/fix-setup") {
       handleFixSetup(req, res, {
         workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
         dashboardOrigin: resolveDashboardOrigin(req, currentPort),
+        bootstrapRunner,
       }).catch((err) => {
         logError("  Fix-setup error:", err);
         if (!res.headersSent) {
@@ -3651,6 +3776,7 @@ export function createDevServer({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
+  bootstrapRunner,
 } = {}) {
   const currentPort = normalizePort(port);
   const useTls = normalizeBooleanFlag(tls);
@@ -3660,6 +3786,7 @@ export function createDevServer({
     discoveryWorkerStarter,
     dashboardConfigPath,
     tailnetStatusResolver,
+    bootstrapRunner,
   });
 
   if (useTls) {

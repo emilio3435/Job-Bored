@@ -24,6 +24,7 @@ import {
 } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
+import { createInterface } from "readline/promises";
 import { fileURLToPath } from "url";
 import { bootstrapStatePath } from "./lib/paths.mjs";
 
@@ -484,7 +485,84 @@ function tryAutoLogin() {
   return result.status === 0;
 }
 
-function resolveAccountId(explicitAccountId, autoLogin) {
+function quoteRerunArg(raw) {
+  const value = String(raw);
+  if (/^[A-Za-z0-9_./:=@%+,-]+$/.test(value)) return value;
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/** Numbered "1. Name (id)" lines for a multi-account pick. PURE. */
+function formatAccountChoices(accounts) {
+  return (Array.isArray(accounts) ? accounts : []).map(
+    (account, index) =>
+      `  ${index + 1}. ${(account && account.name) || "Unnamed"} (${(account && account.id) || "no-id"})`,
+  );
+}
+
+/**
+ * One exact rerun command per account: the user's original arguments (minus
+ * any --account-id) plus `--account-id <id>`. PURE.
+ */
+function buildAccountIdRerunCommands(accounts, argv = []) {
+  const kept = [];
+  const args = Array.isArray(argv) ? argv : [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--account-id") {
+      i += 1;
+      continue;
+    }
+    if (String(args[i]).startsWith("--account-id=")) continue;
+    if (args[i] === "--discovery-secret" && i + 1 < args.length) {
+      // Never echo the secret into a log; the user re-supplies it.
+      kept.push("--discovery-secret", quoteRerunArg("<same secret as before>"));
+      i += 1;
+      continue;
+    }
+    kept.push(quoteRerunArg(args[i]));
+  }
+  return (Array.isArray(accounts) ? accounts : [])
+    .filter((account) => account && account.id)
+    .map((account) =>
+      `  ${account.name || "Unnamed"}: npm run cloudflare-relay:deploy -- ${[
+        ...kept,
+        "--account-id",
+        quoteRerunArg(account.id),
+      ].join(" ")}`,
+    );
+}
+
+/**
+ * The account a typed answer picks: a list number (1-based) or an exact
+ * account id. Anything else, including an empty answer, picks nothing; there
+ * is no default and no guessing. PURE.
+ */
+function parseAccountChoice(answer, accounts) {
+  const list = Array.isArray(accounts) ? accounts : [];
+  const text = String(answer || "").trim();
+  if (!text) return "";
+  if (/^\d+$/.test(text)) {
+    const picked = list[Number.parseInt(text, 10) - 1];
+    return picked && picked.id ? String(picked.id) : "";
+  }
+  const exact = list.find((account) => account && String(account.id) === text);
+  return exact ? String(exact.id) : "";
+}
+
+async function promptForAccountId(accounts) {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    console.log("cloudflare-relay: this Cloudflare login can see more than one account:");
+    for (const line of formatAccountChoices(accounts)) console.log(line);
+    const answer = await rl.question(
+      "Type the number of the account to deploy the relay to (Enter to cancel): ",
+    );
+    return parseAccountChoice(answer, accounts);
+  } finally {
+    rl.close();
+  }
+}
+
+async function resolveAccountId(explicitAccountId, autoLogin, options = {}) {
   const envAccountId = String(process.env.CLOUDFLARE_ACCOUNT_ID || "").trim();
   if (explicitAccountId) return explicitAccountId;
   if (envAccountId) return envAccountId;
@@ -509,13 +587,19 @@ function resolveAccountId(explicitAccountId, autoLogin) {
     return String(accounts[0].id);
   }
   if (accounts.length > 1) {
-    const list = accounts
-      .map(
-        (account) => `${account.name || "Unnamed"} (${account.id || "no-id"})`,
-      )
-      .join(", ");
+    const interactive =
+      !options.json && !!process.stdin.isTTY && !!process.stdout.isTTY;
+    if (interactive) {
+      const picked = await promptForAccountId(accounts);
+      if (picked) return picked;
+    }
+    const rerun = buildAccountIdRerunCommands(accounts, options.argv);
     fail(
-      `multiple Cloudflare accounts detected. Re-run with --account-id or set CLOUDFLARE_ACCOUNT_ID. Accounts: ${list}`,
+      [
+        `multiple Cloudflare accounts detected${interactive ? " and none was picked" : ""}. Re-run with --account-id or set CLOUDFLARE_ACCOUNT_ID. Accounts:`,
+        ...formatAccountChoices(accounts),
+        ...(rerun.length ? ["Rerun with the account you want:", ...rerun] : []),
+      ].join("\n"),
     );
   }
   fail(
@@ -1099,9 +1183,10 @@ async function main() {
     fail(describeTargetUrlProblem(targetUrl));
   }
   const corsOrigin = normalizeCorsOrigin(args.corsOrigin);
-  const accountId = resolveAccountId(
+  const accountId = await resolveAccountId(
     String(args.accountId || "").trim(),
     args.autoLogin,
+    { json: !!args.json, argv: process.argv.slice(2) },
   );
   const workerName =
     sanitizeWorkerName(args.workerName) ||
@@ -1401,6 +1486,9 @@ if (__invokedAsCli) {
 // API; they exist so tests can exercise wrangler stdout parsing without
 // running the full deploy pipeline.
 export {
+  buildAccountIdRerunCommands,
+  formatAccountChoices,
+  parseAccountChoice,
   buildDashboardRelayTokenResponse,
   classifyRelayVerifyResponse,
   readRelayCredential,

@@ -29,6 +29,7 @@ import { fileURLToPath } from "url";
 import {
   bootstrapStatePath,
   dashboardConfigPath,
+  isDesktopRuntime,
   resolveJobBoredPaths,
 } from "./lib/paths.mjs";
 import {
@@ -980,6 +981,10 @@ async function ensureBrowserUseWorkerHealth(
     ...(secret ? { [WEBHOOK_SECRET_ENV_KEY]: secret } : {}),
   };
 
+  // The desktop app supervises the worker (desktop/supervisor.mjs): attach to
+  // it, never start a second one. A restart is a kill the supervisor answers
+  // with a respawn that reads the env file bootstrap just updated.
+  const desktopManaged = isDesktopRuntime(process.env);
   if (isBrowserUseDiscoveryHealth(initialProbe)) {
     // /health is auth-free, but the worker may be running with a different
     // (or no) secret than what bootstrap just resolved. Probe /webhook with
@@ -1015,6 +1020,9 @@ async function ensureBrowserUseWorkerHealth(
           : `discovery:bootstrap-local: existing worker on :${port} rejected the resolved secret — restarting it with the bootstrap secret...`,
       );
       await killKnownWorkerProcesses(port);
+      if (desktopManaged) {
+        return waitForDesktopSupervisedWorker(healthUrl, { secretRestart: true });
+      }
       // Fall through to the launch path below.
     } else {
       // Network error against /webhook but /health is fine — treat as healthy
@@ -1045,6 +1053,10 @@ async function ensureBrowserUseWorkerHealth(
     fail(
       `Port ${port} answered /health but it is not the JobBored browser-use discovery worker${detail ? ` (${detail})` : ""}.${processDetail} Stop the foreign process or rerun with --port to use another worker port.`,
     );
+  }
+  if (desktopManaged) {
+    // The supervisor may be mid-respawn; give it a moment, never launch.
+    return waitForDesktopSupervisedWorker(healthUrl, { secretRestart: false });
   }
   if (!autoStartGateway) {
     fail(
@@ -1088,6 +1100,37 @@ async function ensureBrowserUseWorkerHealth(
   }
   fail(
     `Local discovery health still is not available at ${healthUrl}. Check the worker log at ${browserUseDiscoveryWorkerLogPath}, start the worker with \`npm run discovery:worker:start-local\`, or rerun bootstrap with \`--engine hermes\` if you intentionally want the advanced Hermes path.`,
+  );
+}
+
+/**
+ * Desktop mode: wait for the app-supervised worker to answer /health. Never
+ * spawns. Fails with a plain next step when the app's worker stays down.
+ */
+async function waitForDesktopSupervisedWorker(healthUrl, options = {}) {
+  const attempts = Number.isInteger(options.attempts) ? options.attempts : 30;
+  const intervalMs = Number.isFinite(options.intervalMs) ? options.intervalMs : 1000;
+  const probe = options.probe || probeHealth;
+  const sleepImpl = options.sleepImpl || sleep;
+  const failImpl = options.failImpl || fail;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const current = await probe(healthUrl);
+    if (isBrowserUseDiscoveryHealth(current)) {
+      return {
+        ok: true,
+        healthUrl,
+        workerLogPath: browserUseDiscoveryWorkerLogPath,
+        startedGateway: false,
+        secretRestart: !!options.secretRestart,
+        serviceName: current.serviceName,
+        mode: current.mode,
+        platform: current.platform,
+      };
+    }
+    if (attempt < attempts - 1) await sleepImpl(intervalMs);
+  }
+  return failImpl(
+    `The JobBored app's discovery worker is not answering at ${healthUrl}. Quit and reopen JobBored, then run setup again.`,
   );
 }
 
@@ -1488,8 +1531,99 @@ async function ensureCloudflareQuickTunnel(port, options = {}) {
     }
   }
 
-  fail(
+  const failImpl = options.failImpl || fail;
+  return failImpl(
     `cloudflared did not expose a quick tunnel for port ${port}. Check ${logPath}, or rerun with \`--tunnel ngrok\` to use the ngrok fallback.`,
+  );
+}
+
+class QuickTunnelUnavailableError extends Error {}
+
+function describePublicHealthFailure(publicHealth) {
+  if (!publicHealth) return "";
+  return [
+    publicHealth.statusCode ? `HTTP ${publicHealth.statusCode}` : "",
+    publicHealth.serviceName ? `service=${publicHealth.serviceName}` : "",
+    publicHealth.workerStatus ? `status=${publicHealth.workerStatus}` : "",
+    !publicHealth.reachable && publicHealth.error ? publicHealth.error : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * Start (or reuse) a Cloudflare quick tunnel and wait, bounded, for its fresh
+ * public URL to serve the worker's /health (a new trycloudflare hostname can
+ * take a few seconds to resolve). With `--tunnel auto` (strict=false) a quick
+ * tunnel that will not provision (429s, timeouts) or never serves /health
+ * falls back to ngrok when ngrok is ready, and the caller gets
+ * { fallbackToNgrok: true }. `--tunnel cloudflare-quick` (strict=true) keeps
+ * the hard failure.
+ *
+ * Returns { publicUrl, startedTunnel, publicHealth } or
+ * { fallbackToNgrok: true, reason }.
+ */
+async function ensureVerifiedQuickTunnel(port, options = {}) {
+  const strict = !!options.strict;
+  const verifyPublicHealth = options.verifyPublicHealth !== false;
+  const ensureQuick = options.ensureQuick || ensureCloudflareQuickTunnel;
+  const verifyIdentity = options.verifyIdentity || verifyPublicWorkerIdentity;
+  const ngrokReady = options.ngrokReady || (() => false);
+  const cleanup = options.cleanup || (() => killOwnStaleCloudflaredQuickTunnels(port));
+  const sleepImpl = options.sleepImpl || sleep;
+  const log = options.log || ((line) => console.log(line));
+  const failImpl = options.failImpl || fail;
+  const attempts = Number.isInteger(options.healthAttempts) ? options.healthAttempts : 8;
+  const intervalMs = Number.isFinite(options.healthIntervalMs) ? options.healthIntervalMs : 5000;
+
+  const fallbackOrFail = async (reason) => {
+    if (!strict && ngrokReady()) {
+      log(
+        `discovery:bootstrap-local: Cloudflare quick tunnel did not work (${reason}); using ngrok instead.`,
+      );
+      try {
+        await cleanup();
+      } catch (_) {
+        // best effort: a leftover quick tunnel does not block ngrok
+      }
+      return { fallbackToNgrok: true, reason };
+    }
+    return failImpl(reason);
+  };
+
+  let quick;
+  try {
+    quick = await ensureQuick(port, {
+      failImpl: (message) => {
+        throw new QuickTunnelUnavailableError(message);
+      },
+    });
+  } catch (err) {
+    if (!(err instanceof QuickTunnelUnavailableError) && strict) throw err;
+    return fallbackOrFail(err && err.message ? err.message : String(err));
+  }
+  if (!verifyPublicHealth) {
+    return { ...quick, publicHealth: null };
+  }
+  let publicHealth = null;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      publicHealth = await verifyIdentity(quick.publicUrl);
+    } catch (err) {
+      publicHealth = {
+        ok: false,
+        reachable: false,
+        error: err && err.message ? err.message : String(err),
+      };
+    }
+    if (publicHealth && publicHealth.ok) {
+      return { ...quick, publicHealth };
+    }
+    if (attempt < attempts - 1) await sleepImpl(intervalMs);
+  }
+  const detail = describePublicHealthFailure(publicHealth);
+  return fallbackOrFail(
+    `The Cloudflare quick tunnel ${quick.publicUrl} did not expose the expected browser-use discovery worker at /health${detail ? ` (${detail})` : ""}. Confirm cloudflared is forwarding to port ${port} before saving relay state.`,
   );
 }
 
@@ -1695,7 +1829,7 @@ async function main() {
   const transportPreference = args.ngrokPublicUrl
     ? TRANSPORT_NGROK
     : normalizeTransportPreference(args.tunnel);
-  const transportKind = selectTransport({
+  let transportKind = selectTransport({
     preference: transportPreference,
     cloudflaredInstalled: !!cloudflared.installed,
     namedTunnelConfigured: namedTunnel.configured,
@@ -1708,6 +1842,8 @@ async function main() {
   // cloudflared instead of ngrok, but the downstream fields stay populated so
   // the dashboard + relay continue to work unchanged.
   let ngrok;
+  // Set when the quick-tunnel path already verified public /health.
+  let quickPublicHealth = null;
 
   if (transportKind === TRANSPORT_CLOUDFLARE_NAMED) {
     if (!namedTunnel.configured) {
@@ -1724,8 +1860,17 @@ async function main() {
         "--tunnel cloudflare-quick requires the `cloudflared` binary on PATH. Install it (https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/) or rerun with `--tunnel ngrok`.",
       );
     }
-    const quick = await ensureCloudflareQuickTunnel(port);
-    ngrok = { ngrokPublicUrl: quick.publicUrl, startedNgrok: false };
+    const quick = await ensureVerifiedQuickTunnel(port, {
+      strict: transportPreference === TRANSPORT_CLOUDFLARE_QUICK,
+      verifyPublicHealth: engineKind === "browser_use_worker",
+      ngrokReady: () => hasNgrokConfig() || !!args.ngrokAuthtoken,
+    });
+    if (quick.fallbackToNgrok) {
+      transportKind = TRANSPORT_NGROK;
+    } else {
+      ngrok = { ngrokPublicUrl: quick.publicUrl, startedNgrok: false };
+      quickPublicHealth = quick.publicHealth;
+    }
   } else if (transportKind === TRANSPORT_TAILSCALE) {
     // BEAUDIT G9: the tailnet hostname is the stable public URL — read, never
     // created, here. `tailscale serve` for the worker port is the dashboard's
@@ -1737,6 +1882,10 @@ async function main() {
       );
     }
     ngrok = { ngrokPublicUrl: `https://${tailnet.dnsName}`, startedNgrok: false };
+  }
+  // ngrok: chosen outright, or the --tunnel auto fallback from a quick tunnel.
+  if (ngrok) {
+    // public URL already resolved above
   } else if (args.ngrokPublicUrl) {
     ngrok = await ensureNgrokPublicUrl(port, args.ngrokPublicUrl, false);
   } else {
@@ -1757,7 +1906,9 @@ async function main() {
   // is the user's responsibility and a transient edge delay should not abort
   // the bootstrap that already verified local health. Same for Tailscale:
   // `tailscale serve` for the worker port is configured from the dashboard.
-  if (
+  if (quickPublicHealth) {
+    publicHealth = quickPublicHealth;
+  } else if (
     engineKind === "browser_use_worker" &&
     transportKind !== TRANSPORT_CLOUDFLARE_NAMED &&
     transportKind !== TRANSPORT_TAILSCALE
@@ -2029,6 +2180,8 @@ export {
   listOwnCloudflaredQuickTunnelPids,
   killOwnStaleCloudflaredQuickTunnels,
   ensureCloudflareQuickTunnel,
+  ensureVerifiedQuickTunnel,
+  waitForDesktopSupervisedWorker,
   isBrowserUseDiscoveryHealth,
   isTcpPortFree,
   findAvailableWorkerPort,

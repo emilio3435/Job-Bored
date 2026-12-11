@@ -354,6 +354,25 @@
     }
   }
 
+  /**
+   * The plain reason a POST /__proxy/fix-setup did not produce the config
+   * file, or "" when the response carries none (callers then fall back to
+   * the generic hint). The dev server redacts secrets before sending it.
+   */
+  function describeLocalSetupFailure(result) {
+    if (!result || typeof result !== "object" || result.ok) return "";
+    const reason = asString(result.failureReason).trim();
+    if (reason) return `Setup stopped: ${reason}`;
+    if (
+      result.phase === "declined" ||
+      result.phase === "network_error" ||
+      result.reason === "bootstrap_unavailable"
+    ) {
+      return asString(result.message).trim();
+    }
+    return "";
+  }
+
   async function probeNgrokLocalApi() {
     try {
       const controller =
@@ -652,25 +671,32 @@
 
     switch (actionId) {
       case "local_bootstrap_refresh": {
+        let setupResult = null;
         if (!bootstrapState.available) {
-          const setupResult = await requestLocalAutoSetup();
+          setupResult = await requestLocalAutoSetup();
           if (setupResult && setupResult.ok) {
             bootstrapState = await fetchLocalBootstrapState();
             refreshLocalComputedState();
           }
         }
         if (!bootstrapState.available) {
+          // The setup helper's own reason (e.g. "cloudflared did not expose
+          // a quick tunnel…") beats a generic hint every time.
+          const setupReason = describeLocalSetupFailure(setupResult);
           return buildErrorResult(
             actionId,
             "bootstrap",
             "bootstrap_missing",
             "Config file not found.",
             isLocalDashboard()
-              ? "Automatic setup could not generate the config file. Use Terminal only for the missing prerequisite shown below."
+              ? setupReason ||
+                  "Automatic setup could not generate the config file. Use Terminal only for the missing prerequisite shown below."
               : remediations.noBootstrapFile,
             {
               remediation: isLocalDashboard()
-                ? "Automatic setup could not generate the config file. Check ngrok auth, port conflicts, or the dev-server terminal output."
+                ? setupReason
+                  ? `${setupReason} Fix that, then click Fix setup again, or run the Terminal command below.`
+                  : "Automatic setup could not generate the config file. Check ngrok auth, port conflicts, or the dev-server terminal output."
                 : remediations.noBootstrapFile,
               nextStepId: "bootstrap",
               suggestedCommand: "npm run discovery:bootstrap-local",
@@ -1028,6 +1054,7 @@
     getLocalBootstrapState: fetchLocalBootstrapState,
     hydrateLocalBootstrapState: fetchLocalBootstrapState,
     fetchLocalBootstrapState,
+    describeLocalSetupFailure,
     detectNgrokLocalApi: probeNgrokLocalApi,
     probeNgrokLocalApi,
     probeLocalHealthUrl,

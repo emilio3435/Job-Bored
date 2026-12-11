@@ -111,12 +111,89 @@ function appendWizardCodeBlock(parent, text, copyLabel = "Copy") {
   return row;
 }
 
-function getDiscoveryRepoRoot(runtime) {
+// Where the local dev server runs from (GET /__proxy/local-runtime, loopback
+// only). Known even when discovery-local-bootstrap.json is missing, which is
+// exactly when the user needs a Terminal command that works from any folder.
+let discoveryLocalRuntimeHints = null;
+let discoveryLocalRuntimeHintsPromise = null;
+
+function isLocalWizardOrigin() {
+  try {
+    const hostname = String(
+      (window && window.location && window.location.hostname) || "",
+    ).toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "[::1]" ||
+      hostname === "::1"
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function normalizeDiscoveryRuntimeHints(data) {
+  if (!data || typeof data !== "object") return null;
+  const repoRoot = typeof data.repoRoot === "string" ? data.repoRoot.trim() : "";
+  if (!repoRoot) return null;
+  return {
+    repoRoot,
+    desktopRuntime: data.desktopRuntime === true,
+    bootstrapStatePath:
+      typeof data.bootstrapStatePath === "string"
+        ? data.bootstrapStatePath.trim()
+        : "",
+  };
+}
+
+function loadDiscoveryLocalRuntimeHints() {
+  if (discoveryLocalRuntimeHints) {
+    return Promise.resolve(discoveryLocalRuntimeHints);
+  }
+  if (discoveryLocalRuntimeHintsPromise) return discoveryLocalRuntimeHintsPromise;
+  if (!isLocalWizardOrigin() || typeof fetch !== "function") {
+    return Promise.resolve(null);
+  }
+  discoveryLocalRuntimeHintsPromise = Promise.resolve()
+    .then(() => fetch("/__proxy/local-runtime", { cache: "no-store" }))
+    .then((res) => (res && res.ok ? res.json() : null))
+    .then((data) => {
+      discoveryLocalRuntimeHints = normalizeDiscoveryRuntimeHints(data);
+      if (!discoveryLocalRuntimeHints) discoveryLocalRuntimeHintsPromise = null;
+      return discoveryLocalRuntimeHints;
+    })
+    .catch(() => {
+      discoveryLocalRuntimeHintsPromise = null;
+      return null;
+    });
+  return discoveryLocalRuntimeHintsPromise;
+}
+
+function getDiscoveryRuntimeHints(runtime) {
   const data =
     runtime &&
     runtime.localBootstrapState &&
     runtime.localBootstrapState.data;
-  return (data && typeof data.repoRoot === "string" && data.repoRoot) || "";
+  const fromState =
+    (data && typeof data.repoRoot === "string" && data.repoRoot.trim()) || "";
+  const server = discoveryLocalRuntimeHints;
+  return {
+    // The server's own folder wins: it is where the dashboard runs now.
+    repoRoot: (server && server.repoRoot) || fromState,
+    desktopRuntime: !!(server && server.desktopRuntime),
+    bootstrapStatePath: (server && server.bootstrapStatePath) || "",
+    serverKnown: !!server,
+  };
+}
+
+function getDiscoveryRepoRoot(runtime) {
+  return getDiscoveryRuntimeHints(runtime).repoRoot;
+}
+
+function quoteWizardShellPath(raw) {
+  // Double quotes; escape the characters the shell still expands inside them.
+  return `"${String(raw).replace(/(["\\$`])/g, "\\$1")}"`;
 }
 
 function buildRunInRepoCommand(repoRoot, cmd) {
@@ -124,9 +201,40 @@ function buildRunInRepoCommand(repoRoot, cmd) {
   if (!c) return "";
   const root = String(repoRoot || "").trim();
   if (!root) return c;
-  // Quote the path; escape any embedded double-quote (rare).
-  const safe = root.replace(/"/g, '\\"');
-  return `cd "${safe}" && ${c}`;
+  return `cd ${quoteWizardShellPath(root)} && ${c}`;
+}
+
+// The desktop app's bundled copy has no npm scripts, and its dashboard reads
+// state from ~/.jobbored, so `npm run <x>` becomes the script itself with
+// JOBBORED_DESKTOP=1 (scripts/lib/paths.mjs bootstrapStatePath).
+const DESKTOP_NPM_SCRIPT_FILES = {
+  "discovery:bootstrap-local": "scripts/bootstrap-local-discovery.mjs",
+  "cloudflare-relay:deploy": "scripts/deploy-cloudflare-relay.mjs",
+};
+
+function adaptDiscoveryCommandForRuntime(cmd, hints) {
+  const c = String(cmd || "").trim();
+  if (!c || !hints || !hints.desktopRuntime) return c;
+  const match = c.match(/^npm run ([\w:-]+)(?:\s+--(?=\s|$))?(.*)$/);
+  if (!match || !DESKTOP_NPM_SCRIPT_FILES[match[1]]) return c;
+  const rest = match[2].trim();
+  const parts = ["JOBBORED_DESKTOP=1", "node", DESKTOP_NPM_SCRIPT_FILES[match[1]]];
+  if (
+    match[1] === "discovery:bootstrap-local" &&
+    hints.bootstrapStatePath &&
+    !/(^|\s)--state-file(\s|=|$)/.test(rest)
+  ) {
+    // Write exactly where this dashboard reads the state file.
+    parts.push("--state-file", quoteWizardShellPath(hints.bootstrapStatePath));
+  }
+  if (rest) parts.push(rest);
+  return parts.join(" ");
+}
+
+/** The one line a user pastes into Terminal, from any folder. */
+function buildDiscoveryTerminalCommand(cmd, hints) {
+  const h = hints || {};
+  return buildRunInRepoCommand(h.repoRoot, adaptDiscoveryCommandForRuntime(cmd, h));
 }
 
 function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
@@ -166,19 +274,36 @@ function downloadDiscoveryRunCommandFile(repoRoot, cmd, suggestedName) {
 
 function appendWizardRunInTerminalBlock(parent, runtime, options) {
   const opts = options && typeof options === "object" ? options : {};
-  const cmd = String(opts.command || "").trim();
-  if (!cmd) return null;
-  const repoRoot = getDiscoveryRepoRoot(runtime);
-  const combined = buildRunInRepoCommand(repoRoot, cmd);
+  const rawCmd = String(opts.command || "").trim();
+  if (!rawCmd) return null;
   const wrap = createWizardNode(
     "div",
     "discovery-wizard-runblock",
   );
+  fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd);
+  parent.appendChild(wrap);
+  if (!getDiscoveryRuntimeHints(runtime).serverKnown && isLocalWizardOrigin()) {
+    // First render may predate the server hints; redraw in place once they
+    // arrive so the command always carries the folder.
+    void loadDiscoveryLocalRuntimeHints().then((hints) => {
+      if (!hints) return;
+      while (wrap.firstChild) wrap.removeChild(wrap.firstChild);
+      fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd);
+    });
+  }
+  return wrap;
+}
+
+function fillWizardRunInTerminalBlock(wrap, runtime, opts, rawCmd) {
+  const hints = getDiscoveryRuntimeHints(runtime);
+  const repoRoot = hints.repoRoot;
+  const cmd = adaptDiscoveryCommandForRuntime(rawCmd, hints);
+  const combined = buildRunInRepoCommand(repoRoot, cmd);
   // Plain-English instruction line. No more "where do I run this?"
   appendWizardParagraph(
     wrap,
     repoRoot
-      ? "Open Terminal anywhere on your computer, paste this one line, press Enter. It changes into your repo folder and runs the command."
+      ? "Open Terminal anywhere on your computer, paste this one line, press Enter. It changes into your JobBored folder and runs the command."
       : "Open Terminal in your JobBored repo folder, paste this, press Enter.",
     "discovery-setup-wizard__copy discovery-setup-wizard__copy--bold",
   );
@@ -214,8 +339,6 @@ function appendWizardRunInTerminalBlock(parent, runtime, options) {
     dlRow.append(dlHint, dlBtn);
     wrap.appendChild(dlRow);
   }
-  parent.appendChild(wrap);
-  return wrap;
 }
 
 function appendWizardCallout(parent, text) {
@@ -1475,11 +1598,13 @@ function buildDiscoveryRelayBody(runtime) {
             );
           }
           if (model && model.deployCommand) {
-            appendWizardCodeBlock(
-              content,
-              model.deployCommand,
-              "Copy terminal command",
-            );
+            // Same run-in-terminal block as the other steps: the command
+            // carries `cd "<JobBored folder>" &&`, so pasting it into a
+            // Terminal opened anywhere works.
+            appendWizardRunInTerminalBlock(content, runtime, {
+              command: model.deployCommand,
+              fileName: "jobbored-relay-deploy.command",
+            });
           } else {
             appendWizardCallout(
               content,
@@ -1488,7 +1613,7 @@ function buildDiscoveryRelayBody(runtime) {
           }
           appendWizardParagraph(
             content,
-            "Copy the command, paste it into a terminal opened in the Job-Bored repo, press Enter, then paste the Worker URL below.",
+            "When it finishes, paste the Worker URL below.",
             "settings-field-hint settings-field-hint--compact",
           );
         },
@@ -4017,6 +4142,11 @@ async function handleDiscoveryWizardAction(actionId) {
   // go-live's root._internal — exposes the module-private discovery->go-live
   // finish handler so its persist + goLiveDone gate can be driven behaviorally.
   ui._internal = {
+    adaptDiscoveryCommandForRuntime,
+    buildDiscoveryTerminalCommand,
+    buildRunInRepoCommand,
+    getDiscoveryRuntimeHints,
+    loadDiscoveryLocalRuntimeHints,
     recommendGoLiveAfterDiscoveryFinish,
     resolveDiscoveryWizardEntry,
     runDiscoveryTailscaleAutoSetup,
