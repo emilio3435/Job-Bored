@@ -1103,59 +1103,6 @@
 
   /* ----------------------------- DOM builders -------------------------- */
 
-  var WORK_MODE_LABEL = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
-  var WORK_MODE_IN_TEXT = {
-    remote: /\b(remote|remote-first|distributed|work from home|wfh|anywhere)\b/i,
-    hybrid: /\bhybrid\b/i,
-    onsite: /\b(on[\s-]?site|in[\s-]?office|office-based)\b/i,
-  };
-
-  /** "Remote" / "Hybrid" / "On-site" from the row's Work Mode (column Z),
-   *  or "" when it is unknown or the location already says it. */
-  function workModeLabel(job) {
-    var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
-    var label = WORK_MODE_LABEL[mode] || "";
-    if (!label) return "";
-    var location = job && job.location ? String(job.location) : "";
-    return WORK_MODE_IN_TEXT[mode].test(location) ? "" : label;
-  }
-
-  /** The resting card's one fact line: work mode · place · pay. */
-  function cardMetaLine(job, salary) {
-    var location = job && job.location ? String(job.location).trim() : "";
-    return [workModeLabel(job), location, salary ? String(salary).trim() : ""]
-      .filter(Boolean).join(" · ");
-  }
-
-  /** Discovered cards show at most `max` chips (tags first, then the board
-   *  source) and fold the rest into a "+N" count, so chips never overflow. */
-  function cardChips(job, max) {
-    var seen = {};
-    var tags = job && job.tags ? String(job.tags).split(/[,;|]/) : [];
-    var all = tags.concat(job && job.source ? [String(job.source)] : [])
-      .map(function (t) { return String(t).trim(); })
-      .filter(function (t) {
-        var k = t.toLowerCase();
-        if (!t || seen[k]) return false;
-        seen[k] = true;
-        return true;
-      });
-    return { shown: all.slice(0, max), hidden: all.slice(max) };
-  }
-
-  function chipsHtml(chips) {
-    var more = chips.hidden.length;
-    return chips.shown.map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join("") +
-      (more
-        ? '<span class="pipe-sticker__chip-more" title="' + escapeHtml(chips.hidden.join(", ")) + '">+' + more +
-            '<span class="jb-a11y-visually-hidden"> more: ' + escapeHtml(chips.hidden.join(", ")) + '</span></span>'
-        : '');
-  }
-
-  root.JobBoredPipeline = root.JobBoredPipeline || {};
-  root.JobBoredPipeline.cardMetaLine = cardMetaLine;
-  root.JobBoredPipeline.cardChips = cardChips;
-
   /** Everything a sticker card renders from, plus a signature of it. Two
    *  renders with the same signature draw the same card, so renderCards can
    *  keep the node it already has (B6). */
@@ -1346,6 +1293,59 @@
       },
     });
   }
+
+  var WORK_MODE_LABEL = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+  var WORK_MODE_IN_TEXT = {
+    remote: /\b(remote|remote-first|distributed|work from home|wfh|anywhere)\b/i,
+    hybrid: /\bhybrid\b/i,
+    onsite: /\b(on[\s-]?site|in[\s-]?office|office-based)\b/i,
+  };
+
+  /** "Remote" / "Hybrid" / "On-site" from the row's Work Mode (column Z),
+   *  or "" when it is unknown or the location already says it. */
+  function workModeLabel(job) {
+    var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
+    var label = WORK_MODE_LABEL[mode] || "";
+    if (!label) return "";
+    var location = job && job.location ? String(job.location) : "";
+    return WORK_MODE_IN_TEXT[mode].test(location) ? "" : label;
+  }
+
+  /** The resting card's one fact line: work mode · place · pay. */
+  function cardMetaLine(job, salary) {
+    var location = job && job.location ? String(job.location).trim() : "";
+    return [workModeLabel(job), location, salary ? String(salary).trim() : ""]
+      .filter(Boolean).join(" · ");
+  }
+
+  /** Discovered cards show at most `max` chips (tags first, then the board
+   *  source) and fold the rest into a "+N" count, so chips never overflow. */
+  function cardChips(job, max) {
+    var seen = {};
+    var tags = job && job.tags ? String(job.tags).split(/[,;|]/) : [];
+    var all = tags.concat(job && job.source ? [String(job.source)] : [])
+      .map(function (t) { return String(t).trim(); })
+      .filter(function (t) {
+        var k = t.toLowerCase();
+        if (!t || seen[k]) return false;
+        seen[k] = true;
+        return true;
+      });
+    return { shown: all.slice(0, max), hidden: all.slice(max) };
+  }
+
+  function chipsHtml(chips) {
+    var more = chips.hidden.length;
+    return chips.shown.map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join("") +
+      (more
+        ? '<span class="pipe-sticker__chip-more" title="' + escapeHtml(chips.hidden.join(", ")) + '">+' + more +
+            '<span class="jb-a11y-visually-hidden"> more: ' + escapeHtml(chips.hidden.join(", ")) + '</span></span>'
+        : '');
+  }
+
+  root.JobBoredPipeline = root.JobBoredPipeline || {};
+  root.JobBoredPipeline.cardMetaLine = cardMetaLine;
+  root.JobBoredPipeline.cardChips = cardChips;
 
   function emptyPlaceholderHtml(stageKey) {
     return '<p class="pipe-col__empty">' + escapeHtml(EMPTY_COPY[stageKey] || "Drop a role here.") + '</p>';
