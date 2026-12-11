@@ -26,6 +26,7 @@ import {
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
+import { createHoldGate, holdFailures, resolveSmokeHold, smokeHoldChildEnv, smokeReadyLine } from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -359,6 +360,9 @@ function isPortFree(port) {
   });
 }
 
+/** Set only in hold mode; before-quit routes a quit through it (W4-S1). @type {ReturnType<typeof createHoldGate> | null} */
+let smokeHoldGate = null;
+
 async function runSmoke() {
   app.dock?.hide();
   const started = Date.now();
@@ -371,6 +375,8 @@ async function runSmoke() {
   try {
     const ports = resolveSmokePorts(process.env);
     result.ports = ports;
+    const hold = resolveSmokeHold(process.env);
+    if (hold.hold) smokeHoldGate = createHoldGate({ seconds: hold.seconds, stdin: process.stdin, proc: process });
     for (const port of Object.values(ports)) {
       if (!(await isPortFree(port))) throw new Error(`smoke port ${port} is in use (nothing was killed)`);
     }
@@ -390,7 +396,7 @@ async function runSmoke() {
       desktopVersion: app.getVersion(),
       ports,
       runtimeEnv: await loadRuntimeEnv(appRoot),
-      baseEnv: childBaseEnv(process.env, tmp),
+      baseEnv: hold.hold ? { ...childBaseEnv(process.env, tmp), ...smokeHoldChildEnv(ports) } : childBaseEnv(process.env, tmp),
       onOutput: (service, chunk) => {
         tails[service] = (tails[service] + chunk).slice(-4_000);
         logs?.child(service, chunk);
@@ -420,6 +426,32 @@ async function runSmoke() {
     verdict.ok = verdict.failures.length === 0;
     result.services = Object.fromEntries(SERVICE_NAMES.map((n) => [n, { state: snap[n].state, pid: snap[n].pid, detail: snap[n].detail }]));
     result.ping = ping;
+    if (smokeHoldGate) {
+      // A failed verdict is never held: the driver gets RESULT and exit 1.
+      result.held = false;
+      result.holdEndedBy = smokeHoldGate.endedBy;
+      if (verdict.ok && !smokeHoldGate.endedBy) {
+        process.stdout.write(
+          smokeReadyLine({
+            version: app.getVersion(),
+            packaged: app.isPackaged,
+            appRoot,
+            home,
+            ports,
+            pids: supervisor.ownedPids(),
+            holdSeconds: hold.seconds,
+            ...(hold.artifactsDir ? { artifactsDir: hold.artifactsDir } : {}),
+            ...(hold.cdpPort ? { cdpPort: hold.cdpPort } : {}),
+          }),
+        );
+        smokeHoldGate.start();
+        const endedBy = await smokeHoldGate.ended;
+        result.held = true;
+        result.holdEndedBy = endedBy;
+        verdict.failures.push(...holdFailures(supervisor.snapshot(), endedBy, hold.seconds));
+        verdict.ok = verdict.failures.length === 0;
+      }
+    }
     result.failures = verdict.failures;
     await supervisor.stop();
     const freed = await Promise.all(Object.values(ports).map(isPortFree));
@@ -443,6 +475,12 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", (event) => {
+  if (smoke && smokeHoldGate) {
+    // Hold mode: runSmoke stops the children and exits; quitting here would orphan them.
+    event.preventDefault();
+    smokeHoldGate.release("quit");
+    return;
+  }
   if (smoke || quitting || !supervisor) return;
   event.preventDefault();
   quitting = true;

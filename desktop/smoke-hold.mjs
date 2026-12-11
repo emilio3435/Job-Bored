@@ -1,0 +1,212 @@
+/**
+ * Hold mode for the desktop smoke run (W4-S1, W4 spec 3.2, PLAN 4.4).
+ *
+ * Plain smoke starts the stack, checks it and exits. Hold mode keeps the
+ * stack up after a passing verdict so an outside driver (the release check)
+ * can drive the real app's servers, then stops them when the driver lets go.
+ * This file holds the pure parts so main.mjs only gains a few call sites in
+ * runSmoke and before-quit; W3 owns the rest of main.mjs and app-config.mjs.
+ *
+ * Everything here is read only when JOBBORED_DESKTOP_SMOKE=1.
+ */
+
+import { isAbsolute } from "node:path";
+
+export const SMOKE_HOLD_DEFAULT_SECONDS = 300;
+export const SMOKE_HOLD_MIN_SECONDS = 30;
+export const SMOKE_HOLD_MAX_SECONDS = 900;
+
+/** Same list as app-config.mjs LIVE_PORTS; kept local so this file stays W4's alone. */
+const LIVE_PORTS = Object.freeze([8080, 8644, 3847]);
+
+export const READY_PREFIX = "JOBBORED_DESKTOP_SMOKE_READY";
+
+/** @typedef {"stdin" | "signal" | "quit" | "timeout"} HoldEndedBy */
+
+/**
+ * @typedef {object} SmokeHold
+ * @property {boolean} hold
+ * @property {number} seconds longest hold
+ * @property {string | null} artifactsDir absolute folder for app-written captures, or null
+ * @property {number | null} cdpPort Chromium debugging port for the app window (wired in W4-S5), or null
+ */
+
+/**
+ * Reads the hold settings. A malformed value throws so the run fails loudly
+ * instead of silently falling back to plain smoke, which would leave a driver
+ * waiting for a READY line that never comes.
+ * @param {Record<string, string | undefined>} env
+ * @returns {SmokeHold}
+ */
+export function resolveSmokeHold(env) {
+  /** @type {SmokeHold} */
+  const off = { hold: false, seconds: SMOKE_HOLD_DEFAULT_SECONDS, artifactsDir: null, cdpPort: null };
+  if (env.JOBBORED_DESKTOP_SMOKE !== "1") return off;
+  const raw = env.JOBBORED_SMOKE_HOLD;
+  if (raw === undefined || raw === "" || raw === "0") return off;
+  if (raw !== "1") throw new TypeError("JOBBORED_SMOKE_HOLD must be 1 (hold) or 0 (no hold)");
+
+  let seconds = SMOKE_HOLD_DEFAULT_SECONDS;
+  const rawSeconds = env.JOBBORED_SMOKE_HOLD_SECONDS;
+  if (rawSeconds !== undefined && rawSeconds !== "") {
+    if (!/^[1-9][0-9]{0,3}$/.test(rawSeconds)) {
+      throw new TypeError(`JOBBORED_SMOKE_HOLD_SECONDS must be a whole number ${SMOKE_HOLD_MIN_SECONDS}-${SMOKE_HOLD_MAX_SECONDS}`);
+    }
+    seconds = Number(rawSeconds);
+    if (seconds < SMOKE_HOLD_MIN_SECONDS || seconds > SMOKE_HOLD_MAX_SECONDS) {
+      throw new TypeError(`JOBBORED_SMOKE_HOLD_SECONDS must be a whole number ${SMOKE_HOLD_MIN_SECONDS}-${SMOKE_HOLD_MAX_SECONDS}`);
+    }
+  }
+
+  let artifactsDir = null;
+  const rawDir = env.JOBBORED_SMOKE_ARTIFACTS_DIR;
+  if (rawDir !== undefined && rawDir !== "") {
+    if (!isAbsolute(rawDir)) throw new TypeError("JOBBORED_SMOKE_ARTIFACTS_DIR must be an absolute path");
+    artifactsDir = rawDir;
+  }
+
+  let cdpPort = null;
+  const rawCdp = env.JOBBORED_SMOKE_CDP_PORT;
+  if (rawCdp !== undefined && rawCdp !== "") {
+    if (!/^[1-9][0-9]{0,4}$/.test(rawCdp) || Number(rawCdp) < 1024 || Number(rawCdp) > 65535) {
+      throw new TypeError("JOBBORED_SMOKE_CDP_PORT must be a port number 1024-65535");
+    }
+    cdpPort = Number(rawCdp);
+    if (LIVE_PORTS.includes(cdpPort)) throw new RangeError(`JOBBORED_SMOKE_CDP_PORT ${cdpPort} is a live port; pick another`);
+  }
+
+  return { hold: true, seconds, artifactsDir, cdpPort };
+}
+
+/**
+ * The one key hold mode adds to the children's base environment. With no
+ * configured origins the API trusts only a dashboard on 8080, so a page on
+ * the check dashboard port would be refused and the dossier would show
+ * "Workflow API offline" on a healthy stack (W4 spec 2.5).
+ * @param {{ dashboard: number }} ports
+ * @returns {{ COMMAND_CENTER_ALLOWED_ORIGINS: string }}
+ */
+export function smokeHoldChildEnv(ports) {
+  const port = ports.dashboard;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError("dashboard port must be a port number");
+  return { COMMAND_CENTER_ALLOWED_ORIGINS: `http://localhost:${port},http://127.0.0.1:${port}` };
+}
+
+/**
+ * @param {Record<string, unknown>} payload
+ * @returns {string} one line, newline-terminated
+ */
+export function smokeReadyLine(payload) {
+  return `${READY_PREFIX} ${JSON.stringify({ ok: true, ...payload })}\n`;
+}
+
+/**
+ * @typedef {object} HoldStdin
+ * @property {(event: string, listener: (...args: any[]) => void) => unknown} on
+ * @property {(event: string, listener: (...args: any[]) => void) => unknown} removeListener
+ * @property {() => unknown} [resume]
+ * @property {() => unknown} [pause]
+ */
+
+/**
+ * @typedef {object} HoldProcess
+ * @property {(event: string, listener: (...args: any[]) => void) => unknown} on
+ * @property {(event: string, listener: (...args: any[]) => void) => unknown} removeListener
+ */
+
+/**
+ * Created before the servers start, so a quit or signal that arrives during
+ * startup is caught (and the children stopped) instead of killing the app
+ * with its detached children still on the check ports. The hold clock runs
+ * from start(), called once READY is printed.
+ *
+ * Waits until the first of: stdin ends or closes (the driver let go, or
+ * died: its pipe closing is the dead-man's switch), SIGTERM or SIGINT, an
+ * app quit request (release("quit") from before-quit), or the hold time.
+ *
+ * The signal listeners stay installed until dispose(): once a signal ends
+ * the hold, a second one must not fall back to the default handler and kill
+ * the app while it is still stopping its children on the check ports.
+ *
+ * @param {object} options
+ * @param {number} options.seconds
+ * @param {HoldStdin | null | undefined} options.stdin
+ * @param {HoldProcess} options.proc
+ * @param {(fn: () => void, ms: number) => unknown} [options.setTimer]
+ * @param {(handle: any) => void} [options.clearTimer]
+ * @returns {{ ended: Promise<HoldEndedBy>, start: () => void, release: (reason: HoldEndedBy) => void, readonly endedBy: HoldEndedBy | null, dispose: () => void }}
+ */
+export function createHoldGate({ seconds, stdin, proc, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  /** @type {HoldEndedBy | null} */
+  let endedBy = null;
+  /** @type {(reason: HoldEndedBy) => void} */
+  let resolveEnded = () => {};
+  /** @type {Promise<HoldEndedBy>} */
+  const ended = new Promise((resolve) => {
+    resolveEnded = resolve;
+  });
+
+  const onStdinEnd = () => release("stdin");
+  const onSignal = () => release("signal");
+  /** @type {unknown} */
+  let timer = null;
+
+  /** @param {HoldEndedBy} reason */
+  function release(reason) {
+    if (endedBy) return;
+    endedBy = reason;
+    if (timer !== null) clearTimer(timer);
+    if (stdin) {
+      stdin.removeListener("end", onStdinEnd);
+      stdin.removeListener("close", onStdinEnd);
+      stdin.removeListener("error", onStdinEnd);
+      stdin.pause?.();
+    }
+    resolveEnded(reason);
+  }
+
+  if (stdin) {
+    stdin.on("end", onStdinEnd);
+    stdin.on("close", onStdinEnd);
+    stdin.on("error", onStdinEnd);
+    // Reading is what lets 'end' fire; the bytes themselves are ignored.
+    stdin.on("data", () => {});
+    stdin.resume?.();
+  }
+  proc.on("SIGTERM", onSignal);
+  proc.on("SIGINT", onSignal);
+
+  return {
+    ended,
+    start() {
+      if (endedBy || timer !== null) return;
+      timer = setTimer(() => release("timeout"), seconds * 1000);
+    },
+    release,
+    get endedBy() {
+      return endedBy;
+    },
+    dispose() {
+      proc.removeListener("SIGTERM", onSignal);
+      proc.removeListener("SIGINT", onSignal);
+    },
+  };
+}
+
+/**
+ * Failures found when the hold ends: a server that died while being driven,
+ * or a driver that never let go.
+ * @param {Record<string, { state: string }>} snapshot fresh supervisor snapshot
+ * @param {HoldEndedBy} endedBy
+ * @param {number} seconds
+ * @returns {string[]}
+ */
+export function holdFailures(snapshot, endedBy, seconds) {
+  /** @type {string[]} */
+  const failures = [];
+  for (const [name, s] of Object.entries(snapshot)) {
+    if (s.state !== "running") failures.push(`${name} is ${s.state} after the hold, not running`);
+  }
+  if (endedBy === "timeout") failures.push(`hold timed out after ${seconds}s with no release`);
+  return failures;
+}
