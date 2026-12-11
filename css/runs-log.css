@@ -237,6 +237,25 @@
   line-height: 1.45;
 }
 
+/* PAINT U: "Save as hunt" stacks under the reason on its own line and never
+   wraps (at 390 the Why column squeezed it to three lines). */
+.runs-table .runs-why-cell .hunts-switch--row {
+  display: flex;
+  width: max-content;
+  margin: var(--space-2) 0 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 600px) { /* --jb-bp-sm */
+  /* Phone: the row switch drops its pill padding so it fits the Why column. */
+  .runs-table .runs-why-cell .hunts-switch--row {
+    gap: var(--jb-space-1);
+    padding: 2px 0;
+    border-color: transparent;
+    background: transparent;
+  }
+}
+
 .runs-table tbody tr:last-child td {
   border-bottom: 0;
 }
