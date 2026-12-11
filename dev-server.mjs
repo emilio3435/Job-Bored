@@ -2185,6 +2185,7 @@ const PING_ROUTES = Object.freeze(
     "install-worker-autostart",
     "kill-stale",
     "local-health",
+    "local-runtime",
     "ngrok-tunnels",
     "ping",
     "serpapi-check",

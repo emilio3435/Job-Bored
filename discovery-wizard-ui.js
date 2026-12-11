@@ -187,10 +187,6 @@ function getDiscoveryRuntimeHints(runtime) {
   };
 }
 
-function getDiscoveryRepoRoot(runtime) {
-  return getDiscoveryRuntimeHints(runtime).repoRoot;
-}
-
 function quoteWizardShellPath(raw) {
   // Double quotes; escape the characters the shell still expands inside them.
   return `"${String(raw).replace(/(["\\$`])/g, "\\$1")}"`;
