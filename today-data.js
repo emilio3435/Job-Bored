@@ -583,16 +583,44 @@
     return [];
   }
 
-  /**
-   * @param {{jobs?: Array, now?: number|Date, limit?: number}} [opts]
-   * @returns {{items: Array, counts: Object, empty: boolean, generatedAt: string}}
-   */
-  function getTodayQueue(opts) {
+  function nowMsOf(opts) {
     var nowMs = opts && opts.now != null
       ? (opts.now instanceof Date ? opts.now.getTime() : Number(opts.now))
       : Date.now();
-    if (!isFinite(nowMs)) nowMs = Date.now();
+    return isFinite(nowMs) ? nowMs : Date.now();
+  }
+
+  /** A set of job keys from an array (["3", 4]) or a map ({ "3": true }).
+   *  Keys compare as strings because the DOM and the Brief carry them as
+   *  attribute text while the queue carries the row index as a number. */
+  function keySet(input) {
+    var out = Object.create(null);
+    if (!input) return out;
+    if (Array.isArray(input)) {
+      input.forEach(function (k) { if (k != null) out[String(k)] = true; });
+      return out;
+    }
+    if (typeof input === "object") {
+      Object.keys(input).forEach(function (k) { if (input[k]) out[k] = input[k]; });
+    }
+    return out;
+  }
+
+  /**
+   * @param {{jobs?: Array, now?: number|Date, limit?: number,
+   *          bands?: string[], excludeKeys?: Array|Object}} [opts]
+   *   bands        keep only items with these reasons; `counts` still cover
+   *                every band, so a caller that hides a band can still say
+   *                how many it holds.
+   *   excludeKeys  rows another section owns. They are neither listed nor
+   *                counted, because a count must match the cards it leads to.
+   * @returns {{items: Array, counts: Object, empty: boolean, generatedAt: string}}
+   */
+  function getTodayQueue(opts) {
+    var nowMs = nowMsOf(opts);
     var jobs = readJobs(opts);
+    var keepBands = opts && Array.isArray(opts.bands) ? keySet(opts.bands) : null;
+    var excluded = keySet(opts && opts.excludeKeys);
 
     var counts = {};
     BANDS.forEach(function (b) { counts[b] = 0; });
@@ -604,11 +632,16 @@
       // Dismissed rows are hidden on every board; closed and expired rows have
       // nothing left to do.
       if (job.dismissedAt) continue;
+      if (excluded[String(i)]) continue;
       var stageKey = stageKeyOf(job);
       if (isArchivedStage(stageKey)) continue;
 
       var verdict = classify(job, stageKey, nowMs);
       if (!verdict) continue;
+      if (keepBands && !keepBands[verdict.reason]) {
+        counts[verdict.reason] += 1;
+        continue;
+      }
 
       var item = {
         jobKey: i,
@@ -654,11 +687,107 @@
     };
   }
 
+  /* W2 morning page: which section owns each row. Ownership is decided by
+     what the row IS, never by how many cards a section draws, so a display
+     cap can no longer make a row vanish (the 8th quiet application used to
+     appear nowhere) or appear twice (a New row with a reply ranked 8th). */
+  var NEEDS_BANDS = ["reply", "prep", "follow-up", "due", "offer", "stale"];
+  var OWNERS = ["ready", "needs", "fresh", "letgo"];
+
+  /**
+   * One owner per live row, first match wins:
+   *   ready  the inbox holds an item for the row (readyKeys)
+   *   needs  classify gives a NEEDS_BANDS reason
+   *   fresh  classify gives "fit" (New or Researching, nothing more urgent)
+   *   letgo  classify gives nothing and the application is cold
+   *   none   everything else; dismissed and archived rows never have one.
+   *
+   * readyKeys: { "<jobKey>": true | "skipped" } or an array of keys (all
+   * open). A skipped inbox item whose row also needs the owner (they
+   * replied) goes to needs, because a skipped draft is drawn in a closed
+   * list and the reply would otherwise be out of sight. Every other
+   * readyKeys row stays with ready; an open one that also has a needs
+   * reason carries it in `urgent`, so the reply line is shown exactly once:
+   * on the ready card, or as the needs item, never both.
+   *
+   * @param {{jobs?: Array, now?: number|Date, readyKeys?: Object|Array}} [opts]
+   */
+  function getOwnership(opts) {
+    var nowMs = nowMsOf(opts);
+    var jobs = readJobs(opts);
+    var ready = keySet(opts && opts.readyKeys);
+
+    var byKey = {};
+    var readyList = [];
+    var fresh = [];
+    var letGo = [];
+    var urgent = {};
+    for (var i = 0; i < jobs.length; i++) {
+      var job = jobs[i];
+      if (!job || job.dismissedAt) continue;
+      var stageKey = stageKeyOf(job);
+      if (isArchivedStage(stageKey)) continue;
+      var key = String(i);
+      var verdict = classify(job, stageKey, nowMs);
+      var needsReason = !!verdict && NEEDS_BANDS.indexOf(verdict.reason) !== -1;
+
+      if (ready[key] && !(ready[key] === "skipped" && needsReason)) {
+        byKey[key] = "ready";
+        readyList.push(key);
+        if (needsReason) {
+          urgent[key] = { reason: verdict.reason, headline: verdict.headline, detail: verdict.detail };
+        }
+      } else if (needsReason) {
+        byKey[key] = "needs";
+      } else if (verdict && verdict.reason === "fit") {
+        byKey[key] = "fresh";
+        fresh.push({ key: key, order: verdict.order, seq: i });
+      } else if (!verdict && isColdForBrief(job, stageKey, nowMs)) {
+        byKey[key] = "letgo";
+        letGo.push(key);
+      }
+    }
+
+    /* Same order Today used for its fit band: best fit first, unscored last. */
+    fresh.sort(function (a, b) {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.seq - b.seq;
+    });
+
+    var queue = getTodayQueue({
+      jobs: jobs,
+      now: nowMs,
+      bands: NEEDS_BANDS,
+      excludeKeys: readyList,
+    });
+    var needsCounts = {};
+    NEEDS_BANDS.forEach(function (b) { needsCounts[b] = queue.counts[b] || 0; });
+
+    return {
+      generatedAt: new Date(nowMs).toISOString(),
+      byKey: byKey,
+      needs: { items: queue.items, counts: needsCounts },
+      urgent: urgent,
+      readyKeys: readyList,
+      freshKeys: fresh.map(function (f) { return f.key; }),
+      letGoKeys: letGo,
+      totals: {
+        ready: readyList.length,
+        needs: queue.items.length,
+        fresh: fresh.length,
+        letgo: letGo.length,
+      },
+    };
+  }
+
   root.JobBoredToday = root.JobBoredToday || {};
   root.JobBoredToday.data = {
     getTodayQueue: getTodayQueue,
+    getOwnership: getOwnership,
     nextStepFor: nextStepFor,
     buildIcs: buildIcs,
+    NEEDS_BANDS: NEEDS_BANDS.slice(),
+    OWNERS: OWNERS.slice(),
     BANDS: BANDS.slice(),
     /* How many items today.js draws; the Brief skips exactly these. */
     VISIBLE_ITEMS: 7,
