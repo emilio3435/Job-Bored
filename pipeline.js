@@ -1103,6 +1103,59 @@
 
   /* ----------------------------- DOM builders -------------------------- */
 
+  var WORK_MODE_LABEL = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+  var WORK_MODE_IN_TEXT = {
+    remote: /\b(remote|remote-first|distributed|work from home|wfh|anywhere)\b/i,
+    hybrid: /\bhybrid\b/i,
+    onsite: /\b(on[\s-]?site|in[\s-]?office|office-based)\b/i,
+  };
+
+  /** "Remote" / "Hybrid" / "On-site" from the row's Work Mode (column Z),
+   *  or "" when it is unknown or the location already says it. */
+  function workModeLabel(job) {
+    var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
+    var label = WORK_MODE_LABEL[mode] || "";
+    if (!label) return "";
+    var location = job && job.location ? String(job.location) : "";
+    return WORK_MODE_IN_TEXT[mode].test(location) ? "" : label;
+  }
+
+  /** The resting card's one fact line: work mode · place · pay. */
+  function cardMetaLine(job, salary) {
+    var location = job && job.location ? String(job.location).trim() : "";
+    return [workModeLabel(job), location, salary ? String(salary).trim() : ""]
+      .filter(Boolean).join(" · ");
+  }
+
+  /** Discovered cards show at most `max` chips (tags first, then the board
+   *  source) and fold the rest into a "+N" count, so chips never overflow. */
+  function cardChips(job, max) {
+    var seen = {};
+    var tags = job && job.tags ? String(job.tags).split(/[,;|]/) : [];
+    var all = tags.concat(job && job.source ? [String(job.source)] : [])
+      .map(function (t) { return String(t).trim(); })
+      .filter(function (t) {
+        var k = t.toLowerCase();
+        if (!t || seen[k]) return false;
+        seen[k] = true;
+        return true;
+      });
+    return { shown: all.slice(0, max), hidden: all.slice(max) };
+  }
+
+  function chipsHtml(chips) {
+    var more = chips.hidden.length;
+    return chips.shown.map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join("") +
+      (more
+        ? '<span class="pipe-sticker__chip-more" title="' + escapeHtml(chips.hidden.join(", ")) + '">+' + more +
+            '<span class="jb-a11y-visually-hidden"> more: ' + escapeHtml(chips.hidden.join(", ")) + '</span></span>'
+        : '');
+  }
+
+  root.JobBoredPipeline = root.JobBoredPipeline || {};
+  root.JobBoredPipeline.cardMetaLine = cardMetaLine;
+  root.JobBoredPipeline.cardChips = cardChips;
+
   /** Everything a sticker card renders from, plus a signature of it. Two
    *  renders with the same signature draw the same card, so renderCards can
    *  keep the node it already has (B6). */
@@ -1124,9 +1177,16 @@
     var tags = job && job.tags ? String(job.tags).split(/[,;|]/).map(function (t) { return t.trim(); }).filter(Boolean).slice(0, 3) : [];
     var flag = card.flag || "";
     var hasMeta = !!(location || source || tags.length);
-    /* TR-16: one readable "place · pay" line for a resting card. The source
-       and tag chips stay in .pipe-sticker__detail for the selected card. */
-    var metaLine = [location, salary].filter(Boolean).join(" · ");
+    /* TR-16: one readable "mode · place · pay" line (two lines at most) for
+       a resting card. The source and tag chips stay in .pipe-sticker__detail
+       for the selected card. */
+    var metaLine = cardMetaLine(job, salary);
+    /* A Discovered card is for triage: it shows up to two tag chips at rest
+       with a "+N" for the rest, keeps the fact line when selected, and has no
+       recruiter Next action yet. */
+    var isNew = stageKey === "new";
+    var chips = isNew ? cardChips(job, 2) : null;
+    if (isNew) hasMeta = chips.shown.length > 0;
     var materials = materialsBadgeData(card, job);
 
     /* AX-13 / TR-23: the article is no longer a role=button wrapping eleven
@@ -1182,15 +1242,17 @@
       metaLine
         ? '<p class="pipe-sticker__meta">' + escapeHtml(metaLine) + '</p>'
         : '',
-      hasMeta
+      hasMeta && isNew
+        ? '<div class="pipe-sticker__detail">' + chipsHtml(chips) + '</div>'
+        : hasMeta
         ? '<div class="pipe-sticker__detail">' +
             (location ? '<span>' + escapeHtml(location) + '</span>' : '') +
             (source ? '<span>' + escapeHtml(source) + '</span>' : '') +
             tags.map(function (tag) { return '<span>' + escapeHtml(tag) + '</span>'; }).join("") +
           '</div>'
         : '',
-      (salary || note || appliedAgeHtml) ? '<footer class="pipe-sticker__foot">' +
-        (salary ? '<span class="pipe-sticker__salary jb-data">' + escapeHtml(salary) + '</span>' : '') +
+      ((salary && !isNew) || note || appliedAgeHtml) ? '<footer class="pipe-sticker__foot">' +
+        (salary && !isNew ? '<span class="pipe-sticker__salary jb-data">' + escapeHtml(salary) + '</span>' : '') +
         (note ? '<span class="pipe-sticker__note">' + escapeHtml(note) + '</span>' : '') +
         appliedAgeHtml +
         '</footer>' : '',
@@ -1234,7 +1296,7 @@
        board renders exactly as before when recruiter-strip.js is not in the
        page. Appended after the innerHTML assignment so the strip's own nodes
        survive it. */
-    if (root.JobBoredRecruiterStrip &&
+    if (parts.stageKey !== "new" && root.JobBoredRecruiterStrip &&
         typeof root.JobBoredRecruiterStrip.renderCompact === "function") {
       var recruiterMount = document.createElement("div");
       recruiterMount.className = "pipe-sticker__recruiter-mount";

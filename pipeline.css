@@ -480,12 +480,12 @@ body.jb-v2 [data-region="pipeline"] .pipe-shell::-webkit-scrollbar-thumb:hover {
 }
 
 /* ───────────────────────── board ───────────────────────── */
-/* UX01 C19: the six active stages share the width, so at 1440 Discovered
-   through Offer are all on screen. A track never drops below 164 px; past
+/* UX01 C19: the six active stages share the width. A track never drops
+   below 220 px, so a card has room for a two-line title and its facts; past
    that the shell scrolls (and below 760 px the list view takes over).
    Rejected, Passed and Expired live in .pipe-closed under the board. */
 body.jb-v2 [data-region="pipeline"] .pipe-board {
-  --pipe-col-open: minmax(164px, 1fr);
+  --pipe-col-open: minmax(220px, 1fr);
   --pipe-col-collapsed: 56px;
   --pipe-col-new: var(--pipe-col-open);
   --pipe-col-researching: var(--pipe-col-open);
@@ -1247,7 +1247,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker__detail {
   margin-block-start: 10px;
 }
 
-body.jb-v2 [data-region="pipeline"] .pipe-sticker__detail span {
+body.jb-v2 [data-region="pipeline"] .pipe-sticker__detail > span {
   font-family: var(--jb-font-mono);
   font-size: var(--jb-text-xs);
   color: var(--jb-ink-2);
@@ -1565,9 +1565,11 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker__meta {
   margin: 4px 0 0;
   font: 400 var(--jb-type-small)/1.35 var(--jb-font-body);
   color: var(--jb-ink-2);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-selected="true"] .pipe-sticker__meta {
@@ -1584,12 +1586,93 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
   display: none;
 }
 
+/* Discovered cards are for triage: their fact line stays when selected, and
+   up to two tag chips (plus a "+N") show at rest. The chips wrap inside the
+   card and each one ellipsizes, so nothing spills past the card edge. */
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"][data-selected="true"] .pipe-sticker__meta {
+  display: -webkit-box;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"] .pipe-sticker__detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block-start: 8px;
+  overflow: hidden;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"] .pipe-sticker__detail > span {
+  font-family: var(--jb-font-body);
+  line-height: 1.4;
+  padding: 1px 6px;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"] .pipe-sticker__detail > .pipe-sticker__chip-more {
+  flex: 0 0 auto;
+  background: var(--jb-mint-soft);
+  border-color: transparent;
+  color: var(--jb-accent-ink);
+  font-weight: 600;
+}
+
+/* A selected card on the board gives its title the full row: the pencil and
+   star drop to a second row under the fit ring instead of squeezing the
+   title column to a few letters. Touch boards keep those tools in the head
+   at rest too, so they get the same layout. */
+body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-selected="true"] .pipe-sticker__head {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  row-gap: 6px;
+}
+
+body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-selected="true"] .pipe-sticker__id {
+  grid-column: 1 / 4;
+  grid-row: 1;
+}
+
+body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-selected="true"] .pipe-sticker__fit {
+  grid-column: 4;
+  grid-row: 1;
+}
+
+body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-selected="true"] .pipe-sticker__edit,
+body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-selected="true"] .pipe-sticker__favorite {
+  grid-row: 2;
+}
+
+@media (pointer: coarse) {
+  body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker .pipe-sticker__head {
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+    row-gap: 6px;
+  }
+
+  body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker .pipe-sticker__id {
+    grid-column: 1 / 4;
+    grid-row: 1;
+  }
+
+  body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker .pipe-sticker__fit {
+    grid-column: 4;
+    grid-row: 1;
+  }
+
+  body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker .pipe-sticker__edit,
+  body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker .pipe-sticker__favorite {
+    grid-row: 2;
+  }
+}
+
 /* On a fine pointer the card's tools (edit, favorite, Move to stage) sit
    out of the flow at the card's foot and appear on hover or keyboard focus,
    so a resting card is only as tall as its facts. A favorited star stays. */
 @media (pointer: fine) {
   body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__head {
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  /* The tools get their own strip at the card's foot, so on hover they never
+     sit on top of the title or the fact line. */
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) {
+    padding-block-end: 44px;
   }
 
   body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__edit,
