@@ -342,3 +342,43 @@ body.jb-v2 [data-region="role"] .brief-materials .mat-repaired--kept { border-co
 body.jb-v2 [data-region="role"] .brief-materials .mat-repaired--same { border-color: var(--jb-warn); border-left-width: 3px; }
 body.jb-v2 [data-region="role"] .brief-materials .mat-repaired .mat-repaired__sub { margin: 0; font-size: var(--jb-type-small); color: var(--jb-ink-2); }
 body.jb-v2 [data-region="role"] .brief-materials .mat-repaired .mat-diff__sum { margin: 0; }
+
+/* ---------- PAINT M — Fresh ink (SPEC-PAINT-20261211 §2.3) ----------
+   These parts sit inside the dossier's materials rows, so most keep their
+   hairlines (edge budget), the inline Download menu included; fields are
+   inked wells; the checklist's own buttons press like .jb-btn. */
+body.jb-v2 [data-region="role"] .brief-materials .mat-copy__text,
+body.jb-v2 [data-region="role"] .brief-materials .mat-hist__cmp select,
+body.jb-v2 [data-region="role"] .brief-materials .mat-repair__input {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
+}
+body.jb-v2 [data-region="role"] .brief-materials .mat-repair__input:focus-visible { box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus); }
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav,
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy {
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast);
+}
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav:hover:not([disabled]),
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy:hover {
+  border-color: var(--jb-edge);
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav:active:not([disabled]),
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav[disabled] { border-color: var(--jb-line); box-shadow: none; }
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav,
+  body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy { transition: none; }
+  body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav:is(:hover, :active),
+  body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__copy:is(:hover, :active) { transform: none; }
+}

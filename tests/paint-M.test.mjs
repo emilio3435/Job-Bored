@@ -69,7 +69,8 @@ describe("M2: key objects wear the Fresh ink coat", () => {
     ["css/materials-modal.css", ".modal-card.profile-modal", ["--jb-edge", "--jb-shadow-float"]],
     ["css/materials-modal.css", ".profile-btn-save", ["--jb-edge", "--jb-shadow-pop"]],
     ["css/materials-modal.css", ".profile-textarea", ["--jb-edge", "--jb-shadow-inset"]],
-    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials .mat-dl__menu', ["--jb-edge", "--jb-shadow-float"]],
+    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials jb-apply-checklist .jb-cl__nav', ["--jb-edge", "--jb-shadow-pop"]],
+    ["materials-insights.css", 'body.jb-v2 [data-region="role"] .brief-materials .mat-copy__text', ["--jb-edge", "--jb-shadow-inset"]],
   ];
   for (const [rel, sel, tokens] of cases) {
     it(sel + " consumes " + tokens.join(", "), () => {
@@ -144,6 +145,17 @@ describe("M3: Scribe's states use .jb-empty with a bean", () => {
     assert.ok(note.classList.contains("jb-empty"));
     assert.equal(mood(note), "curious");
     assert.ok(note.querySelector(".jb-empty__body"));
+  });
+});
+
+describe("M3: the résumé generation modal waits with a bean", () => {
+  it("the loading skeleton is a .jb-empty with the sleepy bean", () => {
+    const html = read("partials/resume-generation-modals.html");
+    const open = html.match(/<div[^>]*id="resumeGenerateSkeleton"[^>]*>/);
+    assert.ok(open, "the skeleton exists");
+    assert.match(open[0], /class="doc-skeleton jb-empty"/);
+    const after = html.slice(open.index, open.index + 600);
+    assert.match(after, /<jb-bean[^>]*mood="sleepy"[^>]*decorative/);
   });
 });
 
