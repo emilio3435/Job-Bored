@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { collectSerpApiGoogleJobsListings } from "../../src/sources/serpapi-google-jobs.ts";
+import { collectSerpApiGoogleJobsListings, expandRoleGroups } from "../../src/sources/serpapi-google-jobs.ts";
 import type { WorkerRuntimeConfig } from "../../src/config.ts";
 
 function makeRuntimeConfig(
@@ -105,7 +105,7 @@ test("collectSerpApiGoogleJobsListings happy path returns 3 listings with mapped
   assert.equal(result.rawListings.length, 3);
   assert.equal(result.warnings.length, 0);
   assert.ok(result.stats.queryCount >= 1);
-  assert.ok(result.stats.queryCount <= 5);
+  assert.ok(result.stats.queryCount <= 8, "default per-run query budget (Stage 2a: 5 -> 8)");
   assert.equal(result.stats.httpFailureCount, 0);
   assert.equal(result.stats.listingCount, 3);
 
@@ -405,7 +405,7 @@ test("collectSerpApiGoogleJobsListings dedupes identical URLs across queries", a
     fetchImpl: fetchReturning(duplicatedJob),
   });
   assert.ok(result.stats.queryCount >= 2);
-  assert.ok(result.stats.queryCount <= 5);
+  assert.ok(result.stats.queryCount <= 8, "default per-run query budget (Stage 2a: 5 -> 8)");
   assert.equal(result.listings.length, 1);
   assert.equal(result.rawListings.length, 1);
 });
@@ -545,4 +545,29 @@ test("collectSerpApiGoogleJobsListings returns no_queries when targetRoles is em
   assert.equal(fetchCallCount, 0);
   assert.deepEqual(result.warnings, ["no_queries"]);
   assert.equal(result.stats.queryCount, 0);
+});
+
+test("Stage 2a: a director growth profile searches every target title, and adjacents stay at director level", async () => {
+  const roles = ["Director of Performance Marketing", "Head of Growth", "Director of Growth Marketing"];
+  const groups = expandRoleGroups(roles, "director");
+  assert.deepEqual(groups.map((g) => g[0]), roles, "each target title leads its own group");
+  const adjacents = groups.flatMap((g) => g.slice(1));
+  assert.ok(adjacents.length > 0);
+  assert.ok(adjacents.every((title) => !/\bmanager\b/i.test(title)), adjacents.join(" | "));
+
+  const observed: string[] = [];
+  const result = await collectSerpApiGoogleJobsListings({
+    profile: { targetRoles: roles, locations: [], remotePolicy: "remote", seniority: "director" },
+    runtimeConfig: makeRuntimeConfig(),
+    fetchImpl: async (url: string | URL) => {
+      const q = new URL(typeof url === "string" ? url : url.toString()).searchParams.get("q");
+      if (q) observed.push(q);
+      return { ok: true, status: 200, json: async () => ({ jobs_results: [] }) } as Response;
+    },
+  });
+  assert.equal(result.stats.queryCount, 8, "default budget");
+  for (const role of roles) {
+    assert.ok(observed.some((q) => q.toLowerCase().startsWith(role.toLowerCase())), `searched: ${role}`);
+  }
+  assert.ok(observed.every((q) => !/^director director/i.test(q)), "no doubled level word");
 });

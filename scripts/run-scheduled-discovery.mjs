@@ -557,6 +557,10 @@ async function main() {
   const payload = payloadBuilder.buildDiscoveryWebhookPayload({
     sheetId,
     discoveryProfile: buildDiscoveryProfile(workerConfig, env, userProfile),
+    // Stage 2a (owner decision 2026-12-10): carry the profile so daily runs
+    // use the profile-aware AI scorer, as manual dashboard runs do. The
+    // worker validates it, strips resume/secret keys, and never persists it.
+    ...(userProfile ? { mergedUserProfile: userProfile } : {}),
     resume: buildResumeContext(workerConfig, env),
     preferences: buildPreferencesContext(env),
     schedule: buildScheduleContext(workerConfig),
