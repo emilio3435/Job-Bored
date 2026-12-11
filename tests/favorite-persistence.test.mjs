@@ -86,7 +86,7 @@ describe("favorite toggle persists across refresh", () => {
       // The workflow may read role identities between the parse and the
       // cache layers; the caches still apply, in this order, before the
       // parsed rows become the live pipelineData.
-      /parsePipelineCSV\(pipelineRows\);[\s\S]*?\n\s*h\.applyEnrichmentCache\(pipelineData\);\s*\n\s*applyFavoriteCache\(pipelineData\);\s*\n\s*h\.setPipelineData\(pipelineData\);/,
+      /parsePipelineCSV\(pipelineRows\);(?:(?!setPipelineData)[\s\S])*?\n\s*h\.applyEnrichmentCache\(pipelineData\);\s*\n\s*applyFavoriteCache\(pipelineData\);\s*\n\s*h\.setPipelineData\(pipelineData\);/,
     );
   });
 

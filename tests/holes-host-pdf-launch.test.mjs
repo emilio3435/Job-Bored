@@ -76,16 +76,23 @@ describe("HOLES HOST S9 — Playwright loading", () => {
 });
 
 describe("HOLES HOST S9 — JOBBORED_CHROMIUM_PATH", () => {
-  /** @type {string | undefined} */
-  let previous;
+  /** Each launch setting the environment may carry; a test starts with none. */
+  const LAUNCH_ENV = ["JOBBORED_CHROMIUM_PATH", "JOBBORED_CHROMIUM_SANDBOX", "JOBBORED_CHROMIUM_SINGLE_PROCESS"];
+  /** @type {Record<string, string | undefined>} */
+  const previous = {};
   let scratch = "";
   beforeEach(() => {
-    previous = process.env.JOBBORED_CHROMIUM_PATH;
+    for (const name of LAUNCH_ENV) {
+      previous[name] = process.env[name];
+      delete process.env[name];
+    }
     scratch = mkdtempSync(join(tmpdir(), "holes-host-pdf-"));
   });
   afterEach(() => {
-    if (previous === undefined) delete process.env.JOBBORED_CHROMIUM_PATH;
-    else process.env.JOBBORED_CHROMIUM_PATH = previous;
+    for (const name of LAUNCH_ENV) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
     rmSync(scratch, { recursive: true, force: true });
   });
 

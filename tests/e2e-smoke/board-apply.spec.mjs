@@ -108,6 +108,11 @@ test("should show a readable list under 760 px with a Board toggle (TR-08, MP-09
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow, "no horizontal page scroll at 375").toBeLessThanOrEqual(1);
 
+  // AX-19: the list keeps its 44 px Move target, on a fine pointer too.
+  await card.hover();
+  const move = await card.locator('[data-action="move-to-stage"]').boundingBox();
+  expect(Math.min(move.width, move.height), "the list's Move target is at least 44 px").toBeGreaterThanOrEqual(44);
+
   await page.locator(`${REGION} [data-pipeline-view="board"]`).click();
   await expect(page.locator(REGION)).toHaveAttribute("data-view", "board");
 });
