@@ -321,7 +321,7 @@ describe("C12 · drafting states match reality", () => {
     );
   });
 
-  it("should not auto-draft on a move to Researching unless the user opted in", async () => {
+  it("requires an explicit drafting action on a role", async () => {
     const h = load();
     h.documentEl.dispatchEvent(new TestCustomEvent("jb:write:succeeded", {
       detail: { kind: "pipeline:move", jobKey: "7", fromStage: "new", toStage: "researching" },
@@ -330,14 +330,13 @@ describe("C12 · drafting states match reality", () => {
     assert.equal(h.requestPosts().length, 0);
   });
 
-  it("should announce an opted-in auto-draft", async () => {
+  it("ignores an obsolete auto-draft opt-in", async () => {
     const h = load({ storage: { "jobBored:autoDraft:v1": "on" } });
     h.documentEl.dispatchEvent(new TestCustomEvent("jb:write:succeeded", {
       detail: { kind: "pipeline:move", jobKey: "7", fromStage: "new", toStage: "researching" },
     }));
     await settle();
-    assert.equal(h.requestPosts().length, 1);
-    assert.ok(h.toasts.some((t) => /Drafting resume \+ letter for Staff Frontend Engineer/.test(t.msg)), JSON.stringify(h.toasts));
+    assert.equal(h.requestPosts().length, 0);
   });
 
   it("should say a draft is taking longer than usual after 3 minutes", () => {

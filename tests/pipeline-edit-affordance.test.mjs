@@ -53,7 +53,7 @@ describe("kanban card edit affordance (pencil -> dossier)", () => {
     );
     assert.match(
       pipelineJs,
-      /openRoleAndScroll\(editBtn\.getAttribute\("data-key"\), editStage\);\s*\n\s*focusDossierField\("title"\);/,
+      /var editKey = liveKeyForCard\(editBtn\.getAttribute\("data-key"\), [^;]+\);[\s\S]{0,80}openRoleAndScroll\(String\(editKey\), editStage\);\s*\n\s*focusDossierField\("title"\);/,
       "the handler must open the role then focus the title field",
     );
   });

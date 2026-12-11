@@ -243,7 +243,7 @@
     resumeTemplateId: "resume_traditional_sections",
     profileMergePreference: "merge",
     /** Materials template family (server/materials-templates.mjs DEFAULT_FAMILY). */
-    materialsTemplate: "signal",
+    materialsTemplate: "editorial",
     /** Preview accent (render-model template.accent; every family lists volt and ink). */
     materialsAccent: "volt",
     /** Preview density (render-model template.density; families list standard only). */
@@ -257,10 +257,10 @@
    */
   const MATERIALS_TEMPLATE_FAMILIES = Object.freeze([
     Object.freeze({
-      id: "signal",
-      label: "Signal",
+      id: "editorial",
+      label: "Editorial",
       description:
-        "The default. A Volt name band with a graduated scale, a strip of verified figures, and a logo-labelled log.",
+        "A magazine profile. Bodoni display type, the statement as a pull quote, and a logo-anchored timeline.",
       default: true,
     }),
     Object.freeze({
@@ -271,10 +271,10 @@
       default: false,
     }),
     Object.freeze({
-      id: "editorial",
-      label: "Editorial",
+      id: "signal",
+      label: "Signal",
       description:
-        "A magazine profile. Bodoni display type, the statement as a pull quote, and a logo-anchored timeline.",
+        "A Volt name band with a graduated scale, a strip of verified figures, and a logo-labelled log.",
       default: false,
     }),
   ]);

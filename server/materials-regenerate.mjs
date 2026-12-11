@@ -363,7 +363,7 @@ export async function writeJudgedVersionQa({ sourceDir, stagingDir, rendered, mo
         if (at >= 0) constraints[at] = constraint; else constraints.push(constraint);
       };
       if (document === "letter") {
-        const band = letterWordBand(resolveFamily(model.template?.family || "signal"));
+        const band = letterWordBand(resolveFamily(model.template?.family || "signal", model.template?.version));
         const words = body.split(/\s+/).filter(Boolean).length;
         const paragraphs = fitted.documents.coverLetter?.paragraphs?.length || 0;
         setConstraint({ id: "letter_words", pass: words >= band[0] && words <= band[1], reason: `${words} body words; target ${band[0]}-${band[1]}`, sentenceIds: [] });
@@ -590,7 +590,7 @@ export async function commitModelAsRun({ dir, model, feature, source, parentRunI
   if (!SLUG_PATTERN.test(slug)) throw httpError("Invalid slug", 400);
   if (!existsSync(dir)) throw httpError("No materials package for this role", 404);
   if (!["regenerate", "edit", "manual", "restore"].includes(source)) throw httpError("Invalid run source", 400);
-  const family = resolveFamily(model.template.family);
+  const family = resolveFamily(model.template.family, model.template.version);
   const regeneratedFrom = source === "regenerate" ? parentRunId : undefined;
   const nowIso = (deps.now ? deps.now() : new Date()).toISOString();
   const runId = newRunId(slug, nowIso);

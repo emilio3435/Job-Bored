@@ -308,5 +308,18 @@
       "discoveryMerge": "preserve",
       "optionalColumn": true
     }
+  ],
+  "workerAppendColumns": [
+    {
+      "id": "summary",
+      "letter": "AD",
+      "headerLabel": "Summary",
+      "type": "string",
+      "description": "One plain-text line (at most 160 characters) describing the job, drawn from the posting's description. Worker-managed and outside headerRow: the discovery worker adds the AD1 header only when AD is empty (or already reads Summary) and A–AC were fully written, and writes a summary only when it appends a new row. Re-discovery never changes it; existing rows are not backfilled. A custom AD1 label is left alone. See docs/DISCOVERY-JOB-SUMMARY-SPEC.md.",
+      "sheetIndex": 29,
+      "discoveryMerge": "preserve",
+      "optionalColumn": true,
+      "appendOnly": true
+    }
   ]
 }

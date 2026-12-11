@@ -654,7 +654,7 @@
         materialsTemplate:
           (materialsTemplateEl && materialsTemplateEl.value) ||
           (UC.DEFAULT_PREFERENCES && UC.DEFAULT_PREFERENCES.materialsTemplate) ||
-          "signal",
+          "editorial",
         materialsAccent:
           (materialsAccentEl && materialsAccentEl.value) ||
           (UC.DEFAULT_PREFERENCES && UC.DEFAULT_PREFERENCES.materialsAccent) ||

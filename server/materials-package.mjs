@@ -220,7 +220,7 @@ export async function renderPackage({ model: input, feature, session = null, pdf
      featured employer without a mark gets a monogram; then SVG marks become
      PNGs. render-model.json keeps the resolver's marks as they were. */
   const marked = attachEmployerMarks(input, employerMarks);
-  const withMarks = resolveFamily(input.template.family).logos.monogramFallback ? withMonograms(marked) : marked;
+  const withMarks = resolveFamily(input.template.family, input.template.version).logos.monogramFallback ? withMonograms(marked) : marked;
   const model = rasterize ? await rasterizeLogos(withMarks, rasterize) : withMarks;
   const targetCompany = targetCompanyOf(input);
   /** @type {import("./materials-render.mjs").Logo | null} */
@@ -235,7 +235,7 @@ export async function renderPackage({ model: input, feature, session = null, pdf
   const target = targetCompany ? { company: targetCompany, logo: targetLogo } : undefined;
   /** @type {RenderedPackage & { pdf: Record<string, { pages: number, blockedRequests: number }> }} */
   const out = { fit: {}, issues: [], notes: [], pdf: {} };
-  const family = resolveFamily(model.template.family);
+  const family = resolveFamily(model.template.family, model.template.version);
   const floor = tenureFloorIds(ledger || {});
   /** @param {RenderModel} current */
   const visible = (current) => new Set((current.documents.resume?.sections || [])
@@ -360,6 +360,8 @@ async function writeJson(path, value) {
  * @property {{ hash: string, chars: number }} [resume]
  * @property {{ hash: string, claims: number, employers: number, builderVersion?: number }} [ledger]
  * @property {{ hash: string, words: number, source: string }} [jd]
+ * @property {{id: string, revision: string, hash: string, scope: readonly string[]}} [style]
+ * @property {string} [audience]
  */
 
 /**
@@ -370,14 +372,14 @@ async function writeJson(path, value) {
  * @param {string} [regeneratedFrom]
  */
 export function templateBlock(model, feature, source, regeneratedFrom) {
-  const family = resolveFamily(model.template.family);
+  const family = resolveFamily(model.template.family, model.template.version);
   const ids = templateIdsFor(family);
   /** @type {{ resume?: string, coverLetter?: string }} */
   const templateIds = {};
   if (wantsResume(feature)) templateIds.resume = ids.resume;
   if (wantsLetter(feature)) templateIds.coverLetter = ids.coverLetter;
   /** @type {{ family: string, version: string, templateIds: { resume?: string, coverLetter?: string }, source: TemplateSource, regeneratedFrom?: string }} */
-  const block = { family: family.id, version: family.version, templateIds, source };
+  const block = { family: family.id, version: model.template.version || family.version, templateIds, source };
   if (source === "regenerate" && regeneratedFrom) block.regeneratedFrom = regeneratedFrom;
   return block;
 }

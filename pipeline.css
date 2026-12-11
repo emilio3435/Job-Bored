@@ -509,6 +509,39 @@ body.jb-v2 [data-region="pipeline"] .pipe-board {
   transition: grid-template-columns var(--jb-transition-base);
 }
 
+body.jb-v2 [data-region="pipeline"] .pipe-board[data-local-workflow] {
+  --pipe-col-applying: var(--pipe-col-open);
+  grid-template-columns:
+    var(--pipe-col-new)
+    var(--pipe-col-researching)
+    var(--pipe-col-applying)
+    var(--pipe-col-applied)
+    var(--pipe-col-phone-screen)
+    var(--pipe-col-interviewing)
+    var(--pipe-col-offer);
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-col[data-stage="applying"] {
+  --pipe-stage: var(--jb-stage-researching);
+}
+
+.pipe-sticker__workflow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem .6rem;
+  padding-block: .35rem;
+  font-size: .75rem;
+}
+
+.pipe-sticker__workflow button {
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--jb-line);
+  border-radius: .35rem;
+  padding: .25rem .45rem;
+}
+
 /* UX01 C19 (TR-08 / AX-01): the single focused column that took
    minmax(0, 1fr) is gone. It squeezed to 22 px at 375; now every open stage
    keeps --pipe-col-open and the shell scrolls, or the list view takes over. */
@@ -1424,6 +1457,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-shell[data-view="list"] .pipe-col__bod
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-col__toggle,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-col[data-collapsed="true"] .pipe-col__toggle,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker__favorite,
+body.jb-v2 [data-region="pipeline"][data-view="list"] .jb-a11y-stage-menu__trigger,
 body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-tool__chip {
   width: auto;
   height: auto;
@@ -1626,6 +1660,30 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
     color: var(--jb-ink);
     white-space: nowrap;
     font-size: 0;
+  }
+
+  /* AX-19: the list keeps its 44 px Move target on a fine pointer too. */
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker .jb-a11y-stage-menu__trigger {
+    min-width: var(--jb-touch-min, 44px);
+    min-height: var(--jb-touch-min, 44px);
+  }
+
+  /* The list's star is 44 px wide, so the pencil and the Move target step
+     16 px further left and sit beside it, not under it. :where() keeps the
+     menu rule below the workflow card's own, which lays its menu in flow. */
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__edit {
+    right: 56px;
+  }
+
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:where(:not([data-selected="true"])) .jb-a11y-stage-menu {
+    right: 88px;
+  }
+
+  /* At that height the tools reach the title row, so the list's Open
+     dossier button ends before them: they start 150 px from the card's
+     right edge and the title column ends 59 px from it. */
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__open {
+    width: calc(100% - 108px);
   }
 
   /* The visible word is "Move"; the accessible name stays "Move to stage —

@@ -64,17 +64,17 @@ function loadStore(seed) {
 }
 
 describe("materialsTemplate preference", () => {
-  it("should default to signal", async () => {
+  it("should default to editorial", async () => {
     const { UC } = loadStore();
-    assert.equal(UC.DEFAULT_PREFERENCES.materialsTemplate, "signal");
+    assert.equal(UC.DEFAULT_PREFERENCES.materialsTemplate, "editorial");
     const prefs = await UC.getPreferences();
-    assert.equal(prefs.materialsTemplate, "signal");
+    assert.equal(prefs.materialsTemplate, "editorial");
   });
 
   it("should normalize an unknown stored id back to the default on read", async () => {
     const { UC } = loadStore({ preferences: { materialsTemplate: "volt", tone: "warm" } });
     const prefs = await UC.getPreferences();
-    assert.equal(prefs.materialsTemplate, "signal");
+    assert.equal(prefs.materialsTemplate, "editorial");
   });
 
   it("should save a registry family and refuse an unknown one", async () => {
@@ -83,9 +83,9 @@ describe("materialsTemplate preference", () => {
     assert.equal((await UC.getPreferences()).materialsTemplate, "dossier");
     assert.equal(idb.stores.get("settings").get("preferences").value.materialsTemplate, "dossier");
     await UC.savePreferences({ materialsTemplate: "not-a-family" });
-    assert.equal((await UC.getPreferences()).materialsTemplate, "signal");
+    assert.equal((await UC.getPreferences()).materialsTemplate, "editorial");
     await UC.savePreferences({ tone: "direct" });
-    assert.equal((await UC.getPreferences()).materialsTemplate, "signal", "saving other fields keeps the family");
+    assert.equal((await UC.getPreferences()).materialsTemplate, "editorial", "saving other fields keeps the family");
   });
 });
 
@@ -113,7 +113,7 @@ describe("the Template select and the request payload", () => {
     assert.match(roleMaterials, /function withTemplatePreference\(body\)/);
     assert.match(roleMaterials, /body\.preferredTemplate = id/);
     const requestPosts = roleMaterials.match(/withTemplatePreference\(body\)\.then/g) || [];
-    assert.equal(requestPosts.length, 2, "manual and auto drafts both carry the preference");
+    assert.equal(requestPosts.length, 1, "the manual draft carries the preference");
   });
 
   it("should offer Regenerate in… for the other families on a published package", () => {

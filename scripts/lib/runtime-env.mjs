@@ -181,6 +181,11 @@ function desktopBaseEnv(o) {
     JOBBORED_HOME: jobBoredHome,
     JOBBORED_BOOTSTRAP_STATE_PATH: join(jobBoredHome, BOOTSTRAP_STATE_FILENAME),
     JOBBORED_DASHBOARD_CONFIG_PATH: join(jobBoredHome, "desktop", "config.js"),
+    /* The desktop app runs the role workflow (the tabbed dossier): the API
+       mounts it only with JOBBORED_WORKFLOW=1 and an absolute state folder.
+       An explicit value from the environment wins. */
+    JOBBORED_WORKFLOW: clean(o.baseEnv.JOBBORED_WORKFLOW) || "1",
+    JOBBORED_WORKFLOW_DIR: clean(o.baseEnv.JOBBORED_WORKFLOW_DIR) || join(jobBoredHome, "workflow"),
   };
   return env;
 }

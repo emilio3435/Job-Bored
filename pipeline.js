@@ -62,9 +62,20 @@
     });
   })();
 
+  function roleWorkflow() {
+    var workflow = root.JBRoleWorkflow;
+    return workflow && workflow.enabled() ? workflow : null;
+  }
+
+  function boardStages() {
+    if (!roleWorkflow()) return STAGES;
+    return STAGES.slice(0, 2).concat({ key: "applying", label: "Applying" }, STAGES.slice(2));
+  }
+
   var EMPTY_COPY = {
     "new":          "Newly discovered roles land here.",
     "researching":  "Drop a role here to start a thread.",
+    "applying":     "Move a researched role here to prepare its application.",
     "applied":      "Submitted apps land here.",
     "phone-screen": "Recruiter call? Park it here.",
     "interviewing": "Loops in flight live here.",
@@ -491,8 +502,9 @@
   }
 
   function stageLabel(stageKey) {
-    for (var i = 0; i < STAGES.length; i++) {
-      if (STAGES[i].key === stageKey) return STAGES[i].label;
+    var stages = boardStages();
+    for (var i = 0; i < stages.length; i++) {
+      if (stages[i].key === stageKey) return stages[i].label;
     }
     return "column";
   }
@@ -523,7 +535,7 @@
     var next = {};
     try {
       var parsed = JSON.parse(readStorage(COLUMN_PREFS_STORAGE_KEY) || "{}");
-      STAGES.forEach(function (s) {
+      boardStages().forEach(function (s) {
         var v = parsed && parsed[s.key];
         if (v === "open" || v === "closed") next[s.key] = v;
       });
@@ -641,6 +653,18 @@
     }
   }
 
+  function jobRefForCard(jobKey) {
+    var writer = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    return writer && typeof writer.jobRefAt === "function" ? writer.jobRefAt(Number(jobKey)) : null;
+  }
+
+  function liveKeyForCard(jobKey, ref) {
+    var writer = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    if (!ref || !writer || typeof writer.indexOfJobRef !== "function") return jobKey;
+    var index = writer.indexOfJobRef(ref);
+    return index < 0 ? null : index;
+  }
+
   function togglePipelineFavorite(jobKey) {
     var api = root.JobBored;
     if (api && typeof api.toggleFavorite === "function") {
@@ -712,6 +736,7 @@
     if (state.selectedStage && state.selectedStage === stageKey && state.selectedJobKey) return false;
     if (pref === "closed") return true;
     if (isClosedStage(stageKey)) return true;
+    if (stageKey === "applying" && roleWorkflow()) return false;
     var count = state.counts ? state.counts[stageKey] : undefined;
     return count === 0;
   }
@@ -773,7 +798,7 @@
 
   function applyCollapsedState(region, state) {
     applyBoardFocus(region, state);
-    STAGES.forEach(function (s) { applyColumnCollapsed(region, state, s.key); });
+    boardStages().forEach(function (s) { applyColumnCollapsed(region, state, s.key); });
   }
 
   function applyBoardFocus(region, state) {
@@ -789,6 +814,7 @@
     state.focusedStage = stageKey;
     state.selectedStage = stageKey;
     state.selectedJobKey = String(jobKey);
+    state.selectedJobRef = roleWorkflow() ? jobRefForCard(jobKey) : null;
     rerender(region, state);
   }
 
@@ -1103,6 +1129,39 @@
 
   /* ----------------------------- DOM builders -------------------------- */
 
+  function workflowCardHtml(job, stage, key) {
+    var workflow = roleWorkflow();
+    if (!workflow || !job) return "";
+    var role = workflow.getRole(job);
+    var local = workflow.statusFor(job);
+    var draft = role && role.jobs && role.jobs.draft;
+    var research = role && role.jobs && role.jobs.research;
+    var dossier = role && role.dossier;
+    var label = "";
+    if (role?.receipt?.status === "recording-pending") label = "Submitted · recording pending";
+    else if (local.uncertain) label = "Checking Sheet write";
+    else if (local.error) label = local.error;
+    else if (local.queued && local.offline) label = "Queued · resumes when the local API returns";
+    else if (local.pendingType === "draft" || ["queued", "running"].includes(draft?.status)) label = "Drafting";
+    else if (stage === "applying") {
+      var applyingStatus = role?.applying?.status;
+      label = applyingStatus === "ready-for-review" ? "Ready for review"
+        : applyingStatus === "waiting-for-draft" ? "Waiting for draft" : "Preparing application";
+    }
+    else if (role?.packet) label = "Ready for review";
+    else if (["blocked", "failed"].includes(research?.status)) label = "Dossier needs attention";
+    else if (dossier) label = "Dossier ready";
+    else if (local.queued || ["queued", "running"].includes(research?.status)) label = "Building dossier";
+    var draftable = ["researching", "applying"].includes(stage) && !local.offline &&
+      dossier?.status === "ready" &&
+      !role?.packet && !["queued", "running"].includes(draft?.status) && local.pendingType !== "draft";
+    if (!label && !draftable) return "";
+    return '<div class="pipe-sticker__workflow">' +
+      (label ? '<span>' + escapeHtml(label) + '</span>' : '') +
+      (draftable ? '<button type="button" data-card-action="start-draft" data-key="' + escapeHtml(key) + '">Create résumé and cover letter</button>' : '') +
+      '</div>';
+  }
+
   /** Everything a sticker card renders from, plus a signature of it. Two
    *  renders with the same signature draw the same card, so renderCards can
    *  keep the node it already has (B6). */
@@ -1179,6 +1238,7 @@
       '    <span class="pipe-sticker__fit-num">' + (fitNum == null ? "—" : escapeHtml(String(fitNum))) + '</span>',
       '  </span>',
       '</header>',
+      workflowCardHtml(job, stageKey, cardKey),
       metaLine
         ? '<p class="pipe-sticker__meta">' + escapeHtml(metaLine) + '</p>'
         : '',
@@ -1210,7 +1270,7 @@
       flag: flag,
       html: html,
       recruiter: recruiter,
-      sig: [stageKey, isFavorite ? "1" : "0", flag, html, JSON.stringify(recruiter)].join("\u0001"),
+      sig: [stageKey, isFavorite ? "1" : "0", flag, html, JSON.stringify(recruiter), roleWorkflow()?.roleIdFor(job)].join("\u0001"),
     };
   }
 
@@ -1222,6 +1282,7 @@
     var el = document.createElement("article");
     el.className = "pipe-sticker" + (parts.isFavorite ? " pipe-sticker--favorited" : "");
     el.setAttribute("data-stable-key", parts.cardKey);
+    el.__pipeJobRef = jobRefForCard(parts.cardKey);
     el.setAttribute("data-stage", parts.stageKey);
     el.setAttribute("data-favorite", parts.isFavorite ? "true" : "false");
     el.setAttribute("data-selected", selected ? "true" : "false");
@@ -1267,13 +1328,16 @@
     var A11y = root.JobBoredA11y;
     if (!A11y || !A11y.stageMenu || typeof A11y.stageMenu.attach !== "function") return;
     A11y.stageMenu.attach(el, {
-      stages: STAGES.map(function (s) { return { key: s.key, label: s.label }; }),
+      stages: boardStages().filter(function (s) {
+        return s.key !== "applying" || stageKey === "researching" || stageKey === "applying";
+      }).map(function (s) { return { key: s.key, label: s.label }; }),
       current: stageKey,
       jobKey: card.jobKey == null ? "" : String(card.jobKey),
+      onOpenChange: function (open) { if (!open && roleWorkflow()) scheduleRender(); },
       commitMove: function (jobKey, toStage, fromStage) {
         if (!toStage || toStage === fromStage) return Promise.resolve(false);
         return Promise.resolve(
-          emitBoardMove({ jobKey: jobKey, fromStage: fromStage, toStage: toStage })
+          emitBoardMove({ jobKey: jobKey, jobRef: el.__pipeJobRef, fromStage: fromStage, toStage: toStage })
         ).then(function (result) {
           // ok:false means the adapter dispatched jb:write:failed and wrote
           // nothing; the menu must revert its label rather than claim the move.
@@ -1425,7 +1489,7 @@
   }
 
   function buildClosedRow() {
-    var cols = STAGES.filter(function (s) { return isClosedStage(s.key); })
+    var cols = boardStages().filter(function (s) { return isClosedStage(s.key); })
       .map(buildClosedColumn).join("");
     return [
       '<div class="pipe-closed" role="group" aria-label="Closed roles" data-empty="true">',
@@ -1436,7 +1500,7 @@
   }
 
   function buildBoardSkeleton() {
-    var cols = STAGES.filter(function (s) { return !isClosedStage(s.key); }).map(function (s) {
+    var cols = boardStages().filter(function (s) { return !isClosedStage(s.key); }).map(function (s) {
       var bodyId = "pipe-col-body-" + s.key;
       return [
         '<section class="pipe-col" data-stage="' + s.key + '" aria-label="' + escapeHtml(s.label) + ' column">',
@@ -1460,7 +1524,7 @@
        Each column stays a named region ("Discovered column"), so the board
        itself carries no list role. */
     return [
-      '<div class="pipe-board">',
+      '<div class="pipe-board"' + (roleWorkflow() ? ' data-local-workflow' : '') + '>',
       cols,
       '</div>',
     ].join("");
@@ -1468,6 +1532,8 @@
 
   function buildShell(state) {
     return [
+      roleWorkflow() ? '<header class="pipe-work-head"><div><h1>Pipeline</h1><p>Move roles into Researching to build a dossier. Draft and prepare the application from the same card.</p></div>' +
+        '<img src="assets/chrome/jobbored-mascot-rocket.webp" alt=""></header>' : "",
       buildToolbar(state),
       '<p class="pipe-status" data-pipeline-status role="status" hidden></p>',
       '<div class="pipe-shell">',
@@ -1488,8 +1554,19 @@
     var lists = {};
     (vm.stages || []).forEach(function (s) { lists[s.key] = (s.cards || []).slice(); });
     lists["new"] = (vm.untriaged || []).slice();
+    var workflow = roleWorkflow();
+    if (workflow) {
+      lists.applying = [];
+      lists.researching = (lists.researching || []).filter(function (card) {
+        if (workflow.projectStage(getPipelineJobByKey(card.jobKey), "researching") !== "applying") return true;
+        lists.applying.push(card);
+        return false;
+      });
+    }
     (pending || []).forEach(function (move) {
-      var key = String(move.jobKey);
+      var liveKey = liveKeyForCard(move.jobKey, move.jobRef);
+      if (liveKey == null) return;
+      var key = String(liveKey);
       var moved = null;
       Object.keys(lists).forEach(function (stageKey) {
         var list = lists[stageKey];
@@ -1526,8 +1603,14 @@
 
   function renderCards(region, vm, state) {
     var lists = stageLists(vm, region.__pipePending);
+    if (state.selectedJobRef) {
+      var selectedKey = liveKeyForCard(state.selectedJobKey, state.selectedJobRef);
+      state.selectedJobKey = selectedKey == null ? "" : String(selectedKey);
+    }
+    var trigger = document.activeElement?.closest?.('[data-action="move-to-stage"]');
+    var triggerCard = trigger && region.contains(trigger) && trigger.closest(".pipe-sticker");
 
-    STAGES.forEach(function (s) {
+    boardStages().forEach(function (s) {
       var body = region.querySelector('[data-stage-body="' + s.key + '"]');
       var col = region.querySelector('.pipe-col[data-stage="' + s.key + '"]');
       if (!body || !col) return;
@@ -1597,7 +1680,7 @@
     var closedRow = region.querySelector(".pipe-closed");
     if (closedRow) {
       var closedTotal = 0;
-      STAGES.forEach(function (s) {
+      boardStages().forEach(function (s) {
         if (isClosedStage(s.key)) closedTotal += Number(state.counts[s.key] || 0);
       });
       closedRow.setAttribute("data-empty", closedTotal > 0 ? "false" : "true");
@@ -1605,6 +1688,12 @@
 
     applySelectedCardState(region, state);
     applyView(region, state);
+    if (triggerCard && !region.contains(trigger)) {
+      var key = liveKeyForCard(triggerCard.getAttribute("data-stable-key"), triggerCard.__pipeJobRef);
+      var replacement = key == null ? null : region.querySelector('.pipe-sticker[data-stable-key="' +
+        cssEscape(key) + '"] [data-action="move-to-stage"]');
+      if (replacement?.focus) replacement.focus({ preventScroll: true });
+    }
   }
 
   function applyView(region, state) {
@@ -1668,7 +1757,7 @@
     region.__pipeEmpty = !!vm.empty;
     if (vm.empty) {
       // Render empty board with placeholders only.
-      renderCards(region, { stages: STAGES.map(function (s) { return { key: s.key, cards: [] }; }), untriaged: [] }, state);
+      renderCards(region, { stages: boardStages().map(function (s) { return { key: s.key, cards: [] }; }), untriaged: [] }, state);
     } else {
       renderCards(region, vm, state);
     }
@@ -1917,6 +2006,7 @@
       setFilterChipState(region, state);
       scheduleRender();
     }, on);
+    document.addEventListener("jb:workflow:changed", function () { scheduleRender(); }, on);
 
     root.JobBoredPipeline = root.JobBoredPipeline || {};
     root.JobBoredPipeline.focusSearch = focusSearch;
@@ -1934,6 +2024,27 @@
 
     // Card click → open role dossier (delegated, but drag handler suppresses click on drag).
     region.addEventListener("click", function (e) {
+      var draftBtn = e.target.closest('[data-card-action="start-draft"]');
+      if (draftBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        var workflow = roleWorkflow();
+        var owner = draftBtn.closest(".pipe-sticker");
+        var draftKey = liveKeyForCard(draftBtn.getAttribute("data-key"), owner && owner.__pipeJobRef);
+        var job = draftKey == null ? null : getPipelineJobByKey(draftKey);
+        if (!workflow || !job) return;
+        var role = workflow.getRole(job);
+        if (!role || !role.dossier) return;
+        draftBtn.disabled = true;
+        void workflow.request(job, "draft", {
+          audience: "job",
+          style: "office-v3",
+          dossierVersion: role.dossier.version,
+        }).then(function (result) {
+          if (!result.ok) notify(region, "Could not queue this draft. Open the dossier to check the role.", "error");
+        }).finally(function () { draftBtn.disabled = false; });
+        return;
+      }
       // The pencil is an interactive target (so it skips drag + plain card-open),
       // so handle it here BEFORE the isInteractiveTarget bail — this closure owns
       // openRoleAndScroll + focusDossierField.
@@ -1946,7 +2057,9 @@
         var editStage = editCard ? editCard.getAttribute("data-stage") : null;
         // Open the dossier (renders synchronously via jb:role:opened) then drop
         // the cursor into the title so the user can rename immediately.
-        openRoleAndScroll(editBtn.getAttribute("data-key"), editStage);
+        var editKey = liveKeyForCard(editBtn.getAttribute("data-key"), editCard && editCard.__pipeJobRef);
+        if (editKey == null) return;
+        openRoleAndScroll(String(editKey), editStage);
         focusDossierField("title");
         return;
       }
@@ -1956,15 +2069,16 @@
         var openCard = openBtn.closest(".pipe-sticker");
         if (openCard && openCard.__pipeJustDragged) return;
         if (openCard) openCard.__pipeTapPending = false;
-        openRoleAndScroll(openBtn.getAttribute("data-key"), openCard ? openCard.getAttribute("data-stage") : null);
+        var openKey = liveKeyForCard(openBtn.getAttribute("data-key"), openCard && openCard.__pipeJobRef);
+        if (openKey != null) openRoleAndScroll(String(openKey), openCard ? openCard.getAttribute("data-stage") : null);
         return;
       }
       if (isInteractiveTarget(e.target)) return;
       var sticker = e.target.closest(".pipe-sticker[data-stable-key]");
       if (sticker && !sticker.__pipeJustDragged) {
-        var key = sticker.getAttribute("data-stable-key");
+        var key = liveKeyForCard(sticker.getAttribute("data-stable-key"), sticker.__pipeJobRef);
         var stageKey = sticker.getAttribute("data-stage");
-        if (key) openRoleAndScroll(key, stageKey);
+        if (key != null && key !== "") openRoleAndScroll(String(key), stageKey);
         return;
       }
     }, on);
@@ -2003,9 +2117,9 @@
       var sticker = e.target.closest && e.target.closest(".pipe-sticker[data-stable-key]");
       if (!sticker) return;
       e.preventDefault();
-      var key = sticker.getAttribute("data-stable-key");
+      var key = liveKeyForCard(sticker.getAttribute("data-stable-key"), sticker.__pipeJobRef);
       var stageKey = sticker.getAttribute("data-stage");
-      if (key) openRoleAndScroll(key, stageKey);
+      if (key != null && key !== "") openRoleAndScroll(String(key), stageKey);
     }, on);
 
     // Drag and drop via pointer events.
@@ -2019,7 +2133,7 @@
       if (jobKey == null || jobKey === "") return;
       var pendingList = region.__pipePending || [];
       for (var i = pendingList.length - 1; i >= 0; i--) {
-        if (String(pendingList[i].jobKey) === String(jobKey)) pendingList.splice(i, 1);
+        if (matchesMove(pendingList[i], detail)) pendingList.splice(i, 1);
       }
       scheduleRender();
     }, on);
@@ -2033,7 +2147,7 @@
       var pendingList = region.__pipePending || [];
       var rolledBack = null;
       for (var i = pendingList.length - 1; i >= 0; i--) {
-        if (String(pendingList[i].jobKey) === String(jobKey)) {
+        if (matchesMove(pendingList[i], detail)) {
           rolledBack = pendingList[i];
           pendingList.splice(i, 1);
         }
@@ -2066,14 +2180,20 @@
     }, on);
   }
 
+  function matchesMove(move, result) {
+    var id = roleWorkflow()?.roleIdFor(move.jobRef?.job);
+    if (id && result.roleId) return id === result.roleId;
+    return String(move.jobKey) === String(result.originalJobKey ?? result.jobKey);
+  }
+
   /** Re-issue a failed drag as a fresh move through the same planner. */
   function retryMove(region, move) {
     var card = region.querySelector('.pipe-sticker[data-stable-key="' + cssEscape(move.jobKey) + '"]');
     if (card) {
-      optimisticMove(region, { card: card, jobKey: move.jobKey, fromStage: move.fromStage }, move.toStage);
+      optimisticMove(region, { card: card, jobKey: move.jobKey, jobRef: move.jobRef, fromStage: move.fromStage }, move.toStage);
       return;
     }
-    emitBoardMove({ jobKey: move.jobKey, fromStage: move.fromStage, toStage: move.toStage });
+    emitBoardMove({ jobKey: move.jobKey, jobRef: move.jobRef, fromStage: move.fromStage, toStage: move.toStage });
   }
 
   function focusJob(jobKey) {
@@ -2171,6 +2291,7 @@
         ghost: null,
         fromStage: card.getAttribute("data-stage"),
         jobKey: card.getAttribute("data-stable-key"),
+        jobRef: card.__pipeJobRef,
         pointerId: e.pointerId,
         startX: e.clientX,
         startY: e.clientY,
@@ -2314,9 +2435,9 @@
     pulseColumnDrop(region, toStage);
 
     region.__pipePending = region.__pipePending || [];
-    region.__pipePending.push({ jobKey: drag.jobKey, fromStage: drag.fromStage, toStage: toStage });
+    region.__pipePending.push({ jobKey: drag.jobKey, jobRef: drag.jobRef, fromStage: drag.fromStage, toStage: toStage });
 
-    emitBoardMove({ jobKey: drag.jobKey, fromStage: drag.fromStage, toStage: toStage });
+    emitBoardMove({ jobKey: drag.jobKey, jobRef: drag.jobRef, fromStage: drag.fromStage, toStage: toStage });
   }
 
   /** Returns the adapter's outcome so a caller that needs to know whether the
@@ -2327,6 +2448,7 @@
     if (adapter && typeof adapter.move === "function") {
       return adapter.move({
         jobKey: detail.jobKey,
+        jobRef: detail.jobRef,
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         source: "pipeline-board",
@@ -2344,6 +2466,8 @@
     if (!shouldRun()) return;
     var region = getRegion();
     if (!region) return;
+    var openMenu = '[data-action="move-to-stage"][aria-expanded="true"]';
+    if (roleWorkflow() && region.querySelector(openMenu)) return;
     if (region.__pipePending && region.__pipePending.length > 0) {
       // Avoid clobbering optimistic in-flight moves.
       return;
@@ -2354,6 +2478,7 @@
       region.__pipeRenderPending = false;
       try {
         if (!shouldRun()) return;
+        if (roleWorkflow() && region.querySelector(openMenu)) return;
         var state = ensureStateShape(region.__pipeState || (region.__pipeState = initialState()));
         ensureShell(region, state);
         rerender(region, state);

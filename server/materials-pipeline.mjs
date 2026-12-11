@@ -14,6 +14,7 @@ import { generateOutreach, outreachQa, outreachRecord, outreachText } from "./ma
 import { positioningFor, positioningHeadline } from "./materials-positioning.mjs";
 import { claimById } from "./materials-ledger.mjs";
 import { loadVoiceProfile, withVoiceClaims } from "./materials-voice-profile.mjs";
+import { OFFICE_STYLE_ID, loadOfficeStyle, officeStyleMetadata, officeVoiceProfile } from "./workflow-office-style.mjs";
 import { runStageWithExecutor } from "./materials-executor.mjs";
 import { formatProvenanceLine, runResumeBlock } from "./materials-resume-source.mjs";
 import { boundEchoBans, deterministicExtract, extractJd, extractQuality, hashJd, splitSections } from "./materials-jd-extract.mjs";
@@ -69,8 +70,8 @@ function textHash(text) {
   return `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
 
-/** @param {{ resumeText: string, ledger: { ledgerHash?: unknown, claims?: unknown[], employers?: unknown[], builderVersion?: unknown }, jdHash: string, jdText: string, jdSource: string }} input */
-export function runInputs({ resumeText, ledger, jdHash, jdText, jdSource }) {
+/** @param {{ resumeText: string, ledger: { ledgerHash?: unknown, claims?: unknown[], employers?: unknown[], builderVersion?: unknown }, jdHash: string, jdText: string, jdSource: string, officeStyle?: import("./workflow-office-style.mjs").OfficeStyle | null, audience?: string }} input */
+export function runInputs({ resumeText, ledger, jdHash, jdText, jdSource, officeStyle, audience }) {
   /** @type {import("./materials-package.mjs").RunInputs} */
   const out = {};
   if (resumeText) out.resume = { hash: `sha256:${createHash("sha256").update(resumeText).digest("hex").slice(0, 16)}`, chars: resumeText.length };
@@ -81,6 +82,8 @@ export function runInputs({ resumeText, ledger, jdHash, jdText, jdSource }) {
     ...(typeof ledger.builderVersion === "number" && ledger.builderVersion >= 1 ? { builderVersion: ledger.builderVersion } : {}),
   };
   out.jd = { hash: jdHash, words: jdText.split(/\s+/).filter(Boolean).length, source: String(jdSource || "") };
+  if (officeStyle) out.style = officeStyleMetadata(officeStyle);
+  if (audience) out.audience = audience;
   return out;
 }
 
@@ -234,14 +237,16 @@ async function runPipelineBody(input, assertBase) {
     /** @type {any} */ (error).code = "repair_source_missing";
     throw error;
   }
-  if ((payload.engine || process.env.MATERIALS_ENGINE) === "lean") return runLeanPipeline(input, assertBase);
+  const officeStyle = payload.styleId === OFFICE_STYLE_ID ? (input.officeStyle || await loadOfficeStyle()) : null;
+  const audience = payload.audience || (officeStyle ? "job" : "");
+  if ((payload.engine || process.env.MATERIALS_ENGINE) === "lean") return runLeanPipeline({ ...input, officeStyle, audience }, assertBase);
   const deps = await contractServices(services);
   const startedAt = now instanceof Date ? now : new Date(now || Date.now());
   const isoNow = () => new Date().toISOString();
   const { family, source: templateSource } = resolveRunFamily({ template: payload.template, preferredTemplate: payload.preferredTemplate });
   const band = letterWordBand(family);
   const jdHash = hashJd(jdText);
-  const profileVoice = voiceProfile === undefined ? loadVoiceProfile() : voiceProfile;
+  const profileVoice = officeStyle ? officeVoiceProfile(officeStyle, audience) : voiceProfile === undefined ? loadVoiceProfile() : voiceProfile;
   const groundingLedger = withVoiceClaims(ledger, profileVoice);
   const extras = payload.extras;
   const wantOutreach = payload.feature !== "resume" && Array.isArray(extras) && extras.includes("outreach");
@@ -252,7 +257,7 @@ async function runPipelineBody(input, assertBase) {
     templateFamily: family.id, templateVersion: family.version,
     feature: `${payload.feature}${wantOutreach ? "+outreach" : ""}`,
     model: `${pinSegment(pin)}${profileVoice ? `+voice:${hashJd(profileVoice.guideText + profileVoice.facts.join("\n"))}` : ""}`,
-    notesHash: editorInstructions ? hashJd(editorInstructions) : "",
+    notesHash: editorInstructions ? hashJd(editorInstructions) : "", styleHash: officeStyle?.hash, audience,
   });
   if (!repair) {
     const cached = await findCachedPackage({ dir, cacheKey, feature: payload.feature });
@@ -335,7 +340,7 @@ async function runPipelineBody(input, assertBase) {
 
   /** @type {Array<"letter" | "resume">} */
   const documents = payload.feature === "both" ? ["resume", "letter"] : [DOCUMENT_FOR[payload.feature]];
-  const voiceSamples = [...voice, ...(profileVoice?.samples || [])].filter((sample) => typeof sample === "string" && sample);
+  const voiceSamples = [...(officeStyle ? [] : voice), ...(profileVoice?.samples || [])].filter((sample) => typeof sample === "string" && sample);
   const positioning = positioningFor(extract, jdText, profileVoice);
   const roleHeadline = positioningHeadline(positioning.kind, profileVoice);
   const packBase = await loadVoicePack();
@@ -348,7 +353,7 @@ async function runPipelineBody(input, assertBase) {
   // section parser to retain the posting's requirement text as coverage targets.
   const requirementTexts = splitSections(jdText).filter(section => section.kind === "requirements").flatMap(section => section.lines).filter(Boolean).slice(0, 20);
   const requirements = requirementTexts.map((text, i) => ({ id: `req:${i + 1}`, text }));
-  const sourceText = { posting, claims, voice: profileVoice?.guideText || voiceSamples.join("\n"), research: researchSources, ...(requirements.length ? { requirements } : {}) };
+  const sourceText = { posting, claims, voice: officeStyle ? "" : profileVoice?.guideText || voiceSamples.join("\n"), research: researchSources, ...(requirements.length ? { requirements } : {}) };
   let outreach = null;
   /** @type {Array<any>} */
   const passes = [];
@@ -728,7 +733,7 @@ async function runPipelineBody(input, assertBase) {
       pin: pin ? { provider: pin.provider, requestedModel: pin.model, resolvedModel: pin.resolvedModel } : undefined,
       resume: resumeRecord || undefined,
       selectionSummary: fittedSelectionSummary,
-      inputs: runInputs({ resumeText: payload.resume?.text || resumeText || "", ledger, jdHash, jdText, jdSource }),
+      inputs: runInputs({ resumeText: payload.resume?.text || resumeText || "", ledger, jdHash, jdText, jdSource, officeStyle, audience }),
       stages, cacheKey: cacheable ? cacheKey : undefined,
     },
   });
@@ -761,14 +766,14 @@ async function runPipelineBody(input, assertBase) {
 
 /** Lean bypasses the legacy selection, extraction-model, judge and repair stages. @param {Record<string, any>} input @param {() => Promise<void>} assertBase */
 async function runLeanPipeline(input, assertBase) {
-  const { dir, payload, ledger, resumeText, jdText, jdSource, pin, fetchImpl, services = {}, runId = `run-${Date.now()}`, onStage = () => {}, requirePdf = false } = input;
+  const { dir, payload, ledger, resumeText, jdText, jdSource, pin, fetchImpl, services = {}, runId = `run-${Date.now()}`, onStage = () => {}, requirePdf = false, officeStyle, audience } = input;
   const startedAt = input.now instanceof Date ? input.now : new Date(input.now || Date.now());
   const { family, source } = resolveRunFamily({ template: payload.template, preferredTemplate: payload.preferredTemplate });
-  const voiceProfile = input.voiceProfile === undefined ? loadVoiceProfile() : input.voiceProfile;
+  const voiceProfile = officeStyle ? officeVoiceProfile(officeStyle, audience) : input.voiceProfile === undefined ? loadVoiceProfile() : input.voiceProfile;
   const jdHash = hashJd(jdText);
   const cacheKey = pipelineCacheKey({ jdHash, ledgerHash: ledger.ledgerHash || "sha256:0", templateFamily: family.id, templateVersion: family.version, feature: payload.feature,
     model: `${pinSegment(pin)}${voiceProfile ? `+voice:${hashJd(voiceProfile.guideText + voiceProfile.facts.join("\n"))}` : ""}`,
-    notesHash: payload.notes ? hashJd(editorInstructionsText(payload.notes)) : "", engine: "lean", leanPromptVersion: LEAN_PROMPT_VERSION });
+    notesHash: payload.notes ? hashJd(editorInstructionsText(payload.notes)) : "", engine: "lean", leanPromptVersion: LEAN_PROMPT_VERSION, styleHash: officeStyle?.hash, audience });
   if (!input.repair) {
     const cached = await findCachedPackage({ dir, cacheKey, feature: payload.feature });
     if (cached.hit) return { outcome: "cached", runId: cached.runId, cacheKey, stages: [] };
@@ -784,7 +789,7 @@ async function runLeanPipeline(input, assertBase) {
   await writeJson(join(runDir, "jd-extract.json"), extract);
   record({ stage: "prepare", status: "ok", ms: Date.now() - prepareStart, llm: false, out: ["jd-extract.json"], detail: "deterministic keyword extraction; saved ledger and voice" });
   const writeStart = Date.now();
-  const checked = await runLean({ ledger, resumeText, jdText, feature: payload.feature, resumeRead, pin, fetchImpl, voiceProfile, voice: input.voice || [], notes: input.repair?.instruction || payload.notes, signal: input.signal });
+  const checked = await runLean({ ledger, resumeText, jdText, feature: payload.feature, resumeRead, pin, fetchImpl, voiceProfile, voice: officeStyle ? [] : input.voice || [], notes: input.repair?.instruction || payload.notes, signal: input.signal });
   await writeJson(join(runDir, "lean.json"), { response: checked.response, ...(checked.rawReply !== undefined ? { rawReply: checked.rawReply } : {}), checks: { notes: checked.notes, shapeErrors: checked.shapeErrors, disposition: checked.disposition }, provenance: checked.provenance, promptVersion: LEAN_PROMPT_VERSION });
   await writeJson(join(runDir, "draft.json"), checked.draft);
   for (const feature of ["resume", "cover_letter"]) await writeJson(join(runDir, `draft.${feature}.json`), {
@@ -816,7 +821,7 @@ async function runLeanPipeline(input, assertBase) {
   /** @type {Array<any>} */ const qaRecords = [];
   /** @type {Record<string,string>} */ const hashes = {};
   const validateStart = Date.now();
-  const sources = { posting: originalPostingSources(jdText), claims: (ledger.claims || []).map((/** @type {any} */ c) => ({ id: `claim:${c.id}`, text: c.text, verified: c.verified === true })), voice: voiceProfile?.guideText || "", research: [] };
+  const sources = { posting: originalPostingSources(jdText), claims: (ledger.claims || []).map((/** @type {any} */ c) => ({ id: `claim:${c.id}`, text: c.text, verified: c.verified === true })), voice: officeStyle ? "" : voiceProfile?.guideText || "", research: [] };
   for (const document of documents) {
     const key = document === "letter" ? "coverLetter" : "resume";
     const finalText = renderedBodyText(delivered, document);
@@ -855,7 +860,7 @@ async function runLeanPipeline(input, assertBase) {
   await assertBase();
   const run = { runId, engine: /** @type {const} */ ("lean"), leanPromptVersion: LEAN_PROMPT_VERSION, kind: /** @type {const} */ ("run"), held: adopted ? null : { reason: qaRecords.find(q => q.disposition === "FAIL")?.reasons[0]?.text || "Lean checks failed" }, slug: payload.slug, feature: payload.feature,
     requestedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(), source, stages, textHash: documents.length === 1 ? hashes[documents[0]] : hashes,
-    inputs: runInputs({ resumeText, ledger, jdHash, jdText, jdSource }), ...(disposition === "READY" ? { cacheKey } : {}) };
+    inputs: runInputs({ resumeText, ledger, jdHash, jdText, jdSource, officeStyle, audience }), ...(disposition === "READY" ? { cacheKey } : {}) };
   await writePackageRecords({ dir: runDir, rendered, model: delivered, snapshot: false, manifestBaseDir: dir, extraFiles: ["lean.json", "writer-sources.json"], manifestDefaults: { company: payload.company, title: payload.title, job_url: payload.jobUrl || "" }, run });
   if (adopted) {
     await assertBase();

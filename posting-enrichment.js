@@ -195,6 +195,7 @@ function cacheEnrichment(jobOrUrl, enrichment) {
     postedAt: String(enrichment.postedAt || ""),
     closesAt: String(enrichment.closesAt || ""),
     postingSalary: String(enrichment.postingSalary || ""),
+    descriptionWasTruncated: Boolean(enrichment.descriptionWasTruncated || String(enrichment.description || "").length > ENRICHMENT_CACHE_DESC_LIMIT),
     description: enrichment.description
       ? String(enrichment.description).slice(0, ENRICHMENT_CACHE_DESC_LIMIT)
       : undefined,
@@ -215,6 +216,33 @@ function getCachedEnrichmentForJob(job, cacheOverride) {
     if (isUsableCachedEnrichment(hit)) return hit;
   }
   return null;
+}
+
+/** Only direct text captured for the same posting URL belongs in the Dossier. */
+function getDossierPostingSource(job) {
+  const url = normalizeEnrichmentCacheUrl(job && (job.link || job.url));
+  if (!url) return null;
+  const cache = _loadEnrichmentCache();
+  const current = job._postingEnrichment;
+  const cached = cache[url] || cache[job.link || job.url];
+  const source = [current, cached].find((entry) => entry && !entry._scrapeBlocked &&
+    normalizeEnrichmentCacheUrl(entry.url) === url &&
+    ["ats-api", "dom", "json-ld"].includes(entry.method || entry.source) &&
+    typeof entry.description === "string" && entry.description.trim().length >= 80);
+  if (!source) return null;
+  const scrapedAt = Number(source.scrapedAt);
+  const validDate = Number.isFinite(scrapedAt) && scrapedAt > 0 && scrapedAt <= Date.now();
+  return {
+    url: source.sourceUrl || source.url,
+    fetchedUrl: (source.scraping && source.scraping.apiUrl) || source.sourceUrl || source.url,
+    kind: "cached",
+    status: "unchecked",
+    checkedAt: "",
+    capturedAt: validDate ? new Date(scrapedAt).toISOString() : "",
+    method: source.method || source.source,
+    text: source.description,
+    excerpt: Boolean(source.descriptionWasTruncated || source.description.length === ENRICHMENT_CACHE_DESC_LIMIT || source.description.length === 25000),
+  };
 }
 
 /** Restore cached enrichments into getPipelineData() after a Sheet load. */
@@ -587,6 +615,7 @@ async function fallbackEnrichmentFromSheetOnly(job, dataIndex /*, errMsg, opts *
    on the scraper URL being present. */
 window.addEventListener("jb:role:opened", (e) => {
   try {
+    if (window.JBRoleWorkflow && window.JBRoleWorkflow.enabled()) return;
     const key = e && e.detail && e.detail.jobKey;
     if (key == null) return;
     const idx = Number(key);
@@ -604,6 +633,7 @@ window.addEventListener("jb:role:opened", (e) => {
 
   window.JobBoredPostingEnrichment = Object.assign(window.JobBoredPostingEnrichment || {}, {
     getProviderNotice,
+    getDossierPostingSource,
   });
 
   Object.assign(postingEnrichment, {

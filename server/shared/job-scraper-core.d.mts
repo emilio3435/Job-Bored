@@ -5,7 +5,9 @@ export type ScrapeJobPostingOptions = {
   geminiModel?: string;
   title?: string;
   company?: string;
-  /** Route signal (E11): aborts the Gemini URL Context lane when the client leaves. */
+  /** Limit extraction to the requested job detail page and its public ATS feed. */
+  directSource?: boolean;
+  /** Abort the caller's request when it is no longer current. */
   signal?: AbortSignal;
 };
 
@@ -18,6 +20,9 @@ export type ScrapeJobPostingResult = {
   postedAt: string;
   closesAt: string;
   postingSalary: string;
+  employmentType?: string;
+  remoteLocation?: string;
+  requisition?: string;
   description: string;
   requirements: string[];
   skills: string[];

@@ -230,7 +230,8 @@
     releaseAuthPrepaintGuard("init-start");
 
     // Check config
-    const configuredSheetId = h("getSheetId");
+    const fixture = window.JBRoleWorkflowFixture?.enabled() && window.JBRoleWorkflowFixture;
+    const configuredSheetId = fixture ? fixture.sheetId : h("getSheetId");
     h("setSHEET_ID", configuredSheetId);
     h("setInitialSheetAccessResolved", false);
     h("resetPostAccessBootstrap");
@@ -251,9 +252,11 @@
     // dependency: it opens IndexedDB and wires modal/file listeners. Safe
     // to run pre-SHEET_ID.
     h("initResumeMaterialsFeature");
-    h("initDiscoveryDrawer");
-    h("initDiscoverySubtabs");
-    h("initDiscoveryButton");
+    if (!fixture) {
+      h("initDiscoveryDrawer");
+      h("initDiscoverySubtabs");
+      h("initDiscoveryButton");
+    }
 
     if (!h("getSHEET_ID")) {
       startupLog("bootstrap:init:no-sheet-id", {
@@ -297,7 +300,7 @@
       hasRuntimeToken,
       hasPersistedSession,
     });
-    if (hasRuntimeToken) {
+    if (fixture || hasRuntimeToken) {
       /* Eager reveal — silent-restore will finish in <500ms, then
          loadAllData repaints. Until then the dashboard shell is visible
          with last-known DOM state (or its first-paint defaults). */
@@ -328,10 +331,11 @@
     }
 
     // Set sheet links
-    h("setDashboardSheetLinks");
-
-    void h("preloadDiscoveryUiState");
-    h("resumeDiscoveryStatusPollingIfNeeded");
+    if (!fixture) {
+      h("setDashboardSheetLinks");
+      void h("preloadDiscoveryUiState");
+      h("resumeDiscoveryStatusPollingIfNeeded");
+    }
 
     // Sort
     document.getElementById("sortSelect").addEventListener("change", (e) => {
@@ -372,7 +376,7 @@
 
     // Init auth
     startupLog("bootstrap:init:auth-and-data-load");
-    h("initAuth");
+    if (!fixture) h("initAuth");
 
     // initResumeMaterialsFeature was hoisted above the no-SHEET_ID early
     // return so greenfield users can actually use the materials modal's file
@@ -380,7 +384,7 @@
     // (addEventListener doesn't dedupe), so don't.
 
     const shouldDeferDataLoadToAuth =
-      (hasRuntimeToken || hasPersistedSession) && !h("getAccessToken");
+      !fixture && (hasRuntimeToken || hasPersistedSession) && !h("getAccessToken");
     if (shouldDeferDataLoadToAuth) {
       startupLog("bootstrap:init:data-load-deferred-to-auth", {
         hasRuntimeToken,
@@ -390,7 +394,7 @@
       h("loadAllData");
     }
 
-    startRefreshPoll();
+    if (!fixture) startRefreshPoll();
     startupLog("bootstrap:init:complete");
   }
 
@@ -461,6 +465,11 @@
           ? window.updateJobStatus(jobKey, "Researching")
           : sheetsWrite.updateJobStatus(jobKey, "Researching"),
       ).catch((err) => fail((err && err.message) || err));
+      return;
+    }
+
+    if (action === "expire" && window.JBRoleWorkflow?.enabled()) {
+      void window.JobBoredPipelineTransitionAdapter.move({ jobKey, toStage: "expired", source: "closure" });
       return;
     }
 

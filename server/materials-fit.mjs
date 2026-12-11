@@ -266,7 +266,7 @@ function trimToWordBudget(model, family, protectedIds = new Set()) {
  * @returns {Promise<FitResult>}
  */
 export async function fitDocument(input, doc, options = {}) {
-  const family = resolveFamily(input.template.family);
+  const family = resolveFamily(input.template.family, input.template.version);
   const model = applyFamilyBudgets(input, family);
   const protectedIds = options.tenureFloorIds || new Set();
   /** @type {string[]} */

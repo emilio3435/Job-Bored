@@ -96,7 +96,8 @@ function model(over = {}) {
 }
 
 function renderHtml(m) {
-  const mount = { innerHTML: "" };
+  const page = { dataset: { casePhase: "posting" }, querySelectorAll: () => [], addEventListener() {} };
+  const mount = { innerHTML: "", closest: () => null, querySelector: () => page };
   Case.render(mount, m);
   return mount.innerHTML;
 }
@@ -109,6 +110,72 @@ function railMeta(html) {
 }
 
 describe("The Case renders every block from the model", () => {
+  it("shows exact employer text, approved excerpts and a pinned draft action before legacy guidance", () => {
+    const dossier = {
+      version: "dossier-fixture-1", status: "ready",
+      source: { url: "https://careers.example.test/jobs/1", kind: "employer", status: "verified", checkedAt: new Date(NOW).toISOString(), text: "First employer paragraph.\n\nUse <example> exactly, including these characters." },
+      facts: { employmentType: "Contract", remote: "Remote in the US" },
+      requirements: [{ id: "req-a", text: "Design accessible forms", kind: "must-have" }],
+      evidence: { revision: "approved-fixture-11", filename: "Fixture résumé" },
+      matches: [{ requirementId: "req-a", requirementText: "Design accessible forms", claimId: "claim-a", evidenceText: "Led accessible forms work for a small team.", scope: "Team lead", sourceRefs: ["approved:forms"] }],
+      gaps: [{ text: "Schedule still unknown." }],
+    };
+    const html = renderHtml(model({ workflow: { role: { dossier, decision: "hold", jobs: {} }, transport: {} } }));
+    assert.match(html, /Employer posting/);
+    assert.match(html, /<p>First employer paragraph\.<\/p><p>Use &lt;example&gt; exactly/, "the posting text renders upfront, escaped once");
+    assert.doesNotMatch(html, /data-case-disclosure="posting"/, "the posting is not hidden behind a disclosure");
+    assert.match(html, /<dt>Work arrangement<\/dt><dd>Remote in the US/);
+    assert.doesNotMatch(html, /Not stated/, "empty facts are suppressed instead of filled with Not stated");
+    assert.match(html, /JobBored didn’t find pay or schedule in the posting text\./);
+    assert.match(html, /Led accessible forms work for a small team\./);
+    assert.match(html, /From Approved evidence · Team lead/, "evidence provenance is labelled in words");
+    assert.doesNotMatch(html, />[^<]*approved:forms/, "raw evidence IDs stay out of the visible text");
+    assert.match(html, /class="case__fit-notes"[\s\S]*?Worth checking[\s\S]*?Schedule still unknown/, "a comparison note not tied to a requirement is a note, not a gap");
+    assert.doesNotMatch(html, /class="case__gaps"/);
+    assert.match(html, /data-action="workflow-decision" data-value="hold" aria-pressed="true">[\s\S]*?Hold<\/span>/);
+    assert.match(html, /data-action="workflow-draft"[^>]*data-dossier-version="dossier-fixture-1">Create résumé and cover letter/);
+    assert.match(html, /Office V3 voice/);
+    assert.doesNotMatch(html, /Consulting client|Prospect introduction|data-workflow-input="audience"/);
+    assert.match(html, /approved-fixture-11/);
+    assert.match(html, /What the posting says/);
+    assert.doesNotMatch(html, /AI summary|In their words|data-action="resume-cover"/);
+  });
+
+  it("keeps a prior packet openable when a URL is blocked and the drafting API is offline", () => {
+    const role = {
+      dossier: { status: "blocked", reason: "Paste the description to proceed.", retryable: false, source: { url: "https://jobs.example.test/1", kind: "none", status: "unavailable", checkedAt: new Date(NOW).toISOString(), text: "" } },
+      packet: { version: "packet-fixture", dossierVersion: "earlier-dossier", files: [{ url: "/api/workflow/fixture.pdf", name: "Fixture résumé.pdf", kind: "resume", format: "pdf" }] },
+      jobs: { research: { status: "blocked" }, draft: { status: "failed", error: "Earlier draft run interrupted." } },
+    };
+    const html = renderHtml(model({ workflow: { role, transport: { offline: true, queued: true } } }));
+    assert.match(html, /Needs one detail/);
+    assert.match(html, /Paste the description to proceed/);
+    assert.match(html, /Queued work resumes when the workflow API is reachable/);
+    assert.match(html, /href="\/api\/workflow\/fixture\.pdf"[^>]*><span>PDF<\/span>/);
+    assert.doesNotMatch(html, /Retry source check|data-action="workflow-draft"/);
+  });
+
+  it("offers the posting check to an Applied role that has no dossier, and to no finished one", () => {
+    /* A row added to the sheet at Applied never passed through Researching. */
+    const empty = renderHtml(model({ vmPatch: { stage: "applied", enrichment: null }, workflow: { role: { jobs: {} }, transport: {} } }));
+    assert.match(empty, /No posting text yet/);
+    assert.match(empty, /Waiting for the posting/);
+    assert.match(empty, /data-action="workflow-research"[^>]*>Check posting</, "the empty Applied dossier offers the check");
+    assert.match(empty, /data-workflow-input="description"[\s\S]*?data-action="workflow-paste"[^>]*>Save source</, "and the pasted description");
+    assert.doesNotMatch(empty, /data-action="workflow-(?:draft|move-research|move-applying)"/, "nothing that drafts or moves the role");
+    const blocked = { status: "blocked", reason: "Paste the description to proceed.", retryable: false, source: { url: "https://jobs.example.test/1", kind: "none", status: "unavailable", text: "" } };
+    const pasteOnly = renderHtml(model({ vmPatch: { stage: "interviewing", enrichment: null }, workflow: { role: { dossier: blocked, jobs: { research: { status: "blocked" } } }, transport: {} } }));
+    assert.match(pasteOnly, /data-action="workflow-paste"/, "later stages keep the pasted description");
+    const ready = { version: "dossier-built", status: "ready", source: { url: "https://jobs.example.test/1", kind: "pasted", status: "unchecked", text: "The captured posting text for this role." }, facts: {}, requirements: [], matches: [], gaps: [] };
+    const built = renderHtml(model({ vmPatch: { stage: "applied" }, workflow: { role: { dossier: ready, jobs: {} }, transport: {} } }));
+    assert.match(built, /The captured posting text for this role\./);
+    assert.doesNotMatch(built, /data-action="workflow-(?:research|paste)"/, "a finished dossier is not rebuilt after applying");
+    const drafted = renderHtml(model({ vmPatch: { stage: "applied", enrichment: null }, workflow: { role: { dossier: blocked, packet: { version: "packet-earlier", dossierVersion: "dossier-earlier", files: [] }, jobs: {} }, transport: {} } }));
+    assert.doesNotMatch(drafted, /data-action="workflow-(?:research|paste)"/, "nor one that documents were drafted from");
+    const closed = renderHtml(model({ vmPatch: { stage: "rejected", enrichment: null }, workflow: { role: { jobs: {} }, transport: {} } }));
+    assert.doesNotMatch(closed, /data-action="workflow-(?:research|paste)"/, "a closed role stays read-only");
+  });
+
   it("rail, stepper, numbers, one-line", () => {
     const html = renderHtml(model());
     assert.match(html, /<header class="case__rail">/);
@@ -118,7 +185,7 @@ describe("The Case renders every block from the model", () => {
     assert.match(html, /<textarea class="case__title" rows="1" data-action="edit-field" data-field="title" data-original="Senior PM"[^>]*>Senior PM<\/textarea>/);
     assert.match(html, /data-action="brief-view-posting"[^>]*href="https:\/\/jobs\.test\/1"/);
     assert.match(html, /class="case__pill case__pill--due"[^>]*>[\s\S]*?2026-09-04[\s\S]*?in 3 days/);
-    assert.match(html, /class="case__pill case__pill--open"/);
+    assert.match(html, /class="case__pill case__pill--unchecked"/);
     assert.match(html, /<button[^>]*data-action="stage-step"[^>]*data-stage="applied"/);
     assert.match(html, /class="case__step case__step--now"[^>]*>[\s\S]*?researching[\s\S]*?day 2/i);
     /* DFIT: the dial is the Fit tile's one home and the Keywords drawer
@@ -230,7 +297,7 @@ describe("The Case renders every block from the model", () => {
     const ledger = /<aside class="case__ledger" aria-label="Role ledger">([\s\S]*)<\/aside>/.exec(html);
     assert.ok(canvas && ledger, "the canvas must precede the ledger in source order");
 
-    assert.match(canvas[1], /class="case__quote"[^>]*>[\s\S]*?In their words/, "the lede opens the canvas");
+    assert.match(canvas[1], /class="case__quote"[^>]*>[\s\S]*?AI summary/, "the generated lede is labeled");
     assert.match(canvas[1], /class="case__section case__section--they"[\s\S]*?<li[^>]*data-status="found"[^>]*>[\s\S]*?5\+ years design systems/);
     assert.match(canvas[1], /class="case__chip"[^>]*data-status="partial"[^>]*>[\s\S]*?Storybook/);
     /* HOLES SCORE (§0.3) + GRADE D7: "You have" is the verdict button; the
@@ -346,7 +413,7 @@ describe("The Case renders every block from the model", () => {
       mustHaves: ["5+ years design systems"], status: "ready", parseMode: "schema",
       reviewState: { status: "ok", reason: "", pollutedFields: [] },
     } } }));
-    assert.match(html, /<div class="case__sub">Requirements · vs\. your resume<\/div>/, "the normal sub-head stands");
+    assert.match(html, /<div class="case__sub">Requirements · confirm against the posting<\/div>/, "clean schema parsing leaves the source unverified");
     assert.doesNotMatch(html, /case__src--review/);
   });
 

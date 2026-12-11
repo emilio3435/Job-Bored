@@ -479,7 +479,9 @@
   async function moveStage(payload) {
     var detail = payload || {};
     var jobKey = detail.jobKey;
-    var label = stageLabel(detail.toStage);
+    var workflow = window.JBRoleWorkflow;
+    var useWorkflow = workflow && workflow.enabled();
+    var label = stageLabel(detail.toStage) || (useWorkflow && workflow.stageOf(detail.toStage));
     try {
       if (!label) {
         throw new Error("Unknown toStage: " + String(detail.toStage));
@@ -493,6 +495,7 @@
       if (adapter && typeof adapter.move === "function") {
         var planned = await adapter.move({
           jobKey: jobKey,
+          jobRef: detail.jobRef,
           fromStage: detail.fromStage,
           toStage: detail.toStage,
           note: detail.note,
@@ -501,7 +504,7 @@
         });
         if (planned && (planned.ok || planned.cancelled)) return;
         var code = planned && planned.code;
-        if (code !== "missing_row" && code !== "missing_patch_api" && code !== "no_writer") {
+        if (useWorkflow || (code !== "missing_row" && code !== "missing_patch_api" && code !== "no_writer")) {
           // The adapter (or the Applied dialog) already reported the failure
           // with jb:write:failed; name it once for the person.
           if (planned && !planned.applied && code !== "applied_not_saved" &&
@@ -620,6 +623,7 @@
    */
   function writePassed(jobKey, value) {
     if (value !== true) return Promise.resolve();
+    if (window.JBRoleWorkflow && window.JBRoleWorkflow.enabled()) return moveStage({ jobKey: jobKey, toStage: "passed" });
     return writeColumn(jobKey, STATUS_COLUMN, "Passed", "passed", "passed status");
   }
 

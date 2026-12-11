@@ -113,6 +113,7 @@ const ALLOWED_BROWSER_ORIGINS = normalizeAllowedBrowserOrigins(
     "",
 );
 const app = express();
+const WORKFLOW_PREVIEW = process.env.JOBBORED_PREVIEW === "1";
 
 // BEAUDIT E7: the api-error.v1 envelope (schemas/api-error.v1.schema.json).
 // Every error response (status >= 400) with a JSON object body gains
@@ -340,6 +341,19 @@ app.use((req, res, next) => {
   return express.json({ limit: "2mb" })(req, res, next);
 });
 
+if (WORKFLOW_PREVIEW) {
+  app.use((req, res, next) => {
+    const read = req.method === "GET" || req.method === "HEAD";
+    if (req.path.startsWith("/api/workflow/") ||
+        (read && ["/health", "/api/materials/templates", "/api/brand-logos/company"].includes(req.path))) return next();
+    return res.status(404).json({
+      error: "This API route is unavailable in the fixture preview.",
+      code: "preview_fixture_only",
+      retryable: false,
+    });
+  });
+}
+
 app.get("/health", (req, res, next) => {
   const ats = getAtsConfigStatus();
   const shallow = {
@@ -383,6 +397,10 @@ app.use(
     concurrency: limitFromEnv(process.env.JOBBORED_ROUTE_CONCURRENCY, 8),
   }),
 );
+
+const workflowService = process.env.JOBBORED_WORKFLOW === "1"
+  ? await (await import("./workflow-api.mjs")).registerWorkflowApi(app, { host: HOST, port: PORT })
+  : null;
 
 // Opt-in static file serving for local dev and e2e tests. Off by default so
 // production deployments don't accidentally expose the repo root.
@@ -441,6 +459,7 @@ app.post("/api/scrape-job", async (req, res) => {
     const result = await scrapeJobPosting(target.url, {
       title: typeof body.title === "string" ? body.title : "",
       company: typeof body.company === "string" ? body.company : "",
+      directSource: body.directSource === true,
       // E11: a closed tab aborts the Gemini URL Context call.
       signal: routeDeadlineSignal(req, res),
     });
@@ -789,7 +808,18 @@ app.post("/api/brand-logos/:slug", async (req, res) => {
     sendAppError(res, e);
   }
 });
-registerCompanyLogoRoute(app);
+/* The fixture preview answers its fictional employers from bundled synthetic
+   marks and never runs the network resolver; the real app resolves live. */
+const companyLogoOptions = WORKFLOW_PREVIEW ? {
+  /** @param {string} company */
+  loadMark: async (company) => {
+    const marks = /** @type {Record<string, string>} */ ((await import("./workflow-preview-logos.mjs")).PREVIEW_COMPANY_MARKS);
+    const slug = String(company).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    const src = Object.hasOwn(marks, slug) ? marks[slug] : "";
+    return src ? { src, alt: `${company} logo`, shape: "mark" } : null;
+  },
+} : undefined;
+registerCompanyLogoRoute(app, companyLogoOptions);
 
 /* F21: the claim ledger, built from resume.txt + profile.json on each
  * profile save (see POST /profile) and read by the materials pipeline.
@@ -1483,7 +1513,7 @@ app.use((req, res) => {
   });
 });
 
-app.listen(PORT, HOST, () => {
+const server = app.listen(PORT, HOST, () => {
   const ats = getAtsConfigStatus();
   const where =
     HOST === "0.0.0.0" || HOST === "::"
@@ -1493,6 +1523,7 @@ app.listen(PORT, HOST, () => {
   if (!ats.configured) {
     console.warn(`[ats-scorecard] not configured: ${ats.reason}`);
   }
+  if (WORKFLOW_PREVIEW) return;
   void migrateHermesApplicationsIfNeeded();
   /* F14: pre-restart queued/drafting pending belongs to a dead FIFO. */
   void reconcileOrphanedPending().then(
@@ -1502,3 +1533,4 @@ app.listen(PORT, HOST, () => {
     (err) => console.warn("[materials] orphan reconcile failed:", err),
   );
 });
+server.on("close", () => workflowService?.close());

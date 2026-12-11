@@ -49,7 +49,15 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
  */
 function launchOptions() {
   const executablePath = String(process.env.JOBBORED_CHROMIUM_PATH || "").trim();
-  return executablePath ? { headless: true, executablePath } : { headless: true };
+  return {
+    headless: true,
+    ...(executablePath ? { executablePath } : {}),
+    ...(process.env.JOBBORED_CHROMIUM_SANDBOX === "1" ? { chromiumSandbox: true } : {}),
+    args: [
+      "--disable-background-networking",
+      ...(process.env.JOBBORED_CHROMIUM_SINGLE_PROCESS === "1" ? ["--single-process"] : []),
+    ],
+  };
 }
 
 /**
@@ -116,7 +124,7 @@ export async function renderPdfIfPossible(html, outPath, options = {}) {
         closeBrowser = () => launched.close();
         const page = await launched.newPage();
         await page.setContent(html, { waitUntil: "load" });
-        await page.pdf({ path: outPath, format: "Letter", printBackground: true });
+        await page.pdf({ path: outPath, format: "Letter", printBackground: true, tagged: true });
       })(),
       timeoutMs,
     );
@@ -145,7 +153,7 @@ export async function renderPdfIfPossible(html, outPath, options = {}) {
 /**
  * @typedef {object} PdfSession
  * @property {(html: string, opts?: { bottomMarginIn?: number }) => Promise<LayoutMeasurement>} measure
- * @property {(html: string, outPath: string) => Promise<{ path: string, pages: number, blockedRequests: number, type3Fonts?: number }>} pdf
+ * @property {(html: string, outPath: string) => Promise<{ path: string, pages: number, blockedRequests: number, type3Fonts?: number, tagged?: boolean }>} pdf
  * @property {(src: string) => Promise<string>} rasterize an SVG data: URI as a PNG data: URI
  * @property {() => Promise<void>} close
  */
@@ -250,28 +258,48 @@ export async function openPdfSession(options = {}) {
   const launched = /** @type {{ newPage: Function, close: Function }} */ (browser);
   /** @type {Map<string, string>} */
   const rasterCache = new Map();
+  const singleProcess = process.env.JOBBORED_CHROMIUM_SINGLE_PROCESS === "1";
+  /** @type {{ page: any, blocked: { count: number } } | undefined} */
+  let sharedPage;
 
   /**
    * @param {string} html
    * @returns {Promise<{ page: any, blocked: { count: number } }>}
    */
   async function openPage(html) {
-    const page = await launched.newPage({ viewport: { width: 816, height: 1056 } });
-    const blocked = { count: 0 };
-    if (typeof page.route === "function") {
-      await page.route("**/*", (/** @type {any} */ route) => {
-        const url = String(route.request().url());
-        if (url.startsWith("data:") || url.startsWith("about:")) return route.continue();
-        blocked.count += 1;
-        return route.abort();
-      });
+    if (!sharedPage) {
+      const page = await launched.newPage({ viewport: { width: 816, height: 1056 } });
+      const blocked = { count: 0 };
+      if (typeof page.route === "function") {
+        await page.route("**/*", (/** @type {any} */ route) => {
+          const url = String(route.request().url());
+          if (url.startsWith("data:") || url.startsWith("about:")) return route.continue();
+          blocked.count += 1;
+          return route.abort();
+        });
+      }
+      if (typeof page.emulateMedia === "function") await page.emulateMedia({ media: "print" });
+      if (singleProcess) sharedPage = { page, blocked };
+      else return await loadPage({ page, blocked }, html);
     }
-    if (typeof page.emulateMedia === "function") await page.emulateMedia({ media: "print" });
+    return await loadPage(sharedPage, html);
+  }
+
+  /** @param {{ page: any, blocked: { count: number } }} slot @param {string} html */
+  async function loadPage(slot, html) {
+    const { page, blocked } = slot;
+    blocked.count = 0;
     await page.setContent(html, { waitUntil: "load" });
     if (typeof page.evaluate === "function") {
       await page.evaluate(() => document.fonts && document.fonts.ready.then(() => true));
     }
-    return { page, blocked };
+    return slot;
+  }
+
+  /** @param {any} page */
+  async function release(page) {
+    // Single-process Chromium can exit when its last context closes.
+    if (!singleProcess) await page.close();
   }
 
   return {
@@ -284,7 +312,7 @@ export async function openPdfSession(options = {}) {
           const fits = m.scrollHeight <= m.clientHeight + 1 && m.lastTextBottom <= m.limit + 0.5;
           return { ...m, fits, blockedRequests: blocked.count };
         } finally {
-          await page.close();
+          await release(page);
         }
       })(), timeoutMs);
     },
@@ -292,13 +320,19 @@ export async function openPdfSession(options = {}) {
       return withTimeout((async () => {
         const { page, blocked } = await openPage(html);
         try {
-          await page.pdf({ path: outPath, width: "8.5in", height: "11in", printBackground: true, preferCSSPageSize: true });
+          await page.pdf({ path: outPath, width: "8.5in", height: "11in", printBackground: true, preferCSSPageSize: true, tagged: true });
         } finally {
-          await page.close();
+          await release(page);
         }
         const { readFile } = await import("node:fs/promises");
         const bytes = await readFile(outPath);
-        return { path: outPath, pages: pdfPageCount(bytes), blockedRequests: blocked.count, type3Fonts: pdfType3FontCount(bytes) };
+        return {
+          path: outPath,
+          pages: pdfPageCount(bytes),
+          blockedRequests: blocked.count,
+          type3Fonts: pdfType3FontCount(bytes),
+          tagged: /\/StructTreeRoot\b/.test(bytes.toString("latin1")),
+        };
       })(), timeoutMs);
     },
     /* Chrome prints an SVG <img> as vectors, <text> included, so a
@@ -310,7 +344,7 @@ export async function openPdfSession(options = {}) {
       if (!/^data:image\/svg\+xml/i.test(src)) return src;
       const cached = rasterCache.get(src);
       if (cached) return cached;
-      const page = await launched.newPage();
+      const { page } = await openPage("<!doctype html>");
       try {
         const png = await withTimeout(page.evaluate(async (/** @type {string} */ svg) => {
           const img = new Image();
@@ -330,7 +364,7 @@ export async function openPdfSession(options = {}) {
         rasterCache.set(src, png);
         return png;
       } finally {
-        await page.close();
+        await release(page);
       }
     },
     async close() {

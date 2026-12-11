@@ -391,6 +391,8 @@
       return v;
     }
     var requirements = Array.isArray(bag.requirements) ? bag.requirements : [];
+    var matchNote = bag.resume ? (bag.matchPending ? "Matching against your résumé." : "No résumé match result is available.") :
+      "Add a resume to see which of the " + plural(requirements.length, "requirement") + " you actually answer.";
     /* DFIT: with the instrument present the dial is the one home of the
        number, so the normal rung drops its standing clause and keeps gap +
        next + note. Loading and terminal rungs (above) are unchanged. */
@@ -399,7 +401,7 @@
       v.gap = materialsGap(bag.materials);
       v.next = urgentNext(bag);
       if (!bag.hasMatchData && requirements.length) {
-        v.note = "Add a resume to see which of the " + plural(requirements.length, "requirement") + " you actually answer.";
+        v.note = matchNote;
       }
       return v;
     }
@@ -420,7 +422,7 @@
     /* Rung 2: with no resume on file the match column is empty, so the line
        says what would fill it instead of leaving a lane blank. */
     if (!bag.hasMatchData && requirements.length) {
-      v.note = "Add a resume to see which of the " + plural(requirements.length, "requirement") + " you actually answer.";
+      v.note = matchNote;
     }
     return v;
   }
@@ -681,7 +683,15 @@
   function buildCaseModel(jobKey, deps) {
     var job = (deps.vm && deps.vm.job) || {};
     var enr = job.enrichment || {};
-    var keywords = deps.keywords || null;
+    var workflow = deps.workflow || null;
+    var dossier = workflow && workflow.role && workflow.role.dossier;
+    var posting = dossier && dossier.source && dossier.source.text ? dossier.source : deps.postingSource || (dossier && dossier.source);
+    var sourceStatus = dossier && dossier.source && dossier.source.status || posting && posting.status || "unchecked";
+    var sourceCheck = dossier && dossier.source && dossier.source.checkedAt || posting && posting.checkedAt || "";
+    var staleCheck = sourceStatus === "verified" && deps.nowMs - Date.parse(sourceCheck) > 3 * DAY;
+    if (staleCheck) sourceStatus = "unchecked";
+    var sourceLabels = { verified: "Posting verified", unchecked: "Posting unchecked", unavailable: "Posting unavailable", closed: "Posting closed" };
+    var keywords = !dossier && deps.keywords || null;
     var materials = buildMaterials(deps.manifest);
     var ready = materials ? materials.filter(function (d) { return d.status === "ready" || d.status === "review"; }).length : 0;
     var drafting = materials ? materials.filter(function (d) { return d.status === "pending"; }).length : 0;
@@ -689,6 +699,18 @@
     var requirements = rankRequirements(markAll(dedupe(dropHeadingTails(items(job.requirements).concat(items(enr.mustHaves)))), terms));
     var niceToHaves = markAll(dedupe(items(enr.niceToHaves)), terms).map(function (item) { return { text: item.text, status: item.status }; });
     var allStack = dedupeStack(markAll(items(enr.toolsAndStack).concat(items(job.skills)).concat(items(job.tags)), terms));
+    var requirementSource = "";
+    if (dossier && posting && dossier.source === posting) {
+      var sourced = Array.isArray(dossier.requirements) ? dossier.requirements : [];
+      requirements = sourced.filter(function (req) { return req.kind !== "preferred"; }).map(function (req) { return { text: req.text, status: "unknown" }; });
+      niceToHaves = sourced.filter(function (req) { return req.kind === "preferred"; }).map(function (req) { return { text: req.text, status: "unknown" }; });
+      requirementSource = posting.kind === "pasted" ? "pasted" : "scrape";
+      allStack = [];
+    } else if (posting && posting.text && requirements.length && requirements.every(function (req) {
+      return inline(posting.text).includes(req.text);
+    })) {
+      requirementSource = "scrape";
+    }
     var stack = allStack.slice(0, 12);
     var stackHidden = allStack.slice(12);
     var foundAt = inline(job.foundAt || job.dateFound || "");
@@ -706,11 +728,11 @@
     var keywordNumbers = keywords ? { percentage: Math.round(Number(keywords.percentage) || 0), found: Number(keywords.foundCount) || 0, partial: Number(keywords.partialCount) || 0, missing: (keywords.missingTerms || []).length } : null;
     var stages = deps.stages;
     var fitAssessment = parseFitAssessment(enr.fitAssessment);
-    var loading = { enrichment: enr.status === "loading", keywords: !keywords && !!(deps.keywordsPending), materials: !!deps.materialsPending };
+    var loading = { enrichment: !dossier && enr.status === "loading", keywords: !dossier && !keywords && !!(deps.keywordsPending), materials: !!deps.materialsPending };
     var fitGauge = buildFitGauge({
       fit: fit, assessment: fitAssessment, requirements: requirements, keywordNumbers: keywordNumbers, keywords: keywords,
       terminal: stage.terminal, loadingEnrichment: loading.enrichment, loadingKeywords: loading.keywords,
-      resume: deps.resume === undefined ? undefined : (deps.resume || null), hasMatchData: !!keywords,
+      resume: dossier || deps.resume === undefined ? undefined : (deps.resume || null), hasMatchData: !!keywords,
     });
 
     return {
@@ -727,7 +749,9 @@
       },
       stage: stage,
       nextAction: nextAction,
-      health: deps.health || { state: "unknown", label: "", detail: "", checkedAt: "" },
+      health: { state: sourceStatus, label: sourceLabels[sourceStatus] || sourceLabels.unchecked, checkedAt: sourceCheck, stale: staleCheck },
+      posting: posting || null,
+      workflow: workflow,
       numbers: {
         fit: fit,
         keywords: keywordNumbers,
@@ -744,7 +768,9 @@
         fit: fit,
         keywords: keywordNumbers,
         hasMatchData: !!keywords,
-        requirements: requirements,
+        resume: deps.resume,
+        matchPending: loading.keywords,
+        requirements: dossier ? [] : requirements,
         materials: materials,
         closesInDays: closesInDays(inline(job.closesAt), deps),
         followUp: nextAction,
@@ -755,7 +781,8 @@
       fitGauge: fitGauge,
       fitAssessment: fitAssessment,
       oneLine: inline(enr.roleInOneLine),
-      theyWant: { requirements: requirements, visibleCount: 8, niceToHaves: niceToHaves, stack: stack, stackHidden: stackHidden, hasMatchData: !!keywords },
+      oneLineSource: /title-and-company|inferred|no-url/.test([enr.source, enr.fallbackReason].join(" ")) ? "Inferred from title and company" : "AI summary",
+      theyWant: { requirements: requirements, visibleCount: 8, niceToHaves: niceToHaves, stack: stack, stackHidden: stackHidden, hasMatchData: !!keywords, source: requirementSource },
       score: buildScore(deps),
       moves: {
         talkingPoints: aiPoints.length ? aiPoints.slice(0, 6) : sheetPoints.slice(0, 6),
@@ -793,7 +820,12 @@
     var rm = root.JobBoredRoleMaterials || null;
     var pe = root.JobBoredPostingEnrichment || null;
     var mat = rm && rm.getCurrentManifest ? rm.getCurrentManifest() : null;
-    var health = rawJob && root.JobBoredExpiredReview && root.JobBoredExpiredReview.getPostingHealth ? root.JobBoredExpiredReview.getPostingHealth(rawJob) : null;
+    var workflow = root.JBRoleWorkflow;
+    var workflowView = workflow && rawJob && workflow.enabled() ? {
+      role: workflow.getRole(rawJob),
+      intakeDescription: /^User-provided job description:\s*([\s\S]+)$/.exec(rawJob.fitAssessment || "")?.[1] || "",
+      transport: typeof workflow.statusFor === "function" ? workflow.statusFor(rawJob) : {},
+    } : null;
     var cfg = null;
     try { cfg = root.CommandCenterResumeGenerate && root.CommandCenterResumeGenerate.getResumeGenerationConfig ? root.CommandCenterResumeGenerate.getResumeGenerationConfig() : null; } catch (e) { cfg = null; warn("getResumeGenerationConfig failed", e); }
     var providerId = cfg && cfg.provider ? String(cfg.provider).toLowerCase() : "";
@@ -802,7 +834,9 @@
     return {
       vm: vm || { job: {} }, job: rawJob, keywords: keywords, scorecard: scorecard,
       manifest: mat && String(mat.jobKey) === String(jobKey) ? mat.manifest : null, materialsError: "",
-      health: health, stages: stages,
+      stages: stages,
+      workflow: workflowView,
+      postingSource: pe && typeof pe.getDossierPostingSource === "function" ? pe.getDossierPostingSource(rawJob) : null,
       sheetPointCounts: sheetPointCounts,
       providerLabel: providerId ? (PROVIDER_CASING[providerId] || providerId.charAt(0).toUpperCase() + providerId.slice(1)) : "",
       nowMs: Date.now(),
@@ -816,7 +850,7 @@
         var g = rm.gradeFor(feature);
         return !!(g && g.stale);
       } : null,
-      providerNotice: pe && typeof pe.getProviderNotice === "function" ? pe.getProviderNotice() : "",
+      providerNotice: !workflowView && pe && typeof pe.getProviderNotice === "function" ? pe.getProviderNotice() : "",
     };
   }
 

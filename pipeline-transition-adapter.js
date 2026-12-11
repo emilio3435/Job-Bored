@@ -91,8 +91,10 @@
       reason: code,
       error: message || code,
       announced: announced,
+      originalJobKey: payload.originalJobKey,
+      roleId: roleIdFor(payload.jobRef),
     });
-    if (announced) announceFailure(payload);
+    if (announced) announceFailure(payload, code, message);
     return { ok: false, handled: true, code: code, message: message || "", payload: payload };
   }
 
@@ -118,8 +120,12 @@
     }
   }
 
-  function announceFailure(payload) {
+  function announceFailure(payload, code, message) {
     supersedeGenericFailureToast();
+    if (code === "write_uncertain") {
+      toast(message, "warning");
+      return;
+    }
     var who = describeJob(payload.jobKey) || "The role";
     var stayed = payload.fromStage ? stageLabelFor(payload.fromStage) : "";
     var target = payload.toStage ? " to " + stageLabelFor(payload.toStage) : "";
@@ -127,9 +133,13 @@
     for (var k in payload) {
       if (Object.prototype.hasOwnProperty.call(payload, k)) retryPayload[k] = payload[k];
     }
-    toast(
+    var content = message && (workflow() || code === "stale_role")
+      ? message
+      :
       "Couldn't move " + who + target + ". The Sheet didn't accept it" +
-        (stayed ? ", so it is still in " + stayed + "." : "."),
+        (stayed ? ", so it is still in " + stayed + "." : ".");
+    toast(
+      content,
       "error",
       { label: "Retry", onClick: function () { return move(retryPayload); } },
     );
@@ -175,7 +185,8 @@
   function stageLabelFor(key) {
     var writer = root.JobBoredPipelineTransitions;
     var label = writer && typeof writer.statusFor === "function" ? writer.statusFor(key) : null;
-    if (String(key) === "new") return "Discovered";
+    if (String(key).toLowerCase() === "new") return "Discovered";
+    if (String(key).toLowerCase() === "applying") return "Applying";
     return label || String(key || "");
   }
 
@@ -200,6 +211,16 @@
   function sheetsWrite() {
     var app = root.JobBoredApp;
     return (app && app.sheetsWrite) || null;
+  }
+
+  function workflow() {
+    var wf = root.JBRoleWorkflow;
+    return wf && wf.enabled() && wf;
+  }
+
+  function roleIdFor(ref) {
+    var wf = workflow();
+    return wf && ref ? wf.roleIdFor(ref.job) : "";
   }
 
   function jobRefOf(jobKey) {
@@ -257,8 +278,15 @@
     if (!writer || typeof writer.applyUndo !== "function" || !planned || !planned.rollback) {
       return Promise.resolve({ ok: false, code: "no_rollback" });
     }
+    var sw = sheetsWrite();
+    var wf = workflow();
+    var restored = { ...payload, fromStage: planned.toStage || payload.toStage, toStage: planned.fromStage || payload.fromStage };
     return Promise.resolve()
-      .then(function () { return writer.applyUndo(planned.rollback, patchApi); })
+      .then(function () {
+        return wf && sw && typeof sw.applyWorkflowTransition === "function"
+          ? sw.applyWorkflowTransition(restored, ref, planned.rollback)
+          : writer.applyUndo(planned.rollback, patchApi);
+      })
       .then(function (res) {
         if (res && res.ok) {
           var key = currentKey(ref, payload.jobKey);
@@ -266,12 +294,13 @@
           dispatch(SUCCEEDED_EVENT, {
             jobKey: key == null ? payload.jobKey : key,
             kind: MOVE_KIND,
-            fromStage: payload.toStage,
-            toStage: payload.fromStage,
+            fromStage: restored.fromStage,
+            toStage: restored.toStage,
             undo: true,
+            roleId: res.roleId || roleIdFor(ref),
           });
           if (payload.announce !== false || payload.announceUndo) {
-            toast("Undone. " + (describeJob(key == null ? payload.jobKey : key) || "The role") + " is back in " + stageLabelFor(payload.fromStage) + ".", "info");
+            toast("Undone. " + (describeJob(key == null ? payload.jobKey : key) || "The role") + " is back in " + stageLabelFor(restored.toStage) + ".", "info");
           }
           return res;
         }
@@ -287,22 +316,30 @@
   function settleSuccess(payload, planned, ref) {
     planned.jobRef = ref || null;
     var key = currentKey(planned.jobRef, payload.jobKey);
-    if (key != null) syncLocal(key, planned.patches || []);
+    var from = planned.fromStage || payload.fromStage;
+    var to = planned.toStage || payload.toStage;
+    if (key != null && planned.patches && planned.patches.length) syncLocal(key, planned.patches);
+    if (key != null && Object.prototype.hasOwnProperty.call(planned, "currentStatus")) {
+      syncLocal(key, [{ column: "M", value: planned.currentStatus }]);
+    }
     dispatch(SUCCEEDED_EVENT, {
       jobKey: key == null ? payload.jobKey : key,
+      originalJobKey: payload.originalJobKey,
       kind: MOVE_KIND,
-      fromStage: payload.fromStage,
-      toStage: payload.toStage,
-      status: stageLabelFor(payload.toStage),
+      fromStage: from,
+      toStage: to,
+      status: stageLabelFor(to),
       source: payload.source || "",
+      roleId: planned.roleId || roleIdFor(ref),
+      local: !!planned.local,
     });
-    planned.undo = function () { return undo(payload, planned); };
-    if (payload.announce !== false && payload.fromStage && payload.fromStage !== payload.toStage) {
+    if (planned.rollback && planned.rollback.patches.length) planned.undo = function () { return undo(payload, planned); };
+    if (payload.announce !== false && from && from !== to) {
       var who = describeJob(key == null ? payload.jobKey : key);
       toast(
-        "Moved " + (who || "the role") + " to " + stageLabelFor(payload.toStage) + ".",
+        "Moved " + (who || "the role") + " to " + stageLabelFor(to) + ".",
         "success",
-        { label: "Undo", onClick: planned.undo },
+        planned.undo ? { label: "Undo", onClick: planned.undo } : null,
       );
     }
     return planned;
@@ -316,6 +353,7 @@
         return sub.confirmApplied({
           dataIndex: payload.jobKey,
           fromStage: payload.fromStage,
+          jobRef: payload.jobRef,
         });
       })
       .then(function (res) {
@@ -337,6 +375,18 @@
 
   function move(payload) {
     payload = payload || {};
+    var wf = workflow();
+    var sw = sheetsWrite();
+    var ref = payload.jobRef || jobRefOf(payload.jobKey);
+    if (ref) {
+      var key = currentKey(ref, payload.jobKey);
+      if (key == null) return Promise.resolve(reportFailure(payload, "stale_role", "This role is no longer in the active Sheet."));
+      payload = { ...payload, jobKey: key, jobRef: ref, originalJobKey: payload.originalJobKey ?? payload.jobKey };
+    }
+    if (wf && (wf.stageOf(payload.toStage) === "Applying" ||
+        (wf.stageOf(payload.fromStage) === "Applying" && wf.stageOf(payload.toStage) === "Researching"))) {
+      return moveApplying(payload, wf, sw, ref);
+    }
     var writer = root.JobBoredPipelineTransitions;
     if (!writer || typeof writer.applyTransition !== "function") {
       // No planner in the page: the event channel is the only writer there is.
@@ -349,10 +399,16 @@
     var host = hostOf();
     var row = resolveRow(payload, host);
     var patchApi = resolvePatchApi(payload, host);
-    var ref = jobRefOf(payload.jobKey);
-
     return Promise.resolve()
       .then(function () {
+        if (wf && sw && typeof sw.applyWorkflowTransition === "function") {
+          return sw.applyWorkflowTransition(payload, ref);
+        }
+        if (ref && patchApi && typeof patchApi.applyCells === "function") {
+          return writer.applyTransition(plannerInput(payload, row), {
+            applyCells: function (patches) { return patchApi.applyCells(patches, { jobRef: ref }); },
+          });
+        }
         return writer.applyTransition(plannerInput(payload, row), patchApi);
       })
       .then(function (result) {
@@ -388,6 +444,23 @@
       .catch(function (err) {
         return reportFailure(payload, "write_failed", (err && err.message) || String(err));
       });
+  }
+
+  async function moveApplying(payload, wf, sw, ref) {
+    var entering = wf.stageOf(payload.toStage) === "Applying";
+    var type = entering ? "applying" : "cancelApplying";
+    try {
+      if (!ref || !ref.job || !sw) {
+        return reportFailure(payload, "not_researching", "Move the role to Researching before moving it to Applying.");
+      }
+      var result = await wf.request(ref.job, type);
+      if (!result.ok) {
+        return reportFailure(payload, result.code, "Could not save the local Applying change. Refresh the role or retry.");
+      }
+      return settleSuccess(payload, { ok: true, handled: true, local: true, queued: result.queued }, ref);
+    } catch (error) {
+      return reportFailure(payload, "not_researching", "Could not verify this role’s Researching stage in the Sheet.");
+    }
   }
 
   root.JobBoredPipelineTransitionAdapter = {

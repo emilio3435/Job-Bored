@@ -2,6 +2,7 @@ import type { AtsSourceId, RawListing } from "../contracts.ts";
 import { ATS_SOURCE_IDS } from "../contracts.ts";
 import type { AtsProviderRegistry } from "../browser/providers/types.ts";
 import { toPlainText } from "../browser/selectors/shared.ts";
+import { buildJobSummary } from "../normalize/job-summary.ts";
 import { safeFetch } from "../net/safe-fetch.ts";
 
 type FetchImpl = typeof globalThis.fetch;
@@ -92,6 +93,10 @@ export async function fetchGreenhouseJob(
   const descriptionText =
     toPlainText(stringField(body, "content")) ||
     toPlainText(stringField(body, "description"));
+  const summaryText = buildJobSummary(
+    stringField(body, "content") || stringField(body, "description"),
+    { company },
+  );
   const compensationText = greenhouseCompensation(body);
 
   return {
@@ -108,6 +113,7 @@ export async function fetchGreenhouseJob(
       canonicalUrl: applyUrl,
       finalUrl: applyUrl,
       descriptionText: descriptionText || undefined,
+      ...(summaryText ? { summaryText } : {}),
       ...(compensationText ? { compensationText } : {}),
       externalJobId: String(input.jobId),
       tags: sanitizeTags([
@@ -149,6 +155,10 @@ export async function fetchLeverJob(
     toPlainText(stringField(body, "descriptionPlain")) ||
     toPlainText(stringField(body, "description"));
   const compensationText = leverCompensation(body);
+  const summaryText = buildJobSummary(
+    stringField(body, "description") || stringField(body, "descriptionPlain"),
+    { company },
+  );
 
   return {
     ok: true,
@@ -164,6 +174,7 @@ export async function fetchLeverJob(
       canonicalUrl: applyUrl,
       finalUrl: applyUrl,
       descriptionText: descriptionText || undefined,
+      ...(summaryText ? { summaryText } : {}),
       ...(compensationText ? { compensationText } : {}),
       externalJobId: String(input.jobId),
       tags: sanitizeTags([
@@ -228,6 +239,12 @@ export async function fetchAshbyJob(
     toPlainText(stringField(body, "descriptionPlain")) ||
     toPlainText(stringField(body, "description"));
   const compensationText = ashbyCompensation(body);
+  const summaryText = buildJobSummary(
+    stringField(body, "descriptionHtml") ||
+      stringField(body, "description") ||
+      stringField(body, "descriptionPlain"),
+    { company },
+  );
 
   return {
     ok: true,
@@ -243,6 +260,7 @@ export async function fetchAshbyJob(
       canonicalUrl: applyUrl,
       finalUrl: applyUrl,
       descriptionText: descriptionText || undefined,
+      ...(summaryText ? { summaryText } : {}),
       ...(compensationText ? { compensationText } : {}),
       externalJobId: String(input.jobId),
       tags: sanitizeTags([

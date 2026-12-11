@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "candidate": {
+    "name": "Casey Morgan",
+    "headline": "Growth Marketing Analyst",
+    "contact": {
+      "email": "casey@example.invalid",
+      "phone": "",
+      "linkedin": "",
+      "location": "Chicago, IL"
+    }
+  },
+  "sources": {
+    "resume": "Synthetic preview résumé",
+    "letter": "Synthetic preview correspondence",
+    "standards": "Preview editorial guide"
+  },
+  "style": {
+    "name": "Office V3",
+    "revision": "abc1234",
+    "source": "style.md",
+    "scope": "Editorial guidance only"
+  },
+  "resume": {
+    "summary": "Marketing analyst with experience in campaign attribution, paid search reporting, and spreadsheet automation.",
+    "experience": [
+      {
+        "organization": "Sample Studio",
+        "title": "Growth Marketing Analyst",
+        "dates": "2022 – 2025",
+        "proof_ids": [
+          "preview-attribution",
+          "preview-campaigns",
+          "preview-forecast",
+          "preview-dashboard",
+          "preview-tests"
+        ]
+      },
+      {
+        "organization": "Lakeside Media Group",
+        "title": "Marketing Analyst",
+        "dates": "2019 – 2022",
+        "proof_ids": [
+          "preview-lakeside-mix",
+          "preview-lakeside-tagging",
+          "preview-lakeside-sql"
+        ]
+      },
+      {
+        "organization": "Fieldnote Cooperative",
+        "title": "Marketing Coordinator",
+        "dates": "2017 – 2019",
+        "proof_ids": [
+          "preview-fieldnote-email",
+          "preview-fieldnote-events"
+        ]
+      }
+    ],
+    "projects": [
+      {
+        "organization": "Sample Reporting Project",
+        "title": "Workflow Builder",
+        "dates": "2025",
+        "proof_ids": [
+          "preview-automation"
+        ]
+      },
+      {
+        "organization": "Open Metrics Workshop",
+        "title": "Volunteer Instructor",
+        "dates": "2024",
+        "proof_ids": [
+          "preview-workshop"
+        ]
+      }
+    ],
+    "skills": [
+      "Campaign attribution",
+      "Paid search",
+      "SQL",
+      "Looker Studio",
+      "Google Sheets",
+      "GA4"
+    ],
+    "education": [
+      "B.A. in Economics, Lakeview State University"
+    ]
+  },
+  "focus": {
+    "performance": {
+      "headline": "Growth Marketing Analyst",
+      "summary": "Marketing analyst with experience in campaign attribution, paid search reporting, and spreadsheet automation."
+    }
+  },
+  "proofs": [
+    {
+      "id": "preview-attribution",
+      "text": "Built a weekly campaign attribution report for a regional campaign team.",
+      "letter": "I built a weekly campaign attribution report for a regional campaign team.",
+      "source": "master-resume#preview-attribution",
+      "tags": [
+        "campaign attribution",
+        "reporting",
+        "analytics"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-campaigns",
+      "text": "Coordinated paid search campaign reviews and documented conversion trends.",
+      "letter": "I coordinated paid search reviews and documented conversion trends.",
+      "source": "master-resume#preview-campaigns",
+      "tags": [
+        "paid search",
+        "analysis",
+        "campaign management"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-automation",
+      "text": "Automated a recurring marketing data reconciliation in a spreadsheet.",
+      "letter": "I automated a recurring marketing data reconciliation in a spreadsheet.",
+      "source": "master-resume#preview-automation",
+      "tags": [
+        "automation",
+        "Google Sheets",
+        "reporting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-forecast",
+      "text": "Built a monthly channel forecast that the regional team used to set paid media budgets.",
+      "letter": "I built a monthly channel forecast that the regional team used to set paid media budgets.",
+      "source": "master-resume#preview-forecast",
+      "tags": [
+        "forecasting",
+        "paid media",
+        "budgeting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-dashboard",
+      "text": "Designed a Looker Studio dashboard that replaced four manual weekly status emails.",
+      "letter": "I designed a Looker Studio dashboard that replaced four manual weekly status emails.",
+      "source": "master-resume#preview-dashboard",
+      "tags": [
+        "dashboards",
+        "Looker Studio",
+        "reporting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-tests",
+      "text": "Ran landing page A/B tests with the web team and summarized results for campaign owners.",
+      "letter": "I ran landing page A/B tests with the web team and summarized results for campaign owners.",
+      "source": "master-resume#preview-tests",
+      "tags": [
+        "experimentation",
+        "A/B testing",
+        "analysis"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-lakeside-mix",
+      "text": "Analyzed channel mix across search, social and email for twelve client accounts.",
+      "letter": "I analyzed channel mix across search, social and email for twelve client accounts.",
+      "source": "master-resume#preview-lakeside-mix",
+      "tags": [
+        "channel analysis",
+        "marketing analytics",
+        "reporting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-lakeside-tagging",
+      "text": "Introduced a shared UTM tagging standard so campaign results could be compared across clients.",
+      "letter": "I introduced a shared UTM tagging standard so campaign results could be compared across clients.",
+      "source": "master-resume#preview-lakeside-tagging",
+      "tags": [
+        "tracking",
+        "attribution",
+        "data quality"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-lakeside-sql",
+      "text": "Wrote SQL queries that pulled weekly performance data into the client reporting deck.",
+      "letter": "I wrote SQL queries that pulled weekly performance data into the client reporting deck.",
+      "source": "master-resume#preview-lakeside-sql",
+      "tags": [
+        "SQL",
+        "reporting",
+        "data analysis"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-fieldnote-email",
+      "text": "Coordinated the monthly member newsletter and tracked open and click rates.",
+      "letter": "I coordinated the monthly member newsletter and tracked open and click rates.",
+      "source": "master-resume#preview-fieldnote-email",
+      "tags": [
+        "email marketing",
+        "campaign management",
+        "reporting"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-fieldnote-events",
+      "text": "Organized event sign-up tracking for twelve community workshops.",
+      "letter": "I organized event sign-up tracking for twelve community workshops.",
+      "source": "master-resume#preview-fieldnote-events",
+      "tags": [
+        "event marketing",
+        "tracking",
+        "operations"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-workshop",
+      "text": "Taught an introductory spreadsheet analytics session to small business owners.",
+      "letter": "I taught an introductory spreadsheet analytics session to small business owners.",
+      "source": "master-resume#preview-workshop",
+      "tags": [
+        "teaching",
+        "Google Sheets",
+        "analytics"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-education",
+      "text": "B.A. in Economics, Lakeview State University.",
+      "letter": "B.A. in Economics, Lakeview State University.",
+      "source": "master-resume#preview-education",
+      "tags": [
+        "economics",
+        "education"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-cert",
+      "text": "Google Analytics certification.",
+      "letter": "Google Analytics certification.",
+      "source": "master-resume#preview-cert",
+      "tags": [
+        "Google Analytics",
+        "GA4",
+        "analytics"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    },
+    {
+      "id": "preview-skills",
+      "text": "SQL, Looker Studio, Google Sheets and GA4 reporting.",
+      "letter": "SQL, Looker Studio, Google Sheets and GA4 reporting.",
+      "source": "master-resume#preview-skills",
+      "tags": [
+        "SQL",
+        "Looker Studio",
+        "Google Sheets",
+        "GA4"
+      ],
+      "transferable": [],
+      "focus": "performance"
+    }
+  ],
+  "fallback_proof_ids": [
+    "preview-attribution",
+    "preview-automation"
+  ],
+  "master_letter": {
+    "subject": "Growth Marketing Analyst",
+    "recipient": {
+      "name": "Hiring team",
+      "first_name": "Hiring team",
+      "title": "",
+      "organization": "Sample Company"
+    },
+    "date": "",
+    "salutation": "Hello hiring team,",
+    "paragraphs": [
+      "I built a weekly campaign attribution report for a regional campaign team.",
+      "I coordinated paid search reviews and documented conversion trends."
+    ],
+    "signoff": "Thank you,",
+    "signature": "Casey Morgan"
+  }
+}

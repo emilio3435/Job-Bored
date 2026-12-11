@@ -16,9 +16,9 @@ This is the replacement design for JobBored's resume and cover-letter generation
 
 | Family | From | The idea |
 | --- | --- | --- |
-| **`signal`** (default) | bake-off take C | The page as a precision instrument: a narrow Volt band with a tick scale, a readout strip of verified figures, and a logo-labelled log |
+| **`signal`** | bake-off take C | The page as a precision instrument: a narrow Volt band with a tick scale, a readout strip of verified figures, and a logo-labelled log |
 | `dossier` | take A | Every proof point at once: a hung gutter of verified numbers, and a rail of logos and stack per employer |
-| `editorial` | take B | A magazine profile: a Bodoni display name, the statement as a pull quote, and a logo-anchored timeline spine |
+| **`editorial`** (default) | take B | A magazine profile: a Bodoni display name, the statement as a pull quote, and a logo-anchored timeline spine |
 
 More families can be added under the registry rules. Each package records the family it was rendered in and can be regenerated in another family without an LLM call.
 

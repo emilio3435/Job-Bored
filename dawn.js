@@ -463,8 +463,12 @@
       .then(function (res) {
         var rows = (res && res.values) || [];
         var hits = [];
+        /* ref.key can be a dossier role id (manual:…); the Sheet cells carry
+           the link or company + title, which the ref also holds. */
+        var want = ref.link ? "link::" + ref.link
+          : (ref.title || ref.company ? "synthetic::" + (ref.company || "") + "::" + (ref.title || "") : ref.key);
         rows.forEach(function (cells) {
-          if (sheetRowIdentity(cells || [], sw) === ref.key) hits.push(cells || []);
+          if (sheetRowIdentity(cells || [], sw) === want) hits.push(cells || []);
         });
         if (hits.length === 0) return { ok: false, reason: "It's no longer in your Sheet. Refresh, then try again." };
         if (hits.length > 1) return { ok: false, reason: "It's listed twice in your Sheet, so nothing changed. Use the board." };
