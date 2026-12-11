@@ -258,6 +258,14 @@ export type DiscoveryProfile = {
    * stored worker config.
    */
   intentFromProfile?: boolean;
+  /**
+   * Stage 2b: "named_or_proven" limits company-board scanning to companies the
+   * user named and remembered companies that produced a written lead in the
+   * last 180 days; no host-search guessing and no untried-company
+   * exploration slots. Absent keeps today's behavior. The local scheduled
+   * runner sets it.
+   */
+  companyScope?: "named_or_proven";
   /** UltraPlan agentic behavior tuning flags. */
   ultraPlanTuning?: UltraPlanTuning;
   /** Grounded search tunable parameters. */

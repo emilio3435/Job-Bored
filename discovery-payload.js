@@ -150,6 +150,7 @@
       out.groundedWebEnabled = source.groundedWebEnabled;
     }
     if (source.intentFromProfile === true) out.intentFromProfile = true;
+    if (source.companyScope === "named_or_proven") out.companyScope = "named_or_proven";
     var allow = sanitizeCompanies(source.companyAllowlist);
     var block = sanitizeCompanies(source.companyBlocklist);
     if (allow.length) out.companyAllowlist = allow;

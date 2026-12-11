@@ -1302,6 +1302,9 @@ function normalizeDiscoveryProfile(
   if (raw.intentFromProfile === true || raw.intentFromProfile === false) {
     out.intentFromProfile = raw.intentFromProfile;
   }
+  if (raw.companyScope === "named_or_proven") {
+    out.companyScope = "named_or_proven";
+  }
   if (raw.groundedWebEnabled === true || raw.groundedWebEnabled === false) {
     out.groundedWebEnabled = raw.groundedWebEnabled;
   }

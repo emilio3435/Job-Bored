@@ -259,7 +259,12 @@ export function buildDiscoveryProfile(workerConfig, env, userProfile = null) {
     // empty value means "no restriction" and the worker must not refill it
     // from its stored config (AGENT_CONTRACT.md, discoveryProfile).
     ...(fromProfile.remotePolicy !== null || fromProfile.seniority !== null
-      ? { intentFromProfile: true }
+      ? {
+          intentFromProfile: true,
+          // Stage 2b (daily runs only): scan the boards of companies the user
+          // named or that produced a lead lately, not old run guesses.
+          companyScope: "named_or_proven",
+        }
       : {}),
   };
 }

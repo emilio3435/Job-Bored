@@ -74,6 +74,11 @@
           "type": "boolean",
           "description": "Per-run grounded-web opt-out. When false, effective-source resolution excludes grounded_web even if the preset would include it."
         },
+        "companyScope": {
+          "type": "string",
+          "enum": ["named_or_proven"],
+          "description": "Limit company-board scanning to companies the user named and remembered companies with a written lead in the last 180 days; no host-search guessing or untried-company exploration. Absent keeps the default."
+        },
         "intentFromProfile": {
           "type": "boolean",
           "description": "True when remotePolicy and seniority come from the user's current profile. They are then final for this run: an empty value means no restriction and is not refilled from the worker's stored config."

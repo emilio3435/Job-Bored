@@ -105,6 +105,36 @@ export function companyYieldKeys(company: CompanyTarget): string[] {
   ];
 }
 
+/** Stage 2b: how far back a written lead still makes a company "proven". */
+export const PROVEN_COMPANY_WINDOW_DAYS = 180;
+
+/**
+ * Stage 2b: normalized keys of companies whose coverage rows in the last
+ * PROVEN_COMPANY_WINDOW_DAYS days wrote at least one lead. Detection counts
+ * (registry success_count) do not count: a board that was found but never
+ * produced a written lead is not proven.
+ */
+export function provenCompanyKeys(
+  coverage: readonly IntentCoverageRecord[],
+  nowMs: number,
+  windowDays: number = PROVEN_COMPANY_WINDOW_DAYS,
+): Set<string> {
+  const cutoff = nowMs - windowDays * 24 * 60 * 60 * 1000;
+  const written = new Map<string, number>();
+  for (const row of coverage) {
+    const startedAt = Date.parse(String(row.startedAt || ""));
+    if (!Number.isFinite(startedAt) || startedAt < cutoff) continue;
+    const key = normalizeCompanyKey(row.companyKey);
+    if (!key) continue;
+    written.set(key, (written.get(key) || 0) + Math.max(0, Number(row.listingsWritten) || 0));
+  }
+  return new Set([...written].filter(([, count]) => count > 0).map(([key]) => key));
+}
+
+export function isProvenCompany(company: CompanyTarget, proven: ReadonlySet<string>): boolean {
+  return companyYieldKeys(company).some((key) => proven.has(key));
+}
+
 export function lookupCompanyYield(
   company: CompanyTarget,
   stats: ReadonlyMap<string, CompanyYieldStats>,

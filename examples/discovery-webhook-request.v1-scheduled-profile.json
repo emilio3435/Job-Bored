@@ -13,6 +13,7 @@
     "keywordsInclude": "",
     "keywordsExclude": "",
     "maxLeadsPerRun": "15",
-    "intentFromProfile": true
+    "intentFromProfile": true,
+    "companyScope": "named_or_proven"
   }
 }

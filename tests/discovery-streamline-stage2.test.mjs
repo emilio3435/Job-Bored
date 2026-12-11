@@ -58,6 +58,7 @@ describe("2a: daily runs carry the profile for the AI scorer", () => {
       const withProfile = await run(true);
       assert.deepEqual(withProfile.mergedUserProfile.identity.targetRoles, PROFILE.identity.targetRoles);
       assert.equal(withProfile.discoveryProfile.intentFromProfile, true);
+      assert.equal(withProfile.discoveryProfile.companyScope, "named_or_proven", "2b: daily runs scope company boards");
       const without = await run(false);
       assert.equal("mergedUserProfile" in without, false);
     } finally {

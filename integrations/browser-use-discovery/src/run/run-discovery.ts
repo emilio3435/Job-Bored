@@ -126,8 +126,10 @@ import {
   atsCompanyIdentityKey,
   buildCompanyYieldStats,
   companyYieldKeys,
+  isProvenCompany,
   mergeAtsCompanyTargets,
   planAtsCompanyOrder,
+  provenCompanyKeys,
 } from "./ats-yield-steering.ts";
 import {
   noveltyFacetLabel,
@@ -812,6 +814,27 @@ export async function runDiscovery(
     }
   }
 
+  // Stage 2b: companyScope "named_or_proven" keeps only remembered companies
+  // that wrote a lead in the last 180 days; the rest of memory (old run
+  // guesses, detected-but-empty boards) is not scanned.
+  const companyScoped = request.discoveryProfile?.companyScope === "named_or_proven";
+  if (companyScoped && memoryAtsCompanies.length > 0) {
+    const proven = provenCompanyKeys(
+      memorySnapshot?.intentCoverage || [],
+      dependencies.now().getTime(),
+    );
+    const before = memoryAtsCompanies.length;
+    const kept = memoryAtsCompanies.filter((company) => isProvenCompany(company, proven));
+    memoryAtsCompanies.length = 0;
+    memoryAtsCompanies.push(...kept);
+    dependencies.log?.("discovery.run.company_scope", {
+      runId,
+      scope: "named_or_proven",
+      memoryCompaniesKept: kept.length,
+      memoryCompaniesSkipped: before - kept.length,
+    });
+  }
+
   // VAL-LOOP-ATS-002/003: Determine seed sufficiency and build company list
   // Seed sufficiency is met when we have configured companies OR memory companies
   const hasConfiguredSeeds = configuredAtsCompanies.length > 0;
@@ -838,6 +861,8 @@ export async function runDiscovery(
     hasAtsLanes &&
     !hasSeedSufficiency &&
     !groundedWebOptedOut &&
+    // Stage 2b: no host-search guessing of boards under a named/proven scope.
+    !companyScoped &&
     groundedSearchClient?.searchAtsHosts
   ) {
     dependencies.log?.("discovery.run.ats_host_search_fallback_started", {
@@ -963,9 +988,10 @@ export async function runDiscovery(
   }
   // HOLES HUNT (INTERFACE-HUNTS §6): reserve the exploration share of these
   // slots for never-tried companies, surfaces and providers. A failed plan
-  // leaves the D6 order as it is.
+  // leaves the D6 order as it is. Stage 2b: a named/proven company scope
+  // admits no untried companies, so the novelty plan is skipped.
   try {
-    noveltyPlan = planRunNovelty({
+    noveltyPlan = companyScoped ? null : planRunNovelty({
       memory: dependencies.noveltyMemory,
       companies: hasAtsLanes ? atsCompaniesToSearch : [],
       atsEnabled: hasAtsLanes,
@@ -988,7 +1014,7 @@ export async function runDiscovery(
         negativeCompanyKeys: storedConfig.negativeCompanyKeys,
       },
     });
-    atsCompaniesToSearch = noveltyPlan.companies;
+    if (noveltyPlan) atsCompaniesToSearch = noveltyPlan.companies;
   } catch (error) {
     dependencies.log?.("discovery.run.novelty_plan_failed", {
       runId,

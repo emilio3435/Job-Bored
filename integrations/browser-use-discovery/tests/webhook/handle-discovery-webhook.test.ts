@@ -4326,6 +4326,44 @@ test("STREAMLINE-B10: intentFromProfile survives parser normalize", async () => 
   assert.equal(received?.discoveryProfile?.intentFromProfile, true);
 });
 
+test("STREAMLINE-2b: companyScope named_or_proven survives parser normalize; other values are dropped", async () => {
+  const send = async (companyScope: unknown) => {
+    let received: any = null;
+    const dependencies = makeDependencies({
+      runSynchronously: true,
+      runDiscovery: async (req) => {
+        received = req;
+        return makeDependencies().runDiscovery({} as any, "manual" as any, {} as any);
+      },
+      runDependencies: {
+        ...makeDependencies().runDependencies,
+        runtimeConfig: { ...makeDependencies().runDependencies.runtimeConfig, webhookSecret: SHARED_HEADER_VALUE },
+      },
+    });
+    const response = await handleDiscoveryWebhook(
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-discovery-secret": SHARED_HEADER_VALUE },
+        bodyText: JSON.stringify({
+          event: DISCOVERY_WEBHOOK_EVENT,
+          schemaVersion: DISCOVERY_WEBHOOK_SCHEMA_VERSION,
+          sheetId: "sheet_123",
+          variationKey: "var_scope",
+          requestedAt: "2026-12-10T12:00:00.000Z",
+          discoveryProfile: { targetRoles: "Head of Growth", companyScope },
+        }),
+      },
+      dependencies,
+    );
+    return { response, received };
+  };
+  const ok = await send("named_or_proven");
+  assert.ok([200, 202].includes(ok.response.status), ok.response.body);
+  assert.equal(ok.received?.discoveryProfile?.companyScope, "named_or_proven");
+  const bad = await send("everything");
+  assert.equal(bad.response.status, 400, "schema enum rejects unknown scopes");
+});
+
 test("STREAMLINE v2-B7: a profile-marked block without roles passes the parser; an unmarked one does not", async () => {
   const send = async (discoveryProfile: Record<string, unknown>) => {
     const dependencies = makeDependencies({
