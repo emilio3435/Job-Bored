@@ -23,7 +23,6 @@
   "use strict";
   if (!root) return;
   var MOVES = "jb-toy-moves";
-  var DAY = 86400000;
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var doc = root.document;
 
