@@ -22,7 +22,7 @@ it("should give Today's primary action the kit's primary fill and radius (DS-05)
   const body = ruleBody(css, 'body.jb-v2 [data-region="today"] .today-item__action');
   assert.match(body, /background: var\(--jb-action\)/);
   assert.match(body, /color: var\(--jb-on-action\)/);
-  assert.match(body, /border-radius: var\(--jb-radius-md\)/);
+  assert.match(body, /border-radius: var\(--jb-radius-sm\)/, "PAINT S: same 8px radius as .jb-btn");
   assert.match(body, /min-height: 2\.75rem/, "Today keeps its 44px touch target");
 });
 
@@ -33,6 +33,6 @@ it("should give the Brief's primary action the kit's navy fill, not a mint pill 
   assert.match(primary, /color: var\(--jb-on-action\)/);
   assert.doesNotMatch(primary, /--jb-mint/);
   const base = ruleBody(css, 'body.jb-v2 [data-region="dawn"] .brief-btn');
-  assert.match(base, /border-radius: var\(--jb-radius-md\)/);
+  assert.match(base, /border-radius: var\(--jb-radius-sm\)/, "PAINT S: same 8px radius as .jb-btn");
   assert.doesNotMatch(base, /--jb-radius-pill/);
 });

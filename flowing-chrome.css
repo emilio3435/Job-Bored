@@ -31,10 +31,12 @@ body.jb-v2 .page-top {
     var(--jb-flow-gutter, 32px),
     calc((100% - var(--jb-flow-max, 1220px)) / 2)
   );
-  background: color-mix(in srgb, var(--jb-paper) 88%, transparent);
+  background: color-mix(in srgb, var(--jb-paper) 92%, transparent);
   backdrop-filter: saturate(140%) blur(10px);
   -webkit-backdrop-filter: saturate(140%) blur(10px);
-  border-bottom: 1px solid var(--jb-line-soft);
+  /* PAINT S: the bar is drawn with the same pen — an ink rule underneath
+     (direction board, "On the page"). */
+  border-bottom: var(--jb-edge-w) solid var(--jb-edge);
   font-family: var(--jb-font-body);
   /* The sticky chrome spans the full page width and overlaps the top
      row of every Pipeline column / Lattice card beneath it. Without
@@ -61,25 +63,26 @@ body.jb-v2 .page-top > .page-top__more {
   pointer-events: auto;
 }
 
-/* Brand cluster — mascot square + official wordmark SVG.
-   The cluster is a single <a>; the mascot square sits on a mint
-   tile (matches the favicon palette), and the wordmark inherits
-   navy via currentColor. */
+/* Brand cluster — the vector bean + the live-text wordmark (PAINT S,
+   SPEC §2.4). The cluster is a single <a>; the bean is a decorative
+   <jb-bean> drawn from tokens, the wordmark is live text. */
 body.jb-v2 .page-top__brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   line-height: 1;
   color: var(--jb-navy);
   text-decoration: none;
+  border-radius: var(--jb-radius-sm);
 }
 
-/* Mascot mark — the official rocket-pack mascot, served as a
-   transparent / retina-quality picture from assets/chrome/. The
-   <picture> sizes the wrapper; the child <img> fills it and uses
-   `object-fit: contain` so the mascot stays centered with its
-   transparent margin. No background, no tile — sits flat on the
-   chrome's parchment surface. */
+body.jb-v2 .page-top__brand:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
+/* The bean: a fixed square; its SVG fills it whatever size attribute
+   jb-bean.js wrote, so the breakpoints below can shrink it. */
 body.jb-v2 .page-top__brand-mark {
   width: 40px;
   height: 40px;
@@ -87,24 +90,39 @@ body.jb-v2 .page-top__brand-mark {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  /* Crisper interpolation on browsers that honor it. */
-  image-rendering: -webkit-optimize-contrast;
 }
-body.jb-v2 .page-top__brand-mark > img {
+body.jb-v2 .page-top__brand-mark > svg {
   width: 100%;
   height: 100%;
-  object-fit: contain;
   display: block;
-  user-select: none;
-  -webkit-user-drag: none;
 }
 
+/* Wordmark: "Job" in Geist 800 (navy, cream in Night), "Bored" in
+   Caveat 700 (green ink, mint in Night). One line, never wraps. */
 body.jb-v2 .page-top__brand-wordmark {
-  /* Scale by height; preserves the brand-kit aspect ratio. */
-  height: 24px;
+  height: 28px;
   width: auto;
-  display: block;
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
   color: var(--jb-navy);
+}
+
+body.jb-v2 .page-top__brand-job {
+  font-family: var(--jb-font-body);
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  line-height: 28px;
+  color: var(--jb-navy);
+}
+
+body.jb-v2 .page-top__brand-bored {
+  font-family: var(--jb-font-display);
+  font-size: 27px;
+  font-weight: 700;
+  line-height: 28px;
+  color: var(--jb-green-ink);
 }
 
 /* ---- Section pills (Brief / Pipeline / Dossier) ----- */
@@ -113,8 +131,9 @@ body.jb-v2 .page-nav {
   align-items: center;
   gap: 6px;
   padding: 4px;
-  background: color-mix(in srgb, var(--jb-paper-2) 96%, transparent);
-  border: 1px solid var(--jb-line-soft);
+  /* A nested group on the bar: hairline + desk fill (edge budget). */
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
   border-radius: var(--jb-radius-pill);
 }
 
@@ -129,7 +148,7 @@ body.jb-v2 .page-nav__pill {
   font-size: 11px;
   letter-spacing: 0.18em;
   text-transform: uppercase;
-  color: color-mix(in srgb, var(--jb-navy) 65%, transparent);
+  color: var(--jb-ink-2);
   transition: color var(--jb-transition-fast),
     background var(--jb-transition-fast),
     box-shadow var(--jb-transition-fast);
@@ -141,7 +160,7 @@ body.jb-v2 .page-nav__pill {
 
 body.jb-v2 .page-nav__pill:hover {
   color: var(--jb-navy);
-  background: color-mix(in srgb, var(--jb-paper) 80%, transparent);
+  background: var(--jb-paper);
 }
 
 body.jb-v2 .page-nav__pill:focus-visible {
@@ -149,9 +168,11 @@ body.jb-v2 .page-nav__pill:focus-visible {
   box-shadow: var(--jb-shadow-focus);
 }
 
+/* The active view is the one filled segment: the action pair, so it
+   reads navy on paper in Paper and mint with dark text in Night. */
 body.jb-v2 .page-nav__pill.is-active {
-  background: var(--jb-navy);
-  color: var(--jb-ink-inverse);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
 }
 
 body.jb-v2 .page-nav__pill .page-nav__pill-num {
@@ -164,10 +185,10 @@ body.jb-v2 .page-top__actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px;
+  padding: 4px 6px 4px 4px;
   margin-left: auto;
-  background: color-mix(in srgb, var(--jb-paper-2) 96%, transparent);
-  border: 1px solid var(--jb-line-soft);
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
   border-radius: var(--jb-radius-pill);
   flex: 0 0 auto;
 }
@@ -196,10 +217,6 @@ body.jb-v2 .page-top__actions .page-top__action {
     transform var(--jb-transition-fast);
 }
 
-body.jb-v2 .page-top__actions .page-top__action:hover {
-  transform: translateY(-1px);
-}
-
 body.jb-v2 .page-top__actions .page-top__action:focus-visible {
   outline: none;
   box-shadow: var(--jb-shadow-focus);
@@ -207,18 +224,6 @@ body.jb-v2 .page-top__actions .page-top__action:focus-visible {
 
 body.jb-v2 .page-top__actions .page-top__action svg {
   flex: 0 0 auto;
-}
-
-body.jb-v2 .page-top__actions .page-top__action--primary {
-  padding: 0 14px;
-  color: var(--jb-ink-inverse);
-  background: var(--jb-navy);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jb-ink-inverse) 12%, transparent);
-}
-
-body.jb-v2 .page-top__actions .page-top__action--primary:hover {
-  color: var(--jb-ink-inverse);
-  background: color-mix(in srgb, var(--jb-navy) 90%, var(--jb-mint-deep));
 }
 
 body.jb-v2 .page-top__actions .page-top__action--icon {
@@ -231,8 +236,9 @@ body.jb-v2 .page-top__actions .page-top__action--icon {
   background: transparent;
 }
 
+/* Icon actions are the kit's ghost: no edge, no shadow, no lift. */
 body.jb-v2 .page-top__actions .page-top__action--icon:hover {
-  background: color-mix(in srgb, var(--jb-paper) 80%, transparent);
+  background: var(--jb-paper-3);
 }
 
 body.jb-v2 .page-top__actions .expired-review-count {
@@ -259,9 +265,8 @@ body.jb-v2 .page-top__actions .auth-menu-toggle {
 }
 
 body.jb-v2 .page-top__actions .auth-menu-toggle:hover {
-  background: color-mix(in srgb, var(--jb-paper) 80%, transparent);
+  background: var(--jb-paper-3);
   box-shadow: none;
-  transform: translateY(-1px);
 }
 
 body.jb-v2 .page-top__actions .auth-menu-toggle:focus-visible {
@@ -272,7 +277,7 @@ body.jb-v2 .page-top__actions .auth-menu-toggle:focus-visible {
 body.jb-v2 .page-top__actions .auth-avatar {
   width: 32px;
   height: 32px;
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
 }
 
@@ -292,16 +297,19 @@ body.jb-v2 .page-top__actions .btn-google-signin {
 }
 
 body.jb-v2 .page-top__actions .btn-google-signin:hover {
-  background: color-mix(in srgb, var(--jb-paper) 80%, transparent);
+  background: var(--jb-paper-3);
   box-shadow: none;
 }
 
 /* ---- Hamburger (mobile) -------------------------------- */
+/* An icon button: ink edge only, no offset shadow; the open state fills. */
 body.jb-v2 .page-top__menu-btn {
   display: none;
   appearance: none;
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
+  box-shadow: none;
+  transition: background-color var(--jb-transition-fast);
   border-radius: var(--jb-radius-sm);
   width: 40px;
   height: 40px;
@@ -314,6 +322,15 @@ body.jb-v2 .page-top__menu-btn {
   justify-content: center;
   cursor: pointer;
   color: var(--jb-navy);
+}
+
+body.jb-v2 .page-top__menu-btn:hover {
+  background: var(--jb-paper-2);
+}
+
+body.jb-v2 .page-top__menu-btn:active,
+body.jb-v2 .page-top.is-menu-open .page-top__menu-btn {
+  background: var(--jb-paper-3);
 }
 
 body.jb-v2 .page-top__menu-btn:focus-visible {
@@ -352,14 +369,14 @@ body.jb-v2 .section-divider {
   gap: 16px;
   margin: 0 32px;
   padding: 24px 0;
-  color: color-mix(in srgb, var(--jb-navy) 55%, transparent);
+  color: var(--jb-ink-3);
 }
 
 body.jb-v2 .section-divider::before,
 body.jb-v2 .section-divider::after {
   content: "";
   flex: 1;
-  border-top: 1px dashed color-mix(in srgb, var(--jb-navy) 28%, transparent);
+  border-top: 1px dashed var(--jb-line);
 }
 
 body.jb-v2 .section-divider__eyebrow {
@@ -403,9 +420,8 @@ body.jb-v2 .flow-section__inner {
     gap: 12px;
   }
 
-  body.jb-v2 .page-top__brand-wordmark {
-    height: 22px;
-  }
+  body.jb-v2 .page-top__brand-job { font-size: 19px; }
+  body.jb-v2 .page-top__brand-bored { font-size: 24px; }
 
   body.jb-v2 .page-top__actions {
     gap: 4px;
@@ -531,11 +547,13 @@ body.jb-v2 .flow-section__inner {
   }
 
   body.jb-v2 .page-top__actions .page-top__action,
-  body.jb-v2 .page-top__actions .auth-menu-toggle {
+  body.jb-v2 .page-top__actions .auth-menu-toggle,
+  body.jb-v2 .page-top__menu-btn {
     transition-duration: 0.01ms;
   }
 
   body.jb-v2 .page-top__actions .page-top__action:hover,
+  body.jb-v2 .page-top__actions .page-top__action:active,
   body.jb-v2 .page-top__actions .auth-menu-toggle:hover {
     transform: none;
   }
@@ -595,7 +613,7 @@ body.jb-v2 .page-nav__pill::after {
   right: 14px;
   bottom: 2px;
   height: 2px;
-  border-radius: 999px;
+  border-radius: var(--jb-radius-pill);
   background: var(--jb-mint-deep);
   transform: scaleX(0);
   transform-origin: 50% 50%;
@@ -609,16 +627,14 @@ body.jb-v2 .page-nav__pill:not(.is-active):focus-visible::after {
   transform: scaleX(1);
 }
 
-/* Smooth the active background swap so the navy fill grows
-   into place instead of hard-flipping, and adds a long, low
-   shadow so the active pill reads "lifted" rather than
-   stamped. */
+/* Smooth the active background swap so the fill grows into place
+   instead of hard-flipping. A filled segment inside a hairline group
+   carries no shadow of its own (edge budget). */
 body.jb-v2 .page-nav__pill.is-active {
   transition: background var(--jb-transition-base),
     color var(--jb-transition-base),
     box-shadow var(--jb-transition-base);
-  box-shadow: 0 1px 0 rgba(14, 58, 78, 0.15),
-    0 8px 24px -12px rgba(14, 58, 78, 0.35);
+  box-shadow: none;
 }
 
 /* ════════════════════════════════════════════════════════
@@ -669,9 +685,11 @@ body.jb-v2 .jb-skip {
   left: 8px;
   z-index: 2100;
   padding: 10px 16px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-navy);
-  color: var(--jb-ink-inverse);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
   font-family: var(--jb-font-body);
   font-size: var(--jb-text-sm);
   font-weight: 600;
@@ -692,15 +710,21 @@ body:not(.jb-v2) .jb-skip {
 }
 
 /* ---- Add job (C5) --------------------------------------- */
+/* PAINT S: the bar's main action is the kit's primary — the action fill
+   (navy in Paper, mint with dark text in Night), ink edge, pop shadow,
+   lift on hover and push on press. */
 body.jb-v2 .page-top__actions .page-top__action--add {
   padding: 0 14px;
-  color: var(--jb-ink-inverse);
-  background: var(--jb-navy);
+  color: var(--jb-on-action);
+  background: var(--jb-action);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 body.jb-v2 .page-top__actions .page-top__action--add:hover {
-  color: var(--jb-ink-inverse);
-  background: color-mix(in srgb, var(--jb-navy) 90%, var(--jb-mint-deep));
+  color: var(--jb-on-action);
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 
 body.jb-v2 .page-top__add-plus {
@@ -710,16 +734,55 @@ body.jb-v2 .page-top__add-plus {
   line-height: 1;
 }
 
-/* Run discovery sits beside Add job as the secondary action. */
+/* Run discovery sits beside Add job as the kit's secondary: paper,
+   navy text, the same edge, the light rest shadow (only Add job pops). */
 body.jb-v2 .page-top__actions .page-top__action--primary {
+  padding: 0 14px;
   color: var(--jb-navy);
   background: var(--jb-paper);
-  box-shadow: inset 0 0 0 1px var(--jb-line-strong);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 .page-top__actions .page-top__action--primary:hover {
   color: var(--jb-navy);
   background: var(--jb-paper-2);
+}
+
+/* Both edged actions lift on hover and push into their shadow on press;
+   the secondary steps up one level, the main action two. */
+body.jb-v2 .page-top__actions .page-top__action--add:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--primary:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-pop);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--add:active,
+body.jb-v2 .page-top__actions .page-top__action--primary:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--add:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--primary:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 .page-top__actions .page-top__action--add:hover,
+  body.jb-v2 .page-top__actions .page-top__action--add:active,
+  body.jb-v2 .page-top__actions .page-top__action--primary:hover,
+  body.jb-v2 .page-top__actions .page-top__action--primary:active {
+    transform: none;
+  }
 }
 
 /* ---- TR-21: [hidden] wins over the action display rules - */
@@ -758,10 +821,11 @@ body.jb-v2 .page-top__more {
     z-index: 800;
     min-width: 220px;
     padding: 8px;
+    /* A floating layer: ink edge + float shadow, no hard offset. */
     background: var(--jb-paper);
-    border: 1px solid var(--jb-line-soft);
+    border: var(--jb-edge-w) solid var(--jb-edge);
     border-radius: var(--jb-radius-md);
-    box-shadow: var(--jb-shadow-card);
+    box-shadow: var(--jb-shadow-float);
   }
 
   body.jb-v2 .page-top__more .page-top__action {
@@ -787,7 +851,7 @@ body.jb-v2 .page-top__more {
   }
 
   body.jb-v2 .page-top__more .page-top__action:focus-visible {
-    outline: 2px solid var(--jb-navy);
+    outline: 2px solid var(--jb-focus-color);
     outline-offset: -2px;
   }
 
@@ -915,20 +979,42 @@ body.jb-v2 .jb-shelf .jb-shelf__cta {
   gap: 8px;
   margin-top: 28px;
   padding: 10px 18px;
-  border: 1px solid var(--jb-navy);
-  border-radius: var(--jb-radius-pill);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
   font-family: inherit;
   font-size: 13px;
   cursor: pointer;
-  box-shadow: var(--jb-shadow-sticker);
+  box-shadow: var(--jb-shadow-pop);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+}
+
+body.jb-v2 .jb-shelf .jb-shelf__cta:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 .jb-shelf .jb-shelf__cta:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+body.jb-v2 .jb-shelf .jb-shelf__cta:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 .jb-shelf .jb-shelf__cta { transition: none; }
+  body.jb-v2 .jb-shelf .jb-shelf__cta:hover,
+  body.jb-v2 .jb-shelf .jb-shelf__cta:active { transform: none; }
 }
 
 body.jb-v2 .jb-shelf .jb-shelf__cta-key {
   padding: 2px 6px;
   border: 1px solid var(--jb-line);
-  border-radius: 4px;
+  border-radius: var(--jb-radius-xs);
   background: var(--jb-paper-3);
   font-family: var(--jb-font-mono);
   font-size: 11px;
@@ -936,4 +1022,154 @@ body.jb-v2 .jb-shelf .jb-shelf__cta-key {
 
 @media (max-width: 760px) { /* --jb-bp-md */
   body.jb-v2 .jb-shelf .jb-shelf__hints { grid-template-columns: 1fr; }
+}
+
+/* ---- What's next banner (PAINT S) ------------------------
+   index.html [data-region="whats-next"]: an edged card on the page with a
+   kicker, a title, one body line and its actions. It borrows
+   .btn-modal-secondary (css/overlay.css) and .login-gate__text-btn
+   (css/login-gate.css); both are restyled here under the banner root only,
+   so the modals and the login gate keep their own look. */
+body.jb-v2 .whats-next-banner {
+  display: block;
+  box-sizing: border-box;
+  width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));
+  margin: var(--jb-space-4) auto 0;
+  padding: var(--jb-space-4) var(--jb-space-5);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-inline-start: 4px solid var(--jb-mint);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
+  font-family: var(--jb-font-body);
+}
+
+body.jb-v2 .whats-next-banner[hidden] {
+  display: none;
+}
+
+body.jb-v2 .whats-next-banner .whats-next-banner__kicker {
+  margin: 0;
+  font-family: var(--jb-font-mono);
+  font-size: var(--jb-text-xs);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--jb-green-ink);
+}
+
+body.jb-v2 .whats-next-banner .whats-next-banner__title {
+  margin: var(--jb-space-1) 0 0;
+  font-family: var(--jb-font-body);
+  font-size: var(--jb-text-lg);
+  font-weight: 700;
+  color: var(--jb-ink);
+}
+
+body.jb-v2 .whats-next-banner .whats-next-banner__body {
+  margin: var(--jb-space-1) 0 0;
+  max-width: 60ch;
+  font-size: var(--jb-text-sm);
+  line-height: 1.5;
+  color: var(--jb-ink-2);
+}
+
+body.jb-v2 .whats-next-banner .whats-next-banner__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--jb-space-2) var(--jb-space-3);
+  margin-top: var(--jb-space-3);
+}
+
+body.jb-v2 .whats-next-banner .whats-next-banner__progress {
+  margin: var(--jb-space-2) 0 0;
+  font-family: var(--jb-font-mono);
+  font-size: var(--jb-text-xs);
+  color: var(--jb-ink-3);
+}
+
+/* The two setup buttons: the kit's secondary, and the recommended next
+   one the kit's primary (action fill). */
+body.jb-v2 .whats-next-banner .btn-modal-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  padding: 0 14px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
+}
+
+/* Shadow hierarchy: only the recommended next step pops. */
+body.jb-v2 .whats-next-banner .btn-modal-secondary.whats-next-banner__cta--recommended {
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+body.jb-v2 .whats-next-banner .btn-modal-secondary:hover {
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-pop);
+}
+
+body.jb-v2 .whats-next-banner .btn-modal-secondary.whats-next-banner__cta--recommended:hover {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 .whats-next-banner .btn-modal-secondary:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+body.jb-v2 .whats-next-banner .btn-modal-secondary:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+body.jb-v2 .whats-next-banner .btn-modal-secondary[hidden],
+body.jb-v2 .whats-next-banner .login-gate__text-btn[hidden] {
+  display: none;
+}
+
+/* Dismiss / Later / Don't show again: the kit's ghost, quiet text. */
+body.jb-v2 .whats-next-banner .login-gate__text-btn {
+  min-height: 2.75rem;
+  padding: 0 var(--jb-space-2);
+  border-radius: var(--jb-radius-sm);
+  font-family: var(--jb-font-body);
+  font-size: var(--jb-text-sm);
+  font-weight: 600;
+  color: var(--jb-ink-2);
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+body.jb-v2 .whats-next-banner .login-gate__text-btn:hover {
+  color: var(--jb-navy);
+  background: var(--jb-paper-3);
+}
+
+body.jb-v2 .whats-next-banner .login-gate__text-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 .whats-next-banner .btn-modal-secondary { transition: none; }
+  body.jb-v2 .whats-next-banner .btn-modal-secondary:hover,
+  body.jb-v2 .whats-next-banner .btn-modal-secondary:active { transform: none; }
 }
