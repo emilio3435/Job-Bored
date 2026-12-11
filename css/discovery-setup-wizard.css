@@ -1259,10 +1259,11 @@
   width: 44px;
   height: 44px;
   object-fit: contain;
-  border-radius: var(--radius-md);
-  background:
-    linear-gradient(180deg, color-mix(in srgb, var(--jb-paper) 94%, transparent), color-mix(in srgb, var(--jb-paper-2) 88%, transparent));
-  border: 1px solid color-mix(in srgb, var(--jb-mint) 28%, transparent);
+  /* PAINT O: the static curious bean (assets/brand/bean-curious.svg)
+     on a hairline tile, so the image URL contract stays. */
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
   padding: 3px;
   flex: 0 0 auto;
 }
