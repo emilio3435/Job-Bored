@@ -239,7 +239,7 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transition:
     transform var(--jb-transition-fast),
     box-shadow var(--jb-transition-fast);
@@ -255,7 +255,7 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
   transition:
     transform var(--jb-transition-fast),
@@ -391,7 +391,7 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   transition:
     transform var(--jb-transition-fast),
     box-shadow var(--jb-transition-fast);
