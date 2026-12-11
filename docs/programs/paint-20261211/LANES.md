@@ -16,4 +16,4 @@ Reports: `/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-<LANE>/.lan
 | M | feat/paint-M | block:01a266fe-7fc1-7343-a836-ddc19076a121 | DONE, merged after design review (integrator floor on the merge) |
 | O | feat/paint-O | block:01a266fe-8015-7ef4-9344-18178fcf7f3f | DONE, merged (integrator floor on the merge: lint, typecheck, full unit suite; 2 load flakes pass in isolation) |
 | X | feat/paint-X | block:01a266fe-8069-7cbd-bce3-55abdf487776 | DONE, merged (integrator: lint + pinned tests on the merge; full suite deferred to quiet machine) |
-| U | feat/paint-U | block:01a2673a-e7bd-788b-80bc-737ba1af8b40 | launched 16:52 CT from 11c39d5f (unify: 2 e2e regressions + consistency) |
+| U | feat/paint-U | block:01a2673a-e7bd-788b-80bc-737ba1af8b40 | DONE, merged |
