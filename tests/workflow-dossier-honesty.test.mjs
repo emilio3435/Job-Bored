@@ -373,7 +373,7 @@ describe("workflow dossier says only what its data establishes", () => {
     assert.doesNotMatch(html, /Discarded attempt|Your last change didn’t go through/);
   });
 
-  it("B37 (s3 r2): an outbox error offers Dismiss, which clears the role's failures", () => {
+  it("B37 (s3 r2): an outbox error offers Dismiss, which clears only that failure", () => {
     const html = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Old edit refused.", errorId: "a-1" } }));
     assert.match(html, /Old edit refused\. <button[^>]*data-action="workflow-clear-failed"[^>]*data-action-id="a-1"[^>]*>Dismiss<\/button>/);
     const edit = render(model({ role: { dossier: ready(), packet: {}, jobs: {} }, transport: { error: "Letter edit refused.", errorId: "a-2", errorHasEdit: true } }));

@@ -33,13 +33,26 @@ function tokenString(text) { return textTokens(text).join(" "); }
    word as printed, the line-end hyphen included, in the same reading
    order, so the PDF is read line by line from there. The documents set no
    automatic hyphenation, so every printed hyphen is part of the text. */
+/* A page number is a short numbering line in the page's top or bottom
+   margin. The same text in the body is part of the document. */
+const FOLIO_TEXT = /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|\d{1,2})\s*$/i;
+const FOLIO_MARGIN = 0.08;
+
 /** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
 export function pdfBoxLines(xml) {
   const $ = load(String(xml), { xml: true });
   /** @type {string[]} */
   const lines = [];
-  $("line").each((_index, line) => {
-    lines.push($(line).find("word").map((_at, word) => $(word).text()).get().join(" "));
+  $("page").each((_index, page) => {
+    const height = Number($(page).attr("height")) || 0;
+    $(page).find("line").each((_at, line) => {
+      const text = $(line).find("word").map((_w, word) => $(word).text()).get().join(" ");
+      const top = Number($(line).attr("yMin"));
+      const bottom = Number($(line).attr("yMax"));
+      const inMargin = height > 0 && (top >= height * (1 - FOLIO_MARGIN) || bottom <= height * FOLIO_MARGIN);
+      if (inMargin && FOLIO_TEXT.test(text)) return;
+      lines.push(text);
+    });
   });
   return lines;
 }
@@ -78,7 +91,7 @@ function extractWith(command, args, bytes, signal) {
   });
 }
 
-/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[]}>} */
+/** @param {Buffer} bytes @param {PacketFile["format"]} format @param {AbortSignal} [signal] @returns {Promise<{lines: string[], links: string[], issues: string[], folios?: string}>} */
 export async function extractWorkflowArtifact(bytes, format, signal) {
   signal?.throwIfAborted();
   if (format === "docx") {
@@ -93,7 +106,7 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
     const lines = pdfBoxLines(String(boxes));
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
     const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [] };
+    return { lines, links, issues: [], folios: "removed" };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();
@@ -114,15 +127,16 @@ function canonicalLink(value) {
   } catch { return ""; }
 }
 
-/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId */
-function matchSpans(lines, expected, presentation, fileId) {
+/** @param {string[]} lines @param {EditorialSpan[]} expected @param {string[]} presentation @param {string} fileId @param {boolean} [folios] whether page-number lines may still be in `lines` */
+function matchSpans(lines, expected, presentation, fileId, folios = true) {
   const tokenString = (/** @type {string} */ text) => textTokens(text).join(" ");
   /** @type {Issue[]} */
   const issues = [];
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
   const folio = (/** @type {string} */ line) => /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line);
-  const tokens = textTokens(lines.filter((line) => !folio(line)).join(" "));
+  // PDF page numbers are removed by position when the PDF is read.
+  const tokens = textTokens((folios ? lines.filter((line) => !folio(line)) : lines).join(" "));
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
     if (key) matching.set(key, { phrase: key, count: 0 });
@@ -204,7 +218,7 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     sha256 = workflowSha256(bytes);
     if (sha256 !== file.sha256) issues.push({ status: "conflicts-with-source", code: "file_changed", message: "This copy changed after rendering. Restore it or create a new version and review it again.", fileId: file.id });
     const extracted = await extractWorkflowArtifact(bytes, file.format, signal);
-    const checked = matchSpans(extracted.lines, expected, presentation, file.id);
+    const checked = matchSpans(extracted.lines, expected, presentation, file.id, extracted.folios !== "removed");
     issues.push(...checked.issues);
     for (const issue of extracted.issues) issues.push({ status: "conflicts-with-source", code: "unsafe_document_structure", message: issue, fileId: file.id });
     const approved = new Set(approvedLinks.map(canonicalLink).filter(Boolean));

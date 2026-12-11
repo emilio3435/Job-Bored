@@ -373,3 +373,13 @@ test("B41/B43 (s3 r2): PDF text keeps every printed hyphen where it was printed,
   const twice = await read([[72, 700, "Led cross-"], [72, 686, "functional planning"], [72, 660, "Ran cross-"], [72, 646, "functional reviews"], [72, 620, "Managed 1012 accounts"]]);
   assert.match(twice, /led cross - functional planning ran cross - functional reviews managed 1012 accounts/);
 });
+
+test("B49 (s3 r3): only a number in the page margin is a page number", async () => {
+  const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
+  const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
+  // A body line that wrapped its final 2, and a footer folio.
+  const text = await read([[72, 700, "Grew accounts in region"], [72, 686, "2"], [72, 660, "Closing line."], [560, 30, "1"]]);
+  assert.match(text, /grew accounts in region 2 closing line \.$/, "the body 2 stays and the footer 1 goes");
+  const header = await read([[72, 700, "Body text."], [560, 770, "Page 2 of 3"]]);
+  assert.equal(header, "body text .", "a running page number at the top goes too");
+});
