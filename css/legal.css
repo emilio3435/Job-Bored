@@ -57,6 +57,7 @@
 .legal__nav {
   display: flex;
   flex-wrap: wrap;
+  margin-inline-start: auto; /* nav and the theme toggle share the right edge */
   gap: var(--jb-space-1) var(--jb-space-2);
 }
 
@@ -187,6 +188,18 @@
 @media (max-width: 600px) { /* --jb-bp-sm */
   .legal__bar {
     padding: var(--jb-space-3) var(--jb-space-4);
+  }
+
+  /* Phone: brand and the theme toggle share the first row; the page links
+     take their own row below. */
+  .legal__theme {
+    margin-inline-start: auto;
+  }
+
+  .legal__nav {
+    order: 3;
+    flex-basis: 100%;
+    margin-inline-start: 0;
   }
 
   .legal__main {

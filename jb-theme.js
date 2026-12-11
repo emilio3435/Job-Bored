@@ -116,7 +116,34 @@
     }
   });
 
+  /* The browser chrome follows an in-app choice (PAINT U). The page ships
+     two <meta name="theme-color"> tags, one per prefers-color-scheme; an
+     explicit Paper or Night choice points both at that theme's colour,
+     and "Match system" restores the shipped pair. */
+  function syncThemeColor() {
+    if (!doc.querySelectorAll) return;
+    var metas = Array.prototype.slice.call(doc.querySelectorAll('meta[name="theme-color"]'));
+    if (!metas.length) return;
+    var light = "";
+    var dark = "";
+    metas.forEach(function (m) {
+      if (!m.hasAttribute("data-jb-default")) m.setAttribute("data-jb-default", m.getAttribute("content") || "");
+      var media = m.getAttribute("media") || "";
+      if (/dark/.test(media)) dark = m.getAttribute("data-jb-default");
+      else light = m.getAttribute("data-jb-default");
+    });
+    var choice = get();
+    metas.forEach(function (m) {
+      var shipped = m.getAttribute("data-jb-default");
+      var want = choice === "system" ? shipped : (resolved() === "night" ? dark : light) || shipped;
+      if (want && m.getAttribute("content") !== want) m.setAttribute("content", want);
+    });
+  }
+  doc.addEventListener("jb:themechange", syncThemeColor);
+
   apply(false);
+  if (doc.readyState === "loading" && doc.addEventListener) doc.addEventListener("DOMContentLoaded", syncThemeColor);
+  else syncThemeColor();
 
   root.JobBoredTheme = { get: get, set: set, resolved: resolved, CHOICES: CHOICES.slice() };
 

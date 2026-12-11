@@ -138,3 +138,23 @@ describe("B7 celebration", () => {
     assert.match(block(css, ".onboarding-celebration--burst"), /pointer-events: none;/);
   });
 });
+
+describe("B8-B10", () => {
+  it("B8 the drafting chip uses the amber ink pair", () => {
+    const css = read("materials-queue.css");
+    assert.match(css, /\.mq__phase \{[^}]*background: var\(--jb-amber-soft\);[^}]*color: var\(--jb-amber-ink\);/);
+  });
+  it("B9 jb-theme.js points <meta name=theme-color> at the chosen theme", () => {
+    const js = read("jb-theme.js");
+    assert.match(js, /doc\.addEventListener\("jb:themechange", syncThemeColor\)/);
+    assert.match(js, /meta\[name="theme-color"\]/);
+  });
+  for (const page of ["privacy.html", "terms.html"]) {
+    it(`B10 ${page} carries the compact theme switch in its header`, () => {
+      const html = read(page);
+      const header = html.slice(html.indexOf('<header class="legal__bar">'), html.indexOf("</header>"));
+      assert.match(header, /<jb-theme-switch class="legal__theme" compact><\/jb-theme-switch>/);
+      assert.match(html, /<link rel="stylesheet" href="jb-ui\.css" \/>/);
+    });
+  }
+});
