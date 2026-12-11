@@ -41,6 +41,8 @@ Out of fence (leave unchanged): Everything else, including the shared files in t
 
 Visible layout faults already on this surface, yours to fix as part of the paint: at 1440 the "Fit profile setup" title is clipped at the top of the fit profile wizard.
 
+From F0's hand-off: F0's audit: `--text-inverse` is used three times each in `css/login-gate.css` and `css/oneflow.css`; check each is on a fill that still contrasts in Night. In the Night capture of the login gate today, the "Did you know?" heading is dark on dark and the raster mascot shows scan artifacts: both are yours.
+
 ## Consumes
 F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--theme night` captures.
 

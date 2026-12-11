@@ -38,6 +38,8 @@ Out of fence (leave unchanged): Everything else, including the shared files in t
 
 Visible layout faults already on this surface, yours to fix as part of the paint: at 390 the Daily Brief date line runs into "3 MIN READ"; the brief's content sits flush against the left edge at 390 and 1440.
 
+From F0's hand-off: F0's audit found, in `flowing-chrome.css`: `.page-nav__pill.is-active` and `.page-top__action--primary` use `--jb-navy` as a fill with `--jb-ink-inverse` text. Move them to the action pair so the active pill and "Add job" are mint in Night, not cream.
+
 ## Consumes
 F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--theme night` captures.
 

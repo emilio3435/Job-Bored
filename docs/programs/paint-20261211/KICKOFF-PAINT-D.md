@@ -34,6 +34,8 @@ Collector: this lane, with `node tools/paint-capture.mjs --only <ids>` (your ids
 
 Out of fence (leave unchanged): Everything else, including the shared files in the shared kickoff.
 
+From F0's hand-off: F0's audit found navy used as a fill with parchment text here: `role-case.css` `.case__rail`, `.case__btn--primary`, `.case__seg-b--on`, `.case__workflow-actions [aria-pressed]`, `.case__fit-cta button`, `.case__step--done .case__step-dot`, `.case__ev-dot`, and `role.css` around lines 267 and 845. Move each to `--jb-action` / `--jb-on-action`.
+
 ## Consumes
 F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--theme night` captures.
 

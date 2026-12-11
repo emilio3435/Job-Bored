@@ -38,6 +38,8 @@ Collector: this lane, with `node tools/paint-capture.mjs --only <ids>` (your ids
 
 Out of fence (leave unchanged): Every existing app file. You do not add event emitters to other files; if no usable signal exists for a toy, say so in report §5 with the smallest hook you would need and build the rest.
 
+From F0's hand-off: The milestone host has no `aria-live`; the polite announcement is yours. Every host is `display:none` while empty, so render nothing until you have something true to show.
+
 ## Consumes
 F0: hosts, stub files already linked, `<jb-bean>`, kit, tokens.
 

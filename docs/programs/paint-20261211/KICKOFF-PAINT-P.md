@@ -40,6 +40,8 @@ Collector: this lane, with `node tools/paint-capture.mjs --only <ids>` (your ids
 
 Out of fence (leave unchanged): Everything else, including the shared files in the shared kickoff.
 
+From F0's hand-off: F0's audit found, in `pipeline.css`: `.pipe-tool__btn` and `.pipe-url-modal__primary` use `--jb-navy` as a fill with `--jb-ink-inverse` text (move to the action pair), and the flags around lines 1089 and 1344–1370 put `--jb-ink-inverse` text on mint, amber, rose and violet fills (white on mint in Paper today: move to `--jb-on-accent` or the right ink).
+
 ## Consumes
 F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--theme night` captures.
 

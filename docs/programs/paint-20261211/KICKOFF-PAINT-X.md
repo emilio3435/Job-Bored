@@ -38,6 +38,8 @@ Collector: this lane, with `node tools/paint-capture.mjs --only <ids>` (your ids
 
 Out of fence (leave unchanged): Everything else, including the shared files in the shared kickoff.
 
+From F0's hand-off: Mount the full three-way `<jb-theme-switch>` (not the compact toggle) in the Appearance row; it already stays in step with the top-bar control through `jb:themechange`.
+
 ## Consumes
 F0 on the integration branch: tokens, kit, `<jb-bean>`, `.jb-empty`, hosts, `--theme night` captures.
 

@@ -16,6 +16,16 @@ Update it by writing a temp file and renaming it into place. A lane is not done 
 
 Then run `npm ci` in your worktree (Node 24) if `node_modules` is missing.
 
+## What the foundation lane (F0) left you
+
+Read `JB-UI.md` (kit recipe, `.jb-card`, `.jb-press`, `.jb-empty`, `<jb-bean>`, theme API, hosts) and the "Visual tokens" section of `DESIGN.md` before you write CSS. `jb-ui.demo.html` shows every kit part in both themes.
+
+- New token names you may use: `--jb-edge`, `--jb-edge-w`, `--jb-shade`, `--jb-gloss`, `--jb-shadow-rest|pop|lift|pressed|float|inset`, `--jb-press-shift`, `--jb-navy-fill`, `--jb-amber-ink`, `--jb-bean-line`, `--jb-bean-eye`. Radii are now 4/8/12/18.
+- Final values that differ from the first spec draft: `--jb-ink-3` is `#546C7C`; the Night `--jb-edge` is a lighter teal, `#5A7F93` (a near-black outline was invisible on the dark page). The solid shadow stays dark through `--jb-shade`.
+- **Navy has two jobs.** `--jb-navy` (and the legacy `--navy`) is a foreground colour and flips to cream in Night. A fill must use `--jb-action` with `--jb-on-action`. Wherever your files use navy as a background with inverse text, the control is readable in Night but cream instead of mint: move it to the action pair. Text on mint, amber or any accent fill is `--jb-on-accent`, never `--jb-ink-inverse`.
+- Hosts are `display:none` while empty. The compact top-bar theme control is a Paper/Night toggle; the full three-way `<jb-theme-switch>` (with "Match system") is for Settings.
+- **Playwright here cannot download its pinned Chromium.** Run every hermetic suite through the wrapper: `PAINT_PW_CONFIG=tests/e2e-smoke/playwright.config.mjs npx playwright test --config tools/paint-pw.config.mjs --ignore-snapshots [filters]` (swap the config path for `e2e-journey`, `e2e-visual`, `e2e-onboarding`). Wherever your kickoff says `npx playwright test --config <path>`, use this form.
+
 ## The method (surface lanes)
 
 Follow SPEC §3.3 in order: before-captures, literals to tokens, the §2.3 edge recipe, bean and `.jb-empty` for empty/loading/error states, Paper and Night captures at 1440 and 390, polish. Work surface by surface inside your fence and commit after each surface is green, so a quota stop loses little.
