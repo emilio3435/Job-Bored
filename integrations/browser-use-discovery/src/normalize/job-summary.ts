@@ -1,14 +1,27 @@
 // One plain-text line for the Pipeline Summary column (AD), drawn from a
 // posting's description. See docs/DISCOVERY-JOB-SUMMARY-SPEC.md (Decision 5).
-import { stripHtml } from "../browser/selectors/shared.ts";
+//
+// Descriptions are untrusted third-party text, so this file avoids
+// backtracking-prone patterns: HTML is walked with indexOf (linear), tag
+// patterns are bounded, and the input is capped before any regex runs.
 
 /** Longest Summary (AD) cell, in Unicode code points, ellipsis included. */
 export const JOB_SUMMARY_MAX_LENGTH = 160;
+/** Only the start of a description is read; summaries come from the top. */
+export const JOB_SUMMARY_MAX_INPUT = 50_000;
 
 type Block = { text: string; heading: boolean };
 
-const HTML_BLOCK = /<\/?(?:p|div|li|ul|ol|h[1-6]|br|tr|td|section|article|header|footer|blockquote)\b[^>]*>/i;
-const ENCODED_TAG = /&lt;\/?[a-z][^&]*?&gt;/i;
+const BLOCK_TAGS = new Set([
+  "p", "div", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "br", "tr", "td",
+  "section", "article", "header", "footer", "blockquote",
+]);
+const HTML_HINT = /<\/?(?:p|div|li|ul|ol|h[1-6]|br|tr|td|section|article|header|footer|blockquote|strong|b|span|em|a)\b[^<>]{0,500}>/i;
+const ENCODED_TAG = /&lt;\/?[a-z][^&<>]{0,500}&gt;/i;
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", rsquo: "’", lsquo: "‘",
+  ldquo: "“", rdquo: "”", mdash: "—", ndash: "–", hellip: "…", bull: "•",
+};
 
 // Sections that describe the employer, pay, perks or process, not the job.
 const SKIP_HEADING =
@@ -50,6 +63,70 @@ function decodeEncodedMarkup(input: string): string {
   return input;
 }
 
+function safeCodePoint(code: number): string {
+  return Number.isInteger(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+    ? String.fromCodePoint(code)
+    : " ";
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]{2,8});/gi, (whole, body: string) => {
+    if (body[0] === "#") {
+      return safeCodePoint(
+        body[1] === "x" || body[1] === "X" ? Number.parseInt(body.slice(2), 16) : Number.parseInt(body.slice(1), 10),
+      );
+    }
+    return NAMED_ENTITIES[body.toLowerCase()] ?? whole;
+  });
+}
+
+/** Strip trailing colons and whitespace without a `[:\s]+$` scan. */
+function trimLabel(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === ":" || /\s/.test(text[end - 1]))) end -= 1;
+  return text.slice(0, end);
+}
+
+type HtmlToken =
+  | { kind: "text"; text: string }
+  | { kind: "tag"; name: string; closing: boolean };
+
+/** Linear HTML tokenizer: indexOf only; script/style bodies are skipped. */
+function tokenizeHtml(html: string): HtmlToken[] {
+  const out: HtmlToken[] = [];
+  const lower = html.toLowerCase();
+  let i = 0;
+  while (i < html.length) {
+    const lt = html.indexOf("<", i);
+    if (lt < 0) {
+      out.push({ kind: "text", text: html.slice(i) });
+      break;
+    }
+    if (lt > i) out.push({ kind: "text", text: html.slice(i, lt) });
+    const next = html[lt + 1] || "";
+    if (!/[a-zA-Z/!]/.test(next)) {
+      out.push({ kind: "text", text: "<" });
+      i = lt + 1;
+      continue;
+    }
+    const gt = html.indexOf(">", lt + 1);
+    if (gt < 0) break; // an unterminated tag ends the readable text
+    const closing = next === "/";
+    let j = lt + (closing ? 2 : 1);
+    let name = "";
+    while (j < gt && name.length < 16 && /[a-zA-Z0-9]/.test(html[j])) name += html[j++].toLowerCase();
+    i = gt + 1;
+    if (!closing && (name === "script" || name === "style")) {
+      const end = lower.indexOf(`</${name}`, i);
+      const endGt = end < 0 ? -1 : html.indexOf(">", end);
+      i = endGt < 0 ? html.length : endGt + 1;
+      continue;
+    }
+    out.push({ kind: "tag", name, closing });
+  }
+  return out;
+}
+
 function cleanLine(text: string): string {
   return text
     // eslint-disable-next-line no-control-regex
@@ -60,31 +137,43 @@ function cleanLine(text: string): string {
 }
 
 function htmlBlocks(html: string): Block[] {
-  const source = html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    // In markup, raw line breaks are only wrapping.
-    .replace(/\s*[\r\n]+\s*/g, " ");
   const blocks: Block[] = [];
-  // Split on block tags, remembering whether a segment opened as h1–h6.
-  const parts = source.split(/(<\/?(?:p|div|li|ul|ol|h[1-6]|br|tr|td|section|article|header|footer|blockquote)\b[^>]*>)/i);
   let inHeading = false;
-  for (const part of parts) {
-    if (!part) continue;
-    const tag = /^<(\/?)([a-z0-9]+)/i.exec(part);
-    if (tag && HTML_BLOCK.test(part) && part.startsWith("<")) {
-      const name = tag[2].toLowerCase();
-      if (/^h[1-6]$/.test(name)) inHeading = tag[1] !== "/";
+  let parts: string[] = [];
+  let boldDepth = 0;
+  let textInBold = false;
+  let textOutsideBold = false;
+  const flush = () => {
+    const text = cleanLine(parts.join(""));
+    // A block whose whole text sits inside strong/b reads as a heading.
+    const boldOnly = textInBold && !textOutsideBold && !/[.!?]$/.test(text);
+    if (text) blocks.push({ text, heading: inHeading || boldOnly });
+    parts = [];
+    boldDepth = 0;
+    textInBold = false;
+    textOutsideBold = false;
+  };
+  for (const token of tokenizeHtml(html)) {
+    if (token.kind === "text") {
+      const text = decodeEntities(token.text);
+      parts.push(text);
+      if (text.trim()) {
+        if (boldDepth > 0) textInBold = true;
+        else textOutsideBold = true;
+      }
       continue;
     }
-    const text = cleanLine(stripHtml(part));
-    if (!text) continue;
-    // A block whose whole text is bold/strong reads as a heading.
-    const strongOnly =
-      /^\s*(?:<(?:strong|b)\b[^>]*>[\s\S]*?<\/(?:strong|b)>\s*)+$/i.test(part.replace(/&nbsp;/gi, " ").trim()) &&
-      !/[.!?]$/.test(text);
-    blocks.push({ text, heading: inHeading || strongOnly });
+    if (BLOCK_TAGS.has(token.name)) {
+      flush();
+      if (/^h[1-6]$/.test(token.name)) inHeading = !token.closing;
+      continue;
+    }
+    if (token.name === "strong" || token.name === "b") {
+      boldDepth = Math.max(0, boldDepth + (token.closing ? -1 : 1));
+    }
+    parts.push(" ");
   }
+  flush();
   return blocks;
 }
 
@@ -97,7 +186,7 @@ function plainBlocks(text: string): Block[] {
   }
   return lines
     .map((line) => {
-      const label = line.replace(/[:\s]+$/, "");
+      const label = trimLabel(line);
       const words = label.split(/\s+/).length;
       const known = SKIP_HEADING.test(label) || ROLE_HEADING.test(label);
       // "Overview: We build..." is a label glued to text, not a heading.
@@ -123,7 +212,7 @@ function pickBlock(blocks: Block[], company: string): string {
   let fallback = "";
   for (const block of blocks) {
     if (block.heading) {
-      const label = block.text.replace(/[:\s]+$/, "");
+      const label = trimLabel(block.text);
       section = ROLE_HEADING.test(label) ? "role" : SKIP_HEADING.test(label) ? "skip" : "neutral";
       continue;
     }
@@ -150,6 +239,7 @@ function codePointLength(text: string): number {
 
 /** Cut to at most `max` code points, on a grapheme boundary, ending in "…". */
 export function truncateSummary(text: string, max: number = JOB_SUMMARY_MAX_LENGTH): string {
+  if (text.length > max * 8) text = text.slice(0, max * 8); // bounded segmentation
   if (codePointLength(text) <= max) return text;
   const budget = max - 1; // room for the ellipsis
   let used = 0;
@@ -174,9 +264,9 @@ export function buildJobSummary(
   description: string | undefined | null,
   options: { company?: string; maxLength?: number } = {},
 ): string {
-  const input = decodeEncodedMarkup(String(description || ""));
+  const input = decodeEncodedMarkup(String(description || "").slice(0, JOB_SUMMARY_MAX_INPUT));
   if (!input.trim()) return "";
-  const isHtml = HTML_BLOCK.test(input) || /<(?:strong|b|span|em|a)\b[^>]*>/i.test(input);
+  const isHtml = HTML_HINT.test(input);
   const blocks = isHtml ? htmlBlocks(input) : plainBlocks(input);
   const picked = cleanLine(pickBlock(blocks, options.company || ""));
   if (!picked) return "";
@@ -186,6 +276,6 @@ export function buildJobSummary(
 /** Re-clamp a summary from any source to one safe line for the AD cell. */
 export function sanitizeJobSummary(value: unknown): string {
   if (typeof value !== "string") return "";
-  const line = cleanLine(value);
+  const line = cleanLine(value.slice(0, JOB_SUMMARY_MAX_INPUT));
   return line ? truncateSummary(line) : "";
 }

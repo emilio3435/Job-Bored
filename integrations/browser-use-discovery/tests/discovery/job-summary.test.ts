@@ -161,3 +161,35 @@ test("the normalizer carries a provider summary, and falls back to the flat desc
   const none = await normalizeLeadWithDiagnostics({ ...base } as any, run);
   assert.equal(none.lead?.summary, "");
 });
+
+// ReDoS guard: descriptions are untrusted, so crafted HTML must stay linear.
+test("adversarial HTML completes well under a second", () => {
+  const inputs: Array<[string, string]> = [
+    ["unclosed <b> x50k", "<b>".repeat(50_000)],
+    ["unclosed <b>text x50k", "<p>" + "<b>x ".repeat(50_000)],
+    ["nested strong/b run", "<p>" + "<strong><b>".repeat(25_000) + "Lead" + "</b></strong>".repeat(25_000) + "</p>"],
+    ["bold pairs then trailing text", "<p>" + "<b>a</b> ".repeat(30_000) + "tail"],
+    ["unterminated tags", "<p".repeat(60_000)],
+    ["bare angle brackets", "<".repeat(200_000)],
+    ["unclosed script", "<script>".repeat(30_000)],
+    ["encoded unclosed tags", "&lt;p".repeat(60_000)],
+    ["whitespace with no newline", "<p>" + " ".repeat(200_000) + "x"],
+    ["colon-space run", "Overview" + ": ".repeat(100_000)],
+    ["entity soup", "<p>" + "&#".repeat(100_000)],
+  ];
+  for (const [name, input] of inputs) {
+    const started = performance.now();
+    const out = buildJobSummary(input, { company: "Acme" });
+    const elapsed = performance.now() - started;
+    assert.ok(elapsed < 1000, `${name}: ${elapsed.toFixed(0)} ms`);
+    assert.ok(Array.from(out).length <= JOB_SUMMARY_MAX_LENGTH, name);
+  }
+  const started = performance.now();
+  sanitizeJobSummary(" ".repeat(500_000) + "x");
+  assert.ok(performance.now() - started < 1000);
+});
+
+test("only the first 50 KB of a description is read", () => {
+  const late = "<p>" + "a".repeat(60_000) + "</p><h2>The role</h2><p>Hidden late role text.</p>";
+  assert.doesNotMatch(buildJobSummary(late), /Hidden late/);
+});
