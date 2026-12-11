@@ -180,7 +180,8 @@ export function inferRemoteBucket(input) {
  */
 export function deniesRemote(input) {
   if (normalizeRemoteBucket(input.remoteBucket) !== "unknown") return false;
-  const haystack = remoteHaystack(input);
+  // "work-from-home" and "work from home" read the same here (r2 B4).
+  const haystack = remoteHaystack(input).replace(/(?<=[a-z])-(?=[a-z])/g, " ");
   if (!haystack || !REMOTE_LOCATION_PATTERN.test(haystack)) return false;
   return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
 }

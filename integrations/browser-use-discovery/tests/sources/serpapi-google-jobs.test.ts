@@ -597,8 +597,26 @@ test("Stage 2a: whatever the daily seed, each target title's own query is sent (
   }
 });
 
+test("Stage 2a: overlapping titles each send their own query (r2 B9)", async () => {
+  const roles = [
+    "Principal Software Engineer",
+    "Software Engineer",
+    "Staff Software Engineer",
+    "Backend Engineer",
+    "Platform Engineer",
+    "Data Engineer",
+    "Site Reliability Engineer",
+    "Infrastructure Engineer",
+  ];
+  const observed = (await queriesFor({ targetRoles: roles, seniority: "director" }, "2026-12-10")).map((q) => q.toLowerCase());
+  for (const role of roles) {
+    assert.ok(observed.includes(`${role.toLowerCase()} remote`), `${role} | ${observed.join(" | ")}`);
+  }
+  assert.equal(new Set(observed).size, observed.length, "no query is sent twice");
+});
+
 test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers (r1 B10)", async () => {
-  for (const role of ["VP of Talent Acquisition", "Director of Mergers & Acquisitions"]) {
+  for (const role of ["VP of Talent Acquisition", "Director of Mergers & Acquisitions", "VP of Growth Equity"]) {
     const observed = await queriesFor({ targetRoles: [role], seniority: "director" });
     assert.ok(observed.length > 0);
     // The leadership growth adjacents (Stage 2a) are not added. The older

@@ -739,11 +739,11 @@ export type NormalizedLead = {
     employmentType?: string;
     companyKey?: string;
     /**
-     * Set by a discovery run on the leads it selected for the Sheet. Only
-     * those rows get the "Why picked" Notes line; a manually added job
-     * (ingest URL, manual fill) has no search behind it to explain.
+     * The "Why picked: ..." Notes line, set by a discovery run on the leads
+     * it selected for the Sheet. A manually added job (ingest URL, manual
+     * fill) has none: there was no search behind it to explain.
      */
-    pickedByDiscovery?: boolean;
+    whyPicked?: string;
   };
 };
 

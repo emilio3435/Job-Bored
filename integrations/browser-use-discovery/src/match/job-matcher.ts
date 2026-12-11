@@ -40,6 +40,8 @@ type RoleFamilyRule = {
   id: string;
   /** Matched against titles and target roles only (see inferRoleFamilies). */
   titleOnly?: boolean;
+  /** A title matching this is never in the family through this rule. */
+  excludeTitle?: RegExp;
   patterns: string[];
 };
 
@@ -67,6 +69,9 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
     // (legal, sales, warehouse) and must not make them growth roles.
     id: "growth_marketing",
     titleOnly: true,
+    // r2 B18: "Director of Growth Equity" is finance and "Paid Social
+    // Intern" is not a director's role; neither joins through an adjacent.
+    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets)\b/,
     patterns: [
       "head of growth",
       "vp of growth",
@@ -836,6 +841,7 @@ export function inferRoleFamilies(
   const out: string[] = [];
   for (const rule of ROLE_FAMILY_RULES) {
     const text = rule.titleOnly ? titleHaystack : haystack;
+    if (rule.excludeTitle && rule.excludeTitle.test(titleHaystack)) continue;
     if (!out.includes(rule.id) && rule.patterns.some((pattern) => text.includes(pattern))) {
       out.push(rule.id);
     }
@@ -876,11 +882,20 @@ export function isLocationLikeTitleSegment(segment: string): boolean {
   // A role word means the segment is part of the job: "Global Performance
   // Marketing", "Performance Marketing, Paid Media" (review r1 B8).
   if (ROLE_WORD_PATTERN.test(text)) return false;
-  if (/,/.test(text)) return true; // "Austin, TX", "Remote, US"
-  return /\b(remote|hybrid|on-?site|in[- ]office|anywhere|worldwide|global|usa?|united states|u\.s\.|uk|united kingdom|canada|emea|apac|latam|europe|americas|north america|nyc|new york|san francisco|sf bay area|bay area|london|toronto|chicago|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas)\b/i.test(
-    text,
-  );
+  // Every word must be a place, a work mode, a 2-3 letter region code
+  // ("TX", "US") or filler: "Austin, TX" and "Remote/Worldwide" are places;
+  // "Privacy, Compliance" is not, comma or no comma (r2 B8).
+  const rest = text
+    .replace(PLACE_PATTERN, " ")
+    .replace(/\b[A-Z]{2,3}\b/g, " ")
+    .replace(/\b(only|based|fully|and|or|in|the|of)\b/gi, " ")
+    .replace(/[\d%,/|&.()+\s-]+/g, "");
+  return rest.length === 0 && PLACE_OR_CODE_PATTERN.test(text);
 }
+
+const PLACE_PATTERN =
+  /\b(remote|hybrid|on-?site|in[- ]office|anywhere|worldwide|global|usa?|united states|u\.s\.|uk|united kingdom|canada|emea|apac|latam|europe|americas|north america|nyc|new york|san francisco|sf bay area|bay area|london|toronto|chicago|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas)\b/gi;
+const PLACE_OR_CODE_PATTERN = new RegExp(`${PLACE_PATTERN.source}|\\b[A-Z]{2,3}\\b`, "i");
 
 /**
  * The title without a trailing location: "Senior Director - Performance

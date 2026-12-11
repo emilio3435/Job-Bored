@@ -51,7 +51,10 @@ included.
 
 One real search with the Stage 2 code and the cap at 30, against a throwaway
 copy of worker state (tool on `feat/discovery-better-leads` at 8b604539, not
-shipped): 664 listings scanned, 30 kept, 13 on-target titles (Oct 3: 890
+shipped): 664 listings scanned, 30 selected for writing, 13 on-target
+titles (the dry-run writer counted every selected candidate as written, with
+no duplicate or blacklist checks, so this is selection, not Sheet yield; a
+like-for-like Sheet comparison waits for the real run) (Oct 3: 890
 scanned, 15 kept, 7 on-target). Director-level growth roles now land (Life360,
 Puffy, Flex, Wpromote, Arizent, Kiddom, Pro Coffee Gear). Two gaps found:
 "remote not stated" was still dropped (207 `remote_policy_mismatch`) by the
@@ -79,6 +82,24 @@ Round 1 on d29db505: BLOCK, 14 blocking, 2 ship-later. Repairs:
 | Ship-later: changelog Notes wording | fixed | Changelog row names the Expired reopening notice. |
 | Ship-later: dry-run log deletion | removed | Tool not shipped. |
 | Extra (2g finding) | fixed | Normalizer remote-policy gate reads location+description+title and keeps unstated listings (`remoteNotStatedPasses`). |
+
+Round 2 on 90efce5b: BLOCK, 12 blocking, 1 ship-later. Confirmed: B1-B3,
+B13, B14 removed; B7, B11 and the changelog wording fixed. Repairs:
+
+| ID | Status | Repair |
+|---|---|---|
+| B15 (new), B6 | fixed by removal | "Remote not stated" is no longer written to Tags (J); it ranks leads inside the run and shows as blank Work Mode plus the Notes line. No J cell is rewritten, so formulas and other delimiters are untouched. |
+| B4 | fixed | Denial check reads "work-from-home" like "work from home". |
+| B16 | fixed | `remotePolicy: remote` without a structured profile runs the same remote-only prefilter and flag (run-level test). |
+| B17 | fixed | Lead `metadata.remoteBucket` and Work Mode (Z) come from location, description and title; generated fit-assessment prose is excluded (fingerprint keys unchanged). |
+| B5 | fixed | Backlog paging continues past unstated leads until confirmed-remote leads fill the slots or the examined-row cap hits. |
+| B8 | fixed | A suffix is a location only when every word is a place, work mode, region code or filler. |
+| B9 | fixed | Each group builds its own ladder; dedupe happens when queries are sent, so overlapping titles each send their own query. |
+| B10 | fixed | Finance titles (equity, capital, venture, fund) get no growth-marketing adjacents. |
+| B18 | fixed | The title-only adjacent rule skips intern and finance titles. |
+| B19 | fixed | The run builds the Notes line (`metadata.whyPicked`) with its config: no role-match claim without target roles; only Google Jobs/web search name a query. |
+| B12 | fixed | Informational warnings (intentional opt-outs) are not counted as source problems. |
+| Ship-later: measurement wording | fixed | See qualifier in the 2g entry. |
 
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for

@@ -67,6 +67,7 @@ import {
 } from "../sources/ats-public-fetchers.ts";
 import { classifyCareerSurfaceSourcePolicy } from "../discovery/career-surface-resolver.ts";
 import {
+  inferRemoteBucket,
   normalizeLeadWithDiagnostics,
   preFilterRejection,
   type LeadNormalizationRejection,
@@ -84,7 +85,7 @@ import {
   type MatchDecision,
 } from "../match/job-matcher.ts";
 import { runPreFilter } from "../normalize/profile-aware-scorer.ts";
-import { SheetWriteError, type PipelineWriter } from "../sheets/pipeline-writer.ts";
+import { SheetWriteError, buildWhyPickedLine, type PipelineWriter } from "../sheets/pipeline-writer.ts";
 import { GoogleTransportError } from "../sheets/sheets-client.ts";
 import {
   createBudgetTracker,
@@ -1989,8 +1990,15 @@ export async function runDiscovery(
   throwIfRunCancelled(dependencies.abortSignal);
   // Stage 2e: these rows were chosen by this search, so the writer may
   // explain why in Notes (O). In place: the run tracks leads by identity.
+  const hasTargetRoles = (config.targetRoles || []).some((role) => String(role || "").trim());
   for (const lead of leadsToWrite) {
-    if (lead.metadata) lead.metadata.pickedByDiscovery = true;
+    if (!lead.metadata) continue;
+    const bucket = inferRemoteBucket({
+      remoteBucket: lead.metadata.remoteBucket,
+      location: lead.location,
+      title: lead.title,
+    });
+    lead.metadata.whyPicked = buildWhyPickedLine(lead, bucket, { hasTargetRoles });
   }
   if (leadsToWrite.length) dependencies.checkpointSelectedLeads?.(config.sheetId, leadsToWrite);
   checkpointRunProgress("write");
@@ -2758,8 +2766,16 @@ function normalizeRawListing(
   // listings the profile already rules out never spend an LLM call. The
   // rejection shape mirrors normalizeLeadWithDiagnostics' pre-filter branch.
   const userProfile = run.config.userProfile;
-  if (userProfile) {
-    const preFilter = runPreFilter(rawListing, userProfile);
+  // r2 B16: a run with remotePolicy "remote" but no structured profile still
+  // applies the remote-only rule (hybrid/on-site/denied rejected, unstated
+  // kept and flagged), the same rule a remote_only profile gets.
+  const preFilterProfile =
+    userProfile ||
+    (effectiveWorkMode(run.config) === "remote_only"
+      ? { hardConstraints: { workMode: "remote_only" as const } }
+      : null);
+  if (preFilterProfile) {
+    const preFilter = runPreFilter(rawListing, preFilterProfile as typeof userProfile & object);
     if (!preFilter.pass) {
       // DISCAT Fix-B: name what the pre-filter decided (remote status,
       // location, salary...) instead of reporting every miss as a keyword.
@@ -3690,6 +3706,20 @@ function isGroundedRecoveredRegexFallbackWarning(warning: string): boolean {
  * `initialSelected` are already committed to the write (earlier tiers) and
  * count toward the cap and the limits; the result starts with them.
  */
+const REMOTE_POLICIES = new Set(["remote", "remote-first", "remote first", "fully remote"]);
+
+/**
+ * The work mode the run enforces: the structured profile's, or remote_only
+ * when the run's remotePolicy asks for remote and no profile says otherwise.
+ */
+function effectiveWorkMode(config: { userProfile?: { hardConstraints?: { workMode?: unknown } } | null; remotePolicy?: string }): unknown {
+  const fromProfile = config.userProfile?.hardConstraints?.workMode;
+  if (fromProfile) return fromProfile;
+  return REMOTE_POLICIES.has(String(config.remotePolicy || "").trim().toLowerCase())
+    ? "remote_only"
+    : undefined;
+}
+
 function selectLeadsForWrite(
   leads: NormalizedLead[],
   config: ResolvedRunSettings,
@@ -3697,7 +3727,7 @@ function selectLeadsForWrite(
 ): NormalizedLead[] {
   // Stage 2c: a remote_only profile keeps leads that do not state remote,
   // tagged "Remote not stated" and ranked after confirmed-remote ones.
-  const workMode = config.userProfile?.hardConstraints?.workMode;
+  const workMode = effectiveWorkMode(config);
   initialSelected = flagRemoteNotStated(initialSelected, workMode);
   const ranked = flagRemoteNotStated(leads, workMode).sort(compareNormalizedLeads);
   if (
@@ -4213,7 +4243,9 @@ export function classifyFailureReason(
     // Warnings the Sheet writer raised (a possible duplicate to review) are
     // not a source problem; only blame sources when one of theirs is present.
     const sheetWarnings = new Set(writeResult.warnings || []);
-    const sourceWarnings = warnings.filter((warning) => !sheetWarnings.has(warning));
+    const sourceWarnings = warnings.filter(
+      (warning) => !sheetWarnings.has(warning) && !isInformationalLifecycleWarning(warning),
+    );
     return {
       reasonCode: "saved_with_warnings",
       reasonMessage: parts.join(" "),

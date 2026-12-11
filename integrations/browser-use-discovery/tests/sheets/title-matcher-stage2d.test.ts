@@ -65,6 +65,31 @@ test("2d: role words after a dash are kept even with 'global' or a comma (r1 B8)
   }
 });
 
+test("2d: finance and intern titles do not join through a growth adjacent (r2 B18)", () => {
+  const performanceOnly = { ...run, config: { ...run.config, targetRoles: ["Director of Performance Marketing"] } };
+  for (const title of ["Director of Growth Equity", "Paid Social Intern"]) {
+    const decision = scoreListingMatch(
+      { title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
+      performanceOnly,
+    ).decision;
+    assert.equal(decision, "reject", title);
+  }
+});
+
+test("2d: a comma suffix is a location only when every part is a place (r2 B8)", () => {
+  for (const place of ["Austin, TX", "New York, United States", "Remote/Worldwide", "100% Remote, US"]) {
+    assert.equal(isLocationLikeTitleSegment(place), true, place);
+  }
+  for (const role of ["Privacy, Compliance", "Brand, Creative", "Portland, Oregon Team"]) {
+    assert.equal(isLocationLikeTitleSegment(role), false, role);
+  }
+  const counsel = scoreListingMatch(
+    { title: "Senior Counsel - Privacy, Compliance", company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
+    { ...run, config: { ...run.config, targetRoles: ["Privacy Compliance Counsel"] } },
+  );
+  assert.notEqual(counsel.decision, "reject");
+});
+
 test("2d: off-target titles still fail", () => {
   for (const title of ["Senior Software Engineer", "Data Acquisition Lead, Frontier Environments", "Account Executive"]) {
     assert.equal(decide(title), "reject", title);

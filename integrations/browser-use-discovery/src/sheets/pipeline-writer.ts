@@ -218,6 +218,7 @@ const SOURCE_NAMES: Record<string, string> = {
   lever: "the company's Lever board",
   ashby: "the company's Ashby board",
 };
+const SEARCH_SOURCES = new Set(["serpapi_google_jobs", "grounded_web"]);
 
 /**
  * Stage 2e (owner decision 2026-12-10): one plain line in Notes saying why a
@@ -226,12 +227,21 @@ const SOURCE_NAMES: Record<string, string> = {
  * carries no "[JobBored YYYY-MM-DD]" stamp: expired-job cleanup reads that
  * stamp as a recent check.
  */
-export function buildWhyPickedLine(lead: NormalizedLead, remoteBucket: string): string {
+export function buildWhyPickedLine(
+  lead: NormalizedLead,
+  remoteBucket: string,
+  options: { hasTargetRoles?: boolean } = {},
+): string {
   const parts: string[] = [];
-  if (lead.matchScore != null && Number.isFinite(lead.matchScore)) {
-    parts.push(`matches your target roles (Search Match ${Math.round(lead.matchScore)}/10)`);
-  } else {
-    parts.push("matches your target roles");
+  const searchMatch =
+    lead.matchScore != null && Number.isFinite(lead.matchScore)
+      ? `Search Match ${Math.round(lead.matchScore)}/10`
+      : "";
+  // Only claim a role match when the run had target roles to match (r2 B19).
+  if (options.hasTargetRoles) {
+    parts.push(searchMatch ? `matches your target roles (${searchMatch})` : "matches your target roles");
+  } else if (searchMatch) {
+    parts.push(searchMatch);
   }
   if (lead.fitScore != null && Number.isFinite(lead.fitScore)) {
     parts.push(`profile fit ${Math.round(lead.fitScore)}/10`);
@@ -246,8 +256,16 @@ export function buildWhyPickedLine(lead: NormalizedLead, remoteBucket: string): 
           : "remote not stated";
   parts.push(remote);
   const source = SOURCE_NAMES[lead.sourceId] || lead.sourceLabel || lead.sourceId || "discovery";
-  const query = String(lead.metadata?.sourceQuery || "").replace(/\s+/g, " ").trim();
-  parts.push(query && query.length <= 120 ? `found via ${source} searching "${query}"` : `found via ${source}`);
+  // Only search sources ran a query; a company board's sourceQuery is the
+  // board URL, not a search (r2 B19).
+  const query = SEARCH_SOURCES.has(lead.sourceId)
+    ? String(lead.metadata?.sourceQuery || "").replace(/\s+/g, " ").trim()
+    : "";
+  parts.push(
+    query && query.length <= 120 && !/^https?:\/\//i.test(query)
+      ? `found via ${source} searching "${query}"`
+      : `found via ${source}`,
+  );
   return `Why picked: ${parts.join("; ")}.`;
 }
 
@@ -263,7 +281,6 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
   const remoteBucket = inferRemoteBucket({
     remoteBucket: lead.metadata?.remoteBucket,
     location: lead.location,
-    fitAssessment: lead.fitAssessment,
     title: lead.title,
   });
   return [
@@ -276,7 +293,12 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     lead.compensationText || "",
     fitScore,
     lead.priority || "",
-    Array.isArray(lead.tags) ? lead.tags.filter(Boolean).join(", ") : "",
+    // The "Remote not stated" marker ranks leads inside a run only; the
+    // Sheet shows it as a blank Work Mode (Z) and in the Notes line, so a
+    // user's Tags (J) cell is never rewritten for it (r2 B15, B6).
+    Array.isArray(lead.tags)
+      ? lead.tags.filter((tag) => Boolean(tag) && tag !== REMOTE_NOT_STATED_TAG).join(", ")
+      : "",
     fitScore ? lead.fitAssessment || "" : "",
     lead.contact || "",
     "New",
@@ -285,7 +307,7 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     // (Stage 2e); `preserve` on re-discovery, so this never overwrites the
     // user's notes. Manually added jobs get no invented explanation.
     lead.notes ||
-      (lead.metadata?.pickedByDiscovery ? buildWhyPickedLine(lead, remoteBucket) : ""),
+      String(lead.metadata?.whyPicked || ""),
     "",
     lead.talkingPoints || "",
     "",
@@ -323,31 +345,6 @@ const LOCKABLE_INDEX: Record<string, number> = {
  * empty, honours the row's Edit Lock for identity columns, and never touches
  * the CRM columns.
  */
-/**
- * Stage 2c: Tags (K) is fillIfEmpty, so the "Remote not stated" marker is
- * kept in step on its own: a row whose Work Mode (Z) now states remote,
- * hybrid or on-site loses the marker; a re-sighted lead still flagged gains
- * it. Every other tag the user or an earlier run wrote is kept as is.
- */
-export function reconcileRemoteNotStatedTag(
-  existingTags: string,
-  incomingTags: string,
-  workMode: string,
-): string {
-  const split = (value: string) =>
-    value.split(",").map((tag) => tag.trim()).filter(Boolean);
-  const tags = split(existingTags);
-  const has = tags.includes(REMOTE_NOT_STATED_TAG);
-  const stated = /^(remote|hybrid|onsite)$/i.test(workMode.trim());
-  if (stated && has) {
-    return tags.filter((tag) => tag !== REMOTE_NOT_STATED_TAG).join(", ");
-  }
-  if (!stated && !has && split(incomingTags).includes(REMOTE_NOT_STATED_TAG)) {
-    return [...tags, REMOTE_NOT_STATED_TAG].join(", ");
-  }
-  return existingTags;
-}
-
 function mergeExistingRow(
   existingRow: string[],
   leadRow: string[],
@@ -404,13 +401,6 @@ function mergeExistingRow(
         throw new Error(`Unknown discoveryMerge: ${String(unknownMerge)}`);
       }
     }
-  }
-  if (!skipIndexes.has(PIPELINE_COL.tags)) {
-    merged[PIPELINE_COL.tags] = reconcileRemoteNotStatedTag(
-      merged[PIPELINE_COL.tags] || "",
-      leadRow[PIPELINE_COL.tags] || "",
-      merged[PIPELINE_COL.workMode] || "",
-    );
   }
   // A fresh sighting offers an Expired row for reopening without changing
   // its status or erasing notes. The browser already reads Notes (O).

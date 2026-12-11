@@ -504,7 +504,17 @@ export async function normalizeLeadWithDiagnostics(
           rawListing.surfaceId || metadataString(rawListing.metadata, "surfaceId") || undefined,
         fingerprintKey: listingFingerprint.fingerprintKey || undefined,
         semanticKey: listingFingerprint.semanticKey || undefined,
-        remoteBucket: listingFingerprint.remoteBucket,
+        // The posting's own words decide Work Mode (Z), ranking and the
+        // "remote not stated" flag. Generated fit-assessment prose is left
+        // out ("verify whether this role is remote" is not a remote job).
+        // The fingerprint above keeps its own inputs so dedupe keys hold.
+        remoteBucket: inferRemoteBucket({
+          remoteBucket:
+            rawListing.remoteBucket || metadataString(rawListing.metadata, "remoteBucket"),
+          location,
+          descriptionText,
+          title,
+        }),
         employmentType: listingFingerprint.employmentType || undefined,
         companyKey: listingFingerprint.companyKey || undefined,
       },

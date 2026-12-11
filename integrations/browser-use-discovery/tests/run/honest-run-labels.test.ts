@@ -62,6 +62,17 @@ test("2f: a Sheet duplicate-review warning alone is not blamed on a source (r1 B
   );
 });
 
+test("2f: an intentional opt-out is not a source failure either (r2 B12)", () => {
+  const dup = "Possible duplicate: Head of Growth at Acme resembles Pipeline row 3";
+  const optOut =
+    "Source grounded_web was turned off for this run (groundedWebEnabled: false) and did not execute.";
+  assert.equal(
+    classifyFailureReason("partial", { ...write(1), warnings: [dup] }, counters(), [optOut, dup], ["greenhouse"] as any)
+      .failureClass,
+    "sheet_review",
+  );
+});
+
 test("2f: nothing saved keeps the existing diagnoses", () => {
   assert.equal(
     classifyFailureReason("partial", write(0), counters(), [], ["greenhouse"] as any).failureClass,

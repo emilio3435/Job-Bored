@@ -238,6 +238,7 @@ function buildQueries(
 
   for (const group of groups) {
     queries = [];
+    seen.clear();
     for (const role of group) {
     const broadenedRole = broadenRoleQuery(role);
     const keywordFocus = includeKeywords.slice(0, 2);
@@ -315,14 +316,27 @@ function buildQueries(
     perRole.length > maxQueries
       ? applySeededQueryOrder(perRole.map((_list, index) => String(index)), options.querySeed).map(Number)
       : perRole.map((_list, index) => index);
+  // Round-robin across groups. A query already sent by an earlier group is
+  // skipped and that group moves to its next query, so overlapping titles
+  // ("Principal Software Engineer", "Software Engineer") each still send
+  // their own query (r2 B9).
   const out: string[] = [];
-  for (let index = 0; out.length < maxQueries; index += 1) {
+  const sent = new Set<string>();
+  const cursors = perRole.map(() => 0);
+  while (out.length < maxQueries) {
     let added = false;
-    for (const list of groupOrder.map((groupIndex) => perRole[groupIndex])) {
-      if (index < list.length && out.length < maxQueries) {
-        out.push(list[index]);
-        added = true;
+    for (const groupIndex of groupOrder) {
+      if (out.length >= maxQueries) break;
+      const list = perRole[groupIndex];
+      while (cursors[groupIndex] < list.length && sent.has(list[cursors[groupIndex]].toLowerCase())) {
+        cursors[groupIndex] += 1;
       }
+      if (cursors[groupIndex] >= list.length) continue;
+      const query = list[cursors[groupIndex]];
+      cursors[groupIndex] += 1;
+      sent.add(query.toLowerCase());
+      out.push(query);
+      added = true;
     }
     if (!added) break;
   }
@@ -421,7 +435,7 @@ export function expandRoleCandidates(inputRoles: string[], seniority = ""): stri
     isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
   for (const role of roles) {
     const normalized = role.toLowerCase();
-    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development/.test(normalized)) {
+    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets/.test(normalized)) {
       for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
       continue;
     }
