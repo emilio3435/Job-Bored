@@ -1,9 +1,18 @@
 # PAINT lanes
 
-Rex session `agents-paint` (session:01a266d6-242e-714f-be10-7ac584518c10). Integration base aa10f055 (main 50687454 + #181 a60b07d6). Launcher: `launch-lane.sh <LANE>`.
-Seat: rung `opus` (seat A, Claude Ultra), `claude-opus-5-5` · medium. Rung `opus-fe` (seat B) unavailable: login expired, 2026-12-11.
+Rex sessions (Rex renames them): F0 in `paint-f0-lane` (session:01a266d6-242e-714f-be10-7ac584518c10); surface lanes in `paint-lane-d` (session:01a266f8-387f-7680-9e16-4161fde48c18). Launcher: `launch-lane.sh <LANE>`.
+Seat: rung `opus` (seat A, Claude Ultra), `claude-opus-5-5` · medium; evidence: launch args `--model claude-opus-5-5 --effort medium`, banner "Opus 5.5 with medium effort · Claude Ultra". Rung `opus-fe` (seat B) unavailable: login expired, 2026-12-11.
+Reports: `/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-<LANE>/.lane-evidence/LANE-REPORT-<LANE>.md`.
 
-| Lane | Branch | Worktree | Tab / block | PID | Model evidence | Report | State |
-|---|---|---|---|---|---|---|---|
-| F0 | feat/paint-F0 | .claude/worktrees/paint-F0 | "PAINT F0 · opus" / block:01a266e5-0b6b-703a-b125-cd0791abb4fc | 195 | banner "Opus 5.5 with medium effort · Claude Ultra"; args `--model claude-opus-5-5 --effort medium` | /Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-F0/.lane-evidence/LANE-REPORT-F0.md | launched 14:57 CT |
-| B S T P L D M O X | — | — | — | — | — | — | waiting on F0 |
+| Lane | Branch | Block | State |
+|---|---|---|---|
+| F0 | feat/paint-F0 | block:01a266e5-0b6b-703a-b125-cd0791abb4fc | DONE, merged 3a2e5e31 (floor rerun by integrator: unit failing set == base, lint, typecheck) |
+| B | feat/paint-B | block:01a266fe-209e-7ae1-83b2-e5e547178262 | launched 15:26 CT from 75207a3d |
+| S | feat/paint-S | block:01a266fe-22fe-7403-8e3c-38af37d919f5 | launched 15:26 |
+| T | feat/paint-T | block:01a266fe-25a4-7bdb-9d51-eef56508f9dc | launched 15:26 |
+| P | feat/paint-P | block:01a266fe-282b-7347-b511-be16030d5071 | launched 15:26 |
+| L | feat/paint-L | block:01a266fe-2ab0-716b-8b33-4c75c5d12254 | launched 15:26 |
+| D | feat/paint-D | block:01a266fe-2d90-7dee-b16b-8f4c79b8af9c | launched 15:26 |
+| M | feat/paint-M | block:01a266fe-7fc1-7343-a836-ddc19076a121 | launched 15:28 |
+| O | feat/paint-O | block:01a266fe-8015-7ef4-9344-18178fcf7f3f | launched 15:28 |
+| X | feat/paint-X | block:01a266fe-8069-7cbd-bce3-55abdf487776 | launched 15:28 |

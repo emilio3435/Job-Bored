@@ -18,8 +18,6 @@ mkdir -p "$(dirname "$S")"
     "Read docs/programs/paint-20261211/KICKOFF-PAINT-$LANE.md and execute lane $LANE exactly as it says. Work only in this worktree, commit locally, never push. Do not end your turn to check in; keep going until the Definition of Done is met or you are genuinely blocked."
 } > "$S"
 chmod 700 "$S"
-SID="$(rex ls --json | python3 -c 'import json,sys
-d=json.load(sys.stdin); rows=d.get("sessions",d) if isinstance(d,dict) else d
-print(next((s.get("session_id","") for s in rows if isinstance(s,dict) and s.get("label")=="agents-paint"),""))')"
+SID="${PAINT_REX_SESSION:-session:01a266f8-387f-7680-9e16-4161fde48c18}"  # Rex renames sessions; pin the id
 [ -n "$SID" ] || { echo "no agents-paint session"; exit 2; }
 rex window new -s "$SID" "PAINT $LANE · opus" -c "$WT" --keep-open --focus=false --json -- bash "$S"

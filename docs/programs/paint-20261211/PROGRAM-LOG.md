@@ -12,3 +12,8 @@ Stalls: none yet.
 
 rounds=0 handoffs=0 build_h=0 review_h=? runner_queue_h=0 owner_wait_h=~0.1 ci_h=0 merge_h=0 deploy_h=0 findings raised=0 fixed=0 rejected=0 escaped_defects=0 rework_rounds=0 stalls=none
 - 14:56 CT stall(tooling): opus-fe rung (claude-elioai, seat B) login expired and showed API usage billing; F0 relaunched on rung opus (seat A, same model claude-opus-5-5 medium). Seat B needs /login from Emilio.
+- 15:10 CT F0 DONE (846d099c + c9f90399 + 4e23dc02). Integrator floor: full unit suite base 8423 tests / F0 8492 tests, failing set identical (2 known reds: "persists and can remove the canonical submission evidence record", "service path validates proposal, stream, commit … stale PDF without loopback"); lint:repo and typecheck:repo green on the merge; gitleaks clean. Merged 3a2e5e31. Night `--jb-edge` deviation (#5A7F93) accepted.
+- stall(runner queue): M1 at load 30 with 5/6 slots held by other programs; baseline unit run on M1 abandoned in favour of local runs (suite takes ~80 s locally). Baseline e2e on M1: smoke 32 passed; journey/visual/onboarding pending.
+- stall(tooling): Playwright's pinned Chromium cannot be downloaded on this Mac; lanes use tools/paint-pw.config.mjs.
+- stall(tooling): Rex renamed the agents-paint session; launcher now pins the session id.
+- 15:26–15:28 CT nine surface lanes launched from 75207a3d.
