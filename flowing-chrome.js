@@ -31,11 +31,13 @@
   /* UX01 C18: the pills are views, not scroll targets. Each view shows
      its own regions and hides the rest; the anchors (data-region ids) are
      unchanged, so every region still lives where it did in the document. */
+  /* W2-S3: Today is the home page; Pipeline and Leads are quieter places
+     to go. The dossier is not a tab: it is what a role opens into, shown
+     over the view it was opened from (VIEW_REGIONS.role stays). */
   var PILLS = [
-    { id: "today",    label: "Today",    num: "01" },
-    { id: "pipeline", label: "Pipeline", num: "02" },
-    { id: "leads",    label: "Leads",    num: "03" },
-    { id: "role",     label: "Dossier",  num: "04" },
+    { id: "today",    label: "Today",    rank: "primary" },
+    { id: "pipeline", label: "Pipeline", rank: "secondary" },
+    { id: "leads",    label: "Leads",    rank: "secondary" },
   ];
   /* LEADTABS: one Leads view; its Filters / Chat toggle lives in leads.js. */
   var VIEW_REGIONS = {
@@ -45,6 +47,9 @@
     role: ["role", "scribe"],
   };
   var VIEW_ATTR = "data-jb-view";
+  /* Set while a dossier is open: the view it was opened from, whose tab
+     stays current and where closing it returns. */
+  var ORIGIN_ATTR = "data-jb-view-origin";
   /* Secondary actions that leave the bar for the "More" menu on a phone
      (AX-15), so Run discovery, Settings and the account stay reachable. */
   var SECONDARY_ACTIONS = { sheetLink: true, materialsBtn: true, runsBtn: true, expiredReviewBtn: true };
@@ -77,6 +82,7 @@
     onRoleOpened: null,
     onRoleClosed: null,
     skip: null,
+    closing: false,
   };
 
   function isFlagOn() {
@@ -193,17 +199,17 @@
       "aria-label": "Views",
     });
     PILLS.forEach(function (p) {
-      var num = el("span", { class: "page-nav__pill-num", "aria-hidden": "true", text: p.num });
       var label = document.createTextNode(p.label);
       var pill = el(
         "button",
         {
-          class: "page-nav__pill",
+          class: "page-nav__pill" + (p.rank === "secondary" ? " page-nav__pill--secondary" : ""),
           type: "button",
           "data-region-target": p.id,
+          "data-nav-rank": p.rank,
           "aria-controls": "region-" + p.id,
         },
-        [num, label]
+        [label]
       );
       pill.addEventListener("click", function () {
         showView(p.id, { focus: true });
@@ -401,7 +407,15 @@
     state.adoptedActions = [];
   }
 
-  function setActive(id) {
+  /** The view an open dossier was opened from; a deep link has none, so it
+   *  belongs to the home page. */
+  function originView() {
+    var back = state.returnTo;
+    return back && back.view && back.view !== "role" ? back.view : "today";
+  }
+
+  function setActive(viewId) {
+    var id = viewId === "role" ? originView() : viewId;
     if (state.activeId === id) return;
     state.activeId = id;
     PILLS.forEach(function (p) {
@@ -434,7 +448,11 @@
     var region = findRegion(id);
     if (!region) return null;
     var heading = null;
-    if (id === "today") heading = region.querySelector(".today-head__title");
+    if (id === "today") {
+      /* The morning page's date heading, once its region is on the page. */
+      var morning = findRegion("morning");
+      heading = (morning && morning.querySelector(".morning-head__title")) || region.querySelector(".today-head__title");
+    }
     else if (id === "role") heading = region.querySelector(".case__title-h, .jb-shelf__title");
     else if (id === "leads") heading = region.querySelector(".jbl-title");
     var target = heading || region;
@@ -453,13 +471,26 @@
   function showView(id, opts) {
     if (!VIEW_REGIONS[id]) return;
     var o = opts || {};
-    if (document.body) document.body.setAttribute(VIEW_ATTR, id);
+    /* Any way out of an open dossier closes the role, so the hash never says
+       a role is open while another view is showing. */
+    if (state.view === "role" && id !== "role" && !state.closing && roleIsOpen()) {
+      leaveRole(id, o);
+      return;
+    }
+    if (document.body) {
+      document.body.setAttribute(VIEW_ATTR, id);
+      if (id === "role") document.body.setAttribute(ORIGIN_ATTR, originView());
+      else document.body.removeAttribute(ORIGIN_ATTR);
+    }
     var changed = state.view !== id;
     state.view = id;
     setActive(id);
     setMenuOpen(false);
     if (changed && o.scroll !== false && typeof root.scrollTo === "function") {
-      try { root.scrollTo({ top: 0, behavior: "auto" }); } catch (_) { root.scrollTo(0, 0); }
+      /* "instant", not "auto": a page-level smooth scroll-behavior would
+         otherwise animate every view change, under reduced motion too, and
+         an in-place return could land mid-animation. */
+      try { root.scrollTo({ top: 0, behavior: "instant" }); } catch (_) { root.scrollTo(0, 0); }
     }
     if (o.focus) focusView(id);
     dispatchViewChange(id);
@@ -490,11 +521,80 @@
     }
   }
 
-  /* ---- dossier as a view: take focus in, give it back (AX-05, TA-17) ---- */
+  /* ---- the dossier opens in place: take focus in, give it back exactly
+     (AX-05, TA-17, W2-S3) ----
+
+     The dossier keeps its own full-width region (its layout contract needs
+     that), but it is a state of the view it was opened from, not a place in
+     the navigation. Opening records the opener, the section it sat in and
+     the scroll position; every way out (Close, the origin tab, Escape, Back,
+     a role cleared in code) comes back to that spot. */
 
   function cssEscape(value) {
     if (root.CSS && typeof root.CSS.escape === "function") return root.CSS.escape(String(value));
     return String(value).replace(/["\\]/g, "\\$&");
+  }
+
+  function openRoleApi() {
+    var api = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
+    return api && typeof api.clear === "function" ? api : null;
+  }
+
+  function roleIsOpen() {
+    var api = openRoleApi();
+    if (!api || typeof api.get !== "function") return false;
+    try { return api.get() != null; } catch (_) { return false; }
+  }
+
+  function currentScrollY() {
+    var y = root.scrollY != null ? root.scrollY : root.pageYOffset;
+    return Number(y) || 0;
+  }
+
+  /** How to find the opener again after its view re-renders. Each opener
+   *  is matched by the same control (action and key), not the row's first
+   *  button, so focus returns to the button that was used. */
+  function openerSelector(ae) {
+    var sticker = ae.closest(".pipe-sticker[data-stable-key]");
+    if (sticker) {
+      return {
+        view: "pipeline",
+        key: sticker.getAttribute("data-stable-key"),
+        selectorFor: function (key) { return '.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]'; },
+      };
+    }
+    var todayBtn = ae.closest("[data-today-key]");
+    if (todayBtn) {
+      var todayAct = todayBtn.getAttribute("data-today-action");
+      return {
+        view: "today",
+        key: todayBtn.getAttribute("data-today-key"),
+        selectorFor: function (key) {
+          return (todayAct ? '[data-today-action="' + cssEscape(todayAct) + '"]' : "[data-today-action]") +
+            '[data-today-key="' + cssEscape(key) + '"]';
+        },
+      };
+    }
+    var leadBtn = ae.closest("[data-lead-action][data-key]");
+    if (leadBtn) {
+      var leadAct = leadBtn.getAttribute("data-lead-action");
+      return {
+        view: null,
+        key: leadBtn.getAttribute("data-key"),
+        selectorFor: function (key) {
+          return '[data-lead-action="' + cssEscape(leadAct) + '"][data-key="' + cssEscape(key) + '"]';
+        },
+      };
+    }
+    var briefBtn = ae.closest("[data-brief-open]");
+    if (briefBtn) {
+      return {
+        view: "today",
+        key: briefBtn.getAttribute("data-brief-open"),
+        selectorFor: function (key) { return '[data-brief-open="' + cssEscape(key) + '"]'; },
+      };
+    }
+    return null;
   }
 
   /** Remember what opened the dossier so closing it can return there. */
@@ -503,23 +603,19 @@
     var fromView = state.view && state.view !== "role" ? state.view : null;
     var selector = null;
     var selectorFor = null;
+    var section = null;
     if (ae && ae !== document.body && typeof ae.closest === "function") {
-      var sticker = ae.closest(".pipe-sticker[data-stable-key]");
-      var todayBtn = ae.closest("[data-today-key]");
-      var leadBtn = ae.closest("[data-lead-action]");
-      if (sticker) {
-        fromView = "pipeline";
-        selectorFor = function (key) { return '.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]'; };
-        selector = selectorFor(sticker.getAttribute("data-stable-key"));
-      } else if (todayBtn) {
-        fromView = "today";
-        selectorFor = function (key) { return '[data-today-action][data-today-key="' + cssEscape(key) + '"]'; };
-        selector = selectorFor(todayBtn.getAttribute("data-today-key"));
-      } else if (leadBtn) {
-        fromView = "today";
-        selectorFor = function (key) { return '[data-lead-action="open-dossier"][data-key="' + cssEscape(key) + '"]'; };
-        selector = selectorFor(leadBtn.getAttribute("data-key"));
+      var regionEl = ae.closest("[data-region]");
+      var regionView = regionEl ? viewOfRegion(regionEl.getAttribute("data-region")) : null;
+      if (regionView && regionView !== "role") fromView = regionView;
+      var found = openerSelector(ae);
+      if (found) {
+        if (found.view && !regionView) fromView = found.view;
+        selectorFor = found.selectorFor;
+        selector = selectorFor(found.key);
       }
+      var sectionEl = ae.closest("[data-morning-section]");
+      if (sectionEl) section = '[data-morning-section="' + cssEscape(sectionEl.getAttribute("data-morning-section")) + '"]';
     }
     if (!selector && jobKey != null && fromView === "pipeline") {
       selectorFor = function (key) { return '.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]'; };
@@ -528,7 +624,14 @@
     var writer = root.JobBoredApp?.sheetsWrite;
     var ref = root.JBRoleWorkflow?.enabled() && jobKey != null && writer?.jobRefAt
       ? writer.jobRefAt(Number(jobKey)) : null;
-    state.returnTo = { view: fromView || "pipeline", selector: selector, selectorFor: selectorFor, ref: ref };
+    state.returnTo = {
+      view: fromView || "today",
+      selector: selector,
+      selectorFor: selectorFor,
+      ref: ref,
+      section: section,
+      scrollY: currentScrollY(),
+    };
   }
 
   function focusable(node) {
@@ -540,6 +643,11 @@
     return node;
   }
 
+  function focusNoScroll(node) {
+    if (!node || typeof node.focus !== "function") return;
+    try { node.focus({ preventScroll: true }); } catch (_) { node.focus(); }
+  }
+
   function onRoleOpened(e) {
     var key = e && e.detail && e.detail.jobKey;
     if (state.view !== "role") captureOpener(key);
@@ -547,12 +655,11 @@
   }
 
   /* The dossier view follows jb:role:opened, which the store fires only when
-     the open key changes. Leaving the dossier by a pill keeps that key open,
-     so re-opening the same role (its card again, Today's "Open and reply",
-     the Brief's "Open dossier") changes nothing in the store and sends no
-     event. Every such caller goes through openRole.set, so the chrome, which
-     owns the views, answers a same-key set by showing the dossier. The
-     store's own contract (event on change only) is left as it is. */
+     the open key changes. Leaving the dossier now closes the role, but a
+     hashchange can still leave the store holding a key while another view
+     shows; re-opening that key then changes nothing in the store and sends
+     no event. Every such caller goes through openRole.set, so the chrome,
+     which owns the views, answers a same-key set by showing the dossier. */
   function wrapOpenRole() {
     var api = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
     if (!api || typeof api.set !== "function" || api.set.__jbChromeWrapped) return;
@@ -571,24 +678,119 @@
     api.set = wrapped;
   }
 
+  /** Leave an open dossier for `target`. The origin view comes back in place
+   *  (scroll and opener); any other view opens at its top. Either way the
+   *  role is closed in the store, and the close event does the switching. */
+  function leaveRole(target, opts) {
+    var o = opts || {};
+    var back = state.returnTo || { view: "today", toTop: true };
+    if (o.fresh || target !== back.view) {
+      state.returnTo = { view: target, toTop: true, focus: !!o.focus };
+    } else {
+      back.focus = !!o.focus;
+      state.returnTo = back;
+    }
+    var api = openRoleApi();
+    if (api) api.clear();
+    /* No store, or it was already closed: no close event is coming. */
+    if (state.view === "role") onRoleClosed();
+  }
+
+  /** Two frames: the origin's renderers repaint on the view switch, and the
+   *  scroll height they produce is what the saved position refers to. */
+  function afterPaint(fn) {
+    var raf = typeof root.requestAnimationFrame === "function" ? root.requestAnimationFrame.bind(root) : null;
+    if (!raf) { root.setTimeout(fn, 0); return; }
+    raf(function () { raf(fn); });
+  }
+
+  function restoreScroll(y) {
+    if (typeof root.scrollTo !== "function") return;
+    try { root.scrollTo({ top: y, left: 0, behavior: "instant" }); } catch (_) { root.scrollTo(0, y); }
+  }
+
+  /** The opener, looked up after its view re-rendered (by job ref when one
+   *  was captured, so a re-sorted Sheet still finds the same role). */
+  function resolveOpener(back) {
+    if (!back.selector) return null;
+    var selector = back.selector;
+    var writer = root.JobBoredApp?.sheetsWrite;
+    if (back.ref && back.selectorFor && writer?.indexOfJobRef) {
+      var key = writer.indexOfJobRef(back.ref);
+      selector = key >= 0 ? back.selectorFor(key) : null;
+    }
+    var node = selector ? document.querySelector(selector) : null;
+    return node ? focusable(node) : null;
+  }
+
+  /** The heading of the section the opener sat in: the card may be gone
+   *  because the owner acted on it in the dossier. */
+  function sectionHeading(sectionSel) {
+    if (!sectionSel) return null;
+    var sectionEl = document.querySelector(sectionSel);
+    if (!sectionEl) return null;
+    var labelId = sectionEl.getAttribute("aria-labelledby");
+    var heading = (labelId && document.getElementById(labelId)) || sectionEl.querySelector(".morning-section__title");
+    if (!heading) return null;
+    if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+    return heading;
+  }
+
   function onRoleClosed() {
-    var back = state.returnTo || { view: "pipeline", selector: null };
+    /* The store announces a close on window and on document; the second
+       delivery, or a close while another view already shows, has nothing to
+       return to. */
+    if (state.view !== "role") return;
+    var back = state.returnTo || { view: "today", toTop: true };
     state.returnTo = null;
-    showView(back.view, { focus: !back.selector });
-    if (!back.selector) return;
-    /* The board may re-render on close; look the opener up after it has. */
-    root.setTimeout(function () {
-      var selector = back.selector;
-      var writer = root.JobBoredApp?.sheetsWrite;
-      if (back.ref && back.selectorFor && writer?.indexOfJobRef) {
-        var key = writer.indexOfJobRef(back.ref);
-        selector = key >= 0 ? back.selectorFor(key) : null;
-      }
-      var node = selector ? document.querySelector(selector) : null;
-      var target = focusable(node);
-      if (target && typeof target.focus === "function") target.focus();
+    state.closing = true;
+    try {
+      showView(back.view, { focus: false, scroll: !!back.toTop });
+    } finally {
+      state.closing = false;
+    }
+    afterPaint(function () {
+      if (state.view !== back.view) return;
+      if (!back.toTop) restoreScroll(back.scrollY || 0);
+      if (back.focus === false) return;
+      var target = back.toTop ? null : (resolveOpener(back) || sectionHeading(back.section));
+      if (target) focusNoScroll(target);
       else focusView(back.view);
-    }, 0);
+    });
+  }
+
+  /* Escape closes the dossier, unless the key belongs to something else:
+     a field being typed in, an open dialog or menu, or a control inside the
+     dossier that already used it. */
+  function isTypingTarget(node) {
+    if (!node || node.nodeType !== 1) return false;
+    var tag = String(node.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+    if (node.isContentEditable) return true;
+    var editable = node.getAttribute && node.getAttribute("contenteditable");
+    return editable != null && editable !== "false";
+  }
+
+  function openDialogPresent() {
+    var nodes = document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog');
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n.hidden) continue;
+      if (String(n.tagName).toLowerCase() === "dialog" && !n.hasAttribute("open")) continue;
+      /* Dialogs here are shown and hidden by class as often as by [hidden];
+         one with no box is not open. */
+      if (typeof n.getClientRects === "function" && !n.getClientRects().length) continue;
+      return true;
+    }
+    return false;
+  }
+
+  function escapeClosesRole(e) {
+    if (state.view !== "role" || e.defaultPrevented) return false;
+    if (isTypingTarget(e.target)) return false;
+    if (state.top && state.top.classList.contains("is-menu-open")) return false;
+    if (openDialogPresent()) return false;
+    return roleIsOpen();
   }
 
   /* ---- Add job (C5) ---- */
@@ -653,21 +855,25 @@
     if (btn && typeof btn.click === "function") btn.click();
   }
 
-  /* ---- skip link (AX-12, TR-23) ---- */
+  /* ---- skip link (AX-12, TR-23, W2-S3) ---- */
 
+  /* Skips the bar, not the view: focus lands on the heading of whatever is
+     showing (the home page's heading, or an open dossier's). */
   function buildSkip() {
-    var link = el("a", { class: "jb-skip", href: "#region-pipeline", text: "Skip to Pipeline" });
+    var link = el("a", { class: "jb-skip", href: "#region-morning", text: "Skip to content" });
     link.addEventListener("click", function (e) {
       e.preventDefault();
-      showView("pipeline", { focus: true });
+      focusView(state.view || "today");
     });
     return link;
   }
 
+  /* The local preview opens on the same home page the owner does, so the
+     release check looks at what he looks at. */
   function initialView() {
     var hash = String((root.location && root.location.hash) || "");
     if (/(^#|&)role=[^&]+/.test(hash)) return "role";
-    return fixtureMode() ? "pipeline" : "today";
+    return "today";
   }
 
   function handleDocClick(e) {
@@ -677,11 +883,17 @@
     setMenuOpen(false);
   }
 
-  /* AX-16: Escape closes the menu and hands focus back to its button. */
+  /* AX-16: Escape closes the menu and hands focus back to its button.
+     W2-S3: with no menu open, Escape closes an open dossier in place. */
   function handleKeydown(e) {
     if (e.key !== "Escape" || !state.top) return;
-    if (!state.top.classList.contains("is-menu-open")) return;
-    setMenuOpen(false, { returnFocus: true });
+    if (state.top.classList.contains("is-menu-open")) {
+      setMenuOpen(false, { returnFocus: true });
+      return;
+    }
+    if (!escapeClosesRole(e)) return;
+    var api = openRoleApi();
+    if (api) api.clear();
   }
 
   /* C18 + the global search hotkey: pipeline.js binds Cmd/Ctrl+K document-
@@ -700,7 +912,10 @@
     var pipe = root.JobBoredPipeline;
     if (!pipe || typeof pipe.focusSearch !== "function") return;
     if (!findRegion("pipeline")) return;
-    if (state.view !== "pipeline") showView("pipeline", { focus: false });
+    /* From an open dossier this is "another tab": the role closes and the
+       Pipeline opens at its top, where the search is. */
+    if (state.view === "role" && roleIsOpen()) leaveRole("pipeline", { focus: false, fresh: true });
+    else if (state.view !== "pipeline") showView("pipeline", { focus: false });
   }
 
   function handleResize() {
@@ -789,7 +1004,10 @@
     restoreActions();
     if (state.skip && state.skip.parentNode) state.skip.parentNode.removeChild(state.skip);
     state.skip = null;
-    if (document.body) document.body.removeAttribute(VIEW_ATTR);
+    if (document.body) {
+      document.body.removeAttribute(VIEW_ATTR);
+      document.body.removeAttribute(ORIGIN_ATTR);
+    }
     state.view = null;
     state.returnTo = null;
     if (state.top && state.top.parentNode) {
@@ -841,7 +1059,8 @@
     isMounted: isMounted,
     scrollToRegion: scrollToRegion,
   };
-  /* C18: one view at a time. show(id, { focus }) with id today | pipeline | leads | role. */
+  /* C18: one view at a time. show(id, { focus }) with id today | pipeline | leads | role.
+     Showing another view while a dossier is open closes the role (W2-S3). */
   root.JobBoredFlowing.views = {
     show: showView,
     current: getView,

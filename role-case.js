@@ -1641,6 +1641,8 @@
       fitUi.openJobKey = fitUi.renderedJobKey;
       fitUi.openKey = "";
       if (typeof open[i].focus === "function") open[i].focus();
+      /* This Escape is spent: the chrome must not also close the dossier. */
+      if (typeof event.preventDefault === "function") event.preventDefault();
     }
   }
   function bindBoardToggles(mountEl) {
@@ -1786,6 +1788,55 @@
       }).join("") + "</div></div>";
   }
 
+  /* W2-S3 show-tab: another surface (the morning inbox's Edit, an approved
+     application's Open) opens a role on one dossier tab. The caller sets the
+     role, then dispatches { action: "show-tab", tab, jobKey } on the next
+     tick; the dossier may still be loading then, so the request waits for
+     that role's tabbed page for a short while and is dropped otherwise. */
+  var SHOW_TABS = { posting: true, fit: true, drafts: true, application: true, notes: true };
+  var SHOW_TAB_TTL_MS = 10000;
+  var pendingTab = null;
+
+  function liveWorkflowOwner(jobKey) {
+    if (typeof document === "undefined") return null;
+    var region = document.querySelector('[data-region="role"]');
+    var current = region && region.__workflowPage;
+    if (!current || String(current.jobKey) !== jobKey || typeof region.__workflowSelect !== "function") return null;
+    if (!region.querySelector(".case--workflow")) return null;
+    return region;
+  }
+
+  function onShowTab(event) {
+    var d = event && event.detail;
+    if (!d || d.action !== "show-tab") return;
+    var tab = String(d.tab || "");
+    if (!SHOW_TABS[tab] || d.jobKey == null) return;
+    var jobKey = String(d.jobKey);
+    var region = liveWorkflowOwner(jobKey);
+    if (region) {
+      pendingTab = null;
+      /* Focus stays where opening the role put it (the dossier heading). */
+      region.__workflowSelect(tab, false);
+      return;
+    }
+    pendingTab = { jobKey: jobKey, tab: tab, at: Date.now() };
+  }
+
+  function takePendingTab(jobKey) {
+    var p = pendingTab;
+    if (!p) return null;
+    if (Date.now() - p.at > SHOW_TAB_TTL_MS) { pendingTab = null; return null; }
+    if (p.jobKey !== String(jobKey)) return null;
+    pendingTab = null;
+    return p.tab;
+  }
+
+  /* role.js sends jb:role:action on document and window; document only, so
+     one request selects once. */
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("jb:role:action", onShowTab);
+  }
+
   function bindWorkflowPage(mount, jobKey) {
     var page = mount.querySelector(".case--workflow");
     var phase = page.dataset.casePhase;
@@ -1810,7 +1861,10 @@
         }
       }
     }
-    select(previous && previous.jobKey === jobKey && previous.phase === phase ? previous.target : phase);
+    owner.__workflowSelect = select;
+    var asked = takePendingTab(jobKey);
+    if (asked) select(asked, false);
+    else select(previous && previous.jobKey === jobKey && previous.phase === phase ? previous.target : phase);
     page.addEventListener("click", function (event) {
       var docTab = event.target.closest("[data-doc-tab]");
       if (docTab) {

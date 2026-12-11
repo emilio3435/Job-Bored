@@ -1,0 +1,24 @@
+/* ============================================================
+   morning.css — the morning page (W2, autopilot-20261211)
+   ------------------------------------------------------------
+   Layout and state rules only. Colour, type and decoration of
+   these classes belong to the repaint session (REPAINT-CONTRACT.md);
+   tokens from tokens-v2.css only, no literals (npm run lint:tokens).
+   The five repaint-owned sheets (today.css, dawn.css,
+   flowing-chrome.css, jb-v2-legacy-hide.css, workflow-ui.css) are
+   not edited by this program; rules that replace theirs live here.
+   ============================================================ */
+
+/* ---- Navigation: Today first, Pipeline and Leads after it (W2-S3) ----
+   The gap sets the secondary pair apart from the home tab, so the bar
+   reads as "home, then two places to go" rather than three equal parts. */
+body.jb-v2 .page-nav__pill[data-nav-rank="primary"] + .page-nav__pill--secondary {
+  margin-inline-start: var(--jb-space-2);
+}
+
+@media (max-width: 600px) {
+  /* Three short tabs fit where four did; the separating gap goes first. */
+  body.jb-v2 .page-nav__pill[data-nav-rank="primary"] + .page-nav__pill--secondary {
+    margin-inline-start: 0;
+  }
+}

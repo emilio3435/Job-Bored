@@ -1,8 +1,8 @@
-/* global document, window, matchMedia, getComputedStyle -- evaluated in the browser page */
+/* global document, window, matchMedia, getComputedStyle, location -- evaluated in the browser page */
 /**
  * UX01 lane C — the shell and Today, in a real browser.
  *
- *   C18  Today, Pipeline and Dossier are views on the same anchors: one
+ *   C18  Today, Pipeline and Leads are views on the same anchors: one
  *        visible at a time, focus moves to the view you pick, a skip link
  *        is the first Tab stop, the dossier takes focus and gives it back,
  *        and the bar fits a 375 px phone.
@@ -144,15 +144,26 @@ test("should open on Today and show one view at a time, moving focus to the view
   expect(fence.unexpectedExternal).toEqual([]);
 });
 
-test("should make Skip to Pipeline the first Tab stop", async ({ page }) => {
+test("should make Skip to content the first Tab stop, focusing the view without changing it", async ({ page }) => {
   await bootSignedIn(page);
   await page.evaluate(() => document.activeElement && document.activeElement.blur());
   await page.keyboard.press("Tab");
   const focused = page.locator(":focus");
-  await expect(focused).toHaveText("Skip to Pipeline");
+  await expect(focused).toHaveText("Skip to content");
   await page.keyboard.press("Enter");
-  await expect(page.locator(PIPELINE)).toBeVisible();
-  await expect(page.locator(TODAY)).toBeHidden();
+  await expect(page.locator(TODAY)).toBeVisible();
+  await expect(page.locator(PIPELINE)).toBeHidden();
+  await expect(page.locator("body")).toHaveAttribute("data-jb-view", "today");
+  expect(await page.evaluate(() => !!document.activeElement.closest('[data-region="today"], [data-region="morning"]'))).toBe(true);
+});
+
+test("should show Today, Pipeline and Leads as the only tabs, Today first", async ({ page }) => {
+  await bootSignedIn(page);
+  const pills = page.getByRole("navigation", { name: "Views" }).getByRole("button");
+  await expect(pills).toHaveText(["Today", "Pipeline", "Leads"]);
+  await expect(pills.first()).toHaveAttribute("data-nav-rank", "primary");
+  await expect(pills.nth(1)).toHaveAttribute("data-nav-rank", "secondary");
+  await expect(pills.nth(2)).toHaveAttribute("data-nav-rank", "secondary");
 });
 
 test("should open the dossier as a view, focus its heading, and hand focus back on close", async ({ page }) => {
@@ -170,6 +181,10 @@ test("should open the dossier as a view, focus its heading, and hand focus back 
   await expect(page.locator(ROLE)).toBeVisible();
   await expect(page.locator(PIPELINE)).toBeHidden();
   await expect.poll(() => page.evaluate(() => document.activeElement.className)).toContain("case__title-h");
+  /* W2-S3: the dossier is shown over the view it came from. */
+  await expect(page.locator("body")).toHaveAttribute("data-jb-view-origin", "pipeline");
+  await expect(page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: /Pipeline/ }))
+    .toHaveAttribute("aria-current", "page");
 
   await page.locator(ROLE).getByRole("button", { name: "Close this role" }).click();
   await expect(page.locator(PIPELINE)).toBeVisible();
@@ -295,26 +310,32 @@ test("should keep focus in the title input when the card pencil opens the dossie
   await expect(title).toBeFocused();
 });
 
-test("should show the dossier again when the role already open is opened from another view", async ({ page }) => {
+test("should close the role when a tab leaves the dossier, and show it again when reopened", async ({ page }) => {
   await bootSignedIn(page);
   const nav = page.getByRole("navigation", { name: "Views" });
   const card = await openPipelineCard(page, "2");
   await card.click();
   await expect(page.locator(ROLE)).toBeVisible();
 
-  /* Leave by a pill (openRole stays "2"), then open card 2 again. */
+  /* Leaving by a tab closes the role: the hash no longer names it. */
   await nav.getByRole("button", { name: /Pipeline/ }).click();
   await expect(page.locator(ROLE)).toBeHidden();
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain("role=");
   await card.click();
   await expect(page.locator(ROLE)).toBeVisible();
   await expect(page.locator(PIPELINE)).toBeHidden();
+  await expect(nav.getByRole("button", { name: /Pipeline/ })).toHaveAttribute("aria-current", "page");
 
-  /* Same through the Brief's and Today's own open paths. */
+  /* Another tab closes it too and opens that view; opening from code there
+     makes that view the origin. */
   await nav.getByRole("button", { name: /Today/ }).click();
   await expect(page.locator(ROLE)).toBeHidden();
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain("role=");
   await page.evaluate(() => window.JobBoredFlowing.openRole.set("2"));
   await expect(page.locator(ROLE)).toBeVisible();
-  await expect(nav.getByRole("button", { name: /Dossier/ })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("button", { name: /Today/ })).toHaveAttribute("aria-current", "page");
+  await expect(page.locator("body")).toHaveAttribute("data-jb-view-origin", "today");
+  await expect(nav.getByRole("button", { name: /Dossier/ })).toHaveCount(0);
 });
 
 test("should not call a loading or failed pipeline empty in the Brief", async ({ page }) => {
@@ -370,4 +391,96 @@ test("should focus the pipeline search on Cmd/Ctrl+K from the Today and Dossier 
   await expect(page.locator(PIPELINE)).toBeVisible();
   await expect(page.locator(ROLE)).toBeHidden();
   await expect(search).toBeFocused();
+});
+
+/* ---- W2-S3: the dossier opens in place ---- */
+
+/** Seven roles waiting on a reply, so Today is taller than a short window. */
+const MANY_REPLIES = ["Alder", "Birch", "Cedar", "Dogwood", "Elm", "Fir", "Ginkgo"].map((company) =>
+  row({ title: "Support Engineer", company, status: "Phone Screen", replied: "Yes", lastContact: localIso(-2) }));
+
+test("should return from a Today-opened dossier to the same scroll position and button", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 520 });
+  await bootSignedIn(page, MANY_REPLIES);
+  const today = page.locator(TODAY);
+  await expect(today.getByRole("button", { name: "Open and reply" })).toHaveCount(7);
+  await page.evaluate(() => window.scrollTo({ top: 600, behavior: "instant" }));
+  const y0 = await page.evaluate(() => window.scrollY);
+  expect(y0, "Today is tall enough to scroll 600px").toBeGreaterThan(590);
+
+  /* The first "Open and reply" fully on screen below the bar. */
+  const key = await page.evaluate(() => {
+    const top = document.querySelector(".page-top").getBoundingClientRect().bottom;
+    const btns = [...document.querySelectorAll('[data-region="today"] [data-today-action="open-role"]')];
+    const btn = btns.find((b) => { const r = b.getBoundingClientRect(); return r.top >= top && r.bottom <= window.innerHeight; });
+    return btn ? btn.getAttribute("data-today-key") : null;
+  });
+  expect(key, "a visible Open and reply").not.toBeNull();
+  const opener = today.locator(`[data-today-action="open-role"][data-today-key="${key}"]`);
+  /* Playwright may nudge the page a few pixels to click; the position to
+     come back to is the one the owner pressed at. */
+  await page.evaluate(() => {
+    document.addEventListener("pointerdown", () => { window.__jbYAtPress = window.scrollY; }, { capture: true, once: true });
+  });
+  await opener.click();
+  await expect(page.locator(ROLE)).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-jb-view-origin", "today");
+  const yAtPress = await page.evaluate(() => window.__jbYAtPress);
+  expect(yAtPress, "opened from well down the page").toBeGreaterThan(500);
+
+  await page.locator(ROLE).getByRole("button", { name: "Close this role" }).click();
+  await expect(today).toBeVisible();
+  await expect(opener).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(yAtPress - 2);
+  expect(Math.abs((await page.evaluate(() => window.scrollY)) - yAtPress)).toBeLessThanOrEqual(2);
+});
+
+test("should close the dossier on Escape from its heading, but not from a text field", async ({ page }) => {
+  await bootSignedIn(page);
+  const card = await openPipelineCard(page, "2");
+  await card.click();
+  await expect(page.locator(ROLE)).toBeVisible();
+
+  const title = page.locator(`${ROLE} [data-action="edit-field"][data-field="title"]`);
+  await title.focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(ROLE)).toBeVisible();
+
+  await page.locator(`${ROLE} .case__title-h`).focus();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(ROLE)).toBeHidden();
+  await expect(page.locator(PIPELINE)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => location.hash)).not.toContain("role=");
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement.closest(".pipe-sticker")?.getAttribute("data-stable-key") ?? null))
+    .toBe("2");
+});
+
+test("should close the dossier on browser Back and restore the view and focus", async ({ page }) => {
+  await bootSignedIn(page);
+  const card = await openPipelineCard(page, "2");
+  await card.click();
+  await expect(page.locator(ROLE)).toBeVisible();
+  await page.goBack();
+  await expect(page.locator(ROLE)).toBeHidden();
+  await expect(page.locator(PIPELINE)).toBeVisible();
+  await expect(page.locator("#dashboard")).toBeVisible();
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement.closest(".pipe-sticker")?.getAttribute("data-stable-key") ?? null))
+    .toBe("2");
+});
+
+test("should land a closed deep-linked dossier on the top of Today", async ({ page }) => {
+  await bootSignedIn(page);
+  await page.goto(`${app.baseUrl}/?jb-v2=1#role=2`, { waitUntil: "load" });
+  await page.reload({ waitUntil: "load" });
+  await expect(page.locator(ROLE)).toBeVisible();
+  await expect(page.locator("body")).toHaveAttribute("data-jb-view-origin", "today");
+  await page.locator(ROLE).getByRole("button", { name: "Close this role" }).click();
+  await expect(page.locator(TODAY)).toBeVisible();
+  await expect(page.locator(PIPELINE)).toBeHidden();
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await expect
+    .poll(() => page.evaluate(() => !!document.activeElement.closest('[data-region="today"], [data-region="morning"]')))
+    .toBe(true);
 });
