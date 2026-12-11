@@ -18,3 +18,4 @@ rounds=0 handoffs=0 build_h=0 review_h=? runner_queue_h=0 owner_wait_h=~0.1 ci_h
 - stall(tooling): Rex renamed the agents-paint session; launcher now pins the session id.
 - 15:26–15:28 CT nine surface lanes launched from 75207a3d.
 - 15:40 CT lane B DONE and merged. Integrator placed the favicon inline (data URI) plus og/theme-color tags in index.html; local favicon/manifest/apple-touch links left out because the Pages ASSET-1 guard cannot stamp them (follow-up; the stamper lives in scripts/, outside this program's fence).
+- 15:56 CT lane O DONE and merged. Full unit suite on the merge: 2 extra failures (tests/jobqa-onboarding-staging.test.mjs: 'LOCALFIX saved setup adoption', 'R2-1 a hosted setup remains adoptable by its recorded owner') that pass 24/24 in isolation; machine load ~20 with eight lanes running. Recorded as load flakes; rerun when quiet.
