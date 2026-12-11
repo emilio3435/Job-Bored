@@ -134,7 +134,11 @@ describe("momentum: streak maths", () => {
     assert.equal(v.dots[4].today, true);
     const html = M.html(v);
     assert.equal((html.match(/data-state="on"/g) || []).length, 5);
-    assert.match(html, /5 days in a row/);
+    // Compact: the sentence is the accessible name and tooltip, the visible text is the count.
+    assert.match(html, /title="5 days in a row\. Active 5 of 7 days this week\."/);
+    assert.match(html, /class="jb-toy-sr">5 days in a row/);
+    assert.match(html, /class="jb-momentum__count" aria-hidden="true">5</);
+    assert.doesNotMatch(html.replace(/title="[^"]*"|<span class="jb-toy-sr">[^<]*<\/span>/g, ""), /days in a row/);
   });
 
   it("keeps a streak alive until today ends, and counts across a DST change", () => {

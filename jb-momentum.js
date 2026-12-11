@@ -124,10 +124,12 @@
         (d.today ? ' data-today=""' : "") +
         (d.active && d.key === justKey ? ' data-just=""' : "") + "></span>";
     }).join("");
-    return '<div class="jb-momentum" data-streak="' + model.streak + '">' +
+    // Compact for the top bar: bean + count + dots. The sentence is the
+    // accessible name and the tooltip, never visible text.
+    return '<div class="jb-momentum" data-streak="' + model.streak + '" title="' + model.label + '">' +
       '<span class="jb-toy-sr">' + model.label + "</span>" +
-      (model.streak >= 2 ? '<jb-bean class="jb-momentum__bean" mood="stoked" size="24" decorative></jb-bean>' : "") +
-      (model.text ? '<span class="jb-momentum__text" aria-hidden="true">' + model.text + "</span>" : "") +
+      '<jb-bean class="jb-momentum__bean" mood="' + (model.streak >= 2 ? "stoked" : "curious") + '" size="20" decorative></jb-bean>' +
+      (model.streak >= 1 ? '<span class="jb-momentum__count" aria-hidden="true">' + model.streak + "</span>" : "") +
       '<span class="jb-momentum__dots" aria-hidden="true">' + dots + "</span>" +
       "</div>";
   }
@@ -146,7 +148,38 @@
     if (!justKey && host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
     host.innerHTML = markup;
     host._jbToyMarkup = markup;
+    fit();
   });
+
+  /* The top bar has fixed room. Step the strip down until no top-bar
+     control spills off the screen: full (bean, count, dots) -> mini (bean,
+     count) -> count -> none (screen-reader text only). */
+  var LEVELS = ["full", "mini", "count", "none"];
+  function barOverflows(bar) {
+    var vw = doc.documentElement ? doc.documentElement.clientWidth : 0;
+    if (!vw) return false;
+    var els = bar.querySelectorAll("a, button, .jb-momentum");
+    for (var i = 0; i < els.length; i += 1) {
+      var r = els[i].getBoundingClientRect();
+      if (r.width && (r.left < -0.5 || r.right > vw + 0.5)) return true;
+    }
+    return false;
+  }
+  var fit = safe(function () {
+    var host = hostEl();
+    var strip = host && host.querySelector ? host.querySelector(".jb-momentum") : null;
+    var bar = host && host.closest ? host.closest(".page-top") : null;
+    if (!strip || !bar) return;
+    for (var i = 0; i < LEVELS.length; i += 1) {
+      strip.setAttribute("data-fit", LEVELS[i]);
+      if (!barOverflows(bar)) return;
+    }
+  });
+  var fitTimer = null;
+  function scheduleFit() {
+    if (fitTimer) root.clearTimeout(fitTimer);
+    fitTimer = root.setTimeout(function () { fitTimer = null; fit(); }, 120);
+  }
 
   var onWrite = safe(function () {
     var now = Date.now();
@@ -178,6 +211,8 @@
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(schedule).observe(doc.body, { childList: true, subtree: true });
     }
+    if (typeof root.addEventListener === "function") root.addEventListener("resize", scheduleFit);
+    if (doc.fonts && doc.fonts.ready && typeof doc.fonts.ready.then === "function") doc.fonts.ready.then(fit);
     // Day rollover: recheck once a minute (cheap: one storage read).
     if (typeof root.setInterval === "function") root.setInterval(render, 60000);
     render();
@@ -194,6 +229,7 @@
     view: view,
     html: html,
     render: render,
+    fit: fit,
     _onWrite: onWrite,
     storeKey: STORE,
   };
