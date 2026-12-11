@@ -407,3 +407,28 @@ describe("dossier work area", () => {
     assert.doesNotMatch(applied, /class="case__tab-label">Application prep/);
   });
 });
+
+describe("follow-up date stays safe (PR172-B1)", () => {
+  it("should send Open notes to the notes field, not the date, when a follow-up exists", () => {
+    const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, undefined, {
+      stage: "applied", appliedAt: "2026-12-08", followUpDate: "2026-12-18",
+    }));
+    const next = html.match(/class="case__next"[\s\S]*?<\/header>/)[0];
+    assert.match(next, /data-case-notes>Open notes/);
+    assert.doesNotMatch(next, /data-case-note-field/);
+  });
+
+  it("should show a Sheet date like 12/18/2026 in the date input as 2026-12-18", () => {
+    const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, undefined, {
+      stage: "applied", followUpDate: "12/18/2026",
+    }));
+    assert.match(html, /data-field="followupAt" type="date" data-original="2026-12-18" value="2026-12-18"/);
+  });
+
+  it("should keep a date the input can't show out of the input and mark it unparsed", () => {
+    const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, undefined, {
+      stage: "applied", followUpDate: "next Tuesday-ish",
+    }));
+    assert.match(html, /data-field="followupAt" type="date" data-original="" value="" data-unparsed="next Tuesday-ish"/);
+  });
+});

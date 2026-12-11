@@ -780,6 +780,20 @@
     };
   }
 
+  /* A native date input only shows YYYY-MM-DD. A Sheet value like
+     "12/18/2026" is converted; one it can't read stays out of the input so
+     an untouched field never looks like a cleared date. */
+  function isoDateOrEmpty(value) {
+    var v = String(value == null ? "" : value).trim();
+    if (!v) return "";
+    if (/^\d{4}-\d{2}-\d{2}$/.test(v)) return v;
+    var m = v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (m) return m[3] + "-" + ("0" + m[1]).slice(-2) + "-" + ("0" + m[2]).slice(-2);
+    var d = new Date(v);
+    if (isNaN(d.getTime())) return "";
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  }
+
   function wfNext(m, s) {
     var tab = function (target, label, extra) { return '<button type="button" class="case__btn case__btn--primary" data-case-tab="' + target + '"' + (extra || "") + ">" + esc(label) + "</button>"; };
     if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
@@ -791,7 +805,7 @@
     if (status === "applied") {
       if (people.replied === "Yes") return { copy: "Review the employer’s reply and record what happens next.", action: notes("Open notes") };
       var followUp = dateWords(people.followUpAt);
-      return { copy: followUp ? "Follow up " + followUp + " if you haven’t heard back." : "Watch for a reply. Set a follow-up date so this doesn’t get lost.", action: notes(followUp ? "Open notes" : "Set follow-up", "followupAt") };
+      return { copy: followUp ? "Follow up " + followUp + " if you haven’t heard back." : "Watch for a reply. Set a follow-up date so this doesn’t get lost.", action: followUp ? notes("Open notes") : notes("Set follow-up", "followupAt") };
     }
     if (status === "phone-screen" || status === "interviewing") return { copy: "Capture the time, who you’ll meet, and what you want to ask.", action: notes("Add interview notes") };
     if (status === "offer") return { copy: "Write down the terms, response deadline, and anything you want to negotiate.", action: notes("Review offer notes") };
@@ -1729,7 +1743,7 @@
       /* Spec §3.7: the native date control stays, but its raw mm/dd/yyyy
          never reads as content — a Not-set sibling shows only while the
          input's value is empty (see the .case__date CSS rule). */
-      ledgerRow("Follow-up", '<span class="case__date"><input class="case__v case__v--edit" data-action="edit-field" data-field="followupAt" type="date" data-original="' + attr(p.followUpAt) + '" value="' + attr(p.followUpAt) + '" aria-label="Follow-up date"><span class="case__date-empty">Not set</span></span>', savedMark("followupAt")) +
+      ledgerRow("Follow-up", '<span class="case__date"><input class="case__v case__v--edit" data-action="edit-field" data-field="followupAt" type="date" data-original="' + attr(isoDateOrEmpty(p.followUpAt)) + '" value="' + attr(isoDateOrEmpty(p.followUpAt)) + '"' + (p.followUpAt && !isoDateOrEmpty(p.followUpAt) ? ' data-unparsed="' + attr(p.followUpAt) + '"' : "") + ' aria-label="Follow-up date"><span class="case__date-empty">Not set</span></span>', savedMark("followupAt")) +
     "</dl></section>";
   }
 

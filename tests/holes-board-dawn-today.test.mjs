@@ -249,7 +249,12 @@ describe("BRIEF-MOVES · Let these go writes to the job it rendered, settled by 
     d.window.JobBored = { getPipelineJobs: () => state.rows };
     d.window.JobBoredApp = {
       sheetsWrite: {
-        jobRefAt: (i) => (state.rows[i] ? { job: state.rows[i], key: `link::${state.rows[i].link}`, sid: "s1" } : null),
+        jobRefAt: (i) => {
+          const r = state.rows[i];
+          if (!r) return null;
+          // sheets-writeback's target: a dossier role id wins the key, link/title/company ride along.
+          return { job: r, key: r.roleId || `link::${r.link}`, sid: "s1", link: r.link, title: r.title.toLowerCase(), company: r.company.toLowerCase() };
+        },
         sheetsValuesGet: () => Promise.resolve({ values: (state.sheet || state.rows).map(cellsOf) }),
         indexOfJobRef: (ref) => state.rows.indexOf(ref.job),
         applyCells: (patches, opts) => {
@@ -409,6 +414,17 @@ describe("BRIEF-MOVES · Let these go writes to the job it rendered, settled by 
     await settle(d);
     assert.equal(state.cellWrites.length, 0);
     assert.match(d.region.textContent, /follow-up date in your Sheet now/);
+  });
+
+  it("should find a role whose key is a dossier role id by its link in the Sheet (PR172-B2)", async () => {
+    const d = mountDawn({ letGo: { items: [item("0", "Acme")], total: 1, thresholdDays: 30 } });
+    const state = pipeline(d, [{ ...acme(), roleId: "manual:role-1" }]);
+    const calls = withAdapter(d, state, { ok: true });
+    emit(d, "jb:pipeline:rendered");
+    d.region.querySelector('[data-letgo-id="close:0"]').click();
+    await settle(d);
+    assert.equal(calls.moves.length, 1, "the check found the row and the move ran");
+    assert.doesNotMatch(d.region.textContent, /no longer in your Sheet/);
   });
 
   it("should offer no one-tap action on a posting listed twice", () => {

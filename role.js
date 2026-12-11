@@ -439,6 +439,9 @@
       var original = input.getAttribute("data-original") || "";
       var value = input.value.trim();
       if (value === original) return;
+      /* A date the input couldn't show (data-unparsed) reads as "", so an
+         untouched field must not clear it in the Sheet. */
+      if (!value && input.getAttribute("data-unparsed")) return;
       dispatch("jb:role:writeback", { jobKey: jobKey, field: field, value: value });
       /* Re-seed the baseline so a date input's change + blur pair — or any
          second commit before the next render — cannot write twice. */
