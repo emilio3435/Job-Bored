@@ -9,9 +9,23 @@
       name="description"
       content="Terms of service for the JobBored app at jobbored.elioai.app."
     />
+    <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
+         the first stylesheet paints, so Night shift never flashes Paper.
+         Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("jb-theme");
+          var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.setAttribute("data-theme", "night");
+        } catch (e) { /* storage blocked: Paper */ }
+      })();
+    </script>
     <link rel="stylesheet" href="vendor/fonts/fonts.css" />
     <link rel="stylesheet" href="tokens-v2.css" />
     <link rel="stylesheet" href="css/legal.css" />
+    <script src="jb-theme.js" defer></script>
+    <script src="jb-bean.js" defer></script>
   </head>
   <body class="legal">
     <header class="legal__bar">

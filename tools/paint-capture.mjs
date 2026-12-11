@@ -711,7 +711,7 @@ async function captureOne(browser, surface, width, opts) {
     viewport,
     deviceScaleFactor: 1,
     reducedMotion: "reduce",
-    colorScheme: "light",
+    colorScheme: opts.theme === "night" ? "dark" : "light",
     locale: "en-US",
     timezoneId: TIMEZONE,
   });
@@ -724,7 +724,9 @@ async function captureOne(browser, surface, width, opts) {
     if (opts.theme) {
       await page.addInitScript((theme) => {
         try { window.localStorage.setItem("jb-theme", theme); } catch { /* storage blocked */ }
-        document.documentElement.dataset.theme = theme;
+        // Same attribute the pre-paint snippet and jb-theme.js set: only
+        // Night shift writes it; Paper is the attribute's absence.
+        if (theme === "night") document.documentElement.dataset.theme = "night";
       }, opts.theme);
     }
     const result = (await withTimeout(surface.run(page, ctx), 60_000, surface.id)) || {};

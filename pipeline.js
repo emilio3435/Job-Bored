@@ -1469,6 +1469,7 @@
       '    </div>',
       '  </div>',
       '  <div class="pipe-tool__actions">',
+      '    <div class="pipe-tool__density" data-jb-host="density"></div>',
       '    <div class="pipe-tool__view" role="group" aria-label="Pipeline layout">',
       '      <button type="button" class="pipe-tool__chip pipe-tool__chip--view" data-pipeline-view="board" aria-pressed="' + (resolveView(state) === "board" ? "true" : "false") + '">Board</button>',
       '      <button type="button" class="pipe-tool__chip pipe-tool__chip--view" data-pipeline-view="list" aria-pressed="' + (resolveView(state) === "list" ? "true" : "false") + '">List</button>',

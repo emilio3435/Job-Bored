@@ -141,15 +141,15 @@ body.jb-v2 .jb-mono {
   50% { opacity: 0.35; transform: scale(0.72); }
 }
 @keyframes jb-run-flash-ok {
-  0% { background: rgba(89, 203, 137, 0.4); }
+  0% { background: color-mix(in srgb, var(--jb-mint) 40%, transparent); }
   100% { background: var(--surface, transparent); }
 }
 @keyframes jb-run-flash-warn {
-  0% { background: rgba(234, 179, 8, 0.4); }
+  0% { background: color-mix(in srgb, var(--jb-amber) 40%, transparent); }
   100% { background: var(--surface, transparent); }
 }
 @keyframes jb-run-flash-fail {
-  0% { background: rgba(239, 68, 68, 0.4); }
+  0% { background: color-mix(in srgb, var(--jb-err) 40%, transparent); }
   100% { background: var(--surface, transparent); }
 }
 /* UXD-FE: syncDiscoveryLiveProgress() sets data-run-health from the live
@@ -179,7 +179,7 @@ body.jb-v2 .jb-mono {
    non-terminal phase whose worker heartbeat is >10min old renders
    STALLED? instead of an eternally climbing DRAFTING timer. */
 .mq__phase[data-phase="stalled"] {
-  background: rgba(192, 76, 76, 0.14);
-  border-color: rgba(192, 76, 76, 0.5);
+  background: var(--jb-err-bg);
+  border-color: color-mix(in srgb, var(--jb-err) 50%, transparent);
   color: var(--jb-err);
 }

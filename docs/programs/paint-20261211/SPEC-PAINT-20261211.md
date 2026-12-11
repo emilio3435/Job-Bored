@@ -54,7 +54,7 @@ Paper theme (`:root`):
 | `--jb-line-soft` | `#E8E1CF` | `#E5DFCC` |
 | `--jb-ink` | `#10242E` | `#1B2B33` |
 | `--jb-ink-2` | `#3A5566` | same |
-| `--jb-ink-3` | `#587080` | same |
+| `--jb-ink-3` | `#546C7C` (F0: darkened from `#587080` by the smallest step that reaches 4.5:1 on `paper-3`) | `#587080` |
 | `--jb-navy` | `#003851` | `#0E3A4E` |
 | `--jb-mint` | `#59CB89` | `#5FCB8E` |
 | `--jb-mint-hover` | `#4CC07E` | `#52C184` |
@@ -87,7 +87,7 @@ Night shift (`:root[data-theme="night"]`): paper and navy swap, mint does the pr
 | `--jb-violet` / `-soft` / `-ink` | `#A98BFF` / `#2C2A5C` / `#C9B8FF` |
 | `--jb-action` | `var(--jb-mint)` |
 | `--jb-on-action` | `#06283A` |
-| `--jb-edge` | `#03131B` |
+| `--jb-edge` | `#5A7F93` (F0: `#03131B` measured 1.26:1 on Night paper; the kickoff's 3:1 non-text floor needs a lighter edge, 3.5:1. The solid shadow stays dark via `--jb-shade`.) |
 | `--jb-shade` | `2, 12, 18` |
 | `--jb-gloss` | `rgba(255,255,255,.12)` |
 
@@ -96,7 +96,7 @@ Rules:
 - Status, stage and fit tokens get night values chosen by lane F0 so text on its tint passes 4.5:1 in both themes. Every text pairing keeps the existing floors in `DESIGN.md` (ink-3 is the floor for text; text on mint is dark, never white).
 - **`--jb-on-accent` is its own dark primitive, `#06283A`, in both themes.** Today it aliases navy; left as an alias, the Night flip would put cream on mint at 1.8:1.
 - **Navy has two jobs and F0 separates them.** `--jb-navy` is the *foreground* role (headlines, text, icons) and flips to cream in Night. Fills use `--jb-action` (navy in Paper, mint in Night) paired with `--jb-on-action`. F0 adds `--jb-navy-fill` as an alias of `--jb-action` for legacy fill uses and audits `style.css`'s legacy aliases (`--navy`, `--accent` …) so each resolves to the right role; where one legacy alias is used both ways (for example `--navy` in `role-case.css`), the owning lane splits the uses.
-- `--jb-ink-3` on `--jb-paper-3` measures 4.25:1 in Paper with the values above. F0 may darken `--jb-ink-3` by the smallest step that reaches 4.5:1 on `paper-3` and records the final value here and in `DESIGN.md`.
+- `--jb-ink-3` on `--jb-paper-3` measured 4.25:1 in Paper with `#587080`. F0 darkened it to `#546C7C` (4.51:1 on `paper-3`), recorded here and in `DESIGN.md`.
 - The dossier's separate palette (`--jb-dossier-*`, `--jb-parchment*`, `--jb-crimson`, `--jb-workshop-*`) becomes aliases of the main palette: one navy, one paper.
 - No rainbow. Stage colours stay on stage dots and thin rails; they do not tint whole cards.
 
