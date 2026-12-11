@@ -42,7 +42,7 @@ export const SERPAPI_GOOGLE_JOBS_SOURCE_ID =
 export const SERPAPI_GOOGLE_JOBS_SOURCE_LABEL = "Google Jobs (SerpApi)";
 
 const SERPAPI_ENDPOINT = "https://serpapi.com/search.json";
-const DEFAULT_MAX_QUERIES_PER_RUN = 5;
+const DEFAULT_MAX_QUERIES_PER_RUN = 8;
 const DEFAULT_QUERY_TIMEOUT_MS = 20_000;
 const DEFAULT_RESULTS_PER_QUERY = 20;
 
@@ -215,21 +215,30 @@ function buildQueries(
   const maxQueries = Math.max(1, options.maxQueriesPerRun || DEFAULT_MAX_QUERIES_PER_RUN);
   const locationSuffix = buildLocationSuffix(profile);
   const includeKeywords = normalizeQueryKeywords(profile.includeKeywords || []);
-  let roles = expandRoleCandidates(profile.targetRoles || []);
-  if (roles.length === 0 && includeKeywords.length > 0) {
-    roles = deriveRolesFromKeywords(includeKeywords);
+  let groups = expandRoleGroups(profile.targetRoles || [], profile.seniority || "");
+  if (groups.length === 0 && includeKeywords.length > 0) {
+    groups = deriveRolesFromKeywords(includeKeywords).map((role) => [role]);
   }
-  if (roles.length === 0) return [];
-  const queries: string[] = [];
+  if (groups.length === 0) return [];
+  // Stage 2a: one query list per target title (its own ladder first, then
+  // its adjacent titles), rotated by the daily seed, then taken round-robin,
+  // so every target title is searched every run. Before, the first title's
+  // ladder filled every slot.
+  const perRole: string[][] = [];
+  let queries: string[] = [];
+  const seen = new Set<string>();
   const pushQuery = (value: string) => {
     const query = String(value || "").trim();
     if (!query) return;
     const key = query.toLowerCase();
-    if (queries.some((existing) => existing.toLowerCase() === key)) return;
+    if (seen.has(key)) return;
+    seen.add(key);
     queries.push(query);
   };
 
-  for (const role of roles) {
+  for (const group of groups) {
+    queries = [];
+    for (const role of group) {
     const broadenedRole = broadenRoleQuery(role);
     const keywordFocus = includeKeywords.slice(0, 2);
     const seniority = normalizeSeniority(profile.seniority || "");
@@ -265,7 +274,7 @@ function buildQueries(
       if (!locationLooksRemote(locationSuffix)) {
         pushQuery(`${role} remote`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority)) {
+      if (seniority && !role.toLowerCase().includes(seniority.toLowerCase())) {
         pushQuery(`${seniority} ${role} ${locationSuffix}`);
       }
     } else {
@@ -284,15 +293,26 @@ function buildQueries(
         pushQuery(`${role} ${keyword} remote`);
         pushQuery(`${role} ${keyword}`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority)) {
+      if (seniority && !role.toLowerCase().includes(seniority.toLowerCase())) {
         pushQuery(`${seniority} ${role} remote`);
       }
     }
-    if (queries.length >= Math.max(maxQueries * 2, maxQueries)) break;
+    }
+    if (queries.length) perRole.push(applySeededQueryOrder(queries, options.querySeed));
   }
 
-  const ordered = applySeededQueryOrder(queries, options.querySeed);
-  return ordered.slice(0, maxQueries);
+  const out: string[] = [];
+  for (let index = 0; out.length < maxQueries; index += 1) {
+    let added = false;
+    for (const list of perRole) {
+      if (index < list.length && out.length < maxQueries) {
+        out.push(list[index]);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
 }
 
 function broadenRoleQuery(role: string): string {
@@ -333,7 +353,44 @@ function buildLocationSuffix(
   return locations.join(" OR ");
 }
 
-function expandRoleCandidates(inputRoles: string[]): string[] {
+/** Director, head, VP or C-level: adjacent titles stay at that level. */
+function isLeadershipSeniority(seniority: string): boolean {
+  return /\b(director|head|vp|vice president|chief|c[-_ ]?level)\b/i.test(String(seniority || ""));
+}
+
+const LEADERSHIP_GROWTH_ADJACENTS = [
+  "Head of Growth",
+  "Director of Performance Marketing",
+  "Director of Growth Marketing",
+  "Director of Demand Generation",
+  "Director of User Acquisition",
+];
+
+/**
+ * One group per target title: the title, then adjacent titles not already
+ * covered. Stage 2a: for a director/head/VP profile the growth adjacents
+ * stay at that level (before, a director was searched as "Growth Marketing
+ * Manager").
+ */
+export function expandRoleGroups(inputRoles: string[], seniority = ""): string[][] {
+  const roles = inputRoles.map((value) => String(value || "").trim()).filter(Boolean);
+  const claimed = new Set(roles.map((role) => role.toLowerCase()));
+  return roles.map((role) => {
+    const group = [role];
+    for (const adjacent of expandRoleCandidates([role], seniority).slice(1)) {
+      const key = adjacent.toLowerCase();
+      if (claimed.has(key)) continue;
+      claimed.add(key);
+      group.push(adjacent);
+    }
+    return group;
+  });
+}
+
+/**
+ * The user's own target titles first, then adjacent titles (flat).
+ */
+export function expandRoleCandidates(inputRoles: string[], seniority = ""): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const push = (value: string) => {
@@ -344,11 +401,16 @@ function expandRoleCandidates(inputRoles: string[]): string[] {
     seen.add(key);
     out.push(next);
   };
-  for (const value of inputRoles) {
-    const role = String(value || "").trim();
-    if (!role) continue;
-    push(role);
+  const roles = inputRoles.map((value) => String(value || "").trim()).filter(Boolean);
+  for (const role of roles) push(role);
+  const leadership =
+    isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
+  for (const role of roles) {
     const normalized = role.toLowerCase();
+    if (leadership && /growth|performance marketing|demand gen|acquisition|paid (social|search|media)/.test(normalized)) {
+      for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
+      continue;
+    }
     if (normalized.includes("growth marketing")) {
       push("Performance Marketing Manager");
       push("Demand Generation Manager");
