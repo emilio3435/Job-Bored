@@ -15,7 +15,7 @@ const lead = (overrides: Record<string, unknown> = {}) =>
     title: "Director of Growth Marketing",
     matchScore: 8,
     fitScore: 7,
-    metadata: { sourceQuery: "Director of Growth Marketing remote" },
+    metadata: { sourceQuery: "SerpApi Google Jobs:https://boards.greenhouse.io/acme/jobs/5001", searchQuery: "Director of Growth Marketing remote" },
     ...overrides,
   }) as any;
 
@@ -27,14 +27,14 @@ const row = (overrides: Record<string, unknown>) =>
 
 test("2e: the line names the match, fit, remote status and where it was found", () => {
   assert.equal(
-    buildWhyPickedLine(lead(), "remote", { hasTargetRoles: true }),
+    buildWhyPickedLine(lead(), "remote", { matchesTargetRoles: true }),
     'Why picked: matches your target roles (Search Match 8/10); profile fit 7/10; remote; found via Google Jobs searching "Director of Growth Marketing remote".',
   );
 });
 
 test("2e: unknown remote reads 'remote not stated'; missing scores are left out", () => {
   assert.equal(
-    buildWhyPickedLine(lead({ matchScore: null, fitScore: null, sourceId: "greenhouse", metadata: {} }), "unknown", { hasTargetRoles: true }),
+    buildWhyPickedLine(lead({ matchScore: null, fitScore: null, sourceId: "greenhouse", metadata: {} }), "unknown", { matchesTargetRoles: true }),
     "Why picked: matches your target roles; remote not stated; found via the company's Greenhouse board.",
   );
 });
@@ -44,7 +44,7 @@ test("2e: no role-match claim without target roles, and a board URL is not a sea
     buildWhyPickedLine(
       lead({ title: "Warehouse Associate", matchScore: 10, fitScore: null, sourceId: "greenhouse", metadata: { sourceQuery: "https://boards.greenhouse.io/acme" } }),
       "onsite",
-      { hasTargetRoles: false },
+      { matchesTargetRoles: false },
     ),
     "Why picked: Search Match 10/10; on-site; found via the company's Greenhouse board.",
   );
@@ -72,7 +72,7 @@ test("2c: Work Mode comes from the posting, not generated fit-assessment prose (
 });
 
 test("2e: never starts with the cleanup stamp, and Notes stays preserve on re-discovery", () => {
-  assert.doesNotMatch(buildWhyPickedLine(lead(), "remote", { hasTargetRoles: true }), /^\[JobBored \d{4}-\d{2}-\d{2}\]/);
+  assert.doesNotMatch(buildWhyPickedLine(lead(), "remote", { matchesTargetRoles: true }), /^\[JobBored \d{4}-\d{2}-\d{2}\]/);
   const schema = JSON.parse(
     readFileSync(new URL("../../../../schemas/pipeline-row.v1.json", import.meta.url), "utf8"),
   );

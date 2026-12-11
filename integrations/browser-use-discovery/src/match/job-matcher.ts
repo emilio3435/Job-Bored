@@ -42,6 +42,8 @@ type RoleFamilyRule = {
   titleOnly?: boolean;
   /** A title matching this is never in the family through this rule. */
   excludeTitle?: RegExp;
+  /** The title must match this for the rule to apply. */
+  requireTitle?: RegExp;
   patterns: string[];
 };
 
@@ -71,7 +73,11 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
     titleOnly: true,
     // r2 B18: "Director of Growth Equity" is finance and "Paid Social
     // Intern" is not a director's role; neither joins through an adjacent.
-    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets)\b/,
+    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets|finance)\b/,
+    // Sol r3 B18: the adjacents are leadership titles. "Paid Search
+    // Specialist", "Paid Social Associate" or "Digital Marketing
+    // Coordinator" do not join a director's family through them.
+    requireTitle: /\b(director|head|vp|vice president|chief|svp|evp|lead)\b/,
     patterns: [
       "head of growth",
       "vp of growth",
@@ -842,6 +848,7 @@ export function inferRoleFamilies(
   for (const rule of ROLE_FAMILY_RULES) {
     const text = rule.titleOnly ? titleHaystack : haystack;
     if (rule.excludeTitle && rule.excludeTitle.test(titleHaystack)) continue;
+    if (rule.requireTitle && !rule.requireTitle.test(titleHaystack)) continue;
     if (!out.includes(rule.id) && rule.patterns.some((pattern) => text.includes(pattern))) {
       out.push(rule.id);
     }
@@ -882,20 +889,37 @@ export function isLocationLikeTitleSegment(segment: string): boolean {
   // A role word means the segment is part of the job: "Global Performance
   // Marketing", "Performance Marketing, Paid Media" (review r1 B8).
   if (ROLE_WORD_PATTERN.test(text)) return false;
-  // Every word must be a place, a work mode, a 2-3 letter region code
-  // ("TX", "US") or filler: "Austin, TX" and "Remote/Worldwide" are places;
-  // "Privacy, Compliance" is not, comma or no comma (r2 B8).
+  // "City, ST" is a place even when the city is not in the list below:
+  // "Clinical Analyst - San Diego, CA" must not score "San Diego" as part of
+  // the role (verify-round B8).
+  const cityState = text.match(/^([A-Za-z][A-Za-z .'-]*),\s*([A-Za-z]{2,3})$/);
+  if (cityState && REGION_CODES.has(cityState[2].toUpperCase()) && cityState[2] === cityState[2].toUpperCase()) {
+    return true;
+  }
+  // Otherwise every word must be a listed place, a work mode, a known region
+  // code ("TX", "US"; not any capitalised word like "SEO") or filler.
   const rest = text
     .replace(PLACE_PATTERN, " ")
-    .replace(/\b[A-Z]{2,3}\b/g, " ")
+    .replace(/\b[A-Z]{2,3}\b/g, (code) => (REGION_CODES.has(code) ? " " : code))
     .replace(/\b(only|based|fully|and|or|in|the|of)\b/gi, " ")
     .replace(/[\d%,/|&.()+\s-]+/g, "");
-  return rest.length === 0 && PLACE_OR_CODE_PATTERN.test(text);
+  if (rest.length > 0) return false;
+  PLACE_PATTERN.lastIndex = 0;
+  return (
+    new RegExp(PLACE_PATTERN.source, "i").test(text) ||
+    (text.match(/\b[A-Z]{2,3}\b/g) || []).some((code) => REGION_CODES.has(code))
+  );
 }
 
 const PLACE_PATTERN =
   /\b(remote|hybrid|on-?site|in[- ]office|anywhere|worldwide|global|usa?|united states|u\.s\.|uk|united kingdom|canada|emea|apac|latam|europe|americas|north america|nyc|new york|san francisco|sf bay area|bay area|london|toronto|chicago|los angeles|seattle|austin|boston|denver|atlanta|miami|dallas)\b/gi;
-const PLACE_OR_CODE_PATTERN = new RegExp(`${PLACE_PATTERN.source}|\\b[A-Z]{2,3}\\b`, "i");
+// US states and DC, plus the country and region codes job titles use.
+const REGION_CODES = new Set(
+  (
+    "AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC " +
+    "US USA UK EU UAE EMEA APAC LATAM AMER NA ANZ"
+  ).split(" "),
+);
 
 /**
  * The title without a trailing location: "Senior Director - Performance

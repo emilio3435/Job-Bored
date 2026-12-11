@@ -54,3 +54,19 @@ test("2c: flagged leads rank after every confirmed-remote lead, then by fit", ()
     ["Director, Paid Social", "Director of Growth", "Head of Growth", "VP Marketing"],
   );
 });
+
+test("2c: a listing that denies remote in any common wording is rejected, not flagged (r3 B4)", async () => {
+  const { runPreFilter } = await import("../../../../server/shared/listing-prefilter.mjs");
+  const remoteOnly = { hardConstraints: { workMode: "remote_only" } } as any;
+  for (const text of [
+    "This position cannot be performed remotely.",
+    "This is not a work-from-home position.",
+    "This is not a remote position.",
+    "No telecommuting.",
+  ]) {
+    const result = runPreFilter({ title: "Director of Growth", descriptionText: text } as any, remoteOnly);
+    assert.equal(result.pass, false, text);
+  }
+  const unstated = runPreFilter({ title: "Director of Growth", descriptionText: "Own paid media campaigns." } as any, remoteOnly);
+  assert.deepEqual(unstated, { pass: true, flags: ["remote_not_stated"] });
+});

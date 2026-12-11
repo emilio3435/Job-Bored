@@ -326,6 +326,36 @@ test("normalizeLeadWithDiagnostics still rejects a listing that says hybrid unde
   assert.match(result.rejection?.detail || "", /remotePolicy="remote"/);
 });
 
+test("normalizeLeadWithDiagnostics records the query a search source ran, not the posting URL (r3 B19)", async () => {
+  const run = makeRun({
+    companies: [],
+    includeKeywords: [],
+    targetRoles: ["Director of Performance Marketing"],
+    locations: [],
+    remotePolicy: "",
+    seniority: "",
+  });
+  const base = {
+    title: "Director of Performance Marketing",
+    company: "Acme",
+    location: "Remote",
+    url: "https://boards.greenhouse.io/acme/jobs/5001",
+    tags: [],
+  };
+  const google = await normalizeLeadWithDiagnostics(
+    { ...base, sourceId: "serpapi_google_jobs", sourceLabel: "Google Jobs (SerpApi)", metadata: { serpapiQuery: "Director of Performance Marketing remote" } } as any,
+    run,
+    { enforceRelevanceFilters: false },
+  );
+  assert.equal(google.lead?.metadata.searchQuery, "Director of Performance Marketing remote");
+  const board = await normalizeLeadWithDiagnostics(
+    { ...base, sourceId: "greenhouse", sourceLabel: "Greenhouse", metadata: { sourceQuery: "https://boards.greenhouse.io/acme" } } as any,
+    run,
+    { enforceRelevanceFilters: false },
+  );
+  assert.equal(board.lead?.metadata.searchQuery, undefined);
+});
+
 test("normalizeLead uses the matching company keyword set instead of the first company", async () => {
   const run = makeRun({
     companies: [

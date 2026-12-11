@@ -433,6 +433,7 @@ export async function normalizeLeadWithDiagnostics(
     typeof rawListing.metadata.sourceQuery === "string"
       ? normalizeWhitespace(rawListing.metadata.sourceQuery)
       : "";
+  const searchQuery = searchQueryFor(rawListing);
 
   const logoUrl = deriveLogoUrl(url, company);
   const listingFingerprint = buildLeadFingerprint({
@@ -495,6 +496,7 @@ export async function normalizeLeadWithDiagnostics(
         runId: run.runId,
         variationKey: run.request.variationKey,
         sourceQuery: sourceQuery || `${rawListing.sourceLabel}:${url}`,
+        ...(searchQuery ? { searchQuery } : {}),
         providerType: rawListing.providerType,
         externalJobId: listingFingerprint.externalJobId || undefined,
         canonicalUrl: listingFingerprint.canonicalUrl || undefined,
@@ -790,6 +792,26 @@ export function remoteNotStatedPasses(
   const bucket = inferRemoteBucket(listing);
   if (bucket === "remote") return true;
   return bucket === "unknown" && !deniesRemote(listing);
+}
+
+/**
+ * The words a search source actually searched for: Google Jobs records it as
+ * `serpapiQuery`; web search joins its queries and the page URL with " | ".
+ * Company boards have none (their sourceQuery is the board URL). Used only to
+ * explain a pick in Notes (Sol r3 B19).
+ */
+function searchQueryFor(rawListing: RawListing): string {
+  const metadata = (rawListing.metadata || {}) as Record<string, unknown>;
+  if (typeof metadata.serpapiQuery === "string" && metadata.serpapiQuery.trim()) {
+    return normalizeWhitespace(metadata.serpapiQuery);
+  }
+  if (rawListing.sourceId !== "grounded_web" || typeof metadata.sourceQuery !== "string") return "";
+  return (
+    metadata.sourceQuery
+      .split(" | ")
+      .map((part) => normalizeWhitespace(part))
+      .find((part) => part && !/^https?:\/\//i.test(part) && !/^[a-z_]+:https?:/i.test(part)) || ""
+  );
 }
 
 function matchesRemotePolicy(

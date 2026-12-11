@@ -1,6 +1,6 @@
 // Stage 2d (docs/DISCOVERY-STREAMLINE-PLAN.md): the title gate stops cutting
-// role words off titles and counts adjacent growth titles. Cases are real
-// titles the Oct 3 run rejected for a performance-marketing director.
+// role words off titles, reads only true place suffixes as locations, and counts
+// leadership-level adjacent growth titles. Most cases are real Oct 3 titles.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -67,7 +67,15 @@ test("2d: role words after a dash are kept even with 'global' or a comma (r1 B8)
 
 test("2d: finance and intern titles do not join through a growth adjacent (r2 B18)", () => {
   const performanceOnly = { ...run, config: { ...run.config, targetRoles: ["Director of Performance Marketing"] } };
-  for (const title of ["Director of Growth Equity", "Paid Social Intern"]) {
+  for (const title of [
+    "Director of Growth Equity",
+    "Paid Social Intern",
+    // Sol r3 B18: below-director titles.
+    "Paid Search Specialist",
+    "Paid Social Associate",
+    "Digital Marketing Coordinator",
+    "Director of Growth Finance",
+  ]) {
     const decision = scoreListingMatch(
       { title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
       performanceOnly,
@@ -88,6 +96,18 @@ test("2d: a comma suffix is a location only when every part is a place (r2 B8)",
     { ...run, config: { ...run.config, targetRoles: ["Privacy Compliance Counsel"] } },
   );
   assert.notEqual(counsel.decision, "reject");
+});
+
+test("2d: specialty acronyms stay in the title; a City, ST suffix is a place (verify B8)", () => {
+  const withTarget = (title: string, target: string) =>
+    scoreListingMatch(
+      { title, company: "acme", location: "", url: "", sourceId: "greenhouse", tags: [] } as any,
+      { ...run, config: { ...run.config, targetRoles: [target] } },
+    ).decision;
+  assert.notEqual(withTarget("Director — SEO", "SEO Strategist"), "reject");
+  assert.equal(withTarget("Clinical Analyst - San Diego, CA", "San Diego Market Manager"), "reject");
+  assert.equal(isLocationLikeTitleSegment("SEO, SEM"), false);
+  assert.equal(isLocationLikeTitleSegment("San Diego, CA"), true);
 });
 
 test("2d: off-target titles still fail", () => {

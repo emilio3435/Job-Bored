@@ -616,7 +616,13 @@ test("Stage 2a: overlapping titles each send their own query (r2 B9)", async () 
 });
 
 test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers (r1 B10)", async () => {
-  for (const role of ["VP of Talent Acquisition", "Director of Mergers & Acquisitions", "VP of Growth Equity"]) {
+  for (const role of [
+    "VP of Talent Acquisition",
+    "Director of Mergers & Acquisitions",
+    "VP of Growth Equity",
+    "Director of Growth Finance",
+    "Director of Growth - Real Estate",
+  ]) {
     const observed = await queriesFor({ targetRoles: [role], seniority: "director" });
     assert.ok(observed.length > 0);
     // The leadership growth adjacents (Stage 2a) are not added. The older
@@ -626,5 +632,12 @@ test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers 
       `${role}: ${observed.join(" | ")}`,
     );
     assert.ok(observed.every((q) => !/^director (vp|director)\b/i.test(q)), `no doubled level: ${observed.join(" | ")}`);
+    // Verify-round B10: with no location or remote preference, the title's
+    // own ladder (bare title) is sent, as on main.
+    const noPreference = await queriesFor({ targetRoles: [role], seniority: "director", remotePolicy: "" }, "2026-12-10");
+    assert.ok(
+      noPreference.some((q) => q.toLowerCase() === role.toLowerCase()),
+      `bare title sent: ${noPreference.join(" | ")}`,
+    );
   }
 });

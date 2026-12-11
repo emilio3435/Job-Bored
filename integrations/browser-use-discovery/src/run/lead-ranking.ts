@@ -4,8 +4,8 @@ import { inferRemoteBucket } from "../../../../server/shared/listing-prefilter.m
 /**
  * Stage 2c (owner decision 2026-12-10): with a "Remote only" profile, a lead
  * that does not say whether it is remote is kept, tagged with this, and
- * ranked after every confirmed-remote lead. The tag lands in the Pipeline's
- * Tags column, so the flag is visible in the sheet and the dashboard.
+ * ranked after every confirmed-remote lead. On a new row the tag lands in the
+ * Tags column; an existing row keeps its Tags (the writer only fills an empty cell).
  */
 export const REMOTE_NOT_STATED_TAG = "Remote not stated";
 

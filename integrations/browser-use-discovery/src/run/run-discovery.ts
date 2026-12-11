@@ -79,6 +79,7 @@ import {
   validateProfileCandidate,
 } from "../profile/load-user-profile.ts";
 import {
+  inferRoleFamilies,
   scoreListingMatch,
   shouldUseAiMatcher,
   type DiscoveryMatchClient,
@@ -121,7 +122,7 @@ import {
   selectBacklogPromotions,
   type RunCandidateLedger,
 } from "./candidate-catalog.ts";
-import { compareNormalizedLeads, flagRemoteNotStated } from "./lead-ranking.ts";
+import { compareNormalizedLeads, flagRemoteNotStated, isRemoteNotStated } from "./lead-ranking.ts";
 import {
   atsBoardKey,
   atsCompanyIdentityKey,
@@ -1919,6 +1920,15 @@ export async function runDiscovery(
       suppressedByCap: companyScopedLeads.length - leadsToWrite.length,
     });
   }
+  // Sol r3 B5: under remote-only, a fresh "remote not stated" lead does not
+  // reserve a slot ahead of a confirmed-remote backlog lead. Unstated fresh
+  // leads step aside while backlog fills; they compete again below.
+  const deferUnstated =
+    effectiveWorkMode(config) === "remote_only" && config.maxLeadsPerRun > 0;
+  const deferredUnstated = deferUnstated ? leadsToWrite.filter(isRemoteNotStated) : [];
+  if (deferredUnstated.length > 0) {
+    leadsToWrite = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
+  }
   // DISCAT D3: qualified leads the cap (or the concentration limits) left out
   // are backlog; free write slots fill from earlier runs' fresh backlog.
   const selectedForWrite = new Set(leadsToWrite);
@@ -1956,6 +1966,18 @@ export async function runDiscovery(
   });
   if (backlogPromotion.leads.length > 0) {
     leadsToWrite = [...leadsToWrite, ...backlogPromotion.leads];
+  }
+  if (deferredUnstated.length > 0) {
+    // Confirmed-remote leads (fresh, then promoted) keep their slots; the
+    // remaining slots go to the best unstated leads, fresh or promoted.
+    const confirmed = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
+    const unstated = [
+      ...deferredUnstated,
+      ...leadsToWrite.filter(isRemoteNotStated),
+    ].sort(compareNormalizedLeads);
+    leadsToWrite = [...confirmed, ...unstated].slice(0, config.maxLeadsPerRun);
+  }
+  if (backlogPromotion.leads.length > 0) {
     dependencies.log?.("discovery.run.backlog_promoted", {
       runId,
       sheetId: config.sheetId,
@@ -1990,7 +2012,15 @@ export async function runDiscovery(
   throwIfRunCancelled(dependencies.abortSignal);
   // Stage 2e: these rows were chosen by this search, so the writer may
   // explain why in Notes (O). In place: the run tracks leads by identity.
-  const hasTargetRoles = (config.targetRoles || []).some((role) => String(role || "").trim());
+  const targetRoles = (config.targetRoles || []).map((role) => String(role || "").trim()).filter(Boolean);
+  const targetFamilies = new Set(targetRoles.flatMap((role) => inferRoleFamilies(role, { titleText: role })));
+  const matchesTargetRoles = (title: string) => {
+    const lower = String(title || "").toLowerCase();
+    return (
+      targetRoles.some((role) => lower.includes(role.toLowerCase())) ||
+      inferRoleFamilies(title, { titleText: title }).some((family) => targetFamilies.has(family))
+    );
+  };
   for (const lead of leadsToWrite) {
     if (!lead.metadata) continue;
     const bucket = inferRemoteBucket({
@@ -1998,7 +2028,9 @@ export async function runDiscovery(
       location: lead.location,
       title: lead.title,
     });
-    lead.metadata.whyPicked = buildWhyPickedLine(lead, bucket, { hasTargetRoles });
+    lead.metadata.whyPicked = buildWhyPickedLine(lead, bucket, {
+      matchesTargetRoles: matchesTargetRoles(String(lead.title || "")),
+    });
   }
   if (leadsToWrite.length) dependencies.checkpointSelectedLeads?.(config.sheetId, leadsToWrite);
   checkpointRunProgress("write");
@@ -2575,6 +2607,7 @@ export async function runDiscovery(
     loopCounters,
     warnings,
     config.effectiveSources,
+    lifecycleWarnings,
   );
   const logError = resolveDiscoveryRunLogError({
     status: logStatus,
@@ -4201,6 +4234,12 @@ export function classifyFailureReason(
   loopCounters: LoopCounters,
   warnings: string[],
   effectiveSources: SupportedSourceId[],
+  /**
+   * The warnings that decided the lifecycle state (advisories such as a
+   * zero-result grounded search are already left out). Only these can
+   * blame a source; defaults to `warnings`.
+   */
+  degradingWarnings: string[] = warnings,
 ): { reasonCode?: string; reasonMessage?: string; failureClass?: LoopFailureClass } {
   // Success: no failure attribution needed
   if (lifecycleState === "completed") {
@@ -4243,7 +4282,9 @@ export function classifyFailureReason(
     // Warnings the Sheet writer raised (a possible duplicate to review) are
     // not a source problem; only blame sources when one of theirs is present.
     const sheetWarnings = new Set(writeResult.warnings || []);
-    const sourceWarnings = warnings.filter(
+    // Advisories and intentional opt-outs are not source problems either
+    // (verify-round B12).
+    const sourceWarnings = degradingWarnings.filter(
       (warning) => !sheetWarnings.has(warning) && !isInformationalLifecycleWarning(warning),
     );
     return {

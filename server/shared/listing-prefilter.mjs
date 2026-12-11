@@ -182,9 +182,19 @@ export function deniesRemote(input) {
   if (normalizeRemoteBucket(input.remoteBucket) !== "unknown") return false;
   // "work-from-home" and "work from home" read the same here (r2 B4).
   const haystack = remoteHaystack(input).replace(/(?<=[a-z])-(?=[a-z])/g, " ");
-  if (!haystack || !REMOTE_LOCATION_PATTERN.test(haystack)) return false;
-  return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
+  if (!haystack) return false;
+  if (REMOTE_LOCATION_PATTERN.test(haystack)) {
+    return !REMOTE_LOCATION_PATTERN.test(stripDeniedRemoteSignals(haystack));
+  }
+  // Wording the bucket patterns do not read as remote at all ("cannot be
+  // performed remotely", "no telecommuting"): a negation a few words before
+  // it is a denial (Sol r3 B4). Only reached for an "unknown" listing, which
+  // has no positive remote signal anywhere.
+  return REMOTE_DENIAL_PATTERN.test(haystack);
 }
+
+const REMOTE_DENIAL_PATTERN =
+  /\b(?:no|not|never|cannot|can['’]?t|non|without|unable to)\b(?:\W+\w+){0,4}?\W+(?:remotely|remote|telecommut\w*|work(?:ing)? from home|wfh)\b/i;
 
 /** @param {{ location?: string, descriptionText?: string, fitAssessment?: string, title?: string }} input */
 function remoteHaystack(input) {

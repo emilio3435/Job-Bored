@@ -218,7 +218,6 @@ const SOURCE_NAMES: Record<string, string> = {
   lever: "the company's Lever board",
   ashby: "the company's Ashby board",
 };
-const SEARCH_SOURCES = new Set(["serpapi_google_jobs", "grounded_web"]);
 
 /**
  * Stage 2e (owner decision 2026-12-10): one plain line in Notes saying why a
@@ -230,15 +229,16 @@ const SEARCH_SOURCES = new Set(["serpapi_google_jobs", "grounded_web"]);
 export function buildWhyPickedLine(
   lead: NormalizedLead,
   remoteBucket: string,
-  options: { hasTargetRoles?: boolean } = {},
+  options: { matchesTargetRoles?: boolean } = {},
 ): string {
   const parts: string[] = [];
   const searchMatch =
     lead.matchScore != null && Number.isFinite(lead.matchScore)
       ? `Search Match ${Math.round(lead.matchScore)}/10`
       : "";
-  // Only claim a role match when the run had target roles to match (r2 B19).
-  if (options.hasTargetRoles) {
+  // Only claim a role match when this lead's title matches a target role
+  // (r2/r3 B19); a keyword-only hit does not.
+  if (options.matchesTargetRoles) {
     parts.push(searchMatch ? `matches your target roles (${searchMatch})` : "matches your target roles");
   } else if (searchMatch) {
     parts.push(searchMatch);
@@ -256,15 +256,10 @@ export function buildWhyPickedLine(
           : "remote not stated";
   parts.push(remote);
   const source = SOURCE_NAMES[lead.sourceId] || lead.sourceLabel || lead.sourceId || "discovery";
-  // Only search sources ran a query; a company board's sourceQuery is the
-  // board URL, not a search (r2 B19).
-  const query = SEARCH_SOURCES.has(lead.sourceId)
-    ? String(lead.metadata?.sourceQuery || "").replace(/\s+/g, " ").trim()
-    : "";
+  // Only the query a search source actually ran is named (r3 B19).
+  const query = String(lead.metadata?.searchQuery || "").replace(/\s+/g, " ").trim();
   parts.push(
-    query && query.length <= 120 && !/^https?:\/\//i.test(query)
-      ? `found via ${source} searching "${query}"`
-      : `found via ${source}`,
+    query && query.length <= 120 ? `found via ${source} searching "${query}"` : `found via ${source}`,
   );
   return `Why picked: ${parts.join("; ")}.`;
 }

@@ -744,6 +744,8 @@ export type NormalizedLead = {
      * fill) has none: there was no search behind it to explain.
      */
     whyPicked?: string;
+    /** The query a search source (Google Jobs, web search) ran; none for boards. */
+    searchQuery?: string;
   };
 };
 

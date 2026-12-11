@@ -39,7 +39,8 @@ scheduling, ship the search improvements on their own.**
 
 | What | Where | Status |
 |---|---|---|
-| Search quality for Find jobs: 2a-1 grounded web default, 2a Google Jobs by title, 2c keep-and-flag remote not stated, 2d title matcher, 2e why-picked Notes, 2f honest run labels (2g measurement tools stay off this branch, see below) | this branch, `feat/discovery-search-quality` (from main) | new review scope `discovery-search-quality` |
+| All search quality: 2a-1 grounded web default, 2a Google Jobs by title, 2c keep-and-flag remote not stated, 2d title cleaner + adjacent growth titles, 2e why-picked Notes, 2f honest run labels | this branch, `feat/discovery-search-quality-followup` (from 580e8726) | **new scope `discovery-search-followup`, 3 fresh rounds.** Carried open: r3 B4, B5, B18, B19; verify-round B8 (SEO read as a region code; a city left in the title), B10 (finance growth titles), B12 (advisory + duplicate warning) |
+| Narrowed release attempt | `feat/discovery-search-quality` (24054daf) | superseded: verification round BLOCKED (B8, B10, B12); Emilio folded everything into the follow-up (2026-12-10). Not to be merged. |
 | Stage 1: profile-driven scheduled runs, launchd retirement, one-sheet rule; plus scheduled-run parts of Stage 2 (runner sends `mergedUserProfile`, 2b `companyScope`) | `fix/discovery-streamline` (837e1ef0) and `feat/discovery-better-leads` | deferred to the scheduling program; carried open ids listed above |
 | Desktop daily timer, day record, status UI | `feat/desktop-daily-timer` (31bcea16) | deferred to the scheduling program; carries v2-B3, v2-B4, v2-B12, v2-B14, v2-B16, v2-B17, v2-B18, B14/B18 as open |
 
@@ -100,6 +101,41 @@ B13, B14 removed; B7, B11 and the changelog wording fixed. Repairs:
 | B19 | fixed | The run builds the Notes line (`metadata.whyPicked`) with its config: no role-match claim without target roles; only Google Jobs/web search name a query. |
 | B12 | fixed | Informational warnings (intentional opt-outs) are not counted as source problems. |
 | Ship-later: measurement wording | fixed | See qualifier in the 2g entry. |
+
+Round 3 (final) on 580e8726: BLOCK, 4 blocking (B4 "cannot be performed
+remotely" admitted as unstated; B5 a fresh unstated lead takes the last slot
+from a confirmed-remote backlog lead; B18 below-director titles reach a
+director's Pipeline through the adjacent title list; B19 Notes name the
+posting URL as the Google Jobs query, and claim a role match for a
+keyword-only hit), 5 ship-later, 1 nit. Fixed/confirmed: B1-B3, B6, B7,
+B8, B9, B10, B11, B12, B13-B17.
+
+**Emilio's decision (2026-12-10): defer the three features behind the open
+findings, ship the rest.** The narrowed release removes 2c (remote-only
+returns to main's rule: unstated listings are dropped), the 2d adjacent
+growth-title list, and 2e (Notes line). Files for those features are main's
+versions again; the follow-up branch `feat/discovery-search-quality-followup`
+at 580e8726 holds them with every repair so far. Kept: 2a-1, 2a (B9, B10
+repairs), 2d title cleaner (B8 repair) and AI-prompt wording, 2f (B12
+repair). Next: one Sol verification round on the narrowed revision.
+
+Verification round on the narrowed revision 24054daf: BLOCK, 3 blocking
+(B8 `Director — SEO` loses "SEO" as a region code, and `Clinical Analyst -
+San Diego, CA` keeps the city and matches a "San Diego Market Manager"
+target; B10 `Director of Growth Finance` gets marketing queries; B12 a
+grounded-search zero-result advisory plus a Sheet duplicate warning reads
+`source_degraded`). **Emilio's decision (2026-12-10): ship nothing now; fold
+the narrowed release and the deferred features into one follow-up scope
+`discovery-search-followup` with 3 fresh rounds on
+`feat/discovery-search-quality-followup`.**
+
+### Sol ledger, scope `discovery-search-followup`
+
+Carried open at start: B4, B5, B18, B19 (from r3 on 580e8726) and B8, B10,
+B12 (from the verification round). Also carried as ship-later: r3 notes
+(peripheral query expansion, legacy remote-policy backlog, older backlog
+rows with fit-prose remote, `Director - SEO, SEM`, "This is a work-from-home
+position" read as unstated, ranking-comment nit).
 
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for

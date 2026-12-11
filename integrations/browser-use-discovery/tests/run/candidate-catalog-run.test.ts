@@ -655,6 +655,41 @@ test("2c: remotePolicy remote without a structured profile still rejects hybrid 
   }
 });
 
+test("2c: a fresh unstated lead does not take the last slot from a confirmed-remote backlog lead (r3 B5)", async () => {
+  const { store, close } = openStore();
+  try {
+    const remoteRun = {
+      storedConfig: { remotePolicy: "remote", locations: [] },
+      request: {
+        discoveryProfile: { targetRoles: "Backend Engineer", keywordsInclude: "node", sourcePreset: "ats_only", remotePolicy: "remote" },
+      },
+    };
+    // Run 1: two confirmed-remote leads, one slot -> one written, one backlog.
+    const first = makeRun({
+      listings: [listing("Acme", "Backend Engineer", "1"), listing("Globex", "Backend Engineer", "2")],
+      store,
+      maxLeadsPerRun: 1,
+      ...remoteRun,
+    });
+    await first.run();
+    assert.equal(first.written.length, 1);
+    const backlogCompany = first.written[0].company === "Acme" ? "Globex" : "Acme";
+    // Run 2: only a fresh unstated lead; the backlog's confirmed-remote lead wins the slot.
+    const second = makeRun({
+      listings: [
+        { ...listing("Initech", "Backend Engineer", "3", "Build node typescript services for AI marketing and adtech sales."), location: "Austin, TX" } as Listing,
+      ],
+      store,
+      maxLeadsPerRun: 1,
+      ...remoteRun,
+    });
+    await second.run();
+    assert.deepEqual(second.written.map((lead) => lead.company), [backlogCompany]);
+  } finally {
+    close();
+  }
+});
+
 test("should write novel leads before re-sighted written ones so backlog drains", async () => {
   const { raw, store, close } = openStore();
   try {
