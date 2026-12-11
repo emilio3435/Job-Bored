@@ -443,8 +443,9 @@ export function expandRoleCandidates(inputRoles: string[], seniority = ""): stri
   const leadership =
     isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
   for (const role of roles) {
-    const normalized = role.toLowerCase();
-    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate/.test(normalized)) {
+    // "Real-Estate", "M & A", "FP&A" read like their plain spellings (verify B10).
+    const normalized = role.toLowerCase().replace(/[-_/]+/g, " ").replace(/\s*&\s*/g, "&").replace(/\s+/g, " ");
+    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|fp&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate/.test(normalized)) {
       for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
       continue;
     }

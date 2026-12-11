@@ -622,6 +622,10 @@ test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers 
     "VP of Growth Equity",
     "Director of Growth Finance",
     "Director of Growth - Real Estate",
+    // verify B10: hyphen, spaced and FP&A spellings.
+    "Director of Growth - Real-Estate",
+    "Director of Growth - M & A",
+    "Director of Growth - FP&A",
   ]) {
     const observed = await queriesFor({ targetRoles: [role], seniority: "director" });
     assert.ok(observed.length > 0);
@@ -638,6 +642,10 @@ test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers 
     assert.ok(
       noPreference.some((q) => q.toLowerCase() === role.toLowerCase()),
       `bare title sent: ${noPreference.join(" | ")}`,
+    );
+    assert.ok(
+      noPreference.every((q) => !/head of growth|performance marketing|demand generation|user acquisition|paid social|paid search/i.test(q)),
+      `no growth adjacents without a location either: ${noPreference.join(" | ")}`,
     );
   }
 });

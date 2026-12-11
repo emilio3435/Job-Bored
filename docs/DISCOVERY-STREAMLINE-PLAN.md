@@ -181,6 +181,16 @@ verification round; park 2c, 2d and 2e for a spec-first redesign.** The
 text heuristics kept yielding new phrasings each round, so the next
 attempt starts from a written rule set, not more patches.
 
+Verification round on bcccc687: FIX-THEN-PASS, 1 blocking (B10: "Real-Estate",
+"M & A" and "FP&A" spellings still got growth-marketing queries). Parked
+features confirmed gone; B9, B12, B22 confirmed fixed. **Emilio's decision
+(2026-12-11): one-line exception: normalize those spellings, add the test,
+rerun the floor, open the Draft PR without another round.** Ship-later:
+the warning summary can omit a 429; `Marketing Manager remote` still spends
+a query for a performance-marketing director; profiles that saved the old
+`groundedWebEnabled: false` default stay off. Nits: query cap comment says
+five, query loop indentation, `sheet_review` type comment.
+
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for
 non-marketing titles under a remote policy.
