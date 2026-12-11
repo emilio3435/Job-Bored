@@ -1,4 +1,5 @@
 import type { RawListing } from "../../contracts.ts";
+import { buildJobSummary } from "../../normalize/job-summary.ts";
 import type { BrowserUseSessionManager } from "../session.ts";
 import {
   ASHBY_BROWSER_INSTRUCTION,
@@ -211,6 +212,12 @@ function extractAshbyListings(
           descriptionText:
             sanitizeDescriptionText(record.descriptionHtml) ||
             sanitizeDescriptionText(record.description),
+          summaryText: buildJobSummary(
+            typeof record.descriptionHtml === "string" && record.descriptionHtml
+              ? record.descriptionHtml
+              : typeof record.description === "string" ? record.description : "",
+            { company: String(surface.metadata.companyName || "") },
+          ),
           tags: sanitizeTags([
             stringValue(record.department),
             stringValue(record.team),

@@ -1,4 +1,5 @@
 import type { CompanyTarget, RawListing } from "../../contracts.ts";
+import { buildJobSummary } from "../../normalize/job-summary.ts";
 import type { BrowserUseSessionManager } from "../session.ts";
 import {
   GREENHOUSE_BROWSER_INSTRUCTION,
@@ -211,6 +212,9 @@ function extractGreenhouseListings(
           compensationText: extractGreenhouseCompensation(record),
           contact: "",
           descriptionText: sanitizeDescriptionText(record.content),
+          summaryText: buildJobSummary(typeof record.content === "string" ? record.content : "", {
+            company: String(surface.metadata.companyName || ""),
+          }),
           tags: sanitizeTags([
             ...stringArrayFrom(record.departments),
             ...stringArrayFrom(record.offices),

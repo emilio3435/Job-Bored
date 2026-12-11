@@ -5,6 +5,7 @@ import type {
   RawListing,
 } from "../../contracts.ts";
 import { normalizeLeadUrl } from "../../normalize/lead-normalizer.ts";
+import { buildJobSummary } from "../../normalize/job-summary.ts";
 import {
   compactCompanyTokens,
   extractTokenFromBoardHint,
@@ -517,6 +518,7 @@ export function createListing(input: {
     compensationText: sanitizeCompensationValue(input.compensationText || ""),
     contact: normalizeWhitespace(input.contact || ""),
     descriptionText: sanitizeDescriptionText(input.descriptionText || ""),
+    summaryText: buildJobSummary(input.descriptionText || "", { company: input.company }),
     tags: sanitizeTags(input.tags || []),
     metadata: { ...(input.metadata || {}) },
   };
@@ -745,6 +747,10 @@ export function extractStructuredListings(
               "descriptionHtml",
               "content",
             ]),
+          ),
+          summaryText: buildJobSummary(
+            readFirstStringValue(record, ["description", "descriptionHtml", "content"]),
+            { company: String(surface.metadata.companyName || "") },
           ),
           tags,
           metadata: {
