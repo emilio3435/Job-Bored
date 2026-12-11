@@ -117,6 +117,43 @@ test("should show a readable list under 760 px with a Board toggle (TR-08, MP-09
   await expect(page.locator(REGION)).toHaveAttribute("data-view", "board");
 });
 
+test("should keep the list's 44 px Move target clear of a long title at 375 (AX-19)", async ({ page }) => {
+  const rows = jobs();
+  rows[0].title = "Senior Staff Platform Reliability and Developer Experience Engineer";
+  await bootBoard(page, { width: 375, height: 812, rows });
+  await expect(page.locator(REGION)).toHaveAttribute("data-view", "list");
+  const card = page.locator(`${REGION} .pipe-sticker`).filter({ hasText: "Senior Staff Platform" }).first();
+  await card.scrollIntoViewIfNeeded();
+  await card.hover();
+  const open = card.locator(".pipe-sticker__open");
+  const move = card.locator('[data-action="move-to-stage"]');
+  await expect(move).toBeVisible();
+  const title = await open.boundingBox();
+  const target = await move.boundingBox();
+  expect(Math.min(target.width, target.height), "the list's Move target is at least 44 px").toBeGreaterThanOrEqual(44);
+  const apart =
+    title.x + title.width <= target.x || target.x + target.width <= title.x ||
+    title.y + title.height <= target.y || target.y + target.height <= title.y;
+  expect(apart, "the Move target must not cover the Open dossier button").toBe(true);
+
+  // Each control is the element under its own centre, and the title is still
+  // the element under the end of its last line.
+  const under = (locator, fx, fy) => locator.evaluate((el, [x, y]) => {
+    const r = el.getBoundingClientRect();
+    const top = document.elementFromPoint(r.left + r.width * x, r.top + r.height * y);
+    return !!top && (top === el || el.contains(top));
+  }, [fx, fy]);
+  expect(await under(open, 0.5, 0.5), "Open dossier receives a click at its centre").toBe(true);
+  expect(await under(open, 0.97, 0.8), "Open dossier receives a click at the end of its last line").toBe(true);
+  expect(await under(move, 0.5, 0.5), "Move receives a click at its centre").toBe(true);
+
+  // The stage menu opens from the target; nothing is moved.
+  await move.click();
+  await expect(move).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(move).toHaveAttribute("aria-expanded", "false");
+});
+
 test("should paint the stage menu above the next card (TR-07, AX-02)", async ({ page }) => {
   await bootBoard(page, { width: 1440, height: 900 });
   const first = page.locator(`${REGION} .pipe-col[data-stage="researching"] .pipe-sticker`).first();

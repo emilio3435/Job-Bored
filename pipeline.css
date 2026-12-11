@@ -1668,6 +1668,13 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-flag]:not([data-selected=
     min-height: var(--jb-touch-min, 44px);
   }
 
+  /* At that height the tools reach the title row, so the list's Open
+     dossier button ends before them: they start 134 px from the card's
+     right edge and the title column ends 59 px from it. */
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker:not([data-selected="true"]) .pipe-sticker__open {
+    width: calc(100% - 92px);
+  }
+
   /* The visible word is "Move"; the accessible name stays "Move to stage —
      currently <stage>" (aria-label), which contains it. */
   body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .jb-a11y-stage-menu__trigger::before {
