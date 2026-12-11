@@ -65,7 +65,7 @@ test("adoption: an empty AD gains the Summary header and the appended row its su
   const rows = sheet.tabs.get("Pipeline")!;
   assert.equal(rows[0][AD], "Summary");
   const [append] = appendCalls(sheet.calls);
-  assert.match(append.range, /!A:AD$/);
+  assert.match(append.range, /!A1:AD1$/);
   assert.equal(appendedValues(append)[0][AD], "'Own the billing API.");
   assert.equal(appendedValues(append)[0].length, PIPELINE_HEADER_ROW.length + 1);
 });
@@ -158,7 +158,7 @@ test("F2: a sort plus a 429 retry during the AD header read never moves values b
   const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input));
     const range = decodeURIComponent(url.pathname.split("/values/")[1] || "");
-    if (!sorted && url.searchParams.get("valueRenderOption") === "FORMULA" && /!AD1$/.test(range)) {
+    if (!sorted && url.searchParams.get("valueRenderOption") === "FORMULA" && /!AD1(?::AD)?$/.test(range)) {
       sorted = true;
       const rows = sheet.tabs.get("Pipeline")!;
       [rows[1], rows[2]] = [rows[2], rows[1]]; // the user sorts by company, descending
@@ -332,6 +332,145 @@ test("F9: numeric, date-like, formula-like and apostrophe summaries are sent as 
     ),
   );
   const [append] = appendCalls(sheet.calls);
-  assert.match(append.range, /!A:AD$/);
+  assert.match(append.range, /!A1:AD1$/);
   assert.deepEqual(appendedValues(append).map((row) => row[AD]), cases.map(([, sent]) => sent));
+});
+
+// ---------------------------------------------------------------- review round 1 (PR #182)
+
+test("R1-B1: a header write answered 429 is retried only after AD is re-read; a value typed meanwhile is kept", async () => {
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  let headerWrites = 0;
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    if (/values:batchUpdate$/.test(url.pathname) && /!AD1"/.test(String(init.body || ""))) {
+      headerWrites += 1;
+      if (headerWrites === 1) {
+        sheet.tabs.get("Pipeline")![0][AD] = "My own column"; // the user types while the write is throttled
+        return new Response("rate limited", { status: 429 });
+      }
+    }
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  const result = await writerFor(fetchImpl, 2).write("s", [lead({ summary: "Build tools." })]);
+  assert.equal(sheet.tabs.get("Pipeline")![0][AD], "My own column");
+  assert.equal(headerWrites, 1, "no second header write");
+  assert.equal(result.appended, 1);
+  assert.match(appendCalls(sheet.calls)[0].range, /!A:AC$/);
+  assert.ok(result.warnings.some((w) => /filled while its header was being added/.test(w)));
+});
+
+test("R1-B1: a header write lost in transit that did land is recognised on the re-read", async () => {
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  let lost = false;
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    if (!lost && /values:batchUpdate$/.test(url.pathname) && /!AD1"/.test(String(init.body || ""))) {
+      lost = true;
+      await sheet.fetchImpl(input, init); // applied, then the response is lost
+      throw new TypeError("fetch failed", { cause: { code: "ECONNRESET" } });
+    }
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  const result = await writerFor(fetchImpl, 2).write("s", [lead({ summary: "Build tools." })]);
+  assert.equal(sheet.tabs.get("Pipeline")![0][AD], "Summary");
+  assert.equal(sheet.tabs.get("Pipeline")![1][AD], "'Build tools.");
+  assert.equal(result.appended, 1);
+});
+
+function notesTableSheet() {
+  // A Pipeline with Summary, one job, and a small notes table at AD4:AE5.
+  const header = [...HEADER, "Summary"];
+  const job = [...pipelineRow({ title: "Engineer", company: "Acme", location: "Remote", link: URL_2 }), "'Old."];
+  const notes = (a: string, b: string) => [...new Array(AD).fill(""), a, b];
+  return createFakeSheets(
+    { Pipeline: [header, job, [], notes("note", "x"), notes("more", "y")] },
+    { modelAppendTables: true },
+  );
+}
+
+test("R1-B2: with another table under AD, the summary append still starts in column A", async () => {
+  const sheet = notesTableSheet();
+  const result = await writerFor(sheet.fetchImpl).write("s", [lead({ url: URL_1, summary: "Build tools." })]);
+  assert.equal(result.appended, 1);
+  const rows = sheet.tabs.get("Pipeline")!;
+  const added = rows.find((r) => r[PIPELINE_COL.link] === URL_1);
+  assert.ok(added, `Link not in column E: ${JSON.stringify(rows.map((r) => r.indexOf(URL_1)))}`);
+  assert.equal(added![AD], "'Build tools.");
+  assert.equal(rows.findIndex((r) => r === added), 2, "inserted right under the Pipeline table");
+  assert.match(appendCalls(sheet.calls)[0].range, /!A1:AD1$/);
+});
+
+test("R1-B2: the A–AC append (no summaries) behaves as on main with a table under AD", async () => {
+  const sheet = notesTableSheet();
+  await writerFor(sheet.fetchImpl).write("s", [lead({ url: URL_1 })]);
+  const rows = sheet.tabs.get("Pipeline")!;
+  assert.ok(rows.some((r) => r[PIPELINE_COL.link] === URL_1));
+  assert.match(appendCalls(sheet.calls)[0].range, /!A:AC$/);
+});
+
+test("R1-B3: a definitive rejection of the AD append (protected AD) retries at A–AC after a fresh Link check", async () => {
+  const sheet = createFakeSheets({ Pipeline: [[...HEADER, "Summary"]] });
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    if (/:append$/.test(url.pathname) && /AD1?$/.test(decodeURIComponent(url.pathname).replace(/:append$/, ""))) {
+      return new Response("You are trying to edit a protected cell or object.", { status: 403 });
+    }
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  const result = await writerFor(fetchImpl).write("s", [lead({ url: URL_1, summary: "Build tools." })]);
+  assert.equal(result.appended, 1);
+  const rows = sheet.tabs.get("Pipeline")!;
+  assert.equal(rows.filter((r) => r[PIPELINE_COL.link] === URL_1).length, 1, "appended exactly once");
+  assert.equal(rows[1].length, PIPELINE_HEADER_ROW.length);
+  assert.ok(result.warnings.some((w) => /rejected the append \(HTTP 403/.test(w)));
+  const linkReads = sheet.calls.filter((c) =>
+    [c.range, ...c.ranges].some((r) => /!E2:E$/.test(r)));
+  assert.ok(linkReads.length >= 3, "Links re-read before the A–AC retry");
+});
+
+test("R1-B3: when the A–AC retry is rejected too, the write fails once, with nothing appended", async () => {
+  const sheet = createFakeSheets({ Pipeline: [[...HEADER, "Summary"]] });
+  let appendsSeen = 0;
+  const fetchImpl = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    if (/:append$/.test(new URL(String(input)).pathname)) {
+      appendsSeen += 1;
+      return new Response("The caller does not have permission", { status: 403 });
+    }
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  await assert.rejects(writerFor(fetchImpl).write("s", [lead({ summary: "Build tools." })]), /append phase: HTTP 403/);
+  assert.equal(appendsSeen, 2);
+  assert.equal(sheet.tabs.get("Pipeline")!.length, 1);
+});
+
+test("R1-#4: a formula that displays Summary fails the final AD1 check", async () => {
+  const sheet = createFakeSheets({ Pipeline: [[...HEADER, "Summary"]] });
+  let swapped = false;
+  sheet.hooks.onRead = (range) => {
+    if (!swapped && /!AD1:AD$/.test(range)) {
+      swapped = true;
+      sheet.setRawCell("Pipeline!AD1", '="Summary"', "Summary");
+    }
+  };
+  const result = await writerFor(sheet.fetchImpl).write("s", [lead({ summary: "Build tools." })]);
+  assert.equal(swapped, true);
+  assert.equal(result.appended, 1);
+  assert.match(appendCalls(sheet.calls)[0].range, /!A:AC$/);
+});
+
+test("R1-#10: AD is not claimed when the only summary row was added by another writer first", async () => {
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  let injected = false;
+  sheet.hooks.onRead = (range) => {
+    if (!injected && /!B2:F$/.test(range)) {
+      injected = true;
+      sheet.tabs.get("Pipeline")!.push(pipelineRow({ title: "Engineer", company: "Acme", location: "Remote", link: URL_1 }));
+    }
+  };
+  const result = await writerFor(sheet.fetchImpl).write("s", [lead({ url: URL_1, summary: "Build tools." })]);
+  assert.equal(injected, true);
+  assert.equal(result.appended, 0);
+  assert.equal(sheet.tabs.get("Pipeline")![0][AD] || "", "");
+  assert.deepEqual(writesToAD(sheet.calls), []);
 });

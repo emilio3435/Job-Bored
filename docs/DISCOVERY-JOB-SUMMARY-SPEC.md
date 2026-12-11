@@ -94,6 +94,23 @@ All tests are deterministic and use the worker's fake Sheets (`tests/sheets/fake
 | F8 | ATS text flattened before heading detection (R2 ship-later) | Summary computed from raw HTML in providers and public fetchers before `toPlainText`. | Provider-level test: Greenhouse/Lever/Ashby raw HTML → summary from the role section. |
 | F9 | Numeric or date-like text coerced by `USER_ENTERED` (R1 #10) | Every AD cell sent as `'` + text. | Wire-body assertions for `2026`, `1/2/2026`, `=1+1`, `'tis`. |
 
+## Review round 1 (PR #182) fixes
+
+| # | Finding | Fix | Test (`summary-column.test.ts` / `job-summary.test.ts`) |
+| --- | --- | --- | --- |
+| R1-B1 | A 429 on the AD1 header write was retried blindly and overwrote a value typed meanwhile | The header write is sent without transport retries; before each retry `AD1:AD` is read again under `FORMULA` and adoption re-decided. A write lost in transit that landed is recognised by the re-read. | `R1-B1: a header write answered 429 …`, `R1-B1: a header write lost in transit …` |
+| R1-B2 | `A:AD` let Sheets pick a later table (notes at `AD4:AE5`) and write the row from AD | The summary append is anchored on the header row, `Pipeline!A1:AD1`, so Sheets appends to the table that holds the header and the row starts in A. The A–AC append keeps main's `A:AC` range unchanged. The fake Sheets models Google's table detection (`modelAppendTables`). | `R1-B2: with another table under AD …`, `R1-B2: the A–AC append (no summaries) behaves as on main …` |
+| R1-B3 | A definitive AD rejection (protected AD, HTTP 403/400) aborted the whole append | On a 400/403 response while AD is on (a response means nothing was written), AD is dropped with a warning and the loop re-reads the Links and appends at A–AC, at most once. Transport errors keep the existing re-check-then-retry path. | `R1-B3: a definitive rejection …`, `R1-B3: when the A–AC retry is rejected too …` |
+| R1-#4 | The final AD1 check accepted `="Summary"` | A `FORMULA` read of AD1 must return the literal string immediately before the unchanged Link + AD1 batchGet. | `R1-#4: a formula that displays Summary …` |
+| R1-#6 | `In this role you will build APIs.` was taken as a heading | Plain-text headings are whole-line labels, or short (≤4 words) unpunctuated lines led by one. | `R1-#6` |
+| R1-#7 | Quoted `>` in attributes and `>` in comments leaked into text | The tokenizer tracks quoted attribute values and skips `<!-- … -->` through `-->`, still visiting each character once. | `R1-#7` |
+| R1-#8 | The 50 KB cap could split a surrogate pair | The cap backs off one code unit when it would end on a high surrogate. | `R1-#8` |
+| R1-#10 | AD1 was claimed although the only summary row was deduplicated late | A Link read right before adoption must leave at least one summary-bearing row still new. | `R1-#10` |
+
+Follow-ups, not fixed here: R1-#5 (a benefits-only posting can fall back to the flattened benefits text; a bold sub-heading inside Benefits re-opens content) and R1-#9 (Lever `lists` responsibilities are not fed to the summary).
+
+Behaviour note for R1-B2: anchoring on `A1:AD1` appends after the table that contains the header. If a Pipeline has a fully blank row in the middle, new summary rows are inserted at that gap (INSERT_ROWS shifts later rows down) rather than after the last block. No data is overwritten; the dashboard reads every row.
+
 ## Residual risks (accepted)
 
 - Between the adoption read and the `AD1` header write, or between the pre-append `AD1` re-read and the append, a user edit to `AD1` can race the worker. The Sheets values API has no conditional write; the window is one request long, the same as the existing AA–AC header and Link-dedupe windows. Rule 5 bounds it to one append.

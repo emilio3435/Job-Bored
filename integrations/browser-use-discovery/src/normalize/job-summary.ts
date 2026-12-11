@@ -29,6 +29,9 @@ const SKIP_HEADING =
 // Sections that describe the role itself.
 const ROLE_HEADING =
   /^(?:about\s+(?:the|this)\s+(?:role|job|position|opportunity|team\s+and\s+role)|the\s+(?:role|job|position|opportunity)|role\s+(?:overview|summary|description)|job\s+(?:summary|description|overview)|position\s+(?:summary|overview|description)|overview|summary|description|what\s+you(?:'|’)?ll\s+(?:do|be\s+doing|work\s+on)|what\s+you\s+will\s+do|responsibilities|key\s+responsibilities|your\s+(?:role|impact|responsibilities|mission)|in\s+this\s+role|the\s+impact\s+you(?:'|’)?ll\s+have)\b/i;
+// Whole-line forms for plain text: the label must be all there is.
+const SKIP_HEADING_LINE = new RegExp(`${SKIP_HEADING.source.replace(/\\b$/, "")}$`, SKIP_HEADING.flags);
+const ROLE_HEADING_LINE = new RegExp(`${ROLE_HEADING.source.replace(/\\b$/, "")}$`, ROLE_HEADING.flags);
 // Plain text has no markup, so a heading is only a line that is a known label.
 const PLAIN_HEADING_MAX_WORDS = 8;
 const LEADING_LABEL =
@@ -61,6 +64,13 @@ function decodeEncodedMarkup(input: string): string {
       .replace(/&amp;/gi, "&");
   }
   return input;
+}
+
+/** First JOB_SUMMARY_MAX_INPUT code units, never ending on half a surrogate pair (#8). */
+function capInput(text: string): string {
+  if (text.length <= JOB_SUMMARY_MAX_INPUT) return text;
+  const code = text.charCodeAt(JOB_SUMMARY_MAX_INPUT - 1);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? JOB_SUMMARY_MAX_INPUT - 1 : JOB_SUMMARY_MAX_INPUT);
 }
 
 function safeCodePoint(code: number): string {
@@ -109,7 +119,27 @@ function tokenizeHtml(html: string): HtmlToken[] {
       i = lt + 1;
       continue;
     }
-    const gt = html.indexOf(">", lt + 1);
+    if (html.startsWith("<!--", lt)) {
+      // A comment runs to "-->", whatever ">" it holds.
+      const end = html.indexOf("-->", lt + 4);
+      i = end < 0 ? html.length : end + 3;
+      continue;
+    }
+    // The tag ends at the first ">" outside a quoted attribute value. Each
+    // character is visited once, so the walk stays linear.
+    let gt = -1;
+    let quote = "";
+    for (let k = lt + 1; k < html.length; k += 1) {
+      const ch = html[k];
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        gt = k;
+        break;
+      }
+    }
     if (gt < 0) break; // an unterminated tag ends the readable text
     const closing = next === "/";
     let j = lt + (closing ? 2 : 1);
@@ -188,7 +218,12 @@ function plainBlocks(text: string): Block[] {
     .map((line) => {
       const label = trimLabel(line);
       const words = label.split(/\s+/).length;
-      const known = SKIP_HEADING.test(label) || ROLE_HEADING.test(label);
+      // The whole line must be a label ("Responsibilities"), or a short
+      // unpunctuated line led by one ("Life at Acme"). "In this role you
+      // will build APIs." starts with a label but is a sentence (#6).
+      const whole = SKIP_HEADING_LINE.test(label) || ROLE_HEADING_LINE.test(label);
+      const ledBy = SKIP_HEADING.test(label) || ROLE_HEADING.test(label);
+      const known = whole || (ledBy && words <= 4 && !/[.!?]$/.test(label));
       // "Overview: We build..." is a label glued to text, not a heading.
       const glued = /:\s*\S/.test(line);
       return { text: line, heading: known && !glued && words <= PLAIN_HEADING_MAX_WORDS };
@@ -264,7 +299,7 @@ export function buildJobSummary(
   description: string | undefined | null,
   options: { company?: string; maxLength?: number } = {},
 ): string {
-  const input = decodeEncodedMarkup(String(description || "").slice(0, JOB_SUMMARY_MAX_INPUT));
+  const input = decodeEncodedMarkup(capInput(String(description || "")));
   if (!input.trim()) return "";
   const isHtml = HTML_HINT.test(input);
   const blocks = isHtml ? htmlBlocks(input) : plainBlocks(input);
@@ -276,6 +311,6 @@ export function buildJobSummary(
 /** Re-clamp a summary from any source to one safe line for the AD cell. */
 export function sanitizeJobSummary(value: unknown): string {
   if (typeof value !== "string") return "";
-  const line = cleanLine(value.slice(0, JOB_SUMMARY_MAX_INPUT));
+  const line = cleanLine(capInput(value));
   return line ? truncateSummary(line) : "";
 }

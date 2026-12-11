@@ -193,3 +193,41 @@ test("only the first 50 KB of a description is read", () => {
   const late = "<p>" + "a".repeat(60_000) + "</p><h2>The role</h2><p>Hidden late role text.</p>";
   assert.doesNotMatch(buildJobSummary(late), /Hidden late/);
 });
+
+// Review round 1 (PR #182) ship-laters.
+test("R1-#6: a plain sentence that starts with a label is content; a bare label is a heading", () => {
+  assert.equal(buildJobSummary("In this role you will build APIs."), "In this role you will build APIs.");
+  assert.equal(
+    buildJobSummary("Benefits\nHealth cover.\nIn this role:\nBuild the APIs."),
+    "Build the APIs.",
+  );
+  assert.equal(buildJobSummary("Life at Acme\nPing pong.\nResponsibilities\nShip it."), "Ship it.");
+});
+
+test("R1-#7: quoted '>' in attributes and '>' inside comments do not leak into the summary", () => {
+  assert.equal(
+    buildJobSummary('<p data-x="a > budget">Build products.</p>'),
+    "Build products.",
+  );
+  assert.equal(
+    buildJobSummary("<!-- Internal > placeholder --><p>Build products.</p>"),
+    "Build products.",
+  );
+  const started = performance.now();
+  buildJobSummary('<p a="' + "x".repeat(60_000));
+  buildJobSummary("<!--" + "-".repeat(60_000));
+  assert.ok(performance.now() - started < 1000);
+});
+
+test("R1-#8: the 50 KB input cap never splits a surrogate pair", () => {
+  // The role block starts exactly where the cap falls, so a split emoji
+  // would become the whole summary.
+  const head = "<h2>Benefits</h2><p>";
+  const mid = "</p><h2>The role</h2><p>";
+  const prefix = head + "x".repeat(49_999 - head.length - mid.length) + mid;
+  assert.equal(prefix.length, 49_999);
+  const out = buildJobSummary(prefix + "💡</p>");
+  assert.equal(out.isWellFormed(), true, JSON.stringify(out));
+  const text = "x".repeat(49_999) + "💡 Build";
+  assert.equal(sanitizeJobSummary(text).isWellFormed(), true);
+});

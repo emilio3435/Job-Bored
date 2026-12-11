@@ -486,6 +486,8 @@ export function createPipelineWriter(
   /**
    * Decide whether AD may carry summaries this run (spec Decision 2, rules
    * 3–4). Never throws and never touches A–AC: any doubt turns summaries off.
+   * The header write is sent once per attempt; before any retry the whole
+   * column is read again, so a value typed meanwhile is never overwritten.
    */
   async function prepareSummaryColumn(
     sheetId: string,
@@ -498,67 +500,88 @@ export function createPipelineWriter(
       );
       return false;
     };
-    let head: unknown[][] = [];
-    try {
-      head = await getSheetRawValues(sheetId, `${sheetName}!${SUMMARY_LETTER}1`, token, fetchImpl, retry);
-    } catch (error) {
-      if (!isGridLimitError(error)) return skip(formatError(error).slice(0, 300));
+    const attempts = (retry.retries ?? 2) + 1;
+    let grown = false;
+    for (let attempt = 0; attempt < attempts; attempt += 1) {
+      let column: unknown[][];
       try {
-        await ensureSheetGridColumns({
+        column = await getSheetRawValues(
+          sheetId, `${sheetName}!${SUMMARY_LETTER}1:${SUMMARY_LETTER}`, token, fetchImpl, retry,
+        );
+      } catch (error) {
+        if (grown || !isGridLimitError(error)) return skip(formatError(error).slice(0, 300));
+        try {
+          await ensureSheetGridColumns({
+            sheetId,
+            sheetName,
+            token,
+            fetchImpl,
+            minColumns: PIPELINE_SUMMARY_COLUMN.sheetIndex + 1,
+            retry,
+          });
+        } catch (growError) {
+          return skip(formatError(growError).slice(0, 300));
+        }
+        grown = true;
+        column = [];
+      }
+      const label = column[0]?.[0];
+      // An exact string only: a formula that displays "Summary" is the user's.
+      if (typeof label === "string" && label.trim() === SUMMARY_HEADER) return true;
+      // A user's own label, number, boolean or formula: their column.
+      if (isOccupiedCell(label)) {
+        return attempt === 0 ? false : skip(`${SUMMARY_LETTER}1 was filled while its header was being added`);
+      }
+      if (column.slice(1).some((row) => row.some(isOccupiedCell))) {
+        return skip("the column holds values but has no header");
+      }
+      let failure = "";
+      try {
+        const response = await batchUpdateSheetValues(
           sheetId,
-          sheetName,
+          [{ range: `${sheetName}!${SUMMARY_LETTER}1`, values: [[SUMMARY_HEADER]] }],
           token,
           fetchImpl,
-          minColumns: PIPELINE_SUMMARY_COLUMN.sheetIndex + 1,
-          retry,
-        });
-      } catch (growError) {
-        return skip(formatError(growError).slice(0, 300));
+          { retries: 0 },
+        );
+        if (response.ok) return true;
+        const body = (await response.text().catch(() => "")).slice(0, 300);
+        failure = `HTTP ${response.status}${body ? ` - ${body}` : ""}`;
+        if (!isRetryableStatus(response.status)) return skip(failure);
+      } catch (error) {
+        // A lost response may have landed: the re-read above decides.
+        if (!(error instanceof GoogleTransportError)) return skip(formatError(error).slice(0, 300));
+        failure = formatError(error).slice(0, 300);
       }
-      head = [];
+      if (attempt === attempts - 1) return skip(failure);
+      await sleep((retry.retryBaseMs ?? 400) * 2 ** attempt);
     }
-    const label = head[0]?.[0];
-    if (typeof label === "string" && label.trim() === SUMMARY_HEADER) return true;
-    // A user's own label, number, boolean or formula: their column.
-    if (isOccupiedCell(label)) return false;
-    let below: unknown[][];
-    try {
-      below = await getSheetRawValues(
-        sheetId,
-        `${sheetName}!${SUMMARY_LETTER}2:${SUMMARY_LETTER}`,
-        token,
-        fetchImpl,
-        retry,
-      );
-    } catch (error) {
-      return skip(formatError(error).slice(0, 300));
-    }
-    if (below.some((row) => row.some(isOccupiedCell))) {
-      return skip("the column holds values but has no header");
-    }
-    const response = await batchUpdateSheetValues(
-      sheetId,
-      [{ range: `${sheetName}!${SUMMARY_LETTER}1`, values: [[SUMMARY_HEADER]] }],
-      token,
-      fetchImpl,
-      retry,
-    ).catch((error: unknown) => error);
-    if (!(response instanceof Response)) return skip(formatError(response).slice(0, 300));
-    if (!response.ok) {
-      const body = (await response.text().catch(() => "")).slice(0, 300);
-      return skip(`HTTP ${response.status}${body ? ` - ${body}` : ""}`);
-    }
-    return true;
+    return false;
   }
 
   /**
    * The pre-append Link read plus AD1, in one request so both come from the
-   * same moment (spec Decision 2, rule 5). A grid that lost AD drops summaries.
+   * same moment (spec Decision 2, rule 5). AD1 must also hold the literal
+   * string under FORMULA (checked just before), so ="Summary" does not count.
+   * Any failure of the AD1 reads turns summaries off; Links still decide.
    */
   async function readLinksAndSummaryHeader(
     sheetId: string,
     token: string,
-  ): Promise<{ links: Set<string>; headerOk: boolean } | null> {
+  ): Promise<{ links: Set<string>; headerOk: boolean }> {
+    const linksOnly = async () => ({
+      links: await readPipelineLinks({
+        sheetId, sheetName, token, fetchImpl, normalizeLink: normalizeLeadUrl, retry,
+      }),
+      headerOk: false,
+    });
+    let raw: unknown;
+    try {
+      raw = (await getSheetRawValues(sheetId, `${sheetName}!${SUMMARY_LETTER}1`, token, fetchImpl, retry))[0]?.[0];
+    } catch {
+      return linksOnly();
+    }
+    if (typeof raw !== "string" || raw.trim() !== SUMMARY_HEADER) return linksOnly();
     const linkColumn = pipelineLetter(PIPELINE_COL.link);
     let linkRows: string[][];
     let head: string[][];
@@ -571,12 +594,7 @@ export function createPipelineWriter(
         retry,
       );
     } catch {
-      // Whatever made the AD1 read fail (a column deleted since, a shrunk
-      // grid), the Link read alone decides the append; summaries are off.
-      const links = await readPipelineLinks({
-        sheetId, sheetName, token, fetchImpl, normalizeLink: normalizeLeadUrl, retry,
-      });
-      return { links, headerOk: false };
+      return linksOnly();
     }
     const links = new Set<string>();
     for (const cells of linkRows) {
@@ -1002,7 +1020,15 @@ export function createPipelineWriter(
       rowWidth === COLUMN_COUNT &&
       appends.some((row) => summaryByLink.has(row[PIPELINE_COL.link]))
     ) {
-      summaryOn = await prepareSummaryColumn(sheetId, accessToken, warnings);
+      // Claim AD only if a row with a summary is still new right now (#10).
+      const stillNew = await readPipelineLinks({
+        sheetId, sheetName, token: accessToken, fetchImpl, normalizeLink: normalizeLeadUrl, retry,
+      }).then(
+        (present) => appends.some((row) =>
+          summaryByLink.has(row[PIPELINE_COL.link]) && !present.has(row[PIPELINE_COL.link])),
+        () => false,
+      );
+      if (stillNew) summaryOn = await prepareSummaryColumn(sheetId, accessToken, warnings);
     }
 
     // Append phase runs even when the update phase failed: the two are
@@ -1073,7 +1099,12 @@ export function createPipelineWriter(
         try {
           response = await appendSheetValues(
             sheetId,
-            `${sheetName}!A:${summaryOn ? SUMMARY_LETTER : pipelineLetter(rowWidth - 1)}`,
+            // With AD, anchor on the header row so Sheets appends to the
+            // Pipeline table and the row starts in A even when another table
+            // sits further down columns A–AD (B2). Without AD: as on main.
+            summaryOn
+              ? `${sheetName}!A1:${SUMMARY_LETTER}1`
+              : `${sheetName}!A:${pipelineLetter(rowWidth - 1)}`,
             summaryOn
               ? appends.map((row) => {
                   const summary = summaryByLink.get(row[PIPELINE_COL.link]) || "";
@@ -1108,6 +1139,18 @@ export function createPipelineWriter(
           break;
         }
         const body = (await response.text().catch(() => "")).slice(0, 2048);
+        if (summaryOn && (response.status === 400 || response.status === 403)) {
+          // A definitive rejection (a response, so nothing was written) of
+          // the wider row, e.g. a protected AD: drop AD and append A–AC
+          // after the Links are re-checked at the top of the loop (B3).
+          // This extra pass happens at most once: summaryOn is now false.
+          summaryOn = false;
+          warnings.push(
+            `Pipeline column ${SUMMARY_LETTER} rejected the append (HTTP ${response.status}${body ? ` - ${body.slice(0, 200)}` : ""}); rows were appended without summaries.`,
+          );
+          attempt -= 1;
+          continue;
+        }
         if (isRetryableStatus(response.status) && attempt < attempts - 1) {
           await sleep((retry.retryBaseMs ?? 400) * 2 ** attempt);
           continue;

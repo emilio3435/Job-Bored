@@ -45,7 +45,10 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
-export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
+export function createFakeSheets(
+  initialTabs: Record<string, string[][]> = {},
+  options: { modelAppendTables?: boolean } = {},
+) {
   const tabs = new Map<string, string[][]>(
     Object.entries(initialTabs).map(([k, v]) => [k, v.map((r) => [...r])]),
   );
@@ -111,7 +114,50 @@ export function createFakeSheets(initialTabs: Record<string, string[][]> = {}) {
     });
   }
 
+  /**
+   * Google's documented append: find the "table" in the requested range (for
+   * a whole-column range, the last one), insert rows after its bottom row and
+   * write from the table's first column. Tables are 4-connected filled cells
+   * inside the range's columns; seeds are the filled cells inside the range.
+   */
+  function appendToTable(range: string, values: unknown[][]): boolean {
+    const { tab, c0, r0, c1, r1 } = parseA1(range);
+    if (!tabs.has(tab)) return false;
+    const rows = tabs.get(tab)!;
+    const filled = (r: number, c: number) => String((rows[r] || [])[c] ?? "") !== "";
+    const seen = new Set<string>();
+    let best: { bottom: number; left: number } | null = null;
+    for (let r = r0; r < Math.min(rows.length, r1 + 1); r += 1) {
+      for (let c = c0; c <= c1; c += 1) {
+        if (!filled(r, c) || seen.has(`${r},${c}`)) continue;
+        let bottom = r;
+        let left = c;
+        const stack = [[r, c]];
+        seen.add(`${r},${c}`);
+        while (stack.length) {
+          const [y, x] = stack.pop()!;
+          bottom = Math.max(bottom, y);
+          left = Math.min(left, x);
+          for (const [dy, dx] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const ny = y + dy;
+            const nx = x + dx;
+            if (ny < r0 || ny >= rows.length || nx < c0 || nx > c1) continue;
+            if (seen.has(`${ny},${nx}`) || !filled(ny, nx)) continue;
+            seen.add(`${ny},${nx}`);
+            stack.push([ny, nx]);
+          }
+        }
+        if (!best || bottom > best.bottom) best = { bottom, left };
+      }
+    }
+    const at = best ? best.bottom + 1 : r0;
+    const left = best ? best.left : c0;
+    rows.splice(at, 0, ...values.map((v) => [...new Array(left).fill(""), ...v.map((c) => String(c ?? ""))]));
+    return true;
+  }
+
   function append(range: string, values: unknown[][]): boolean {
+    if (options.modelAppendTables) return appendToTable(range, values);
     const { tab } = parseA1(range);
     if (!tabs.has(tab)) return false;
     const rows = tabs.get(tab)!;
