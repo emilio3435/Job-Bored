@@ -236,7 +236,9 @@
   border-color: var(--jb-line, var(--border));
   background: var(--jb-paper, var(--surface));
   color: var(--jb-navy, var(--text));
-  box-shadow: var(--jb-shadow-sm);
+  /* A tab: selection is a fill and an edge, no offset shadow. */
+  border-color: var(--jb-edge);
+  box-shadow: none;
 }
 
 .oneflow-voice .oneflow-voice__panel {
@@ -308,7 +310,7 @@
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-navy, var(--text));
   font: inherit;
   font-size: var(--jb-type-small, 0.8125rem);
@@ -333,7 +335,7 @@
 }
 
 .oneflow-voice .jb-voice__btn:focus-visible {
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 /* Inside the setup flow the beat's own footer holds the one primary
