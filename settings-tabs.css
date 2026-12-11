@@ -392,11 +392,14 @@
 .jb-sync {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 1200px;
-  margin: 8px auto 0;
-  padding: 0 16px;
-  font-family: var(--jb-font-body, inherit);
+  gap: var(--jb-space-2);
+  /* The same column as the regions below, so the strip lines up with
+     Today's headline instead of floating on its own 1200px grid. */
+  width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));
+  box-sizing: border-box;
+  margin: var(--jb-space-3) auto 0;
+  padding: 0;
+  font-family: var(--jb-font-body);
 }
 
 .jb-sync[hidden] {
@@ -407,24 +410,42 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: var(--jb-space-2);
 }
 
+/* Status reads as a quiet line with a state dot (kit status colours),
+   not a pill. */
 .jb-sync .jb-sync__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--jb-space-2);
   margin: 0;
-  font-size: 13px;
-  color: var(--jb-ink-2, currentColor);
+  font-size: var(--jb-type-small);
+  color: var(--jb-ink-2);
 }
 
+.jb-sync .jb-sync__label::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-ok);
+}
+
+.jb-sync[data-state="offline"] .jb-sync__label::before { background: var(--jb-warn); }
+.jb-sync[data-state="failed"] .jb-sync__label::before { background: var(--jb-err); }
+
+/* Blocked and Refresh are the kit's small secondary buttons: ink edge,
+   paper fill, the light rest shadow; neither is a main action. */
 .jb-sync .jb-sync__refresh,
 .jb-sync .jb-sync__btn {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 0 12px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 var(--jb-space-3);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   color: var(--jb-navy);
   text-decoration: none;
   background: var(--jb-paper);
