@@ -1817,8 +1817,12 @@ export async function runDiscovery(
   for (const excludedSourceId of excludedSources) {
     if (!extractionResultsBySource.has(excludedSourceId)) {
       const skipResult = createExtractionResult(runId, excludedSourceId, "");
+      // Name the real cause: the per-run opt-out, not the preset, is what
+      // turns grounded_web off under browser_plus_ats (Stage 2a).
       skipResult.warnings.push(
-        `Source ${excludedSourceId} was excluded by preset '${config.sourcePreset}' and did not execute.`,
+        excludedSourceId === "grounded_web" && groundedWebOptedOut
+          ? `Source grounded_web was turned off for this run (groundedWebEnabled: false) and did not execute.`
+          : `Source ${excludedSourceId} was excluded by preset '${config.sourcePreset}' and did not execute.`,
       );
       extractionResultsBySource.set(excludedSourceId, skipResult);
     }
@@ -2558,6 +2562,7 @@ export async function runDiscovery(
     loopCounters,
     warnings,
     config.effectiveSources,
+    lifecycleWarnings,
   );
   const logError = resolveDiscoveryRunLogError({
     status: logStatus,
@@ -3627,6 +3632,7 @@ function determineLifecycleState(
 function isInformationalLifecycleWarning(warning: string): boolean {
   return (
     /was excluded by preset '.*' and did not execute\.$/i.test(warning) ||
+    /was turned off for this run \(groundedWebEnabled: false\) and did not execute\.$/i.test(warning) ||
     /^No companies are configured for this discovery run\.$/i.test(warning) ||
     isOptionalGoogleToolUnavailableWarning(warning)
   );
@@ -4151,12 +4157,18 @@ function determineSurfaceTypeFromSourceId(sourceId: string): CareerSurfaceType {
  * 8. unknown — unclassified
  * 9. none — successful completion
  */
-function classifyFailureReason(
+export function classifyFailureReason(
   lifecycleState: DiscoveryLifecycleState,
   writeResult: PipelineWriteResult,
   loopCounters: LoopCounters,
   warnings: string[],
   effectiveSources: SupportedSourceId[],
+  /**
+   * The warnings that decided the lifecycle state (advisories such as a
+   * zero-result grounded search are already left out). Only these can
+   * blame a source; defaults to `warnings`.
+   */
+  degradingWarnings: string[] = warnings,
 ): { reasonCode?: string; reasonMessage?: string; failureClass?: LoopFailureClass } {
   // Success: no failure attribution needed
   if (lifecycleState === "completed") {
@@ -4179,6 +4191,35 @@ function classifyFailureReason(
       reasonCode: "write_failure",
       reasonMessage: `Sheet write failed during ${writeResult.writeError.phase} phase: ${writeResult.writeError.message}`,
       failureClass: "write_failure",
+    };
+  }
+
+  // 1b. Saved leads: a run that wrote rows did its job. Any partial state
+  //     comes from warnings (a failed query, a skipped source), not from seed
+  //     quality, so say what was saved and what went wrong instead of
+  //     blaming the seeds (Stage 2f, docs/DISCOVERY-STREAMLINE-PLAN.md).
+  const saved = (writeResult.appended || 0) + (writeResult.updated || 0);
+  if (saved > 0) {
+    const parts = [
+      `Saved ${saved} lead${saved === 1 ? "" : "s"} (${writeResult.appended || 0} new, ${writeResult.updated || 0} updated).`,
+    ];
+    if (warnings.length > 0) {
+      parts.push(
+        `${warnings.length} warning${warnings.length === 1 ? "" : "s"}: ${warnings.slice(0, 2).join("; ")}`,
+      );
+    }
+    // Warnings the Sheet writer raised (a possible duplicate to review) are
+    // not a source problem; only blame sources when one of theirs is present.
+    const sheetWarnings = new Set(writeResult.warnings || []);
+    // Advisories and intentional opt-outs are not source problems either
+    // (verify-round B12).
+    const sourceWarnings = degradingWarnings.filter(
+      (warning) => !sheetWarnings.has(warning) && !isInformationalLifecycleWarning(warning),
+    );
+    return {
+      reasonCode: "saved_with_warnings",
+      reasonMessage: parts.join(" "),
+      failureClass: sourceWarnings.length > 0 ? "source_degraded" : "sheet_review",
     };
   }
 

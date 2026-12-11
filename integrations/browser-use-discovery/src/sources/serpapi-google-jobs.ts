@@ -42,7 +42,7 @@ export const SERPAPI_GOOGLE_JOBS_SOURCE_ID =
 export const SERPAPI_GOOGLE_JOBS_SOURCE_LABEL = "Google Jobs (SerpApi)";
 
 const SERPAPI_ENDPOINT = "https://serpapi.com/search.json";
-const DEFAULT_MAX_QUERIES_PER_RUN = 5;
+const DEFAULT_MAX_QUERIES_PER_RUN = 8;
 const DEFAULT_QUERY_TIMEOUT_MS = 20_000;
 const DEFAULT_RESULTS_PER_QUERY = 20;
 
@@ -215,21 +215,33 @@ function buildQueries(
   const maxQueries = Math.max(1, options.maxQueriesPerRun || DEFAULT_MAX_QUERIES_PER_RUN);
   const locationSuffix = buildLocationSuffix(profile);
   const includeKeywords = normalizeQueryKeywords(profile.includeKeywords || []);
-  let roles = expandRoleCandidates(profile.targetRoles || []);
-  if (roles.length === 0 && includeKeywords.length > 0) {
-    roles = deriveRolesFromKeywords(includeKeywords);
+  let groups = expandRoleGroups(profile.targetRoles || [], profile.seniority || "");
+  if (groups.length === 0 && includeKeywords.length > 0) {
+    groups = deriveRolesFromKeywords(includeKeywords).map((role) => [role]);
   }
-  if (roles.length === 0) return [];
-  const queries: string[] = [];
+  if (groups.length === 0) return [];
+  // Stage 2a: one query list per target title (its own ladder first, then
+  // its adjacent titles), rotated by the daily seed, then taken round-robin,
+  // so every target title is searched every run. Before, the first title's
+  // ladder filled every slot.
+  const perRole: string[][] = [];
+  let queries: string[] = [];
+  const seen = new Set<string>();
   const pushQuery = (value: string) => {
     const query = String(value || "").trim();
     if (!query) return;
     const key = query.toLowerCase();
-    if (queries.some((existing) => existing.toLowerCase() === key)) return;
+    if (seen.has(key)) return;
+    seen.add(key);
     queries.push(query);
   };
 
-  for (const role of roles) {
+  for (const group of groups) {
+    queries = [];
+    seen.clear();
+    let ownCount = 0;
+    for (const [roleIndex, role] of group.entries()) {
+    if (roleIndex === 1) ownCount = queries.length;
     const broadenedRole = broadenRoleQuery(role);
     const keywordFocus = includeKeywords.slice(0, 2);
     const seniority = normalizeSeniority(profile.seniority || "");
@@ -265,7 +277,7 @@ function buildQueries(
       if (!locationLooksRemote(locationSuffix)) {
         pushQuery(`${role} remote`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority)) {
+      if (seniority && !roleHasLevel(role, seniority)) {
         pushQuery(`${seniority} ${role} ${locationSuffix}`);
       }
     } else {
@@ -284,15 +296,60 @@ function buildQueries(
         pushQuery(`${role} ${keyword} remote`);
         pushQuery(`${role} ${keyword}`);
       }
-      if (seniority && !role.toLowerCase().includes(seniority)) {
+      if (seniority && !roleHasLevel(role, seniority)) {
         pushQuery(`${seniority} ${role} remote`);
       }
     }
-    if (queries.length >= Math.max(maxQueries * 2, maxQueries)) break;
+    }
+    if (group.length === 1) ownCount = queries.length;
+    // The target title's own search leads, then the rest of its own ladder,
+    // then adjacent titles, so adjacents never use up the target's
+    // exact-title coverage (r1 B9, B22). Each part rotates by the daily seed.
+    if (queries.length) {
+      const own = queries.slice(0, ownCount);
+      const adjacent = queries.slice(ownCount);
+      const headKey = (locationSuffix ? `${group[0]} ${locationSuffix}` : `${group[0]} remote`).toLowerCase();
+      const headIndex = Math.max(0, own.findIndex((query) => query.toLowerCase() === headKey));
+      const ownRest = own.filter((_query, index) => index !== headIndex);
+      perRole.push([
+        ...(own.length ? [own[headIndex]] : []),
+        ...applySeededQueryOrder(ownRest, options.querySeed),
+        ...applySeededQueryOrder(adjacent, options.querySeed),
+      ]);
+    }
   }
 
-  const ordered = applySeededQueryOrder(queries, options.querySeed);
-  return ordered.slice(0, maxQueries);
+  // More target titles than query slots: rotate which titles lead, so the
+  // later ones are searched on other days instead of never.
+  const groupOrder =
+    perRole.length > maxQueries
+      ? applySeededQueryOrder(perRole.map((_list, index) => String(index)), options.querySeed).map(Number)
+      : perRole.map((_list, index) => index);
+  // Round-robin across groups. A query already sent by an earlier group is
+  // skipped and that group moves to its next query, so overlapping titles
+  // ("Principal Software Engineer", "Software Engineer") each still send
+  // their own query (r2 B9).
+  const out: string[] = [];
+  const sent = new Set<string>();
+  const cursors = perRole.map(() => 0);
+  while (out.length < maxQueries) {
+    let added = false;
+    for (const groupIndex of groupOrder) {
+      if (out.length >= maxQueries) break;
+      const list = perRole[groupIndex];
+      while (cursors[groupIndex] < list.length && sent.has(list[cursors[groupIndex]].toLowerCase())) {
+        cursors[groupIndex] += 1;
+      }
+      if (cursors[groupIndex] >= list.length) continue;
+      const query = list[cursors[groupIndex]];
+      cursors[groupIndex] += 1;
+      sent.add(query.toLowerCase());
+      out.push(query);
+      added = true;
+    }
+    if (!added) break;
+  }
+  return out;
 }
 
 function broadenRoleQuery(role: string): string {
@@ -333,7 +390,44 @@ function buildLocationSuffix(
   return locations.join(" OR ");
 }
 
-function expandRoleCandidates(inputRoles: string[]): string[] {
+/** Director, head, VP or C-level: adjacent titles stay at that level. */
+function isLeadershipSeniority(seniority: string): boolean {
+  return /\b(director|head|vp|vice president|chief|c[-_ ]?level)\b/i.test(String(seniority || ""));
+}
+
+const LEADERSHIP_GROWTH_ADJACENTS = [
+  "Head of Growth",
+  "Director of Performance Marketing",
+  "Director of Growth Marketing",
+  "Director of Demand Generation",
+  "Director of User Acquisition",
+];
+
+/**
+ * One group per target title: the title, then adjacent titles not already
+ * covered. Stage 2a: for a director/head/VP profile the growth adjacents
+ * stay at that level (before, a director was searched as "Growth Marketing
+ * Manager").
+ */
+export function expandRoleGroups(inputRoles: string[], seniority = ""): string[][] {
+  const roles = inputRoles.map((value) => String(value || "").trim()).filter(Boolean);
+  const claimed = new Set(roles.map((role) => role.toLowerCase()));
+  return roles.map((role) => {
+    const group = [role];
+    for (const adjacent of expandRoleCandidates([role], seniority).slice(1)) {
+      const key = adjacent.toLowerCase();
+      if (claimed.has(key)) continue;
+      claimed.add(key);
+      group.push(adjacent);
+    }
+    return group;
+  });
+}
+
+/**
+ * The user's own target titles first, then adjacent titles (flat).
+ */
+export function expandRoleCandidates(inputRoles: string[], seniority = ""): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   const push = (value: string) => {
@@ -344,11 +438,17 @@ function expandRoleCandidates(inputRoles: string[]): string[] {
     seen.add(key);
     out.push(next);
   };
-  for (const value of inputRoles) {
-    const role = String(value || "").trim();
-    if (!role) continue;
-    push(role);
-    const normalized = role.toLowerCase();
+  const roles = inputRoles.map((value) => String(value || "").trim()).filter(Boolean);
+  for (const role of roles) push(role);
+  const leadership =
+    isLeadershipSeniority(seniority) || roles.some((role) => isLeadershipSeniority(role));
+  for (const role of roles) {
+    // "Real-Estate", "M & A", "FP&A" read like their plain spellings (verify B10).
+    const normalized = role.toLowerCase().replace(/[-_/]+/g, " ").replace(/\s*&\s*/g, "&").replace(/\s+/g, " ");
+    if (leadership && /\bgrowth\b|performance marketing|demand gen|(user|customer|paid|growth|digital|app) acquisition|paid (social|search|media)/.test(normalized) && !/talent|recruit|merger|m&a\b|fp&a\b|corporate development|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate/.test(normalized)) {
+      for (const adjacent of LEADERSHIP_GROWTH_ADJACENTS) push(adjacent);
+      continue;
+    }
     if (normalized.includes("growth marketing")) {
       push("Performance Marketing Manager");
       push("Demand Generation Manager");
@@ -442,6 +542,18 @@ function isStopwordKeyword(keyword: string): boolean {
     "senior",
     "staff",
   ].includes(keyword);
+}
+
+/**
+ * True when the title already names a level, so no seniority word is
+ * prefixed ("Director VP of Talent Acquisition", "Senior Head of Growth").
+ */
+function roleHasLevel(role: string, seniority: string): boolean {
+  const lower = role.toLowerCase();
+  return (
+    lower.includes(seniority.toLowerCase()) ||
+    /\b(vp|vice president|head|chief|director|senior|sr|principal|staff|lead|svp|evp)\b/.test(lower)
+  );
 }
 
 function normalizeSeniority(input: string): string {

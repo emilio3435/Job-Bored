@@ -432,7 +432,7 @@
       keywordsExclude: trim("keywordsExclude"),
       maxLeadsPerRun: trim("maxLeadsPerRun"),
       groundedWebEnabled:
-        o.groundedWebEnabled === true || o.groundedWebEnabled === "true",
+        !(o.groundedWebEnabled === false || o.groundedWebEnabled === "false"),
       sourcePreset: normalizeSourcePreset(o.sourcePreset),
       companyAllowlist: normalizeCompanyList(o.companyAllowlist),
       companyBlocklist: normalizeCompanyList(o.companyBlocklist),
