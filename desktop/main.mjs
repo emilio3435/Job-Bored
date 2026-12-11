@@ -48,6 +48,10 @@ let logs = null;
 let pendingTarget = null;
 let quitting = false;
 let ready = false;
+/* True once startup has opened (or deliberately not opened) its one target.
+   Until then every request to open something joins pendingTarget, so a
+   launch never opens two tabs. */
+let startupSettled = false;
 let lockLost = false;
 
 const log = (/** @type {string} */ line) => logs?.event(line);
@@ -66,7 +70,7 @@ function handleDeepLink(raw) {
     return;
   }
   log(`deep link accepted (${new URL(parsed.target).search || "root"})`);
-  if (!ready) {
+  if (!ready || !startupSettled) {
     pendingTarget = parsed.target;
     return;
   }
@@ -86,9 +90,24 @@ if (!smoke) {
     app.on("second-instance", (_event, argv) => {
       const link = argv.find((arg) => typeof arg === "string" && arg.startsWith("jobbored:"));
       if (link) handleDeepLink(link);
-      else void openTarget(DASHBOARD_URL);
+      else openDashboardOnRequest();
+    });
+    /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG) with
+       'activate', not a second instance. It also fires for the launch itself,
+       which startup already handles, so it only acts once startup settled. */
+    app.on("activate", () => {
+      if (startupSettled) void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
     });
   }
+}
+
+/** The person asked for JobBored (a second launch): open it, or have startup open it. */
+function openDashboardOnRequest() {
+  if (!startupSettled) {
+    pendingTarget = pendingTarget || DASHBOARD_URL;
+    return;
+  }
+  void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -117,16 +136,27 @@ function writeState(stateFile, state) {
   }
 }
 
+/** @type {Promise<unknown> | null} */
+let conflictWarning = null;
+
 /** @param {string} target a constant from protocol.mjs */
 async function openTarget(target) {
   if (supervisorReady) await supervisorReady;
   const dashboard = supervisor?.snapshot().dashboard;
   if (dashboard?.state === "conflict") {
-    await dialog.showMessageBox({
-      type: "warning",
-      message: "JobBored can't open its dashboard",
-      detail: `${dashboard.detail}. Quit that app, then choose Restart services from the JobBored menu.`,
-    });
+    // One warning at a time, however many times the app is reopened.
+    if (!conflictWarning) {
+      conflictWarning = dialog
+        .showMessageBox({
+          type: "warning",
+          message: "JobBored can't open its dashboard",
+          detail: `${dashboard.detail}. Quit that app, then choose Restart services from the JobBored menu.`,
+        })
+        .finally(() => {
+          conflictWarning = null;
+        });
+    }
+    await conflictWarning;
     return;
   }
   await shell.openExternal(target);
@@ -299,20 +329,14 @@ async function runApp() {
   supervisorReady = supervisor.start().catch((err) => log(`supervisor start failed: ${err.message}`));
   ready = true;
   await supervisorReady;
-  if (pendingTarget) {
-    const target = pendingTarget;
-    pendingTarget = null;
-    await openTarget(target);
-  } else if (!openedAtLogin()) {
-    /* A menu-bar app has no window, so opening it used to look like nothing
-       happened. The dashboard is what "open JobBored" means; a login-item
-       start stays quiet in the menu bar. */
-    await openTarget(DASHBOARD_URL);
-  }
-  /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG) with
-     'activate', not a second instance. Registered after the first open so
-     the launch's own 'activate' doesn't open a second tab. */
-  app.on("activate", () => void openTarget(DASHBOARD_URL));
+  /* Startup opens exactly one target: a deep link or second launch that
+     arrived meanwhile, else the dashboard. A menu-bar app has no window, so
+     opening it used to look like nothing happened; a login-item start stays
+     quiet in the menu bar. */
+  const target = pendingTarget || (openedAtLogin() ? null : DASHBOARD_URL);
+  pendingTarget = null;
+  startupSettled = true;
+  if (target) await openTarget(target).catch((err) => log(`open failed: ${err.message}`));
 }
 
 /** True when macOS started the app as a login item (Electron 44: macOS only). */

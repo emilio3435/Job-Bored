@@ -26,12 +26,21 @@ describe("app icon", () => {
 describe("opening the app", () => {
   const main = read("main.mjs").toString();
 
-  it("should open the dashboard after a manual launch, but not after a login-item launch", () => {
-    assert.match(main, /else if \(!openedAtLogin\(\)\) \{[\s\S]*?await openTarget\(DASHBOARD_URL\);/);
+  it("should open exactly one target at startup: a queued deep link, else the dashboard unless it was a login launch", () => {
+    assert.match(main, /const target = pendingTarget \|\| \(openedAtLogin\(\) \? null : DASHBOARD_URL\);\s*pendingTarget = null;\s*startupSettled = true;/);
     assert.match(main, /app\.getLoginItemSettings\(\)\.wasOpenedAtLogin/);
   });
 
-  it("should open the dashboard when the running app is opened again", () => {
-    assert.match(main, /app\.on\("activate", \(\) => void openTarget\(DASHBOARD_URL\)\);/);
+  it("should queue deep links and second launches until startup has opened its target", () => {
+    assert.match(main, /if \(!ready \|\| !startupSettled\) \{\s*pendingTarget = parsed\.target;/);
+    assert.match(main, /if \(!startupSettled\) \{\s*pendingTarget = pendingTarget \|\| DASHBOARD_URL;/);
+  });
+
+  it("should open the dashboard when the running app is opened again, and only after startup", () => {
+    assert.match(main, /app\.on\("activate", \(\) => \{\s*if \(startupSettled\) void openTarget\(DASHBOARD_URL\)/);
+  });
+
+  it("should show one conflict warning at a time", () => {
+    assert.match(main, /if \(!conflictWarning\) \{/);
   });
 });
