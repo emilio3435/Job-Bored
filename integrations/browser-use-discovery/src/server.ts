@@ -44,11 +44,6 @@ import {
   validateSheetsCredentialReadiness,
 } from "./sheets/credential-readiness.ts";
 import { createPipelineWriter } from "./sheets/pipeline-writer.ts";
-import {
-  createDryRunDiscoveryRunsLogger,
-  createDryRunPipelineWriter,
-  dryRunOutputPath,
-} from "./sheets/dry-run-writers.ts";
 import { createPipelinePatcher } from "./sheets/pipeline-patcher.ts";
 import { createDiscoveryRunsLogger } from "./sheets/discovery-runs-writer.ts";
 import {
@@ -284,21 +279,11 @@ const discoveryMemoryStore: RuntimeDiscoveryMemoryStore = {
     });
   },
 };
-// Stage 2g: BROWSER_USE_DISCOVERY_DRY_RUN_OUTPUT records every sheet write to
-// a local file instead (measurement runs that touch no Google Sheet).
-const dryRunOutput = dryRunOutputPath();
-if (dryRunOutput) {
-  console.log(`[browser-use-discovery] DRY RUN: no sheet writes; leads and run rows go to ${dryRunOutput}`);
-}
-const pipelineWriter = dryRunOutput
-  ? createDryRunPipelineWriter(dryRunOutput)
-  : createPipelineWriter(runtimeConfig);
-const discoveryRunsLogger = dryRunOutput
-  ? createDryRunDiscoveryRunsLogger(dryRunOutput)
-  : createDiscoveryRunsLogger({
-      runtimeConfig,
-      log: logEvent,
-    });
+const pipelineWriter = createPipelineWriter(runtimeConfig);
+const discoveryRunsLogger = createDiscoveryRunsLogger({
+  runtimeConfig,
+  log: logEvent,
+});
 // BEAUDIT A17: bound run-status retention before the store loads it.
 pruneRunStatusSnapshots(runtimeConfig.runStateDirectory, { log: logEvent });
 const runStatusStore = createDiscoveryRunStatusStore(
@@ -665,14 +650,12 @@ function nullableString(value: unknown): string | null {
 function createPipelineWriterForRequest(
   runtimeConfigOverride: typeof runtimeConfig,
 ) {
-  if (dryRunOutput) return createDryRunPipelineWriter(dryRunOutput);
   return createPipelineWriter(runtimeConfigOverride, { requestScopedGoogleAccessToken: true });
 }
 
 function createDiscoveryRunsLoggerForRequest(
   runtimeConfigOverride: typeof runtimeConfig,
 ) {
-  if (dryRunOutput) return createDryRunDiscoveryRunsLogger(dryRunOutput);
   return createDiscoveryRunsLogger({
     runtimeConfig: runtimeConfigOverride,
     log: logEvent,
@@ -1044,10 +1027,7 @@ function handleDiscovery(
     admission: discoveryAdmission,
     log,
     maxRunDurationMs: runtimeConfig.maxRunDurationMs,
-    // A dry run writes no sheet, so it needs no Sheets credential.
-    ...(options.allowMissingSheetsCredential || dryRunOutput
-      ? { allowMissingSheetsCredential: true }
-      : {}),
+    ...(options.allowMissingSheetsCredential ? { allowMissingSheetsCredential: true } : {}),
   });
 }
 
@@ -1096,9 +1076,7 @@ const server = createServer(
     runStatusStore,
     cancelRegistry: runCancelRegistry,
     retryWrite: (sheetId, leads, googleAccessToken) =>
-      dryRunOutput
-        ? createDryRunPipelineWriter(dryRunOutput).write(sheetId, leads)
-        : createPipelineWriter(googleAccessToken
+      createPipelineWriter(googleAccessToken
         ? { ...runtimeConfig, googleAccessToken }
         : runtimeConfig, { requestScopedGoogleAccessToken: !!googleAccessToken }).write(sheetId, leads),
     buildHealthPayload,
