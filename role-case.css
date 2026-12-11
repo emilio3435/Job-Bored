@@ -16,20 +16,27 @@
    var(--jb-*) reference, never a literal of record. --case-crimson-soft has
    no --jb-* equivalent yet (there is no soft rose in the palette). */
 body.jb-v2 [data-region="role"] .case {
-  --surface: var(--jb-surface, #FFFEF9);
-  --border: var(--jb-line-soft, #E5DFCC);
-  --case-crimson-soft: var(--jb-rose-soft, #F2B8C0);
+  --surface: var(--jb-surface);
+  --border: var(--jb-line-soft);
+  /* PAINT D: the masthead's own pair. Paper: the one dark surface (navy with
+     paper text). Night shift: the one raised surface (paper-3 with ink). Fills
+     elsewhere go through --jb-action / --jb-on-action; --navy stays the
+     foreground role and flips to cream in Night. */
+  --case-rail-bg: var(--jb-action);
+  --case-rail-ink: var(--jb-on-action);
+  --case-rail-accent: var(--jb-mint-soft);
+  --case-crimson-soft: color-mix(in srgb, var(--jb-rose) 45%, var(--case-rail-ink));
   --case-amber-deep: var(--jb-warn);
   /* P1-0c: mint-deep on parchment is 2.81:1 — the "saved" mark, the ready
      pill, the evidence label, the derived tag and the scorecard bars all sat
-     under the floor. #6E9F87 stays only where it sits on navy; everything on
+     under the floor. The old mint stays only where it sits on navy; everything on
      a light Case ground uses this darker mint instead (4.6:1 on parchment). */
-  --case-mint-on-light: var(--jb-mint-ink, #3F6B55);
+  --case-mint-on-light: var(--jb-green-ink);
   /* P1-0d: --mute is 4.34:1 on parchment and 4.04:1 on parchment-deep, and it
      carries nearly every label in the dossier at 8.5-10.5px — none of it
      large-scale. Redefining it inside the Case darkens all fifteen rules at
      once without touching the token elsewhere in v2. */
-  --mute: var(--jb-ink-soft, #5A5347);
+  --mute: var(--jb-ink-3);
   /* Layout tokens (SPEC §9). The gutter and the column gap are sized in cqi,
      never vw: the space left for the two body tracks has to be a function of
      the frame, or the column threshold below cannot be computed at all. */
@@ -50,6 +57,7 @@ body.jb-v2 [data-region="role"] .case {
   --dsr-label: 10px;
   --dsr-label-lg: 11px;
 }
+:root[data-theme="night"] body.jb-v2 [data-region="role"] .case { --case-rail-bg: var(--jb-paper-3); --case-rail-ink: var(--jb-ink); --case-rail-accent: var(--jb-green-ink); }
 /* The frame. Three properties here are each a fix (SPEC §3.1):
    - `min(1220px, 100%)` is ONE maximum, and it is the same one every other
      flow region resolves to. The old `min(var(--jb-flow-content-width), 100%)`
@@ -63,22 +71,22 @@ body.jb-v2 [data-region="role"] .case {
      every threshold below asks how wide the DOSSIER is rather than how wide
      the window is — the difference between correct at 1024 and shredded at
      1440 (TEARDOWN §3). */
-body.jb-v2 [data-region="role"] .case { container-type: inline-size; container-name: dossier; width: min(1220px, 100%); margin: 0 auto; background: var(--parchment); border: 1px solid var(--border); border-radius: 14px; box-shadow: var(--shadow-soft); clip-path: inset(0 round 14px); font-family: var(--sans); color: var(--ink); }
+body.jb-v2 [data-region="role"] .case { container-type: inline-size; container-name: dossier; width: min(1220px, 100%); margin: 0 auto; background: var(--parchment); border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-lg); box-shadow: var(--jb-shadow-rest); clip-path: inset(-8px round calc(var(--jb-radius-lg) + 8px)); font-family: var(--sans); color: var(--ink); }
 /* The masthead. `auto` is not used for any track: the flags column is bounded
    (14–19rem), so it can never eat the identity's width the way the shipped
    `56px minmax(0, 1fr) auto` rail could. Below 46rem the flags drop to their
    own row rather than squeezing the title (SPEC §3.3). */
-body.jb-v2 [data-region="role"] .case .case__rail { background: var(--navy); color: var(--parchment); padding: clamp(20px, 2.2cqi, 26px) var(--dsr-pad-x); display: grid; grid-template-columns: 56px minmax(0, 1fr); grid-template-areas: "crest identity" "flags flags"; gap: 14px 18px; align-items: start; }
+body.jb-v2 [data-region="role"] .case .case__rail { background: var(--case-rail-bg); color: var(--case-rail-ink); border-radius: calc(var(--jb-radius-lg) - var(--jb-edge-w)) calc(var(--jb-radius-lg) - var(--jb-edge-w)) 0 0; padding: clamp(20px, 2.2cqi, 26px) var(--dsr-pad-x); display: grid; grid-template-columns: 56px minmax(0, 1fr); grid-template-areas: "crest identity" "flags flags"; gap: 14px 18px; align-items: start; }
 @container dossier (inline-size >= 46rem) {
   body.jb-v2 [data-region="role"] .case .case__rail { grid-template-columns: 56px minmax(18rem, 1fr) minmax(14rem, 19rem); grid-template-areas: "crest identity flags"; }
 }
 body.jb-v2 [data-region="role"] .case .case__rail .case__logo { grid-area: crest; }
 body.jb-v2 [data-region="role"] .case .case__rail-id { grid-area: identity; min-width: 0; }
 body.jb-v2 [data-region="role"] .case .case__title-h { margin: 0; font-weight: 500; }
-body.jb-v2 [data-region="role"] .case .case__logo { width: 56px; height: 56px; border-radius: 12px; object-fit: cover; background: var(--parchment); }
+body.jb-v2 [data-region="role"] .case .case__logo { width: 56px; height: 56px; border-radius: var(--jb-radius-md); border: var(--jb-edge-w) solid var(--jb-edge); object-fit: cover; background: var(--parchment); }
 body.jb-v2 [data-region="role"] .case .case__logo--mono { display: flex; align-items: center; justify-content: center; color: var(--navy); font-family: var(--serif); font-size: 26px; font-weight: 600; }
 body.jb-v2 [data-region="role"] .case .case__title,
-body.jb-v2 [data-region="role"] .case .case__company { display: block; width: 100%; appearance: none; border: none; border-bottom: 1px dashed transparent; background: transparent; outline: none; padding: 1px 0; color: var(--parchment); font-family: var(--serif); }
+body.jb-v2 [data-region="role"] .case .case__company { display: block; width: 100%; appearance: none; border: none; border-bottom: 1px dashed transparent; background: transparent; outline: none; padding: 1px 0; color: var(--case-rail-ink); font-family: var(--serif); }
 /* The title is a wrapping textarea, not a truncating input: `resize: none` and
    `overflow: hidden` keep it reading as type, and the height comes from
    field-sizing where it exists and from role.js where it does not. */
@@ -86,8 +94,8 @@ body.jb-v2 [data-region="role"] .case .case__title { font-size: clamp(23px, 2.5c
 @supports (field-sizing: content) {
   body.jb-v2 [data-region="role"] .case .case__title { field-sizing: content; }
 }
-body.jb-v2 [data-region="role"] .case .case__company { font-style: italic; font-size: 16px; color: var(--mint); margin-top: 2px; }
-body.jb-v2 [data-region="role"] .case .case__rail [data-action="edit-field"]:hover { border-bottom-color: rgba(251, 247, 236, 0.35); }
+body.jb-v2 [data-region="role"] .case .case__company { font-style: italic; font-size: 16px; color: var(--case-rail-accent); margin-top: 2px; }
+body.jb-v2 [data-region="role"] .case .case__rail [data-action="edit-field"]:hover { border-bottom-color: color-mix(in srgb, var(--case-rail-ink) 35%, transparent); }
 body.jb-v2 [data-region="role"] .case .case__rail [data-action="edit-field"]:focus { border-bottom-color: var(--amber); }
 /* Rail fact inputs (spec §5): location and salary edit in place on the navy
    rail. `field-sizing: content` sizes them to their value where it is
@@ -101,22 +109,22 @@ body.jb-v2 [data-region="role"] .case .case__fact-input { font: inherit; color: 
 @supports (field-sizing: content) {
   body.jb-v2 [data-region="role"] .case .case__fact-input { field-sizing: content; width: auto; min-width: 6ch; }
 }
-body.jb-v2 [data-region="role"] .case .case__meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: rgba(251, 247, 236, 0.72); }
-body.jb-v2 [data-region="role"] .case .case__meta b { color: var(--parchment); font-weight: 600; }
+body.jb-v2 [data-region="role"] .case .case__meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; font-family: var(--mono); font-size: 10.5px; letter-spacing: 0.1em; text-transform: uppercase; color: color-mix(in srgb, var(--case-rail-ink) 78%, transparent); }
+body.jb-v2 [data-region="role"] .case .case__meta b { color: var(--case-rail-ink); font-weight: 600; }
 body.jb-v2 [data-region="role"] .case .case__rail-right { grid-area: flags; display: flex; flex-wrap: wrap; gap: 8px; align-content: start; }
 @container dossier (inline-size >= 46rem) {
   body.jb-v2 [data-region="role"] .case .case__rail-right { justify-content: flex-end; }
 }
-body.jb-v2 [data-region="role"] .case .case__pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(251, 247, 236, 0.35); font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--parchment); }
-body.jb-v2 [data-region="role"] .case .case__pill--open { border-color: var(--mint-deep); color: var(--mint); }
+body.jb-v2 [data-region="role"] .case .case__pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--case-rail-ink) 40%, transparent); font-family: var(--mono); font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--case-rail-ink); }
+body.jb-v2 [data-region="role"] .case .case__pill--open { border-color: var(--jb-mint); color: var(--case-rail-accent); }
 body.jb-v2 [data-region="role"] .case .case__pill--due { border-color: var(--amber); color: var(--amber); }
 body.jb-v2 [data-region="role"] .case .case__pill--review,
 body.jb-v2 [data-region="role"] .case .case__pill--expired { border-color: var(--crimson); color: var(--case-crimson-soft); }
 body.jb-v2 [data-region="role"] .case .case__dot { width: 7px; height: 7px; border-radius: 50%; }
-body.jb-v2 [data-region="role"] .case .case__dot--mint { background: var(--mint-deep); box-shadow: 0 0 0 3px rgba(110, 159, 135, 0.25); }
-body.jb-v2 [data-region="role"] .case .case__dot--amber { background: var(--amber); box-shadow: 0 0 0 3px rgba(231, 181, 73, 0.25); }
-body.jb-v2 [data-region="role"] .case .case__dot--crimson { background: var(--crimson); box-shadow: 0 0 0 3px rgba(178, 58, 72, 0.25); }
-body.jb-v2 [data-region="role"] .case .case__cta { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--parchment); text-decoration: none; border: 1px solid rgba(251, 247, 236, 0.55); border-radius: 999px; padding: 6px 12px; white-space: nowrap; }
+body.jb-v2 [data-region="role"] .case .case__dot--mint { background: var(--mint-deep); box-shadow: 0 0 0 3px color-mix(in srgb, var(--mint-deep) 25%, transparent); }
+body.jb-v2 [data-region="role"] .case .case__dot--amber { background: var(--amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--amber) 25%, transparent); }
+body.jb-v2 [data-region="role"] .case .case__dot--crimson { background: var(--crimson); box-shadow: 0 0 0 3px color-mix(in srgb, var(--crimson) 25%, transparent); }
+body.jb-v2 [data-region="role"] .case .case__cta { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--case-rail-ink); text-decoration: none; border: 1px solid color-mix(in srgb, var(--case-rail-ink) 55%, transparent); border-radius: 999px; padding: 6px 12px; white-space: nowrap; }
 /* ---- The docket (SPEC §5.1) --------------------------------------------
    Sticky, parked flush under the app's own chrome. This is only possible
    because the frame stopped being a scroll container (TEARDOWN §5): while
@@ -128,20 +136,28 @@ body.jb-v2 [data-region="role"] .case .case__docket { position: sticky; top: var
   body.jb-v2 [data-region="role"] .case .case__docket { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 }
 body.jb-v2 [data-region="role"] .case .case__docket-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-body.jb-v2 [data-region="role"] .case .case__btn { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 7px 14px; border: 1px solid var(--border-strong); border-radius: 999px; background: var(--surface); cursor: pointer; font-family: var(--mono); font-size: var(--dsr-label-lg); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-soft); white-space: nowrap; }
-body.jb-v2 [data-region="role"] .case .case__btn--primary { background: var(--navy); border-color: var(--navy); color: var(--parchment); }
-body.jb-v2 [data-region="role"] .case .case__btn--icon { padding: 7px 12px; font-size: 15px; line-height: 1; }
-body.jb-v2 [data-region="role"] .case .case__btn:hover { border-color: var(--crimson); color: var(--crimson); }
-body.jb-v2 [data-region="role"] .case .case__btn--primary:hover { background: var(--navy); border-color: var(--amber); color: var(--amber); }
-body.jb-v2 [data-region="role"] .case .case__btn:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+body.jb-v2 [data-region="role"] .case .case__btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--jb-space-2); box-sizing: border-box; min-height: 36px; padding: 0 14px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); background: var(--jb-paper); box-shadow: var(--jb-shadow-rest); cursor: pointer; font: 600 var(--jb-type-small)/1.2 var(--jb-font-body); letter-spacing: normal; text-transform: none; color: var(--jb-navy); white-space: nowrap; transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast), color var(--jb-transition-fast); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+body.jb-v2 [data-region="role"] .case .case__btn--icon { width: 36px; padding: 0; font-size: 15px; line-height: 1; color: var(--jb-ink-2); box-shadow: none; }
+body.jb-v2 [data-region="role"] .case .case__btn:hover:not(:disabled) { transform: translate(-1px, -1px); background: var(--jb-paper-2); }
+body.jb-v2 [data-region="role"] .case .case__btn--icon:hover:not(:disabled) { transform: none; color: var(--jb-ink); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary:hover:not(:disabled) { transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1)); box-shadow: var(--jb-shadow-lift); }
+body.jb-v2 [data-region="role"] .case .case__btn:active:not(:disabled) { transform: translate(var(--jb-press-shift), var(--jb-press-shift)); box-shadow: var(--jb-shadow-pressed); }
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 [data-region="role"] .case .case__btn:hover:not(:disabled),
+  body.jb-v2 [data-region="role"] .case .case__btn:active:not(:disabled) { transform: none; }
+}
+body.jb-v2 [data-region="role"] .case .case__btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); color: var(--jb-on-action); }
+body.jb-v2 [data-region="role"] .case .case__btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus); }
+body.jb-v2 [data-region="role"] .case .case__btn--primary:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 /* The in-flight run, mirrored from the same manifest the ledger row reads.
    While a draft is running this is the only place the reader has to look —
    the fix for materials state having two homes that did not agree. */
-body.jb-v2 [data-region="role"] .case .case__inflight { display: inline-flex; align-items: center; gap: 9px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--amber); border-radius: 999px; background: rgba(231, 181, 73, 0.14); font-family: var(--mono); font-size: var(--dsr-label-lg); letter-spacing: 0.08em; color: var(--case-amber-deep); white-space: nowrap; }
-body.jb-v2 [data-region="role"] .case .case__inflight--failed { border-color: var(--crimson); background: rgba(178, 58, 72, 0.1); color: var(--crimson); cursor: pointer; text-transform: uppercase; }
-body.jb-v2 [data-region="role"] .case .case__inflight--failed:hover { background: rgba(178, 58, 72, 0.16); }
+body.jb-v2 [data-region="role"] .case .case__inflight { display: inline-flex; align-items: center; gap: 9px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--amber); border-radius: 999px; background: color-mix(in srgb, var(--jb-amber) 14%, transparent); font-family: var(--mono); font-size: var(--dsr-label-lg); letter-spacing: 0.08em; color: var(--case-amber-deep); white-space: nowrap; }
+body.jb-v2 [data-region="role"] .case .case__inflight--failed { border-color: var(--crimson); background: color-mix(in srgb, var(--crimson) 10%, transparent); color: var(--crimson); cursor: pointer; text-transform: uppercase; }
+body.jb-v2 [data-region="role"] .case .case__inflight--failed:hover { background: color-mix(in srgb, var(--crimson) 16%, transparent); }
 body.jb-v2 [data-region="role"] .case .case__inflight:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
-body.jb-v2 [data-region="role"] .case .case__inflight-spin { width: 11px; height: 11px; flex: none; border: 2px solid rgba(161, 98, 7, 0.3); border-top-color: var(--case-amber-deep); border-radius: 50%; animation: case-spin 900ms linear infinite; }
+body.jb-v2 [data-region="role"] .case .case__inflight-spin { width: 11px; height: 11px; flex: none; border: 2px solid color-mix(in srgb, var(--case-amber-deep) 30%, transparent); border-top-color: var(--case-amber-deep); border-radius: 50%; animation: case-spin 900ms linear infinite; }
 @keyframes case-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
   body.jb-v2 [data-region="role"] .case .case__inflight-spin { animation: none; }
@@ -149,13 +165,13 @@ body.jb-v2 [data-region="role"] .case .case__inflight-spin { width: 11px; height
 /* The stepper is a scroller with an edge fade, not a squeeze — and it is the
    one place in the dossier where a zero-floor track is legitimate, because
    the overflow is reachable by design and says so. */
-body.jb-v2 [data-region="role"] .case .case__stepper { display: flex; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, transparent, #000 18px, #000 calc(100% - 18px), transparent); }
+body.jb-v2 [data-region="role"] .case .case__stepper { display: flex; align-items: center; min-width: 0; overflow-x: auto; scrollbar-width: none; scroll-snap-type: x proximity; mask-image: linear-gradient(90deg, transparent, var(--jb-ink) 18px, var(--jb-ink) calc(100% - 18px), transparent); }
 body.jb-v2 [data-region="role"] .case .case__stepper::-webkit-scrollbar { display: none; }
 body.jb-v2 [data-region="role"] .case .case__step { display: inline-flex; align-items: center; gap: 7px; flex: none; border: none; background: transparent; cursor: pointer; padding: 7px 2px; scroll-snap-align: center; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); white-space: nowrap; }
 body.jb-v2 [data-region="role"] .case .case__step-dot { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid var(--border-strong); background: var(--parchment); }
-body.jb-v2 [data-region="role"] .case .case__step--done .case__step-dot { background: var(--navy); border-color: var(--navy); }
+body.jb-v2 [data-region="role"] .case .case__step--done .case__step-dot { background: var(--jb-action); border-color: var(--jb-action); }
 body.jb-v2 [data-region="role"] .case .case__step--now { color: var(--navy); font-weight: 600; }
-body.jb-v2 [data-region="role"] .case .case__step--now .case__step-dot { background: var(--crimson); border-color: var(--crimson); box-shadow: 0 0 0 4px rgba(178, 58, 72, 0.18); }
+body.jb-v2 [data-region="role"] .case .case__step--now .case__step-dot { background: var(--crimson); border-color: var(--crimson); box-shadow: 0 0 0 4px color-mix(in srgb, var(--crimson) 18%, transparent); }
 /* Decoration yields before content (SPEC §3.6): the connectors are the only
    shrinkable items in the row, giving 5 × 14px of slack before the stepper
    scrolls. A stage label is never half-cut to make room for a rule. */
@@ -183,14 +199,14 @@ body.jb-v2 [data-region="role"] .case .case__num-v { font-family: var(--serif); 
 body.jb-v2 [data-region="role"] .case .case__num-v small { font-family: var(--mono); font-size: var(--dsr-label-lg); color: var(--mute); font-weight: 400; letter-spacing: 0.08em; margin-left: 3px; }
 body.jb-v2 [data-region="role"] .case .case__num-v--crimson { color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__num-sub { font-family: var(--mono); font-size: var(--dsr-label); color: var(--ink-soft); letter-spacing: 0.04em; margin-top: 7px; text-wrap: pretty; }
-body.jb-v2 [data-region="role"] .case .case__src { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.12em; text-transform: uppercase; padding: 2px 6px; border-radius: 3px; border: 1px solid var(--border-strong); color: var(--mute); background: var(--surface); white-space: nowrap; }
-body.jb-v2 [data-region="role"] .case .case__src--ai { border-color: rgba(178, 58, 72, 0.4); color: var(--crimson); }
-body.jb-v2 [data-region="role"] .case .case__src--derived { border-color: rgba(110, 159, 135, 0.6); color: var(--mint-deep); }
+body.jb-v2 [data-region="role"] .case .case__src { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.12em; text-transform: uppercase; padding: 2px 6px; border-radius: var(--jb-radius-xs); border: 1px solid var(--border-strong); color: var(--mute); background: var(--surface); white-space: nowrap; }
+body.jb-v2 [data-region="role"] .case .case__src--ai { border-color: color-mix(in srgb, var(--crimson) 40%, transparent); color: var(--crimson); }
+body.jb-v2 [data-region="role"] .case .case__src--derived { border-color: color-mix(in srgb, var(--case-mint-on-light) 60%, transparent); color: var(--case-mint-on-light); }
 /* Provenance tags. --review is the loudest source tag in the lane head: it
    says the list under it came out of a recovered or polluted parse. --inferred
    sits on the navy rail, so it borrows the rail's own light-on-dark treatment
    instead of the parchment chip the other source tags wear. */
-body.jb-v2 [data-region="role"] .case .case__src--review { border-color: var(--crimson); color: var(--crimson); background: rgba(178, 58, 72, 0.08); }
+body.jb-v2 [data-region="role"] .case .case__src--review { border-color: var(--crimson); color: var(--crimson); background: color-mix(in srgb, var(--crimson) 8%, transparent); }
 body.jb-v2 [data-region="role"] .case .case__src--inferred { border-color: var(--amber); color: var(--amber); background: transparent; }
 /* ---- The body: a reading canvas beside a bounded ledger (SPEC §3.2) ------
    The whole redesign is this one rule set, and four properties of it are each
@@ -235,19 +251,19 @@ body.jb-v2 [data-region="role"] .case .case__packet-files a { color: var(--navy)
 body.jb-v2 [data-region="role"] .case .case__source-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 11px 14px; margin: 0 0 14px; }
 body.jb-v2 [data-region="role"] .case .case__source-facts dt { margin: 0 0 3px; font-size: 11px; color: var(--mute); }
 body.jb-v2 [data-region="role"] .case .case__source-facts dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-body.jb-v2 [data-region="role"] .case .case__source-details { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px; }
+body.jb-v2 [data-region="role"] .case .case__source-details { margin: 0 0 10px; padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--jb-radius-sm); }
 body.jb-v2 [data-region="role"] .case .case__source-details summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 body.jb-v2 [data-region="role"] .case .case__source-text { margin: 14px 0 0; font-size: 14px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 body.jb-v2 [data-region="role"] .case .case__source-details .case__source-line { margin-top: 12px; }
 body.jb-v2 [data-region="role"] .case .case__workflow-state { margin: 0 0 10px; color: var(--navy); font-size: 14px; }
 body.jb-v2 [data-region="role"] .case .case__workflow-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 10px; }
-body.jb-v2 [data-region="role"] .case .case__workflow-actions .case__btn[aria-pressed="true"] { background: var(--navy); color: var(--parchment); border-color: var(--navy); }
+body.jb-v2 [data-region="role"] .case .case__workflow-actions .case__btn[aria-pressed="true"] { background: var(--jb-action); color: var(--jb-on-action); border-color: var(--jb-edge); }
 body.jb-v2 [data-region="role"] .case .case__workflow-actions:empty,
 body.jb-v2 [data-region="role"] .case :is([data-workflow-message], [data-workflow-source-message]):empty { display: none; }
 body.jb-v2 [data-region="role"] .case :is(.case__paste, .case__workflow-options) { display: grid; gap: 10px; margin: 10px 0; }
 body.jb-v2 [data-region="role"] .case .case__workflow-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); max-width: 32rem; }
 body.jb-v2 [data-region="role"] .case :is(.case__paste, .case__workflow-options) label { display: grid; font-size: 13px; gap: 5px; }
-body.jb-v2 [data-region="role"] .case [data-workflow-input] { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px; border: 1px solid var(--border-strong); border-radius: 4px; background: var(--parchment); color: var(--ink); font: inherit; }
+body.jb-v2 [data-region="role"] .case [data-workflow-input] { box-sizing: border-box; width: 100%; min-width: 0; padding: 7px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); background: var(--jb-paper-2); box-shadow: inset 2px 2px 0 rgba(var(--jb-shade), .08); color: var(--ink); font: inherit; }
 body.jb-v2 [data-region="role"] .case .case__paste textarea { resize: vertical; }
 body.jb-v2 [data-region="role"] .case .case__paste button { justify-self: start; }
 body.jb-v2 [data-region="role"] .case :is(.case__evidence-list, .case__evidence-gaps, .case__packet-files) { margin: 0 0 12px; padding-inline-start: 18px; font-size: 13px; overflow-wrap: anywhere; }
@@ -312,14 +328,14 @@ body.jb-v2 [data-region="role"] .case button.case__chip--more { cursor: pointer;
 body.jb-v2 [data-region="role"] .case button.case__chip--more:hover { border-color: var(--crimson); color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case button.case__chip--more:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
 body.jb-v2 [data-region="role"] .case .case__strength { padding: 8px 0 8px 14px; border-left: 2px solid var(--mint-deep); margin-bottom: 8px; font-family: var(--serif); font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
-body.jb-v2 [data-region="role"] .case .case__evidence { margin-top: 6px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; font-family: var(--serif); font-style: italic; font-size: 13.5px; line-height: 1.5; color: var(--ink-soft); overflow-wrap: anywhere; }
+body.jb-v2 [data-region="role"] .case .case__evidence { margin-top: 6px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--jb-radius-sm); font-family: var(--serif); font-style: italic; font-size: 13.5px; line-height: 1.5; color: var(--ink-soft); overflow-wrap: anywhere; }
 body.jb-v2 [data-region="role"] .case .case__from { display: block; font-family: var(--mono); font-style: normal; font-size: var(--dsr-label); letter-spacing: 0.16em; text-transform: uppercase; color: var(--mint-deep); margin-bottom: 4px; }
 body.jb-v2 [data-region="role"] .case .case__gap { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px dotted var(--border-strong); font-family: var(--serif); font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 body.jb-v2 [data-region="role"] .case .case__gap:last-of-type { border-bottom: none; }
-body.jb-v2 [data-region="role"] .case .case__sev { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; padding: 2px 6px; border-radius: 3px; text-transform: uppercase; }
-body.jb-v2 [data-region="role"] .case .case__sev--high { background: rgba(178, 58, 72, 0.12); color: var(--crimson); }
+body.jb-v2 [data-region="role"] .case .case__sev { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; padding: 2px 6px; border-radius: var(--jb-radius-xs); text-transform: uppercase; }
+body.jb-v2 [data-region="role"] .case .case__sev--high { background: color-mix(in srgb, var(--crimson) 12%, transparent); color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__sev--medium,
-body.jb-v2 [data-region="role"] .case .case__sev--low { background: rgba(231, 181, 73, 0.18); color: var(--case-amber-deep); }
+body.jb-v2 [data-region="role"] .case .case__sev--low { background: color-mix(in srgb, var(--jb-amber) 18%, transparent); color: var(--case-amber-deep); }
 body.jb-v2 [data-region="role"] .case .case__why { display: block; font-size: 12.5px; color: var(--mute); font-style: italic; margin-top: 2px; }
 body.jb-v2 [data-region="role"] .case .case__dims { display: grid; gap: 6px; margin-top: 4px; }
 /* The shipped `118px 1fr 30px` has a hard label track that neither grows for
@@ -327,8 +343,8 @@ body.jb-v2 [data-region="role"] .case .case__dims { display: grid; gap: 6px; mar
    tracks now carry a floor in rem, so the row tracks the reader's font size
    (SPEC §3.3). */
 body.jb-v2 [data-region="role"] .case .case__dim { display: grid; grid-template-columns: minmax(6rem, 9rem) minmax(4rem, 1fr) 2.25rem; gap: 10px; align-items: center; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.06em; color: var(--ink-soft); text-transform: uppercase; }
-body.jb-v2 [data-region="role"] .case .case__bar { height: 6px; background: var(--parchment-deep); border-radius: 3px; overflow: hidden; }
-body.jb-v2 [data-region="role"] .case .case__bar i { display: block; height: 100%; background: var(--mint-deep); border-radius: 3px; }
+body.jb-v2 [data-region="role"] .case .case__bar { height: 6px; background: var(--parchment-deep); border-radius: var(--jb-radius-xs); overflow: hidden; }
+body.jb-v2 [data-region="role"] .case .case__bar i { display: block; height: 100%; background: var(--mint-deep); border-radius: var(--jb-radius-xs); }
 body.jb-v2 [data-region="role"] .case .case__dim b { text-align: right; color: var(--navy); }
 body.jb-v2 [data-region="role"] .case .case__stamp { margin-top: 12px; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); text-wrap: pretty; }
 /* The freshness stamp closes the record: how old the read is belongs with what
@@ -350,10 +366,10 @@ body.jb-v2 [data-region="role"] .case .brief-materials--rows { display: block; m
    (TEARDOWN §1–2). Three rows of areas mean the buttons and the label never
    share a line, so no content-sized track can take the label's width, and
    the name track carries an 8rem floor rather than a zero one. */
-body.jb-v2 [data-region="role"] .case .case__doc { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; grid-template-areas: "name state" "meta meta" "acts acts"; gap: 5px 12px; padding: 11px 13px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
+body.jb-v2 [data-region="role"] .case .case__doc { display: grid; grid-template-columns: minmax(8rem, 1fr) auto; grid-template-areas: "name state" "meta meta" "acts acts"; gap: 5px 12px; padding: 11px 13px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--jb-radius-sm); margin-bottom: 8px; }
 body.jb-v2 [data-region="role"] .case .case__doc:last-child { margin-bottom: 0; }
-body.jb-v2 [data-region="role"] .case .case__doc--drafting { border-color: var(--amber); background: rgba(231, 181, 73, 0.07); }
-body.jb-v2 [data-region="role"] .case .case__doc--failed { border-color: rgba(178, 58, 72, 0.45); }
+body.jb-v2 [data-region="role"] .case .case__doc--drafting { border-color: var(--amber); background: color-mix(in srgb, var(--jb-amber) 7%, transparent); }
+body.jb-v2 [data-region="role"] .case .case__doc--failed { border-color: color-mix(in srgb, var(--crimson) 45%, transparent); }
 /* No `overflow-wrap: anywhere`. A label that cannot fit must widen its row or
    wrap on a word boundary; breaking mid-word is not graceful degradation, it
    is the tell that the layout has already failed — and allowing it is what
@@ -365,18 +381,18 @@ body.jb-v2 [data-region="role"] .case .case__doc-eyebrow { display: block; font-
 body.jb-v2 [data-region="role"] .case .case__doc-msg { display: block; margin-top: 3px; font-family: var(--serif); font-style: italic; font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--ink-soft); }
 /* RESD R5: the published run's page-budget exclusion count, under the resume's meta line. */
 body.jb-v2 [data-region="role"] .case .case__doc-note { display: block; margin-top: 3px; font-size: 12px; letter-spacing: 0; text-transform: none; color: var(--ink-soft); }
-body.jb-v2 [data-region="role"] .case .case__doc-track { display: block; height: 3px; margin-top: 8px; border-radius: 2px; background: rgba(231, 181, 73, 0.25); overflow: hidden; }
+body.jb-v2 [data-region="role"] .case .case__doc-track { display: block; height: 3px; margin-top: 8px; border-radius: 2px; background: color-mix(in srgb, var(--jb-amber) 25%, transparent); overflow: hidden; }
 body.jb-v2 [data-region="role"] .case .case__doc-track i { display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--amber); animation: case-indeterminate 1.6s ease-in-out infinite; }
 @keyframes case-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) {
   body.jb-v2 [data-region="role"] .case .case__doc-track i { animation: none; }
 }
 /* One word, and the state is in the text as well as the tint (SPEC §8.3). */
-body.jb-v2 [data-region="role"] .case .case__docst { grid-area: state; align-self: start; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; padding: 3px 8px; border-radius: 3px; white-space: nowrap; }
-body.jb-v2 [data-region="role"] .case .case__docst--ready { background: rgba(110, 159, 135, 0.18); color: var(--mint-deep); }
+body.jb-v2 [data-region="role"] .case .case__docst { grid-area: state; align-self: start; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; padding: 3px 8px; border-radius: var(--jb-radius-xs); white-space: nowrap; }
+body.jb-v2 [data-region="role"] .case .case__docst--ready { background: var(--jb-mint-soft); color: var(--case-mint-on-light); }
 body.jb-v2 [data-region="role"] .case .case__docst--drafting,
-body.jb-v2 [data-region="role"] .case .case__docst--queued { background: rgba(231, 181, 73, 0.18); color: var(--case-amber-deep); }
-body.jb-v2 [data-region="role"] .case .case__docst--failed { background: rgba(178, 58, 72, 0.12); color: var(--crimson); }
+body.jb-v2 [data-region="role"] .case .case__docst--queued { background: color-mix(in srgb, var(--jb-amber) 18%, transparent); color: var(--case-amber-deep); }
+body.jb-v2 [data-region="role"] .case .case__docst--failed { background: color-mix(in srgb, var(--crimson) 12%, transparent); color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__docst--missing { background: transparent; border: 1px dashed var(--border-strong); color: var(--mute); }
 body.jb-v2 [data-region="role"] .case .case__doc-actions { grid-area: acts; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 3px; }
 body.jb-v2 [data-region="role"] .case .case__doc-btn { display: inline-flex; align-items: center; min-height: 28px; border: 1px solid var(--border-strong); border-radius: 999px; background: transparent; cursor: pointer; padding: 5px 11px; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-soft); text-decoration: none; white-space: nowrap; }
@@ -402,7 +418,7 @@ body.jb-v2 [data-region="role"] .case .case__v--edit:focus { border-bottom-color
    form field — a mono crimson eyebrow at the .case__sub scale, then the move
    itself in the serif italic the Case uses for everything it is quoting back
    at you. Everything below is a quiet ledger row; no card, no shadow. */
-body.jb-v2 [data-region="role"] .case .case__move { display: block; margin: 0 0 14px; padding: 11px 13px; background: var(--parchment-deep); border-radius: 8px; }
+body.jb-v2 [data-region="role"] .case .case__move { display: block; margin: 0 0 14px; padding: 11px 13px; background: var(--parchment-deep); border-radius: var(--jb-radius-sm); }
 body.jb-v2 [data-region="role"] .case .case__move-k { display: block; margin-bottom: 4px; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.18em; text-transform: uppercase; color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__move-v { font-family: var(--serif); font-style: italic; font-size: 15px; line-height: 1.5; color: var(--navy); text-wrap: pretty; }
 /* Spec §3.7: the native date control stays, but its raw mm/dd/yyyy never
@@ -427,9 +443,9 @@ body.jb-v2 [data-region="role"] .case .case__date input.case__v--edit[value=""] 
    stays a ledger line; the ::after stretches the hit area to the 44px the
    a11y floor asks for without growing the chip. */
 body.jb-v2 [data-region="role"] .case .case__seg { display: inline-flex; gap: 4px; }
-body.jb-v2 [data-region="role"] .case .case__seg-b { position: relative; min-height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 3px; background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
+body.jb-v2 [data-region="role"] .case .case__seg-b { position: relative; min-height: 28px; padding: 0 10px; border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-xs); background: transparent; cursor: pointer; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
 body.jb-v2 [data-region="role"] .case .case__seg-b::after { content: ""; position: absolute; inset: -8px 0; min-height: 44px; }
-body.jb-v2 [data-region="role"] .case .case__seg-b--on { background: var(--navy); border-color: var(--navy); color: var(--parchment); }
+body.jb-v2 [data-region="role"] .case .case__seg-b--on { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
 body.jb-v2 [data-region="role"] .case .case__seg-b:focus-visible { outline: 2px solid var(--crimson); outline-offset: 2px; }
 /* The write landed. Mono mint, right edge of the row, gone in 1.6s. */
 body.jb-v2 [data-region="role"] .case .case__saved { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--case-mint-on-light); white-space: nowrap; }
@@ -438,7 +454,7 @@ body.jb-v2 [data-region="role"] .case .case__saved--on { animation: case-saved 1
 @media (prefers-reduced-motion: reduce) {
   body.jb-v2 [data-region="role"] .case .case__saved--on { animation: none; }
 }
-body.jb-v2 [data-region="role"] .case .case__notes { margin: 0; padding: 20px 18px 14px; background: var(--parchment-deep); border: 1px solid var(--border); border-radius: 10px; position: relative; }
+body.jb-v2 [data-region="role"] .case .case__notes { margin: 0; padding: 20px 18px 14px; background: var(--parchment-deep); border: 1px solid var(--border); border-radius: var(--jb-radius-md); position: relative; }
 body.jb-v2 [data-region="role"] .case .case__notes::before { content: "NOTES · YOURS"; position: absolute; top: -9px; left: 16px; background: var(--parchment); padding: 0 8px; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.2em; color: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__notes textarea { width: 100%; min-height: 96px; border: none; border-bottom: 1px dashed var(--border-strong); background: transparent; padding: 8px 4px; font-family: "Special Elite", var(--mono); font-size: 14px; line-height: 1.65; color: var(--ink); resize: vertical; outline: none; }
 body.jb-v2 [data-region="role"] .case .case__notes textarea:focus { border-bottom-color: var(--crimson); }
@@ -451,7 +467,7 @@ body.jb-v2 [data-region="role"] .case .case__notes textarea:focus { border-botto
 body.jb-v2 [data-region="role"] .case .case__events { display: grid; gap: 0; position: relative; }
 body.jb-v2 [data-region="role"] .case .case__ev { display: grid; grid-template-columns: 1rem minmax(0, 1fr); gap: 4px 11px; padding: 9px 0; position: relative; }
 body.jb-v2 [data-region="role"] .case .case__ev:not(:last-child)::before { content: ""; position: absolute; left: 0.44rem; top: 20px; bottom: -2px; width: 1px; background: var(--border-strong); }
-body.jb-v2 [data-region="role"] .case .case__ev-dot { width: 11px; height: 11px; margin-top: 5px; border-radius: 50%; background: var(--navy); box-shadow: 0 0 0 3px var(--parchment); position: relative; z-index: 1; }
+body.jb-v2 [data-region="role"] .case .case__ev-dot { width: 11px; height: 11px; margin-top: 5px; border-radius: 50%; background: var(--jb-action); box-shadow: 0 0 0 3px var(--parchment); position: relative; z-index: 1; }
 body.jb-v2 [data-region="role"] .case .case__ev--future .case__ev-dot { background: var(--parchment); box-shadow: 0 0 0 1px var(--border-strong), 0 0 0 3px var(--parchment); }
 body.jb-v2 [data-region="role"] .case .case__ev--due .case__ev-dot { background: var(--amber); }
 body.jb-v2 [data-region="role"] .case .case__ev-d { grid-column: 2; font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.14em; text-transform: uppercase; color: var(--mute); }
@@ -462,7 +478,7 @@ body.jb-v2 [data-region="role"] .case .case__skeleton { display: grid; gap: 8px;
 /* The one line the loading skeleton reads out (role="status" above) and shows.
    It sits above the shimmer rows, in the lane's own sub-head voice. */
 body.jb-v2 [data-region="role"] .case .case__skeleton-status { font-family: var(--mono); font-size: var(--dsr-label); letter-spacing: 0.18em; text-transform: uppercase; color: var(--mute); }
-body.jb-v2 [data-region="role"] .case .case__shimmer { display: block; height: 12px; border-radius: 3px; background: linear-gradient(90deg, rgba(165, 207, 184, 0.10) 0%, rgba(165, 207, 184, 0.32) 38%, rgba(255, 247, 230, 0.55) 50%, rgba(165, 207, 184, 0.32) 62%, rgba(165, 207, 184, 0.10) 100%), var(--parchment-deep); background-size: 220% 100%, 100% 100%; animation: case-shimmer 1.8s ease-in-out infinite; }
+body.jb-v2 [data-region="role"] .case .case__shimmer { display: block; height: 12px; border-radius: var(--jb-radius-xs); background: linear-gradient(90deg, color-mix(in srgb, var(--jb-mint) 10%, transparent) 0%, color-mix(in srgb, var(--jb-mint) 28%, transparent) 38%, color-mix(in srgb, var(--jb-paper) 55%, transparent) 50%, color-mix(in srgb, var(--jb-mint) 28%, transparent) 62%, color-mix(in srgb, var(--jb-mint) 10%, transparent) 100%), var(--parchment-deep); background-size: 220% 100%, 100% 100%; animation: case-shimmer 1.8s ease-in-out infinite; }
 body.jb-v2 [data-region="role"] .case .case__shimmer--short { width: 65%; }
 @keyframes case-shimmer { 0% { background-position: 120% 0, 0 0; } 100% { background-position: -120% 0, 0 0; } }
 @media (prefers-reduced-motion: reduce) {
@@ -622,8 +638,8 @@ body.jb-v2 .case-return {
   position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 850;
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   width: min(560px, calc(100vw - 32px)); box-sizing: border-box; padding: 10px 14px;
-  border: 1px solid var(--jb-line-strong, currentColor); border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-surface-raised, var(--jb-paper, transparent)); box-shadow: var(--jb-shadow-card, none);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-md);
+  background: var(--jb-paper); box-shadow: var(--jb-shadow-float);
   font-family: var(--jb-font-body, inherit); color: var(--jb-ink, inherit);
 }
 body.jb-v2 .case-return .case-return__q { flex: 1 1 16rem; margin: 0; font-size: var(--jb-text-sm, 13px); line-height: 1.45; }
@@ -632,7 +648,7 @@ body.jb-v2 .case-return .case-return__btn {
   min-height: 32px; padding: 6px 12px; border-radius: var(--jb-radius-pill, 999px); cursor: pointer;
   border: 1px solid var(--jb-line-strong, currentColor); background: transparent; color: var(--jb-ink, inherit); font: inherit; font-size: 13px;
 }
-body.jb-v2 .case-return .case-return__btn--primary { background: var(--jb-navy, transparent); border-color: var(--jb-navy, currentColor); color: var(--jb-ink-inverse, inherit); }
+body.jb-v2 .case-return .case-return__btn--primary { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); }
 body.jb-v2 .case-return .case-return__btn:focus-visible { outline: 2px solid var(--jb-navy, currentColor); outline-offset: 2px; }
 
 /* ============================================================
@@ -644,7 +660,7 @@ body.jb-v2 .case-return .case-return__btn:focus-visible { outline: 2px solid var
    its measure from the grid (the 38rem panel track), never a cap.
    Tokens only; the one number that is not a colour is --fit-pct.
    ============================================================ */
-body.jb-v2 [data-region="role"] .case .case__fit { container-type: inline-size; container-name: fitplate; width: 100%; margin: 16px 0 0; background: var(--jb-surface); border: 1px solid var(--border); border-radius: var(--jb-radius-md); }
+body.jb-v2 [data-region="role"] .case .case__fit { container-type: inline-size; container-name: fitplate; width: 100%; margin: 16px 0 0; background: var(--jb-surface); border: 1px solid var(--jb-line); border-radius: var(--jb-radius-md); }
 body.jb-v2 [data-region="role"] .case .case__fit[data-zone="high"] { --fit-ink: var(--jb-fit-high); --fit-ink-text: var(--jb-green-ink); }
 body.jb-v2 [data-region="role"] .case .case__fit[data-zone="mid"] { --fit-ink: var(--jb-fit-mid); --fit-ink-text: var(--jb-warn); }
 body.jb-v2 [data-region="role"] .case .case__fit[data-zone="low"] { --fit-ink: var(--jb-fit-low); --fit-ink-text: var(--jb-ink-3); }
@@ -705,9 +721,10 @@ body.jb-v2 [data-region="role"] .case .case__fit-meter--stacked i[data-status="f
 body.jb-v2 [data-region="role"] .case .case__fit-meter--stacked i[data-status="partial"] { background: var(--amber); }
 body.jb-v2 [data-region="role"] .case .case__fit-meter--stacked i[data-status="missing"] { background: var(--crimson); }
 body.jb-v2 [data-region="role"] .case .case__fit-readouts > li.case__fit-cta { display: block; padding: 14px 16px 16px; font-family: var(--serif); font-size: 15px; line-height: 1.45; color: var(--navy); }
-body.jb-v2 [data-region="role"] .case .case__fit-cta button { display: inline-block; white-space: nowrap; margin-top: 10px; min-height: 34px; padding: 7px 14px; border: 1px solid var(--navy); background: var(--navy); color: var(--parchment); border-radius: 999px; font-family: var(--mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer; }
-body.jb-v2 [data-region="role"] .case .case__fit-cta button:hover { background: transparent; color: var(--navy); }
-body.jb-v2 [data-region="role"] .case .case__fit-cta button:focus-visible { outline: 2px solid var(--navy); outline-offset: 2px; }
+body.jb-v2 [data-region="role"] .case .case__fit-cta button { display: inline-block; white-space: nowrap; margin-top: 10px; min-height: 34px; padding: 7px 14px; border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-action); color: var(--jb-on-action); border-radius: var(--jb-radius-sm); box-shadow: var(--jb-shadow-pop); font: 600 var(--jb-type-small)/1.2 var(--jb-font-body); letter-spacing: normal; text-transform: none; cursor: pointer; transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast); }
+body.jb-v2 [data-region="role"] .case .case__fit-cta button:hover { transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1)); box-shadow: var(--jb-shadow-lift); }
+body.jb-v2 [data-region="role"] .case .case__fit-cta button:active { transform: translate(var(--jb-press-shift), var(--jb-press-shift)); box-shadow: var(--jb-shadow-pressed); }
+body.jb-v2 [data-region="role"] .case .case__fit-cta button:focus-visible { outline: none; box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 body.jb-v2 [data-region="role"] .case .case__fit-cta .case__shimmer { margin-top: 10px; }
 body.jb-v2 [data-region="role"] .case .case__fit-cta .case__shimmer + .case__shimmer { margin-top: 8px; }
 body.jb-v2 [data-region="role"] .case .case__fit-panels { grid-area: panel; }
@@ -788,3 +805,15 @@ body.jb-v2 [data-region="role"] .case .case__fit[data-sweep="true"] .case__fit-i
 @keyframes case-fit-index { 0%, 60% { opacity: 0; } 100% { opacity: 1; } }
 @keyframes case-fit-reveal { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { body.jb-v2 [data-region="role"] .case .case__fit *, body.jb-v2 [data-region="role"] .case .case__fit *::after { animation: none !important; transition: none !important; } }
+
+/* ============================================================
+   PAINT D: the kit's .jb-empty inside the Case (JB-UI.md). The
+   kit centres a state in its own column; the skeleton and the
+   fit plate's readout cell keep their place in the reading flow,
+   so they take the bean and keep their own alignment.
+   ============================================================ */
+body.jb-v2 [data-region="role"] .case .case__skeleton-head.jb-empty { display: flex; align-items: center; gap: var(--jb-space-2); max-inline-size: none; margin: 0 0 var(--jb-space-2); padding: 0; text-align: start; color: inherit; }
+body.jb-v2 [data-region="role"] .case .case__skeleton-head .jb-empty__bean { margin: 0; }
+body.jb-v2 [data-region="role"] .case .case__fit-wait.jb-empty { display: block; float: inline-start; margin: 0 var(--jb-space-2) 0 0; padding: 0; }
+body.jb-v2 [data-region="role"] .case .case__fit-wait .jb-empty__bean { margin: 0; }
+body.jb-v2 [data-region="role"] .case .case__empty.jb-empty .case__workflow-state { margin: 0; color: var(--jb-ink-2); }

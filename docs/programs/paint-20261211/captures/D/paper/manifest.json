@@ -1,0 +1,31 @@
+{
+  "head": "f772f0825c6f5da801e6a4b8c75cf805313beea6",
+  "timestamp": "2026-12-11T22:15:06.768Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 153.0.8010.12",
+  "theme": null,
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "dossier"
+  ],
+  "shots": [
+    {
+      "id": "dossier",
+      "width": 1440,
+      "file": "dossier-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dossier",
+      "width": 390,
+      "file": "dossier-390.png",
+      "ok": true,
+      "note": ""
+    }
+  ]
+}
