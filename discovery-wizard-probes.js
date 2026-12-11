@@ -1088,13 +1088,17 @@
       return !!window.confirm(
         "JobBored will " +
           [
-            opts && opts.writesEnv ? "update integrations/browser-use-discovery/.env" : "",
-            opts && opts.restartsWorker ? "restart your local discovery worker" : "",
+            [
+              opts && opts.writesEnv ? "update integrations/browser-use-discovery/.env" : "",
+              opts && opts.restartsWorker ? "restart your local discovery worker" : "",
+            ]
+              .filter(Boolean)
+              .join(", and ") + " on this computer",
             opts && opts.redeploysRelay ? "redeploy your discovery relay on Cloudflare" : "",
           ]
             .filter(Boolean)
             .join(", and ") +
-          " on this computer. Continue?",
+          ". Continue?",
       );
     }
     return true;

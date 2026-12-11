@@ -1123,3 +1123,31 @@ describe("relay opt-in needs a person who saw the relay named", () => {
     assert.equal(withConfirm, true);
   });
 });
+
+describe("relay prompts name Cloudflare; the credential dir is ignored repo-wide", () => {
+  const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+  it("describeHostChange keeps local changes on this computer and the relay on Cloudflare", () => {
+    const src = readFileSync(join(ROOT_DIR, "discovery-shared-helpers.js"), "utf8");
+    const ctx = { window: {}, console: { info() {} } };
+    ctx.globalThis = ctx;
+    vm.runInNewContext(src, ctx);
+    const h = ctx.window.JobBoredDiscoveryHelpers || ctx.JobBoredDiscoveryHelpers;
+    assert.ok(h && typeof h.describeHostChange === "function");
+    const msg = h.describeHostChange({ action: "Fix setup", writesEnv: true, restartsWorker: true, redeploysRelay: true });
+    assert.match(msg, /restart your local discovery worker on this computer, and redeploy your discovery relay on Cloudflare\. Continue\?$/);
+    assert.equal(/relay on this computer/.test(msg), false);
+    const localOnly = h.describeHostChange({ restartsWorker: true });
+    assert.match(localOnly, /on this computer\. Continue\?$/);
+    assert.equal(/Cloudflare/.test(localOnly), false);
+  });
+  for (const file of ["discovery-wizard-probes.js", "discovery-wizard-ui.js"]) {
+    it(`${file}: fallback prompt never says the relay is on this computer`, () => {
+      const src = readFileSync(join(ROOT_DIR, file), "utf8");
+      assert.match(src, /\.join\(", and "\) \+ " on this computer",\n\s*opts && opts\.redeploysRelay \? "redeploy your discovery relay on Cloudflare"/);
+    });
+  }
+  it(".gitignore excludes .jobbored-relay/ at the repository level", () => {
+    const gi = readFileSync(join(ROOT_DIR, ".gitignore"), "utf8");
+    assert.match(gi, /^\.jobbored-relay\/$/m);
+  });
+});
