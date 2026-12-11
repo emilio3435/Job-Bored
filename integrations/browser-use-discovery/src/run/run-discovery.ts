@@ -1817,8 +1817,12 @@ export async function runDiscovery(
   for (const excludedSourceId of excludedSources) {
     if (!extractionResultsBySource.has(excludedSourceId)) {
       const skipResult = createExtractionResult(runId, excludedSourceId, "");
+      // Name the real cause: the per-run opt-out, not the preset, is what
+      // turns grounded_web off under browser_plus_ats (Stage 2a).
       skipResult.warnings.push(
-        `Source ${excludedSourceId} was excluded by preset '${config.sourcePreset}' and did not execute.`,
+        excludedSourceId === "grounded_web" && groundedWebOptedOut
+          ? `Source grounded_web was turned off for this run (groundedWebEnabled: false) and did not execute.`
+          : `Source ${excludedSourceId} was excluded by preset '${config.sourcePreset}' and did not execute.`,
       );
       extractionResultsBySource.set(excludedSourceId, skipResult);
     }
@@ -3627,6 +3631,7 @@ function determineLifecycleState(
 function isInformationalLifecycleWarning(warning: string): boolean {
   return (
     /was excluded by preset '.*' and did not execute\.$/i.test(warning) ||
+    /was turned off for this run \(groundedWebEnabled: false\) and did not execute\.$/i.test(warning) ||
     /^No companies are configured for this discovery run\.$/i.test(warning) ||
     isOptionalGoogleToolUnavailableWarning(warning)
   );
