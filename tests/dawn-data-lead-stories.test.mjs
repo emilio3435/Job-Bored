@@ -103,7 +103,7 @@ describe("Dawn lead-story carousel (fresh untouched roles)", () => {
     ];
     const doc = makeDoc(cards);
     const api = loadDawnData(doc);
-    const vmObj = api.getDawnViewModel({ doc, now: new Date("2026-05-20T12:00:00Z") });
+    const vmObj = api.getDawnViewModel({ doc, now: new Date(2026, 4, 20, 12) });
     assert.ok(Array.isArray(vmObj.leads), "leads should be an array");
     // fresh (n2, 1 day) > aging (r1, 5 days) > unknown age (n3) > low fit (n1)
     assert.equal(JSON.stringify(Array.from(vmObj.leads, (l) => l.key)), JSON.stringify(["n2", "r1", "n3", "n1"]));
@@ -128,7 +128,7 @@ describe("Dawn lead-story carousel (fresh untouched roles)", () => {
     ];
     const doc = makeDoc(cards);
     const api = loadDawnData(doc);
-    const vmObj = api.getDawnViewModel({ doc, now: new Date("2026-05-20T12:00:00Z") });
+    const vmObj = api.getDawnViewModel({ doc, now: new Date(2026, 4, 20, 12) });
     const lead = vmObj.leads[0];
     const labels = Array.from(lead.facts, (f) => f.label);
     assert.equal(JSON.stringify(labels), JSON.stringify(["FOUND", "FIT", "SALARY"]));
@@ -142,7 +142,7 @@ describe("Dawn lead-story carousel (fresh untouched roles)", () => {
     const toneFor = (fit) => {
       const doc = makeDoc([makeCard({ key: "t" + fit, index: 1, stage: "new", title: "Role", company: "Contoso", fit, foundAt: "2026-05-10" })]);
       const api = loadDawnData(doc);
-      const vm = api.getDawnViewModel({ doc, now: new Date("2026-05-20T12:00:00Z") });
+      const vm = api.getDawnViewModel({ doc, now: new Date(2026, 4, 20, 12) });
       const fact = Array.from(vm.leads[0].facts).find((f) => f.label === "FIT");
       return fact && fact.tone;
     };
@@ -161,7 +161,7 @@ describe("Dawn lead-story carousel (fresh untouched roles)", () => {
     ];
     const doc = makeDoc(cards);
     const api = loadDawnData(doc);
-    const vmObj = api.getDawnViewModel({ doc, now: new Date("2026-05-20T12:00:00Z") });
+    const vmObj = api.getDawnViewModel({ doc, now: new Date(2026, 4, 20, 12) });
     assert.equal(vmObj.leads.length, 0);
   });
 

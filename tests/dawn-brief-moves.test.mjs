@@ -307,6 +307,27 @@ describe("BRIEF-MOVES · the recap snapshot holds no readable Pipeline data", ()
   });
 });
 
+describe("BRIEF-MOVES · recap edge cases", () => {
+  it("should not count a reply when two rows share an identity", () => {
+    const twin = { stage: "applied", title: "Ops", company: "Globex" };
+    const rows = [card({ key: "1", ...twin, replied: "Yes" }), card({ key: "2", ...twin })];
+    const seen = brief(rows).snapshot;
+    assert.equal(Object.values(seen.rows)[0], -1, "stored as ambiguous");
+    assert.equal(brief(rows, { seen }).recap.replyCount, 0);
+  });
+
+  it("should count roles Today is showing but not link them twice", () => {
+    const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
+    const before = [card({ key: "0", stage: "applied", title: "Ops", company: "Acme", applied: "2026-05-10" })];
+    const seen = brief(before).snapshot;
+    const after = [card({ key: "0", stage: "applied", title: "Ops", company: "Acme", applied: "2026-05-10", replied: "Yes" })];
+    const doc = docOf(after);
+    const v = load(doc, [todaySrc]).getDawnViewModel({ doc, now: NOW, seen });
+    assert.equal(v.recap.replyCount, 1);
+    assert.equal(v.recap.replies.length, 0, "Today's reply band already links it");
+  });
+});
+
 describe("BRIEF-MOVES · rows the writes cannot tell apart", () => {
   it("should flag a cold application whose identity another row shares", () => {
     const twin = { stage: "applied", title: "Ops", company: "Globex", applied: "2026-03-01" };
@@ -382,6 +403,7 @@ describe("BRIEF-MOVES · renderer", () => {
   });
 
   it("should save the recap baseline only after a successful read", () => {
-    assert.match(dawnRendererSrc, /if \(dataState === "loaded" && vm && vm\.snapshot\) saveSeen\(vm\.snapshot\)/);
+    assert.match(dawnRendererSrc, /if \(saveArmed && dataState === "loaded" && vm && vm\.snapshot\)/);
+    assert.match(dawnRendererSrc, /if \(next === "loaded"\) saveArmed = true;/);
   });
 });

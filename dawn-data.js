@@ -764,7 +764,10 @@
     var rows = {};
     (Array.isArray(jobs) ? jobs : []).forEach(function (j) {
       var k = seenKeyOf(j);
-      if (k) rows[k] = isReplied(j) ? 1 : 0;
+      if (!k) return;
+      /* Two rows with one identity can't be told apart later: mark it
+         ambiguous (-1) so neither can fake a "new reply". */
+      rows[k] = Object.prototype.hasOwnProperty.call(rows, k) ? -1 : (isReplied(j) ? 1 : 0);
     });
     return { v: 2, at: nowDate.getTime(), sheet: sheet ? hashText(String(sheet)) : "", rows: rows };
   }
@@ -775,9 +778,14 @@
    *    replies    rows that now show a reply and did not then
    *  With no snapshot (first visit) it falls back to roles found in the
    *  last day and claims no replies. */
-  function buildRecap(jobs, nowDate, seen, sheet) {
+  function buildRecap(jobs, nowDate, seen, sheet, hideKeys) {
     var nowMs = nowDate.getTime();
     var list = (Array.isArray(jobs) ? jobs : []).filter(function (j) { return !j.dismissedAt; });
+    var keyCount = Object.create(null);
+    list.forEach(function (j) {
+      var k = seenKeyOf(j);
+      if (k) keyCount[k] = (keyCount[k] || 0) + 1;
+    });
     /* A snapshot of a different Sheet says nothing about this one. */
     var sameSheet = !seen || !seen.sheet || !sheet || seen.sheet === hashText(String(sheet));
     var hasSeen = !!(sameSheet && seen && seen.v === 2 && seen.rows && typeof seen.rows === "object" && Number.isFinite(seen.at));
@@ -789,7 +797,8 @@
         return FRESH_LEAD_STAGES[j.stage] && !!k && !Object.prototype.hasOwnProperty.call(seen.rows, k);
       });
       replies = list.filter(function (j) {
-        return isReplied(j) && seen.rows[seenKeyOf(j)] === 0;
+        var k = seenKeyOf(j);
+        return isReplied(j) && keyCount[k] === 1 && seen.rows[k] === 0;
       });
     } else {
       fresh = list.filter(function (j) {
@@ -808,6 +817,7 @@
       : sinceDays <= 0 ? "since earlier today"
       : sinceDays === 1 ? "since yesterday"
       : "since your last visit " + sinceDays + " days ago";
+    function notHidden(j) { return !(hideKeys && hideKeys[String(j.key)]); }
     function pick(j) {
       return { key: j.key, index: j.index, title: j.title || "Untitled role", company: j.company || "Unknown company", fitScore: j.fitScore };
     }
@@ -815,8 +825,9 @@
       sinceLabel: sinceLabel,
       newCount: fresh.length,
       strongCount: strong,
-      top: fresh.slice(0, 3).map(pick),
-      replies: replies.slice(0, 3).map(pick),
+      /* Counts cover everything; the links skip rows Today is showing. */
+      top: fresh.filter(notHidden).slice(0, 3).map(pick),
+      replies: replies.filter(notHidden).slice(0, 3).map(pick),
       replyCount: replies.length,
       isEmpty: fresh.length === 0 && replies.length === 0,
     };
@@ -954,7 +965,7 @@
     var notOnToday = live.filter(function (j) { return !todayQueue.visible[String(j.key)]; });
     var leads = buildLeads(notOnToday, nowDate, 5);
     var sheet = opts && opts.sheet ? String(opts.sheet) : "";
-    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet);
+    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet, todayQueue.visible);
     var momentum = buildMomentum(records, nowDate, opts && opts.goals);
     var letGo = buildLetGo(notOnToday, nowDate, 5, records);
 

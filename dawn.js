@@ -280,6 +280,9 @@
      snapshot once per page load; save a new one only after a successful
      Sheet read, so a failed load never advances the baseline. */
   var sessionSeen;
+  /* Armed by each jb:data:loaded and spent by the first render after it, so
+     only a fresh Sheet read becomes a baseline; sign-out disarms it. */
+  var saveArmed = false;
   function seenForSession() {
     if (sessionSeen !== undefined) return sessionSeen;
     try {
@@ -413,6 +416,72 @@
     ].join("");
   }
 
+  /* ---- Read-before-write. The loaded rows can be behind the Sheet, so
+     every let-go write first reads the live Pipeline tab and goes ahead
+     only when exactly ONE row has the job's identity (sheets-writeback's
+     jobKeyOf: link, else company + title) and that row is still in the
+     state the action assumes. A wrong-row or stale write is refused with a
+     reason instead of guessed. Columns: B title, C company, E link,
+     M status, P follow-up date. */
+  var SHEET_COL = { title: 1, company: 2, link: 4, status: 12, followUp: 15 };
+
+  function sheetRowIdentity(cells, sw) {
+    var rawLink = String(cells[SHEET_COL.link] || "").trim();
+    var link = "";
+    if (rawLink) {
+      try {
+        link = sw && typeof sw.normalizeLeadUrlClient === "function" ? sw.normalizeLeadUrlClient(rawLink) : rawLink.toLowerCase();
+      } catch (_) {
+        link = rawLink.toLowerCase();
+      }
+    }
+    if (link) return "link::" + link;
+    var title = String(cells[SHEET_COL.title] || "").trim().toLowerCase();
+    var company = String(cells[SHEET_COL.company] || "").trim().toLowerCase();
+    return title || company ? "synthetic::" + company + "::" + title : "";
+  }
+
+  function stageKeyOfStatus(status) {
+    var reg = root.JobBoredStages;
+    var s = String(status == null ? "" : status);
+    return reg && typeof reg.toKey === "function" ? (reg.toKey(s) || "new") : (s.trim().toLowerCase().replace(/\s+/g, "-") || "new");
+  }
+
+  function stageLabelOfKey(key) {
+    var reg = root.JobBoredStages;
+    return reg && typeof reg.toLabel === "function" ? (reg.toLabel(key) || key) : key;
+  }
+
+  /** expect: { stage: "applied" | "passed", noFollowUp: bool }.
+   *  Resolves { ok: true } or { ok: false, reason }. */
+  function checkSheetRow(ref, expect) {
+    var sw = sheetsWrite();
+    if (!ref || !ref.key) return Promise.resolve({ ok: false, reason: "Couldn't identify the role. Use the board." });
+    if (!sw || typeof sw.sheetsValuesGet !== "function") return Promise.resolve({ ok: false, reason: "Couldn't check your Sheet. Use the board." });
+    return Promise.resolve()
+      .then(function () { return sw.sheetsValuesGet("Pipeline!A2:P", ref.sid); })
+      .then(function (res) {
+        var rows = (res && res.values) || [];
+        var hits = [];
+        rows.forEach(function (cells, i) {
+          if (sheetRowIdentity(cells || [], sw) === ref.key) hits.push(cells || []);
+        });
+        if (hits.length === 0) return { ok: false, reason: "It's no longer in your Sheet. Refresh, then try again." };
+        if (hits.length > 1) return { ok: false, reason: "It's listed twice in your Sheet, so nothing changed. Use the board." };
+        var cells = hits[0];
+        var stage = stageKeyOfStatus(cells[SHEET_COL.status]);
+        if (expect.stage && stage !== expect.stage) {
+          return { ok: false, stale: true, reason: "It's " + stageLabelOfKey(stage) + " in your Sheet now, so nothing changed." };
+        }
+        if (expect.noFollowUp && String(cells[SHEET_COL.followUp] || "").trim()) {
+          return { ok: false, stale: true, reason: "It has a follow-up date in your Sheet now, so nothing changed." };
+        }
+        return { ok: true };
+      }, function () {
+        return { ok: false, reason: "Couldn't read your Sheet. Try again." };
+      });
+  }
+
   /* ---- Let these go: every write targets a job captured AT RENDER, never a
      position read at click time. The list and these refs come from the same
      rows in the same tick (scheduleRender), so a Sheet sort or refresh
@@ -456,12 +525,13 @@
     entry.status = "saving";
     entry.error = "";
     scheduleRender();
-    var cur = keyOfRef(entry.ref, null);
-    if (cur == null) return failEntry(entry, "It moved or changed in your Sheet. Refresh, then try again.");
     var adapter = root.JobBoredPipelineTransitionAdapter;
     if (!adapter || typeof adapter.move !== "function") return failEntry(entry, "Couldn't move it here. Use the board.");
-    Promise.resolve()
-      .then(function () {
+    checkSheetRow(entry.ref, { stage: "applied", noFollowUp: true })
+      .then(function (check) {
+        if (!check.ok) return { ok: false, reason: check.reason, stale: !!check.stale };
+        var cur = keyOfRef(entry.ref, null);
+        if (cur == null) return { ok: false, reason: "It moved or changed in your Sheet. Refresh, then try again." };
         return adapter.move({ jobKey: String(cur), fromStage: "applied", toStage: "passed", source: "brief", announce: false });
       })
       .then(function (res) {
@@ -472,8 +542,12 @@
         } else if (res && res.ok && res.fellBack) {
           entry.status = "sent"; // the event-channel writer owns it and reports its own result
           scheduleRender();
+        } else if (res && res.stale) {
+          entry.status = "blocked"; // the role moved on in the Sheet: nothing to retry
+          entry.error = res.reason;
+          scheduleRender();
         } else {
-          failEntry(entry, "Couldn't save to the Sheet.");
+          failEntry(entry, (res && res.reason) || "Couldn't save to the Sheet.");
         }
       }, function () {
         failEntry(entry, "Couldn't save to the Sheet.");
@@ -524,10 +598,16 @@
     entry.status = "undoing";
     entry.error = "";
     scheduleRender();
-    Promise.resolve()
-      .then(function () { return entry.planned.undo(); })
+    checkSheetRow(entry.ref, { stage: "passed" })
+      .then(function (check) {
+        if (!check.ok) return { ok: false, refused: true, reason: check.reason };
+        return entry.planned.undo();
+      })
       .then(function (res) {
-        if (res && res.ok) {
+        if (res && res.refused) {
+          entry.status = "stale";
+          entry.error = res.reason;
+        } else if (res && res.ok) {
           letGoEntries = letGoEntries.filter(function (e) { return e !== entry; });
         } else {
           entry.status = "done";
@@ -559,11 +639,16 @@
     waiting[id] = true;
     delete waitErrors[id];
     scheduleRender();
-    Promise.resolve()
-      .then(function () { return sw.applyCells([{ column: "P", value: value }], { jobRef: ref }); })
+    checkSheetRow(ref, { stage: "applied", noFollowUp: true })
+      .then(function (check) {
+        if (!check.ok) return { refused: check.reason };
+        return sw.applyCells([{ column: "P", value: value }], { jobRef: ref });
+      })
       .then(function (ok) {
         delete waiting[id];
-        if (ok === false) {
+        if (ok && ok.refused) {
+          waitErrors[id] = ok.refused;
+        } else if (ok === false) {
           waitErrors[id] = "Couldn't save the follow-up date.";
         } else {
           var cur = keyOfRef(ref, null);
@@ -613,7 +698,8 @@
     if (e.status === "saving") text = "Moving " + who + " to Passed…";
     else if (e.status === "sent") text = "Moving " + who + " to Passed.";
     else if (e.status === "undoing") text = "Putting " + who + " back in Applied…";
-    else if (e.status === "stale") text = who + " changed since you closed it, so Undo is off. Use the board.";
+    else if (e.status === "blocked") text = who + " was left as is. " + escapeHtml(e.error);
+    else if (e.status === "stale") text = who + ": Undo is off. " + escapeHtml(e.error || "It changed since you closed it. Use the board.");
     else if (e.status === "failed") {
       text = who + " is still in Applied. " + escapeHtml(e.error);
       act = '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="retry:' + id + '">Try again</button>';
@@ -664,6 +750,7 @@
   function clearPrivateState() {
     try { if (root.localStorage) root.localStorage.removeItem(SEEN_KEY); } catch (_) {}
     sessionSeen = null;
+    saveArmed = false;
     rowRefs = Object.create(null);
     letGoEntries = [];
     waiting = Object.create(null);
@@ -674,6 +761,13 @@
    *  fresh roles on the left and this week's moves plus the let-go list on
    *  the right. Today (the region above) owns replies, prep and
    *  follow-ups; nothing here repeats it. */
+  /* A failed or pending read is not an empty pipeline. */
+  function deckLine(vm) {
+    if (dataState === "loading" && !pipelineSize()) return "Loading your pipeline…";
+    if (dataState === "failed" && !pipelineSize()) return "Your pipeline didn't load, so there's no brief yet.";
+    return vm.deckCopy || "";
+  }
+
   function buildHtml(vm) {
     var leads = Array.isArray(vm.leads) ? vm.leads : [];
     return [
@@ -683,7 +777,7 @@
       '</div>',
       '<div class="brief-masthead">',
       '  <h1 class="brief-title">', escapeHtml(vm.title || "The Daily Brief"), '</h1>',
-      '  <div class="brief-deck">', escapeHtml(vm.deckCopy || ""), '</div>',
+      '  <div class="brief-deck">', escapeHtml(deckLine(vm)), '</div>',
       '</div>',
       recapHtml(vm.recap),
       '<div class="brief-main">',
@@ -973,7 +1067,10 @@
         var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet });
         captureRowRefs(vm);
         /* Only a successful read becomes the next visit's baseline. */
-        if (dataState === "loaded" && vm && vm.snapshot) saveSeen(vm.snapshot);
+        if (saveArmed && dataState === "loaded" && vm && vm.snapshot) {
+          saveArmed = false;
+          saveSeen(vm.snapshot);
+        }
         var html = buildHtml(vm);
         var keep = null;
         if (region.__dawnHtml !== html) {
@@ -1057,6 +1154,7 @@
     if (gen != null && dataGeneration != null && gen < dataGeneration) return;
     if (gen != null) dataGeneration = gen;
     dataState = next;
+    if (next === "loaded") saveArmed = true;
     scheduleRender();
   }
 
