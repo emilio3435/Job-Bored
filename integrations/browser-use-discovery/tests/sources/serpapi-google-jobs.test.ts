@@ -641,3 +641,15 @@ test("Stage 2a: recruiting and M&A leaders are not searched as growth marketers 
     );
   }
 });
+
+test("2a: a VP target's own searches come before adjacent director titles (r1 B22)", async () => {
+  const observed = await queriesFor({ targetRoles: ["VP of Growth"], seniority: "", remotePolicy: "" }, "2026-12-10");
+  const lower = observed.map((q) => q.toLowerCase());
+  for (const own of ["vp of growth", "vp of growth remote", "vp of growth united states"]) {
+    assert.ok(lower.includes(own), `${own} sent: ${observed.join(" | ")}`);
+  }
+  const isOwn = (q: string) => q.startsWith("vp of growth") || q.startsWith("vp growth");
+  const firstAdjacent = lower.findIndex((q) => !isOwn(q));
+  const lastOwn = Math.max(...lower.map((q, i) => (isOwn(q) ? i : -1)));
+  assert.ok(firstAdjacent === -1 || firstAdjacent > lastOwn, observed.join(" | "));
+});

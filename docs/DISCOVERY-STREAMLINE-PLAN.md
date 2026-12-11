@@ -137,6 +137,21 @@ B12 (from the verification round). Also carried as ship-later: r3 notes
 rows with fit-prose remote, `Director - SEO, SEM`, "This is a work-from-home
 position" read as unstated, ranking-comment nit).
 
+Round 1 on 8c8ff9e0: FIX-THEN-PASS, 7 blocking. Fixed: B5, B10, B12. Still
+open and repaired after r1: B4 (negation after the remote wording, "Working
+remotely is not allowed"), B8 (a bare city or lowercase state suffix; the
+cleaner now drops a suffix unless it carries role words, an acronym or a
+specialty list, as main always dropped it), B18 (`lead` is not leadership
+level; accounting and real estate excluded, checked against the full title),
+B19 (a role match needs every target-role word in the title; a web-search
+query is named only when exactly one ran). New and repaired: B20 (unstated
+leads sit out the first selection so they cannot use a company's limit),
+B21 (new rows show "Remote not stated" in Tags; existing rows never take
+it), B22 (a target's own searches come before adjacent titles). Ship-later:
+legacy `remotePolicy: remote` backlog prefilter, older fit-prose remote
+buckets, "work-from-home position" read as unstated, `Marketing Manager`
+ladder variants; nit: inner query-loop indentation.
+
 Not fixed here (pre-existing, outside this scope): the older lane
 variations in `directional-prompting.ts` still add marketing phrasings for
 non-marketing titles under a remote policy.

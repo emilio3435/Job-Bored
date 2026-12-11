@@ -354,6 +354,18 @@ test("normalizeLeadWithDiagnostics records the query a search source ran, not th
     { enforceRelevanceFilters: false },
   );
   assert.equal(board.lead?.metadata.searchQuery, undefined);
+  // r1 B19: web search pools its queries; with more than one, none is named.
+  const web = (sourceQuery: string) =>
+    normalizeLeadWithDiagnostics(
+      { ...base, sourceId: "grounded_web", sourceLabel: "Grounded web", metadata: { sourceQuery } } as any,
+      run,
+      { enforceRelevanceFilters: false },
+    );
+  assert.equal((await web("growth director remote | https://boards.greenhouse.io/acme/jobs/5001")).lead?.metadata.searchQuery, "growth director remote");
+  assert.equal(
+    (await web("growth director remote | paid social director | https://boards.greenhouse.io/acme/jobs/5001")).lead?.metadata.searchQuery,
+    undefined,
+  );
 });
 
 test("normalizeLead uses the matching company keyword set instead of the first company", async () => {

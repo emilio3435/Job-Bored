@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { buildLeadRow, buildWhyPickedLine } from "../../src/sheets/pipeline-writer.ts";
+import { buildLeadRow, buildWhyPickedLine, mergeExistingRow, titleMatchesTargetRoles } from "../../src/sheets/pipeline-writer.ts";
 import { PIPELINE_COL } from "../../src/sheets/sheets-client.ts";
 
 const lead = (overrides: Record<string, unknown> = {}) =>
@@ -58,8 +58,14 @@ test("2e: only the line a discovery run set is written; a manually added job get
   );
 });
 
-test("2c: the in-run Remote not stated marker is not written to Tags; other tags are (r2 B15, B6)", () => {
-  assert.equal(row({ tags: ["Growth", "Remote not stated"] })[PIPELINE_COL.tags], "Growth");
+test("2c: a new row shows Remote not stated in Tags; an existing row's Tags never take it (r1 B21; r2 B15, B6)", () => {
+  const leadRow = row({ tags: ["Growth", "Remote not stated"] });
+  assert.equal(leadRow[PIPELINE_COL.tags], "Growth, Remote not stated");
+  const existing = new Array(leadRow.length).fill("");
+  existing[PIPELINE_COL.link] = leadRow[PIPELINE_COL.link];
+  assert.equal(mergeExistingRow(existing, leadRow)[PIPELINE_COL.tags], "Growth");
+  const onlyMarker = row({ tags: ["Remote not stated"] });
+  assert.equal(mergeExistingRow(existing, onlyMarker)[PIPELINE_COL.tags], "");
 });
 
 test("2c: Work Mode comes from the posting, not generated fit-assessment prose (r2 B17)", () => {
@@ -80,4 +86,11 @@ test("2e: never starts with the cleanup stamp, and Notes stays preserve on re-di
   assert.ok(notes, "Notes column in the Pipeline schema");
   assert.equal(notes.letter, "O");
   assert.equal(notes.discoveryMerge, "preserve");
+});
+
+test("2e: a role match is claimed only when the title carries the target's words (r1 B19)", () => {
+  assert.equal(titleMatchesTargetRoles("Catering Services Manager", ["Backend Engineer"]), false);
+  assert.equal(titleMatchesTargetRoles("Senior Backend Engineer", ["Backend Engineer"]), true);
+  assert.equal(titleMatchesTargetRoles("Director, Performance Marketing", ["Director of Performance Marketing"]), true);
+  assert.equal(titleMatchesTargetRoles("Director of Growth", ["Director of Performance Marketing"]), false);
 });

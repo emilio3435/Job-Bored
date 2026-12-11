@@ -63,6 +63,9 @@ test("2c: a listing that denies remote in any common wording is rejected, not fl
     "This is not a work-from-home position.",
     "This is not a remote position.",
     "No telecommuting.",
+    // r1 B4: the negation after the remote wording.
+    "Working remotely is not allowed.",
+    "Remote work isn't an option for this role.",
   ]) {
     const result = runPreFilter({ title: "Director of Growth", descriptionText: text } as any, remoteOnly);
     assert.equal(result.pass, false, text);

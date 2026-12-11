@@ -690,6 +690,34 @@ test("2c: a fresh unstated lead does not take the last slot from a confirmed-rem
   }
 });
 
+test("2c: unstated leads do not use up a company's limit before its confirmed-remote openings (r1 B20)", async () => {
+  const { store, close } = openStore();
+  try {
+    const unstated = (company: string, id: string) =>
+      ({ ...listing(company, "Backend Engineer", id, "Build node typescript services for AI marketing and adtech sales."), location: "Austin, TX" }) as Listing;
+    const run = makeRun({
+      listings: [
+        listing("Acme", "Backend Engineer", "1"),
+        listing("Acme", "Senior Backend Engineer", "2"),
+        unstated("Initech", "3"),
+        unstated("Globex", "4"),
+        unstated("Umbrella", "5"),
+      ],
+      store,
+      maxLeadsPerRun: 3,
+      storedConfig: { remotePolicy: "remote", locations: [] },
+      request: {
+        discoveryProfile: { targetRoles: "Backend Engineer", keywordsInclude: "node", sourcePreset: "ats_only", remotePolicy: "remote" },
+      },
+    });
+    await run.run();
+    assert.equal(run.written.filter((lead) => lead.company === "Acme").length, 2, run.written.map((l) => l.company).join(","));
+    assert.equal(run.written.length, 3);
+  } finally {
+    close();
+  }
+});
+
 test("should write novel leads before re-sighted written ones so backlog drains", async () => {
   const { raw, store, close } = openStore();
   try {

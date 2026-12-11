@@ -806,12 +806,13 @@ function searchQueryFor(rawListing: RawListing): string {
     return normalizeWhitespace(metadata.serpapiQuery);
   }
   if (rawListing.sourceId !== "grounded_web" || typeof metadata.sourceQuery !== "string") return "";
-  return (
-    metadata.sourceQuery
-      .split(" | ")
-      .map((part) => normalizeWhitespace(part))
-      .find((part) => part && !/^https?:\/\//i.test(part) && !/^[a-z_]+:https?:/i.test(part)) || ""
-  );
+  // Web search pools every query it ran for a batch; a query is named only
+  // when exactly one ran, so Notes never credit the wrong one (r1 B19).
+  const queries = metadata.sourceQuery
+    .split(" | ")
+    .map((part) => normalizeWhitespace(part))
+    .filter((part) => part && !/^https?:\/\//i.test(part) && !/^[a-z_]+:https?:/i.test(part));
+  return queries.length === 1 ? queries[0] : "";
 }
 
 function matchesRemotePolicy(

@@ -226,6 +226,26 @@ const SOURCE_NAMES: Record<string, string> = {
  * carries no "[JobBored YYYY-MM-DD]" stamp: expired-job cleanup reads that
  * stamp as a recent check.
  */
+const ROLE_FILLER_WORDS = new Set(["of", "and", "the", "for", "a", "an", "in", "to", "senior", "sr", "jr"]);
+
+function roleWords(text: string): string[] {
+  return String(text || "")
+    .toLowerCase()
+    .split(/[^a-z0-9+#]+/)
+    .filter((word) => word && !ROLE_FILLER_WORDS.has(word));
+}
+
+/**
+ * True when every meaningful word of some target role is in the title.
+ * Broad role families are not enough to claim a match in Notes (r1 B19).
+ */
+export function titleMatchesTargetRoles(title: string, targetRoles: string[]): boolean {
+  const words = new Set(roleWords(title));
+  return targetRoles
+    .map(roleWords)
+    .some((target) => target.length > 0 && target.every((word) => words.has(word)));
+}
+
 export function buildWhyPickedLine(
   lead: NormalizedLead,
   remoteBucket: string,
@@ -288,12 +308,10 @@ export function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     lead.compensationText || "",
     fitScore,
     lead.priority || "",
-    // The "Remote not stated" marker ranks leads inside a run only; the
-    // Sheet shows it as a blank Work Mode (Z) and in the Notes line, so a
-    // user's Tags (J) cell is never rewritten for it (r2 B15, B6).
-    Array.isArray(lead.tags)
-      ? lead.tags.filter((tag) => Boolean(tag) && tag !== REMOTE_NOT_STATED_TAG).join(", ")
-      : "",
+    // A new row shows the "Remote not stated" marker in Tags (J), as the
+    // owner decision asks (r1 B21). An existing row never takes it: the merge
+    // strips it, so a user's Tags cell is not filled by it (r2 B15, B6).
+    Array.isArray(lead.tags) ? lead.tags.filter(Boolean).join(", ") : "",
     fitScore ? lead.fitAssessment || "" : "",
     lead.contact || "",
     "New",
@@ -340,7 +358,15 @@ const LOCKABLE_INDEX: Record<string, number> = {
  * empty, honours the row's Edit Lock for identity columns, and never touches
  * the CRM columns.
  */
-function mergeExistingRow(
+function withoutRemoteNotStatedTag(cell: string): string {
+  return cell
+    .split(",")
+    .map((tag) => tag.trim())
+    .filter((tag) => tag && tag !== REMOTE_NOT_STATED_TAG)
+    .join(", ");
+}
+
+export function mergeExistingRow(
   existingRow: string[],
   leadRow: string[],
   skipIndexes: ReadonlySet<number> = new Set(),
@@ -368,7 +394,8 @@ function mergeExistingRow(
     const index = column.sheetIndex;
     // A user's own label (or a column this run could not add) is never written.
     if (skipIndexes.has(index)) continue;
-    const incoming = leadRow[index] || "";
+    const incoming =
+      column.id === "tags" ? withoutRemoteNotStatedTag(leadRow[index] || "") : leadRow[index] || "";
     if (keepScore && (column.id === "fitScore" || column.id === "fitAssessment" || column.id === "scorer")) {
       continue;
     }

@@ -73,11 +73,11 @@ const ROLE_FAMILY_RULES: RoleFamilyRule[] = [
     titleOnly: true,
     // r2 B18: "Director of Growth Equity" is finance and "Paid Social
     // Intern" is not a director's role; neither joins through an adjacent.
-    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets|finance)\b/,
+    excludeTitle: /\b(intern|internship|equity|investor|investments?|capital|venture|fund|private markets|finance|financial|accounting|real estate)\b/,
     // Sol r3 B18: the adjacents are leadership titles. "Paid Search
     // Specialist", "Paid Social Associate" or "Digital Marketing
     // Coordinator" do not join a director's family through them.
-    requireTitle: /\b(director|head|vp|vice president|chief|svp|evp|lead)\b/,
+    requireTitle: /\b(director|head|vp|vice president|chief|svp|evp)\b/,
     patterns: [
       "head of growth",
       "vp of growth",
@@ -552,7 +552,7 @@ function buildJobProfile(rawListing: RawListing): JobProfile {
     detailHaystack: descriptionText.toLowerCase(),
     roleFamilies: inferRoleFamilies(
       [canonicalTitle, ...(rawListing.tags || []), descriptionText].join(" "),
-      { titleText: canonicalTitle },
+      { titleText: canonicalTitle, fullTitle: title },
     ),
     remoteMode: inferRemoteMode([location, title, descriptionText].join(" ")),
   };
@@ -837,7 +837,7 @@ function scoreSeniorityAlignment(seniority: string, job: JobProfile): number {
  */
 export function inferRoleFamilies(
   input: string,
-  options: { titleText?: string } = {},
+  options: { titleText?: string; fullTitle?: string } = {},
 ): string[] {
   const haystack = cleanText(input).toLowerCase();
   const titleHaystack =
@@ -847,7 +847,10 @@ export function inferRoleFamilies(
   const out: string[] = [];
   for (const rule of ROLE_FAMILY_RULES) {
     const text = rule.titleOnly ? titleHaystack : haystack;
-    if (rule.excludeTitle && rule.excludeTitle.test(titleHaystack)) continue;
+    // The exclusion sees the full title, suffix included: "Director of
+    // Growth - Real Estate" is a real-estate job (r1 B18).
+    const excludeHaystack = `${titleHaystack} ${cleanText(options.fullTitle || "").toLowerCase()}`;
+    if (rule.excludeTitle && rule.excludeTitle.test(excludeHaystack)) continue;
     if (rule.requireTitle && !rule.requireTitle.test(titleHaystack)) continue;
     if (!out.includes(rule.id) && rule.patterns.some((pattern) => text.includes(pattern))) {
       out.push(rule.id);
@@ -893,7 +896,7 @@ export function isLocationLikeTitleSegment(segment: string): boolean {
   // "Clinical Analyst - San Diego, CA" must not score "San Diego" as part of
   // the role (verify-round B8).
   const cityState = text.match(/^([A-Za-z][A-Za-z .'-]*),\s*([A-Za-z]{2,3})$/);
-  if (cityState && REGION_CODES.has(cityState[2].toUpperCase()) && cityState[2] === cityState[2].toUpperCase()) {
+  if (cityState && REGION_CODES.has(cityState[2].toUpperCase())) {
     return true;
   }
   // Otherwise every word must be a listed place, a work mode, a known region
@@ -928,16 +931,30 @@ const REGION_CODES = new Set(
  * work mode; before Stage 2d any trailing segment was dropped, which cut
  * "Senior Director - Performance Marketing" down to "Senior Director".
  */
+/**
+ * A trailing title segment is part of the role when it names role words
+ * ("Performance Marketing"), a specialty acronym ("SEO", "B2B"), or a list of
+ * specialties ("Privacy, Compliance"). Anything else (a city, a team or
+ * company name) is dropped, as main always did (r1 B8).
+ */
+function isRoleBearingTitleSegment(segment: string): boolean {
+  const text = cleanText(segment);
+  if (!text || isLocationLikeTitleSegment(text)) return false;
+  if (ROLE_WORD_PATTERN.test(text)) return true;
+  if ((text.match(/\b[A-Z][A-Z0-9&]{1,5}\b/g) || []).some((code) => !REGION_CODES.has(code))) return true;
+  return text.includes(",") && !/^[A-Za-z][A-Za-z .'-]*,\s*[A-Za-z]{2,3}$/.test(text);
+}
+
 function cleanTitleForMatching(title: string): string {
   let out = cleanText(title);
   for (let i = 0; i < 2; i += 1) {
     const paren = out.match(/\s*\(([^()]{2,80})\)\s*$/);
-    if (paren && isLocationLikeTitleSegment(paren[1])) {
+    if (paren && !isRoleBearingTitleSegment(paren[1])) {
       out = out.slice(0, paren.index).trim();
       continue;
     }
     const dash = out.match(/\s[-|–—]\s([^-|–—]{2,80})$/);
-    if (dash && isLocationLikeTitleSegment(dash[1])) {
+    if (dash && !isRoleBearingTitleSegment(dash[1])) {
       out = out.slice(0, dash.index).trim();
       continue;
     }

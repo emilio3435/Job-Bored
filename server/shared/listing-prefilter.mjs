@@ -190,8 +190,12 @@ export function deniesRemote(input) {
   // performed remotely", "no telecommuting"): a negation a few words before
   // it is a denial (Sol r3 B4). Only reached for an "unknown" listing, which
   // has no positive remote signal anywhere.
-  return REMOTE_DENIAL_PATTERN.test(haystack);
+  return REMOTE_DENIAL_PATTERN.test(haystack) || REMOTE_DENIAL_AFTER_PATTERN.test(haystack);
 }
+
+// "Working remotely is not allowed", "remote work isn't an option" (r1 B4).
+const REMOTE_DENIAL_AFTER_PATTERN =
+  /\b(?:remotely|remote|telecommut\w*|work(?:ing)? from home|wfh)\b(?:\W+\w+){0,4}?\W+(?:not|never|isn['’]?t|aren['’]?t|won['’]?t)\W+(?:\w+\W+)?(?:allowed|permitted|possible|available|an option|option|supported|offered|eligible|considered)\b/i;
 
 const REMOTE_DENIAL_PATTERN =
   /\b(?:no|not|never|cannot|can['’]?t|non|without|unable to)\b(?:\W+\w+){0,4}?\W+(?:remotely|remote|telecommut\w*|work(?:ing)? from home|wfh)\b/i;

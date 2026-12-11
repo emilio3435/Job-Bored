@@ -79,14 +79,13 @@ import {
   validateProfileCandidate,
 } from "../profile/load-user-profile.ts";
 import {
-  inferRoleFamilies,
   scoreListingMatch,
   shouldUseAiMatcher,
   type DiscoveryMatchClient,
   type MatchDecision,
 } from "../match/job-matcher.ts";
 import { runPreFilter } from "../normalize/profile-aware-scorer.ts";
-import { SheetWriteError, buildWhyPickedLine, type PipelineWriter } from "../sheets/pipeline-writer.ts";
+import { SheetWriteError, buildWhyPickedLine, titleMatchesTargetRoles, type PipelineWriter } from "../sheets/pipeline-writer.ts";
 import { GoogleTransportError } from "../sheets/sheets-client.ts";
 import {
   createBudgetTracker,
@@ -1905,10 +1904,20 @@ export async function runDiscovery(
   const reseenLeads = companyScopedLeads.filter((lead) =>
     previouslyWritten.has(lead),
   );
-  let leadsToWrite =
-    config.maxLeadsPerRun > 0
-      ? selectLeadsForWrite(novelLeads, config)
-      : selectLeadsForWrite(companyScopedLeads, config);
+  // Sol r3 B5 / r1 B20: under remote-only with a cap, "remote not stated"
+  // leads sit out the first selection, so they neither take a slot from a
+  // confirmed-remote backlog lead nor use up a company's concentration
+  // limit before its confirmed-remote openings are picked. They compete for
+  // whatever slots remain after backlog promotion.
+  const deferUnstated =
+    effectiveWorkMode(config) === "remote_only" && config.maxLeadsPerRun > 0;
+  const selectionPool = config.maxLeadsPerRun > 0 ? novelLeads : companyScopedLeads;
+  if (deferUnstated) flagRemoteNotStated(selectionPool, "remote_only");
+  const deferredUnstated = deferUnstated ? selectionPool.filter(isRemoteNotStated) : [];
+  let leadsToWrite = selectLeadsForWrite(
+    deferUnstated ? selectionPool.filter((lead) => !isRemoteNotStated(lead)) : selectionPool,
+    config,
+  );
   const maxLeadCapApplied =
     config.maxLeadsPerRun > 0 && companyScopedLeads.length > config.maxLeadsPerRun;
   if (maxLeadCapApplied) {
@@ -1919,15 +1928,6 @@ export async function runDiscovery(
       leadsToWriteCount: leadsToWrite.length,
       suppressedByCap: companyScopedLeads.length - leadsToWrite.length,
     });
-  }
-  // Sol r3 B5: under remote-only, a fresh "remote not stated" lead does not
-  // reserve a slot ahead of a confirmed-remote backlog lead. Unstated fresh
-  // leads step aside while backlog fills; they compete again below.
-  const deferUnstated =
-    effectiveWorkMode(config) === "remote_only" && config.maxLeadsPerRun > 0;
-  const deferredUnstated = deferUnstated ? leadsToWrite.filter(isRemoteNotStated) : [];
-  if (deferredUnstated.length > 0) {
-    leadsToWrite = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
   }
   // DISCAT D3: qualified leads the cap (or the concentration limits) left out
   // are backlog; free write slots fill from earlier runs' fresh backlog.
@@ -1967,15 +1967,16 @@ export async function runDiscovery(
   if (backlogPromotion.leads.length > 0) {
     leadsToWrite = [...leadsToWrite, ...backlogPromotion.leads];
   }
-  if (deferredUnstated.length > 0) {
+  if (deferUnstated) {
     // Confirmed-remote leads (fresh, then promoted) keep their slots; the
-    // remaining slots go to the best unstated leads, fresh or promoted.
+    // remaining slots go to the best unstated leads, fresh or promoted,
+    // under the usual concentration limits.
+    flagRemoteNotStated(leadsToWrite, "remote_only");
     const confirmed = leadsToWrite.filter((lead) => !isRemoteNotStated(lead));
-    const unstated = [
-      ...deferredUnstated,
-      ...leadsToWrite.filter(isRemoteNotStated),
-    ].sort(compareNormalizedLeads);
-    leadsToWrite = [...confirmed, ...unstated].slice(0, config.maxLeadsPerRun);
+    const unstated = [...deferredUnstated, ...leadsToWrite.filter(isRemoteNotStated)];
+    if (unstated.length > 0) {
+      leadsToWrite = selectLeadsForWrite(unstated, config, confirmed);
+    }
   }
   if (backlogPromotion.leads.length > 0) {
     dependencies.log?.("discovery.run.backlog_promoted", {
@@ -2013,14 +2014,7 @@ export async function runDiscovery(
   // Stage 2e: these rows were chosen by this search, so the writer may
   // explain why in Notes (O). In place: the run tracks leads by identity.
   const targetRoles = (config.targetRoles || []).map((role) => String(role || "").trim()).filter(Boolean);
-  const targetFamilies = new Set(targetRoles.flatMap((role) => inferRoleFamilies(role, { titleText: role })));
-  const matchesTargetRoles = (title: string) => {
-    const lower = String(title || "").toLowerCase();
-    return (
-      targetRoles.some((role) => lower.includes(role.toLowerCase())) ||
-      inferRoleFamilies(title, { titleText: title }).some((family) => targetFamilies.has(family))
-    );
-  };
+  const matchesTargetRoles = (title: string) => titleMatchesTargetRoles(title, targetRoles);
   for (const lead of leadsToWrite) {
     if (!lead.metadata) continue;
     const bucket = inferRemoteBucket({
