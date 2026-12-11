@@ -16,7 +16,7 @@ const STAGES = new Set(["New", "Researching", "Applied", "Phone Screen", "Interv
 const AUDIENCES = new Set(["job", "consulting", "prospect"]);
 const DECISIONS = new Set(["apply", "hold", "pass"]);
 const ACTIVE_JOB = new Set(["queued", "running"]);
-const TYPES = new Set(["transition", "research", "draft", "applying", "cancelApplying", "retry", "dismiss", "decision", "answers", "approval", "receipt", "recorded"]);
+const TYPES = new Set(["transition", "prepare", "research", "draft", "applying", "cancelApplying", "retry", "dismiss", "decision", "answers", "approval", "receipt", "recorded"]);
 const SNAPSHOT_FIELDS = ["title", "company", "url", "link", "stage", "audience", "requisition", "location", "employmentType", "schedule", "pay", "remote", "source", "notes"];
 
 /** @param {string | Buffer} value */
@@ -116,6 +116,11 @@ function normalizeInput(type, raw) {
         ...(changes ? { revision: { ...(claimIds?.length ? { resume: { claimIds } } : {}), ...(paragraphs?.length ? { letter: { paragraphs } } : {}) } } : {}),
       };
     }
+    case "prepare": {
+      const runId = text(input.runId, 120);
+      if (!runId) throw workflowError("workflow_bad_action", "Name the run that is preparing this role.", 400);
+      return { runId };
+    }
     case "retry":
       if (!JOB_KINDS.some((kind) => kind === input.job)) throw workflowError("workflow_bad_retry", "Choose the work that should be retried.", 400);
       return { job: /** @type {JobKind} */ (input.job) };
@@ -157,15 +162,23 @@ function newRole(action, now) {
   return {
     sheetId: action.sheetId, roleId: action.roleId, snapshot: {},
     stage: action.from || (STAGES.has(action.snapshot.stage) ? action.snapshot.stage : "New"),
-    dossier: null, packet: null, packetHistory: [], applying: null, decision: null, receipt: null,
+    dossier: null, packet: null, packetHistory: [], applying: null, decision: null, receipt: null, prepare: null,
     jobs: { research: null, draft: null, form: null, audit: null },
     revision: 0, createdAt: now, updatedAt: now,
   };
 }
 
+/* A role prepared ahead by the unattended run stays New in the Sheet, so its
+   research, drafting and checks run at New. Approval and receipts still need
+   Researching, which only the owner's tap sets. */
+/** @param {StoredRole} role */
+export function workable(role) {
+  return role.stage === "Researching" || (role.stage === "New" && Boolean(role.prepare));
+}
+
 /** @param {StoredRole} role */
 function canDraft(role) {
-  return role.stage === "Researching" && role.dossier?.status === "ready";
+  return workable(role) && role.dossier?.status === "ready";
 }
 
 /** @param {StoredRole} role @param {JobKind} kind @param {{actionId:string,input?:ActionInput}} action @param {string} now @param {{replace?:boolean,input?:ActionInput,pinned?:ApprovedPaths|null}} [options] */
@@ -217,7 +230,7 @@ export function queueAudit(role, action, now) {
 
 /** @param {StoredRole} role */
 function requireResearching(role) {
-  if (role.stage !== "Researching") {
+  if (!workable(role)) {
     throw workflowError("workflow_stage_changed", "Move the role to Researching before starting this work.");
   }
 }
@@ -250,13 +263,25 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       }
       role.stage = action.to;
       if (action.to !== "Researching") {
+        role.prepare = null;
         supersedeJobs(role, JOB_KINDS, now);
         leaveApplying(role, now);
-      } else if (action.from === "New" && !input.undo) {
+      } else if (action.from === "New" && !input.undo && !(role.prepare && role.dossier?.status === "ready")) {
+        /* Approving a prepared role keeps the dossier its documents came from. */
         beginJob(role, "research", action, now);
       }
       break;
+    case "prepare":
+      if (role.stage !== "New" && role.stage !== "Researching") {
+        throw workflowError("workflow_stage_changed", "This role left New and Researching, so it was not prepared.");
+      }
+      if (!role.prepare) role.prepare = { runId: input.runId ?? "", at: now };
+      /* A later run's prepare re-reads a posting whose last read failed; a
+         ready dossier and work already in progress are left alone. */
+      if (role.dossier?.status !== "ready") beginJob(role, "research", action, now);
+      break;
     case "dismiss":
+      role.prepare = null;
       role.stage = "Dismissed";
       supersedeJobs(role, JOB_KINDS, now);
       leaveApplying(role, now);

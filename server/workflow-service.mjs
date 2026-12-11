@@ -21,6 +21,10 @@ const SAFE_FILE_TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,179}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
 const HISTORY_LIMIT = 20;
+/* Work the app was killed during is started again, but only so often: a
+   posting read or a render that keeps taking the process down must not
+   repeat on every launch. */
+const MAX_INTERRUPTED_RUNS = 2;
 
 /** @param {RoleScope} role */
 const roleKey = (role) => hashValue(`${role.sheetId}\0${role.roleId}`);
@@ -53,11 +57,11 @@ function projectPacket(role, packet, apiBase) {
 /** @param {StoredRole|null} role @param {string} apiBase */
 function projectRole(role, apiBase) {
   if (!role) return null;
-  const jobs = Object.fromEntries(Object.entries(role.jobs).map(([kind, job]) => {
+  const jobs = /** @type {Record<import("./workflow-types.d.mts").JobKind, Omit<WorkflowJob,"context">|null>} */ (Object.fromEntries(Object.entries(role.jobs).map(([kind, job]) => {
     if (!job) return [kind, null];
     const { context: _context, ...state } = job;
     return [kind, state];
-  }));
+  })));
   const packet = projectPacket(role, role.packet, apiBase);
   const packetHistory = role.packetHistory.map((past) => projectPacket(role, past, apiBase));
   /* An audit saved before owner wording was tracked can't say which lines
@@ -295,10 +299,19 @@ export function createWorkflowService({ directory, operations, apiBase = "", clo
     for (const role of store.list()) {
       const interrupted = JOB_KINDS.filter((kind) => role.jobs[kind]?.status === "running");
       if (!interrupted.length) continue;
+      const now = clock();
+      let gaveUp = false;
       for (const kind of interrupted) {
         const job = role.jobs[kind];
-        if (job) job.status = "queued";
+        if (!job) continue;
+        if (job.runs < MAX_INTERRUPTED_RUNS) {
+          job.status = "queued";
+        } else {
+          gaveUp = true;
+          role.jobs[kind] = { ...job, status: "failed", finishedAt: now, error: "JobBored closed twice while this was running. Try again when ready." };
+        }
       }
+      if (gaveUp) applyCurrentHandoff(role, operations.composeHandoff, apiBase);
       store.save(role);
     }
   });
@@ -355,6 +368,18 @@ export function createWorkflowService({ directory, operations, apiBase = "", clo
       abortSuperseded();
       wake();
       return { duplicate: result.duplicate, role: projectRole(result.role, apiBase) };
+    },
+    /** True only when all six files of the role's current packet still match their recorded hashes. @param {unknown} sheetId @param {unknown} roleId */
+    async verifyPacket(sheetId, roleId) {
+      const scope = normalizeWorkflowScope(sheetId, roleId ?? null);
+      const role = store.get(scope.sheetId, String(scope.roleId));
+      return verifiedPacket(directory, role, role?.packet);
+    },
+    /** The approved evidence version drafting would use for this role now, or null when it is missing. @param {unknown} sheetId @param {unknown} roleId */
+    async evidenceVersion(sheetId, roleId) {
+      const scope = normalizeWorkflowScope(sheetId, roleId ?? null);
+      if (!operations.activeEvidenceVersion) return null;
+      return operations.activeEvidenceVersion({ sheetId: scope.sheetId, roleId: String(scope.roleId) });
     },
     /** @param {unknown} sheetId @param {unknown} roleId @param {string} version @param {string} fileId */
     async file(sheetId, roleId, version, fileId) {
