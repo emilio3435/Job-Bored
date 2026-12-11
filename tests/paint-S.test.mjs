@@ -55,19 +55,23 @@ describe("paint S: Fresh ink objects", () => {
     assert.match(body, /box-shadow: var\(--jb-shadow-rest\)/);
   });
 
-  it("Today's and the Brief's buttons wear the kit's edge, pop shadow and press", () => {
-    for (const [css, sel] of [
-      [today, 'body.jb-v2 [data-region="today"] .today-item__action'],
-      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-btn'],
+  it("Today's and the Brief's buttons wear the kit's edge and press; only the main action pops", () => {
+    for (const [css, sel, shadow] of [
+      [today, 'body.jb-v2 [data-region="today"] .today-item__action', "pop"],
+      [today, 'body.jb-v2 [data-region="today"] .today-item__action--secondary', "rest"],
+      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-btn', "rest"],
+      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-btn--primary', "pop"],
     ]) {
       const body = rule(css, sel);
-      assert.match(body, EDGE, sel);
-      assert.match(body, /box-shadow: var\(--jb-shadow-pop\)/, sel);
-      assert.match(body, /border-radius: var\(--jb-radius-sm\)/, sel);
+      if (!/--secondary|--primary/.test(sel)) {
+        assert.match(body, EDGE, sel);
+        assert.match(body, /border-radius: var\(--jb-radius-sm\)/, sel);
+      }
+      assert.match(body, new RegExp("box-shadow: var\\(--jb-shadow-" + shadow + "\\)"), sel);
     }
     assert.match(today, /\.today-item__action:hover:not\(:disabled\) \{[^}]*--jb-shadow-lift/);
     assert.match(today, /\.today-item__action:active:not\(:disabled\) \{[^}]*--jb-shadow-pressed/);
-    assert.match(dawn, /\.brief-btn:hover:not\(:disabled\) \{[^}]*--jb-shadow-lift/);
+    assert.match(dawn, /\.brief-btn--primary:hover:not\(:disabled\) \{[^}]*--jb-shadow-lift/);
     assert.match(dawn, /\.brief-btn:active:not\(:disabled\) \{[^}]*--jb-shadow-pressed/);
   });
 
@@ -83,10 +87,30 @@ describe("paint S: Fresh ink objects", () => {
     assert.doesNotMatch(row, /--jb-edge\b/, "queue rows use hairlines, not edges");
   });
 
-  it("the fit sticker is an edged sticker on the pop shadow", () => {
+  it("the fit sticker is an edged sticker on the rest shadow", () => {
     const body = rule(dawn, 'body.jb-v2 [data-region="dawn"] .brief-leads-stage .brief-lead__sticker');
     assert.match(body, EDGE);
-    assert.match(body, /box-shadow: var\(--jb-shadow-pop\)/);
+    assert.match(body, /box-shadow: var\(--jb-shadow-rest\)/);
+  });
+
+  it("chips, segmented controls and icon buttons are edge only, no offset shadow", () => {
+    for (const [css, sel] of [
+      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-recap__chip'],
+      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-leads-nav'],
+      [dawn, 'body.jb-v2 [data-region="dawn"] .brief-goal__btn'],
+      [chrome, "body.jb-v2 .page-top__menu-btn"],
+    ]) {
+      const body = rule(css, sel);
+      assert.match(body, EDGE, sel);
+      assert.match(body, /box-shadow: none/, sel);
+    }
+  });
+
+  it("Run discovery is a secondary on the rest shadow beside the popping Add job", () => {
+    const src = stripComments(chrome);
+    const sel = "body.jb-v2 .page-top__actions .page-top__action--primary {";
+    const at = src.lastIndexOf(sel);
+    assert.match(src.slice(at, src.indexOf("}", at)), /box-shadow: var\(--jb-shadow-rest\)/);
   });
 
   it("the queue strip floats: ink edge plus the float shadow", () => {
@@ -118,7 +142,9 @@ describe("paint S: Fresh ink objects", () => {
     assert.match(card, /box-shadow: var\(--jb-shadow-rest\)/);
     const cta = rule(chrome, "body.jb-v2 .whats-next-banner .btn-modal-secondary");
     assert.match(cta, EDGE);
-    assert.match(cta, /box-shadow: var\(--jb-shadow-pop\)/);
+    assert.match(cta, /box-shadow: var\(--jb-shadow-rest\)/);
+    const rec = rule(chrome, "body.jb-v2 .whats-next-banner .btn-modal-secondary.whats-next-banner__cta--recommended");
+    assert.match(rec, /box-shadow: var\(--jb-shadow-pop\)/);
     assert.match(chrome, /\.whats-next-banner \.login-gate__text-btn \{/);
   });
 });

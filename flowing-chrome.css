@@ -302,14 +302,14 @@ body.jb-v2 .page-top__actions .btn-google-signin:hover {
 }
 
 /* ---- Hamburger (mobile) -------------------------------- */
-/* The kit's icon button: ink edge, pop shadow, press. */
+/* An icon button: ink edge only, no offset shadow; the open state fills. */
 body.jb-v2 .page-top__menu-btn {
   display: none;
   appearance: none;
   border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
-  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+  box-shadow: none;
+  transition: background-color var(--jb-transition-fast);
   border-radius: var(--jb-radius-sm);
   width: 40px;
   height: 40px;
@@ -325,19 +325,17 @@ body.jb-v2 .page-top__menu-btn {
 }
 
 body.jb-v2 .page-top__menu-btn:hover {
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
+  background: var(--jb-paper-2);
 }
 
 body.jb-v2 .page-top__menu-btn:active,
 body.jb-v2 .page-top.is-menu-open .page-top__menu-btn {
-  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
-  box-shadow: var(--jb-shadow-pressed);
+  background: var(--jb-paper-3);
 }
 
 body.jb-v2 .page-top__menu-btn:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-focus);
 }
 
 body.jb-v2 .page-top__menu-btn-bars,
@@ -556,10 +554,7 @@ body.jb-v2 .flow-section__inner {
 
   body.jb-v2 .page-top__actions .page-top__action:hover,
   body.jb-v2 .page-top__actions .page-top__action:active,
-  body.jb-v2 .page-top__actions .auth-menu-toggle:hover,
-  body.jb-v2 .page-top__menu-btn:hover,
-  body.jb-v2 .page-top__menu-btn:active,
-  body.jb-v2 .page-top.is-menu-open .page-top__menu-btn {
+  body.jb-v2 .page-top__actions .auth-menu-toggle:hover {
     transform: none;
   }
 }
@@ -740,14 +735,14 @@ body.jb-v2 .page-top__add-plus {
 }
 
 /* Run discovery sits beside Add job as the kit's secondary: paper,
-   navy text, same edge and shadow. */
+   navy text, the same edge, the light rest shadow (only Add job pops). */
 body.jb-v2 .page-top__actions .page-top__action--primary {
   padding: 0 14px;
   color: var(--jb-navy);
   background: var(--jb-paper);
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 .page-top__actions .page-top__action--primary:hover {
@@ -755,11 +750,16 @@ body.jb-v2 .page-top__actions .page-top__action--primary:hover {
   background: var(--jb-paper-2);
 }
 
-/* Both edged actions lift on hover and push into their shadow on press. */
-body.jb-v2 .page-top__actions .page-top__action--add:hover,
-body.jb-v2 .page-top__actions .page-top__action--primary:hover {
+/* Both edged actions lift on hover and push into their shadow on press;
+   the secondary steps up one level, the main action two. */
+body.jb-v2 .page-top__actions .page-top__action--add:hover {
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
   box-shadow: var(--jb-shadow-lift);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--primary:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-pop);
 }
 
 body.jb-v2 .page-top__actions .page-top__action--add:active,
@@ -768,9 +768,12 @@ body.jb-v2 .page-top__actions .page-top__action--primary:active {
   box-shadow: var(--jb-shadow-pressed);
 }
 
-body.jb-v2 .page-top__actions .page-top__action--add:focus-visible,
-body.jb-v2 .page-top__actions .page-top__action--primary:focus-visible {
+body.jb-v2 .page-top__actions .page-top__action--add:focus-visible {
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+body.jb-v2 .page-top__actions .page-top__action--primary:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1100,7 +1103,7 @@ body.jb-v2 .whats-next-banner .btn-modal-secondary {
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   white-space: nowrap;
   cursor: pointer;
@@ -1108,19 +1111,22 @@ body.jb-v2 .whats-next-banner .btn-modal-secondary {
     background-color var(--jb-transition-fast);
 }
 
+/* Shadow hierarchy: only the recommended next step pops. */
 body.jb-v2 .whats-next-banner .btn-modal-secondary.whats-next-banner__cta--recommended {
   background: var(--jb-action);
   color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 body.jb-v2 .whats-next-banner .btn-modal-secondary:hover {
   background: var(--jb-paper-2);
   transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
+  box-shadow: var(--jb-shadow-pop);
 }
 
 body.jb-v2 .whats-next-banner .btn-modal-secondary.whats-next-banner__cta--recommended:hover {
   background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  box-shadow: var(--jb-shadow-lift);
 }
 
 body.jb-v2 .whats-next-banner .btn-modal-secondary:active {
@@ -1130,7 +1136,7 @@ body.jb-v2 .whats-next-banner .btn-modal-secondary:active {
 
 body.jb-v2 .whats-next-banner .btn-modal-secondary:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 body.jb-v2 .whats-next-banner .btn-modal-secondary[hidden],

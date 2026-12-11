@@ -205,9 +205,12 @@ body.jb-v2 [data-region="today"] .today-item__action:active:not(:disabled) {
   box-shadow: var(--jb-shadow-pressed);
 }
 
+/* Shadow hierarchy: only the one main action sits on the dark pop shadow;
+   secondaries rest on the light shadow and step up to pop on hover. */
 body.jb-v2 [data-region="today"] .today-item__action--secondary {
   background: var(--jb-paper);
   color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="today"] .today-item__action--ghost {
@@ -219,6 +222,11 @@ body.jb-v2 [data-region="today"] .today-item__action--ghost {
 
 body.jb-v2 [data-region="today"] .today-item__action--secondary:hover:not(:disabled) {
   background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+body.jb-v2 [data-region="today"] .today-item__action--secondary:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 body.jb-v2 [data-region="today"] .today-item__action--ghost:hover:not(:disabled),
