@@ -1056,6 +1056,11 @@ export type LoopFailureClass =
    */
   | "write_failure"
   /**
+   * Leads were saved, but some sources reported problems (a failed query, a
+   * skipped lane). The run did its job; the warnings say what degraded.
+   */
+  | "source_degraded"
+  /**
    * Unknown/unclassified failure.
    */
   | "unknown";

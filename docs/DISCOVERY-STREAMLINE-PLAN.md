@@ -59,6 +59,27 @@ and dashboard discovery code. Supersedes the unfinished
 
 ## Stage 2: better leads
 
+Branch `feat/discovery-better-leads` (on top of Stage 1). Planning findings
+(Fable, 2026-12-10, from the Oct 3 run's catalog):
+- The 15 kept leads were the per-run cap: 253 listings qualified.
+- Supply is the limit: only ~21 of 890 listings were director-level
+  marketing/growth titles. Search-by-title (Google Jobs) is the lever.
+- `browser_plus_ats` never excluded grounded_web; the dashboard sent
+  `groundedWebEnabled: false` (a missing value read as off), and the warning
+  blamed the preset.
+- The title matcher strips any trailing " - X" as a location, so "Senior
+  Director - Performance Marketing" became "Senior Director" and failed.
+- The AI matcher treated the company list as a requirement.
+- Daily runs skipped the AI scorer (no `mergedUserProfile`).
+
+Owner decisions (Emilio, 2026-12-10): why-line in Notes (O, new rows only);
+"remote not stated" kept and flagged in every case, ranked below confirmed
+remote; daily cap 15 → 30; one dry run, one real run and the AI scorer on daily
+runs approved. Defaults taken: "proven" company = at least one written lead in
+180 days, daily runs only; grounded web on unless explicitly off.
+
+Order: 2f, 2a-1, 2d (with a title replay script), 2c, 2e, 2b, 2a-2, 2g.
+
 - [ ] 2a. Search by title first. Make SerpApi Google Jobs and the Gemini web
       search the default lanes for the daily run; stop the `browser_plus_ats`
       preset from silently excluding the web search.
@@ -68,8 +89,8 @@ and dashboard discovery code. Supersedes the unfinished
 - [ ] 2d. Loosen the title matcher: adjacent titles from the profile count
       (e.g. Head of Growth, Director of Acquisition).
 - [ ] 2e. Each lead's Notes says in one line why it was picked.
-- [ ] 2f. Honest run labels: a run that saved leads is not reported as a seed
-      quality failure.
+- [x] 2f. Honest run labels: a run that saved leads is not reported as a seed
+      quality failure (`saved_with_warnings` / `source_degraded`).
 - [ ] 2g. Measure: compare kept-lead count and on-target share against the
       Oct 3 baseline (15 kept of 890).
 
