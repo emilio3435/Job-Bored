@@ -114,7 +114,7 @@
 
 .jb-details .jb-details__remove:focus-visible {
   outline: none;
-  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-focus);
 }
 
 .jb-details .jb-details__input[data-provenance="check"] {
@@ -171,11 +171,11 @@
   width: 40px;
   height: 40px;
   padding: 0;
-  /* The kit's icon button (.jb-btn--icon): edge, pop, press. */
+  /* An icon button: the ink edge only, no offset shadow. */
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: none;
   color: var(--jb-ink-2, var(--text));
   font: inherit;
   font-size: 1.125rem;
@@ -188,20 +188,7 @@
 
 .jb-details .jb-details__remove:hover {
   color: var(--jb-ink, var(--text));
-  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
-  box-shadow: var(--jb-shadow-lift);
-}
-
-.jb-details .jb-details__remove:active {
-  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
-  box-shadow: var(--jb-shadow-pressed);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .jb-details .jb-details__remove:hover,
-  .jb-details .jb-details__remove:active {
-    transform: none;
-  }
+  background: var(--jb-paper-2);
 }
 
 .jb-details .jb-details__add {
@@ -372,7 +359,7 @@
   border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   color: inherit;
   font: inherit;
   font-weight: 600;
