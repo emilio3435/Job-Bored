@@ -32,11 +32,12 @@ function tokenString(text) { return textTokens(text).join(" "); }
    "emergingsearch". The raw extraction keeps that hyphen at the line end.
    Each break is located by the letters and digits around it, which both
    extractions share, and only the word at that exact place is split back.
+   A break whose surroundings don't read the same in both, or appear more
+   than once, splits nothing, so the claim fails rather than passing.
    A word printed without its hyphen on one line ("1012" for "10-12") has
    no break at its place and still fails the exact match, even when the
    same word is broken correctly elsewhere in the file. */
 const BREAK_CONTEXT = 32;
-const BREAK_WINDOWS = [[32, 32], [32, 16], [16, 32], [32, 8], [8, 32], [16, 8], [8, 16], [32, 4], [4, 32], [8, 4], [4, 8]];
 const ALNUM = /[\p{L}\p{N}]/gu;
 
 /** @param {string} text */
@@ -59,39 +60,39 @@ export function pdfLineBreaks(raw) {
   return breaks;
 }
 
-/** @param {string[]} tokens @param {Array<{before: string, after: string}>} breaks */
-export function splitLineBreaks(tokens, breaks) {
-  if (!breaks.length) return tokens;
+/**
+ * Split joined words back at their line breaks. The break is located in
+ * the full extracted text, page numbers included, so its surroundings read
+ * the same as in the raw extraction; `keep` (one flag per token) then drops
+ * the tokens the audit ignores, such as a folio, after the split.
+ * @param {string[]} tokens @param {Array<{before: string, after: string}>} breaks @param {boolean[]} [keep]
+ */
+export function splitLineBreaks(tokens, breaks, keep) {
+  const kept = (/** @type {number} */ index) => !keep || keep[index] !== false;
+  if (!breaks.length) return tokens.filter((_token, index) => kept(index));
   const stream = tokens.filter((token) => /^[\p{L}\p{N}]+$/u.test(token)).join("");
   /** @type {Set<number>} */
   const cuts = new Set();
   for (const { before, after } of breaks) {
-    /* Only a break whose surroundings appear exactly once is trusted. The
-       widest context is tried first; a narrower one on either side covers
-       a page number or a running head that the two extractions place
-       differently (the letter's folio follows its last line in raw mode). */
-    for (const [left, right] of BREAK_WINDOWS) {
-      const head = before.slice(-left);
-      const tail = after.slice(0, right);
-      if (head.length + tail.length < 12) continue;
-      const key = head + tail;
-      const at = stream.indexOf(key);
-      if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
-      cuts.add(at + head.length);
-      break;
-    }
+    // Only a break whose full surroundings appear exactly once is trusted.
+    const key = before + after;
+    if (key.length < 12) continue;
+    const at = stream.indexOf(key);
+    if (at < 0 || stream.indexOf(key, at + 1) >= 0) continue;
+    cuts.add(at + before.length);
   }
   /** @type {string[]} */
   const out = [];
   let offset = 0;
-  for (const token of tokens) {
-    if (!/^[\p{L}\p{N}]+$/u.test(token)) { out.push(token); continue; }
+  tokens.forEach((token, index) => {
+    if (!/^[\p{L}\p{N}]+$/u.test(token)) { if (kept(index)) out.push(token); return; }
     const inside = [...cuts].filter((cut) => cut > offset && cut < offset + token.length).sort((a, b) => a - b);
-    let from = 0;
-    for (const cut of inside) { out.push(token.slice(from, cut - offset), "-"); from = cut - offset; }
-    out.push(token.slice(from));
     offset += token.length;
-  }
+    if (!kept(index)) return;
+    let from = 0;
+    for (const cut of inside) { out.push(token.slice(from, cut - (offset - token.length)), "-"); from = cut - (offset - token.length); }
+    out.push(token.slice(from));
+  });
   return out;
 }
 
@@ -173,8 +174,9 @@ function matchSpans(lines, expected, presentation, fileId, breaks = []) {
   const issues = [];
   /** @type {Map<string, {phrase: string, count: number}>} */
   const matching = new Map();
-  const kept = textTokens(lines.filter((line) => !/^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line)).join(" "));
-  const tokens = splitLineBreaks(kept, breaks);
+  const folio = (/** @type {string} */ line) => /^\s*(?:Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*\d+|[12])\s*$/i.test(line);
+  const perLine = lines.map((line) => ({ tokens: textTokens(line), keep: !folio(line) }));
+  const tokens = splitLineBreaks(perLine.flatMap(({ tokens: words }) => words), breaks, perLine.flatMap(({ tokens: words, keep }) => words.map(() => keep)));
   for (const phrase of [...expected.map(({ text }) => text), ...STRUCTURE, ...presentation]) {
     const key = tokenString(phrase);
     if (key) matching.set(key, { phrase: key, count: 0 });

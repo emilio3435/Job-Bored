@@ -246,9 +246,7 @@
            earlier failure, so its recovery advice stops showing; a failure
            elsewhere (the other document, another retried job) stays. */
         for (const older of readEntries(sid)) {
-          /* A draft failure saved before slots existed can't say which
-             document it edited, so any later draft that went through clears it. */
-          const legacyDraft = !older.slot && older.action.type === "draft" && item.type === "draft";
+          const legacyDraft = !older.slot && older.action.type === "draft" && item.type === "draft" && legacyEditCleared(older, entry);
           if (older.status === "failed" && older.action.roleId === item.roleId && (legacyDraft || slotOf(older) === slotOf(entry)) && older.createdAt < entry.createdAt) {
             try { remove(older); } catch (_) {}
           }
@@ -334,6 +332,20 @@
     if (entry.slot) return String(entry.slot);
     const input = entry.action.input || {};
     return entry.action.type + (input.job ? ":" + input.job : "");
+  }
+
+  /* A draft failure saved before slots existed names no document. A later
+     edit to one document clears it only when that is the one it changed:
+     it edited that document, and any other document it carried matches
+     what the later edit carried. */
+  function legacyEditCleared(older, entry) {
+    const docOf = { "draft:resume": "resume", "draft:coverLetter": "letter" };
+    const doc = docOf[entry.slot];
+    if (!doc) return false;
+    const before = (older.action.input && older.action.input.revision) || {};
+    const after = (entry.action.input && entry.action.input.revision) || {};
+    const other = doc === "resume" ? "letter" : "resume";
+    return Boolean(before[doc]) && JSON.stringify(before[other] || null) === JSON.stringify(after[other] || null);
   }
 
   async function request(value, type, input, options = {}) {

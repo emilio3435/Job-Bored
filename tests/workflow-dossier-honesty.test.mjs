@@ -346,4 +346,27 @@ describe("workflow dossier says only what its data establishes", () => {
     const later = render(model({ role: { dossier: ready(), packet: { ...landed, version: "packet-24" }, jobs: {} }, transport: {} }));
     assert.doesNotMatch(later, /Your last change didn’t go through/, "once the letter edit lands its attempt is dropped");
   });
+
+  it("B40 (r5): choosing the suggested letter discards a failed letter attempt", async () => {
+    const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLetter"].map((kind) => ({ kind, format, url: "/api/f/" + kind + "." + format, name: kind + "." + format })));
+    const preview = {
+      resume: { name: "Casey Morgan", headline: "Analyst", summary: "", sections: [] },
+      letter: { salutation: "Hi,", paragraphs: [{ text: "Saved opening.", owner: true }], signoff: "Thanks,", signature: "Casey Morgan" },
+      evidence: [],
+    };
+    const packet = { version: "packet-31", dossierVersion: "dossier-1", audience: "job", files, preview, edits: { letterParagraphs: 1 }, reviewContract: 2, revision: { letter: { paragraphs: ["Saved opening."] } } };
+    WIN.JobBoredApp = { core: { getJobByStableKey: () => ({ id: "job-1" }) } };
+    WIN.JBRoleWorkflow = { getRole: () => ({ packet }), request: () => Promise.resolve({ ok: true }) };
+    const areas = [{ value: "Discarded attempt." }];
+    const review = { querySelectorAll: (sel) => /paragraph/.test(sel) ? areas : [] };
+    const attrs = { "data-doc": "coverLetter", "data-dossier-version": "dossier-1", "data-packet-version": "packet-31" };
+    const button = { getAttribute: (name) => attrs[name] ?? null, closest: (sel) => /doc-review/.test(sel) ? review : null, disabled: false };
+    Case.handleWorkflowClick({ querySelector: () => null }, button, "revise", "job-1");
+    await Promise.resolve();
+    Case.handleWorkflowClick({ querySelector: () => null }, button, "revise-reset", "job-1");
+    await Promise.resolve();
+    const reset = { ...packet, version: "packet-32", revision: undefined, edits: {} };
+    const html = render(model({ role: { dossier: ready(), packet: reset, jobs: { draft: { status: "complete" } } }, transport: {} }));
+    assert.doesNotMatch(html, /Discarded attempt|Your last change didn’t go through/);
+  });
 });

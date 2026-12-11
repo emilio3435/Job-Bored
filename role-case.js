@@ -1393,7 +1393,8 @@
       var revision = {};
       if (prior.resume) revision.resume = prior.resume;
       if (prior.letter) revision.letter = prior.letter;
-      if (action === "revise-reset") delete revision[doc === "resume" ? "resume" : "letter"];
+      /* Choosing the suggested version discards a failed attempt for it. */
+      if (action === "revise-reset") { delete revision[doc === "resume" ? "resume" : "letter"]; delete reviseDrafts[jobKey + "|" + doc]; }
       else if (doc === "resume") {
         var ids = Array.prototype.map.call(review.querySelectorAll("[data-revise-claim]:checked"), function (input) { return input.value; });
         if (!ids.length) { if (message) message.textContent = "Keep at least one approved line on the résumé."; return; }

@@ -356,6 +356,16 @@ test("B34/B36 (r4): a retried revision keeps its binding, and a letter folio doe
 
   const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
   const raw = "Thanks for reading.\nReviewed 10-\n12 reports\nGrowth Analyst 1";
-  const normal = ["thanks", "for", "reading", ".", "reviewed", "1012", "reports", "growth", "analyst"];
-  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw)), ["thanks", "for", "reading", ".", "reviewed", "10", "-", "12", "reports", "growth", "analyst"]);
+  // Normal mode puts the folio on its own line; the audit drops it after the split.
+  const normal = ["thanks", "for", "reading", ".", "reviewed", "1012", "reports", "growth", "analyst", "1"];
+  assert.deepEqual(splitLineBreaks(normal, pdfLineBreaks(raw), normal.map((_token, index) => index < 9)), ["thanks", "for", "reading", ".", "reviewed", "10", "-", "12", "reports", "growth", "analyst"]);
+});
+
+test("B41 (r5): a break whose surroundings read differently in the two extractions moves no hyphen", async () => {
+  const { pdfLineBreaks, splitLineBreaks } = await import("../server/workflow-office-audit.mjs");
+  // Raw order: east block first; normal order: west block first.
+  const raw = "East region\nReviewed 10-\n12 reports\nWest region\nReviewed 1012 reports";
+  const normal = ["west", "region", "reviewed", "1012", "reports", "east", "region", "reviewed", "1012", "reports"];
+  const out = splitLineBreaks(normal, pdfLineBreaks(raw));
+  assert.equal(out.filter((token) => token === "-").length, 0, "no hyphen is placed when the context can't be confirmed");
 });
