@@ -2414,33 +2414,21 @@
 
 /* The mark, drawn in CSS rather than pulled from the top bar's inline SVG:
    two eyes on a mint tile, the same lockup at every size it appears. */
+/* PAINT O: the mark holds the one bean (<jb-bean>, added by
+   oneflow-demo-board.js), the same drawing at every size it appears. */
 .oneflow-demo .oneflow-demo__mark {
   position: relative;
   flex: 0 0 auto;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  background: var(--jb-mint, var(--accent));
-  box-shadow: inset 0 0 0 1px rgba(var(--jb-shade), 0.16);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
 }
 
-.oneflow-demo .oneflow-demo__mark::before,
-.oneflow-demo .oneflow-demo__mark::after {
-  content: "";
-  position: absolute;
-  top: 7px;
-  width: 4px;
-  height: 4px;
-  border-radius: 50%;
-  background: var(--jb-navy, var(--text));
-}
-
-.oneflow-demo .oneflow-demo__mark::before {
-  left: 5px;
-}
-
-.oneflow-demo .oneflow-demo__mark::after {
-  right: 5px;
+.oneflow-demo .oneflow-demo__mark jb-bean svg {
+  width: 100%;
+  height: 100%;
 }
 
 /* The honesty line, as an eyebrow rather than a heading. */
@@ -2510,6 +2498,21 @@
 /* Nothing to frame (file:// open, 404): the ask keeps the frame's centre. */
 .oneflow-demo .oneflow-demo__frame--bare {
   min-height: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-5);
+}
+
+/* Nothing to frame: the error state, then the ask, stacked in the centre. */
+.oneflow-demo .oneflow-demo__frame--bare .oneflow-demo__ask {
+  position: static;
+  transform: none;
+}
+
+.oneflow-demo .oneflow-demo__frame--bare .oneflow-demo__ask--open::before {
+  display: none;
 }
 
 .oneflow-demo .oneflow-demo__frame-head {
@@ -2985,10 +2988,8 @@
 }
 
 .oneflow-demo .oneflow-demo__pill-mark {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--jb-paper) 45%, transparent);
+  width: 20px;
+  height: 20px;
 }
 
 .oneflow-demo .oneflow-demo__pill-label {
