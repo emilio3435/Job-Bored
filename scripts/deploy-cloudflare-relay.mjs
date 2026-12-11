@@ -13,7 +13,9 @@
 import { spawnSync } from "child_process";
 import { randomBytes } from "crypto";
 import {
+  accessSync,
   chmodSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -26,7 +28,10 @@ import { tmpdir } from "os";
 import { dirname, join, resolve } from "path";
 import { createInterface } from "readline/promises";
 import { fileURLToPath } from "url";
-import { bootstrapStatePath } from "./lib/paths.mjs";
+import {
+  bootstrapStatePath,
+  relayCredentialPath as resolveRelayCredentialPath,
+} from "./lib/paths.mjs";
 
 import { resolveNpmInvocation } from "./lib/spawn-npm.mjs";
 
@@ -485,12 +490,6 @@ function tryAutoLogin() {
   return result.status === 0;
 }
 
-function quoteRerunArg(raw) {
-  const value = String(raw);
-  if (/^[A-Za-z0-9_./:=@%+,-]+$/.test(value)) return value;
-  return `'${value.replace(/'/g, "'\\''")}'`;
-}
-
 /** Numbered "1. Name (id)" lines for a multi-account pick. PURE. */
 function formatAccountChoices(accounts) {
   return (Array.isArray(accounts) ? accounts : []).map(
@@ -500,35 +499,35 @@ function formatAccountChoices(accounts) {
 }
 
 /**
- * One exact rerun command per account: the user's original arguments (minus
- * any --account-id) plus `--account-id <id>`. PURE.
+ * How to rerun with a chosen account. It never repeats the command line the
+ * user ran (that can hold a target URL or a secret): it says to run the same
+ * command again with `--account-id <id>` added, one line per account. PURE.
  */
-function buildAccountIdRerunCommands(accounts, argv = []) {
-  const kept = [];
-  const args = Array.isArray(argv) ? argv : [];
-  for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === "--account-id") {
-      i += 1;
-      continue;
-    }
-    if (String(args[i]).startsWith("--account-id=")) continue;
-    if (args[i] === "--discovery-secret" && i + 1 < args.length) {
-      // Never echo the secret into a log; the user re-supplies it.
-      kept.push("--discovery-secret", quoteRerunArg("<same secret as before>"));
-      i += 1;
-      continue;
-    }
-    kept.push(quoteRerunArg(args[i]));
-  }
-  return (Array.isArray(accounts) ? accounts : [])
-    .filter((account) => account && account.id)
-    .map((account) =>
-      `  ${account.name || "Unnamed"}: npm run cloudflare-relay:deploy -- ${[
-        ...kept,
-        "--account-id",
-        quoteRerunArg(account.id),
-      ].join(" ")}`,
-    );
+function buildAccountIdRerunCommands(accounts) {
+  const ids = (Array.isArray(accounts) ? accounts : []).filter(
+    (account) => account && account.id,
+  );
+  if (!ids.length) return [];
+  return [
+    "Run the same command again with --account-id added at the end, for example:",
+    ...ids.map(
+      (account) => `  ${account.name || "Unnamed"}: --account-id ${account.id}`,
+    ),
+    "Or set CLOUDFLARE_ACCOUNT_ID to one of these ids first.",
+  ];
+}
+
+/**
+ * True for values that are obviously a placeholder someone pasted instead of
+ * the real webhook secret: <...>, YOUR_..., "same secret as before". PURE.
+ */
+function isPlaceholderSecret(raw) {
+  const text = String(raw || "").trim();
+  if (!text) return false;
+  if (/^<.*>$/.test(text)) return true;
+  if (/^(your[_-]|replace[_-]?me|changeme|placeholder)/i.test(text)) return true;
+  if (/same secret as before/i.test(text)) return true;
+  return false;
 }
 
 /**
@@ -593,12 +592,11 @@ async function resolveAccountId(explicitAccountId, autoLogin, options = {}) {
       const picked = await promptForAccountId(accounts);
       if (picked) return picked;
     }
-    const rerun = buildAccountIdRerunCommands(accounts, options.argv);
     fail(
       [
-        `multiple Cloudflare accounts detected${interactive ? " and none was picked" : ""}. Re-run with --account-id or set CLOUDFLARE_ACCOUNT_ID. Accounts:`,
+        `multiple Cloudflare accounts detected${interactive ? " and none was picked" : ""}. Accounts:`,
         ...formatAccountChoices(accounts),
-        ...(rerun.length ? ["Rerun with the account you want:", ...rerun] : []),
+        ...buildAccountIdRerunCommands(accounts),
       ].join("\n"),
     );
   }
@@ -848,8 +846,6 @@ function mintRelayToken() {
   return randomBytes(32).toString("base64url");
 }
 
-const RELAY_CREDENTIAL_DIR = ".jobbored-relay";
-const RELAY_CREDENTIAL_FILE = "credential.json";
 
 /**
  * Where the deployed relay's credential lives. It is its own file because
@@ -860,8 +856,26 @@ const RELAY_CREDENTIAL_FILE = "credential.json";
  * dot-directory is denied by static-path-guard (dot segments are never
  * served) and ignores itself through its own .gitignore.
  */
-function relayCredentialPath(root = repoRoot) {
-  return join(root, RELAY_CREDENTIAL_DIR, RELAY_CREDENTIAL_FILE);
+function relayCredentialPath(root = repoRoot, env = process.env) {
+  // Desktop mode: under ~/.jobbored, because the app bundle is read-only.
+  return resolveRelayCredentialPath({ env, repoRoot: root });
+}
+
+/**
+ * Fails before any Cloudflare change when the credential folder cannot be
+ * written, so a deploy never goes live with a token it cannot save.
+ */
+function ensureRelayCredentialWritable(root = repoRoot, env = process.env) {
+  const dir = dirname(relayCredentialPath(root, env));
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    accessSync(dir, fsConstants.W_OK);
+  } catch (err) {
+    fail(
+      `could not save the relay token to ${dir} (${err && err.message ? err.message : String(err)}). Nothing was changed in Cloudflare; fix the folder permissions and re-run the deploy.`,
+    );
+  }
+  return dir;
 }
 
 function pickRelayBlock(value) {
@@ -1182,11 +1196,18 @@ async function main() {
   if (!targetClassification.ok) {
     fail(describeTargetUrlProblem(targetUrl));
   }
+  if (isPlaceholderSecret(args.discoverySecret)) {
+    fail(
+      "--discovery-secret looks like a placeholder, not your real webhook secret. Leave it out (the deploy reads the saved secret) or pass the real value.",
+    );
+  }
+  // The credential must be writable before anything changes in Cloudflare.
+  ensureRelayCredentialWritable();
   const corsOrigin = normalizeCorsOrigin(args.corsOrigin);
   const accountId = await resolveAccountId(
     String(args.accountId || "").trim(),
     args.autoLogin,
-    { json: !!args.json, argv: process.argv.slice(2) },
+    { json: !!args.json },
   );
   const workerName =
     sanitizeWorkerName(args.workerName) ||
@@ -1487,6 +1508,8 @@ if (__invokedAsCli) {
 // running the full deploy pipeline.
 export {
   buildAccountIdRerunCommands,
+  ensureRelayCredentialWritable,
+  isPlaceholderSecret,
   formatAccountChoices,
   parseAccountChoice,
   buildDashboardRelayTokenResponse,

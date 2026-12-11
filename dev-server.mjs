@@ -1081,98 +1081,210 @@ async function handleBootstrapStateFile(req, res) {
     // The runtime hints let the wizard print a complete Terminal command
     // (cd into the right folder, write where this server reads) exactly when
     // the state file is missing and the user needs that command.
-    res.end(JSON.stringify({ ok: false, reason: "not_found", ...buildLocalRuntimeInfo() }));
+    res.end(JSON.stringify({ ok: false, reason: "not_found", ...localRuntimeInfoFor(req) }));
     return;
   }
   res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
   res.end(data);
 }
 
+/** Is an executable named `name` on this PATH? (POSIX search; no spawn.) */
+export function commandOnPath(name, env = process.env, { exists = existsSync } = {}) {
+  const dirs = String((env && env.PATH) || "").split(":").filter(Boolean);
+  return dirs.some((dir) => {
+    try {
+      return exists(join(dir, name));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * How a Terminal command on this computer can run the bundled scripts.
+ * Desktop: the app's own binary as Node (ELECTRON_RUN_AS_NODE), which is
+ * always there, even on a machine without Node.js. Source: `node` from PATH,
+ * or "missing" so the wizard can say "needs Node.js" plainly.
+ */
+export function resolveNodeRuntime(env = process.env, execPath = process.execPath) {
+  if (isDesktopRuntime(env) && String(env.ELECTRON_RUN_AS_NODE || "") === "1" && execPath) {
+    return { kind: "electron", execPath };
+  }
+  return commandOnPath("node", env) ? { kind: "node", execPath: "" } : { kind: "missing", execPath: "" };
+}
+
 /**
  * Where this dev server runs from and where it reads the bootstrap state.
- * Loopback-only callers (GET /__proxy/local-runtime, the 404 body of GET
+ * Direct-loopback callers (GET /__proxy/local-runtime, the 404 body of GET
  * /discovery-local-bootstrap.json) use it to build a Terminal command that
  * works from any folder and lands its state where the dashboard looks.
  */
-export function buildLocalRuntimeInfo(env = process.env, root = ROOT) {
+export function buildLocalRuntimeInfo(env = process.env, root = ROOT, execPath = process.execPath) {
   const repoRoot = String(root || "").replace(/[\\/]+$/, "") || String(root || "");
   return {
     repoRoot,
     desktopRuntime: isDesktopRuntime(env),
     bootstrapStatePath: bootstrapStatePath({ env, repoRoot }),
+    nodeRuntime: resolveNodeRuntime(env, execPath),
+    // The relay deploy runs Cloudflare's wrangler through npx (Node.js).
+    wranglerAvailable: commandOnPath("npx", env),
   };
 }
 
-const SECRET_PATTERNS = [
-  /(--ngrok-authtoken\s+)("[^"]*"|'[^']*'|\S+)/gi,
-  /\b(authtoken|token|secret|api[_-]?key|password)(\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi,
-  /\b(Bearer\s+)\S+/gi,
-];
-
-/** Masks anything that looks like a credential in a line we show the user. */
-export function redactSecretsInText(raw) {
-  let text = String(raw || "");
-  text = text.replace(SECRET_PATTERNS[0], (_m, flag) => `${flag}[redacted]`);
-  text = text.replace(SECRET_PATTERNS[1], (_m, key, sep) => `${key}${sep}[redacted]`);
-  text = text.replace(SECRET_PATTERNS[2], (_m, prefix) => `${prefix}[redacted]`);
-  // Long opaque tokens (mixed letters and digits, 32+ chars): ngrok
-  // authtokens, hex webhook secrets, API keys.
-  text = text.replace(
-    /(?<![\w/.-])(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{32,}(?![\w/.-])/g,
-    "[redacted]",
-  );
-  return text;
+/**
+ * Only a direct loopback request (loopback socket, loopback dashboard Origin,
+ * not a Tailscale Serve hop) may learn local filesystem paths.
+ */
+export function isDirectLoopbackControl(req) {
+  const auth = authorizeLocalControlRequest(req);
+  return auth.ok === true && !auth.tailnetOwner;
 }
 
-const BOOTSTRAP_LOG_PREFIX = "discovery:bootstrap-local:";
-const MAX_FAILURE_REASON_CHARS = 600;
+/** Runtime info for this request: tailnet callers get it without paths. */
+export function localRuntimeInfoFor(req, info = buildLocalRuntimeInfo()) {
+  if (isDirectLoopbackControl(req)) return info;
+  const { repoRoot: _root, bootstrapStatePath: _state, nodeRuntime, ...rest } = info;
+  return { ...rest, nodeRuntime: { kind: nodeRuntime ? nodeRuntime.kind : "missing", execPath: "" } };
+}
 
 /**
- * A short, human-readable reason a bootstrap run failed. Prefers a structured
- * error/message in the --json stdout; otherwise the last lines the script
- * printed with its `discovery:bootstrap-local:` prefix on stderr (that is
- * where fail() writes); otherwise the last few stderr lines. Secrets are
- * redacted. Returns "" when there is nothing useful to show.
+ * Stable codes for why a bootstrap run failed, each with a fixed plain
+ * message. Subprocess text is only matched here, never forwarded: listener
+ * command lines, tunnel URLs and tokens stay on this computer.
  */
-export function summarizeBootstrapFailure({ stdout = "", stderr = "" } = {}) {
-  const parsed = parseJsonObjectFromScriptOutput(stdout);
-  let reason = "";
-  if (parsed && typeof parsed === "object") {
-    const fromJson = parsed.error && typeof parsed.error === "object"
-      ? parsed.error.message
-      : parsed.error || parsed.message;
-    if (typeof fromJson === "string") reason = fromJson.trim();
-  }
-  if (!reason) {
-    const lines = String(stderr || "")
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    let lastPrefixed = -1;
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      if (lines[i].startsWith(BOOTSTRAP_LOG_PREFIX)) {
-        lastPrefixed = i;
-        break;
-      }
-    }
-    if (lastPrefixed >= 0) {
-      // fail() messages can wrap onto continuation lines (e.g. the ngrok
-      // authtoken hint); keep up to two of them.
-      reason = lines
-        .slice(lastPrefixed, lastPrefixed + 3)
-        .map((line) => line.startsWith(BOOTSTRAP_LOG_PREFIX)
-          ? line.slice(BOOTSTRAP_LOG_PREFIX.length).trim()
-          : line)
-        .join(" ");
-    } else {
-      reason = lines.slice(-3).join(" ");
-    }
-  }
-  reason = redactSecretsInText(reason).replace(/\s+/g, " ").trim();
-  if (reason.length > MAX_FAILURE_REASON_CHARS) {
-    reason = `${reason.slice(0, MAX_FAILURE_REASON_CHARS - 1)}…`;
-  }
-  return reason;
+const BOOTSTRAP_FAILURES = [
+  {
+    code: "desktop_worker_auth",
+    pattern: /discovery worker is running but does not accept/i,
+    message:
+      "The JobBored app's discovery worker did not accept the new settings. Quit and reopen JobBored, then click Fix setup again.",
+  },
+  {
+    code: "desktop_worker_down",
+    pattern: /JobBored app's discovery worker is not answering/i,
+    message:
+      "The JobBored app's discovery worker is not answering. Quit and reopen JobBored, then click Fix setup again.",
+  },
+  {
+    code: "quick_tunnel_429",
+    pattern: /status 429|429 Too Many Requests/i,
+    message:
+      "Cloudflare is limiting new quick tunnels right now (status 429). Set up ngrok, or wait a few minutes and click Fix setup again.",
+  },
+  {
+    code: "quick_tunnel_unreachable",
+    pattern: /Cloudflare quick tunnel \S+ did not expose the expected/i,
+    message:
+      "The Cloudflare quick tunnel started but never reached your discovery worker. Click Fix setup again, or set up ngrok.",
+  },
+  {
+    code: "quick_tunnel_unavailable",
+    pattern: /did not expose a quick tunnel|requires the `cloudflared` binary/i,
+    message:
+      "A Cloudflare quick tunnel could not start. Click Fix setup again, or set up ngrok.",
+  },
+  {
+    code: "ngrok_not_authed",
+    pattern: /ngrok is installed but not authenticated|could not save the ngrok authtoken/i,
+    message:
+      "ngrok needs your authtoken once. Copy it from dashboard.ngrok.com, run the Terminal command below with --ngrok-authtoken, then click Fix setup again.",
+  },
+  {
+    code: "ngrok_missing",
+    pattern: /ngrok is not installed or not on PATH/i,
+    message:
+      "ngrok is not installed. Install it from ngrok.com (or install cloudflared), then click Fix setup again.",
+  },
+  {
+    code: "ngrok_tunnel_unreachable",
+    pattern: /The ngrok tunnel \S+ did not expose the expected/i,
+    message:
+      "The ngrok tunnel does not reach your discovery worker. Stop other ngrok tunnels for this port, then click Fix setup again.",
+  },
+  {
+    code: "ngrok_tunnel_unavailable",
+    pattern: /ngrok did not expose|no https:\/\/ tunnel targets port|No ngrok tunnel found/i,
+    message:
+      "ngrok did not open a tunnel for the discovery worker. Stop other ngrok sessions, then click Fix setup again.",
+  },
+  {
+    code: "port_in_use",
+    pattern: /already in use by a non-JobBored process|is not the JobBored browser-use discovery worker|occupied by a process that is not/i,
+    message:
+      "Another program is using the discovery worker's port. Quit that program, then click Fix setup again.",
+  },
+  {
+    code: "worker_unhealthy",
+    pattern: /Local discovery health|different webhook secret|is running but does not allow/i,
+    message:
+      "The local discovery worker is not healthy. Start it from the Server step, then click Fix setup again.",
+  },
+  {
+    code: "node_version",
+    pattern: /Node 24 required/i,
+    message: "Setup needs Node.js 24 or newer. Update Node.js, then click Fix setup again.",
+  },
+];
+
+const BOOTSTRAP_FAILURE_UNKNOWN = {
+  code: "unknown",
+  message:
+    "Setup could not finish. Run the Terminal command below to see the full details.",
+};
+
+/** { code, message } for a failed bootstrap run; never echoes its output. */
+export function classifyBootstrapFailure({ stdout = "", stderr = "" } = {}) {
+  const text = `${String(stderr || "")}\n${String(stdout || "")}`;
+  const match = BOOTSTRAP_FAILURES.find((entry) => entry.pattern.test(text));
+  return match ? { code: match.code, message: match.message } : { ...BOOTSTRAP_FAILURE_UNKNOWN };
+}
+
+const RELAY_FAILURES = [
+  {
+    code: "relay_account_selection",
+    pattern: /multiple Cloudflare accounts detected/i,
+    message:
+      "Your Cloudflare login can see more than one account, so the relay was not updated. Open the Relay step and run the deploy command in Terminal to pick the account.",
+  },
+  {
+    code: "relay_credential_unwritable",
+    pattern: /could not save the relay token/i,
+    message:
+      "The relay token could not be saved on this computer, so the relay was not updated. Check the JobBored folder permissions, then click Fix setup again.",
+  },
+  {
+    code: "relay_wrangler_missing",
+    pattern: /could not run npx|npx.*(ENOENT|not found)|spawn npx/i,
+    message:
+      "Updating the relay needs Cloudflare's wrangler tool, which needs Node.js. Install Node.js from nodejs.org, then click Fix setup again.",
+  },
+];
+
+/** { code, message } for a failed relay deploy; never echoes its output. */
+export function classifyRelayDeployFailure({ stdout = "", stderr = "" } = {}) {
+  const text = `${String(stderr || "")}\n${String(stdout || "")}`;
+  const match = RELAY_FAILURES.find((entry) => entry.pattern.test(text));
+  return match
+    ? { code: match.code, message: match.message }
+    : {
+        code: "relay_deploy_failed",
+        message:
+          "The relay could not be updated. Open the Relay step and run the deploy command in Terminal to see why.",
+      };
+}
+
+/**
+ * The relay target Cloudflare last CONFIRMED: the credential file is written
+ * only by a deploy that went live. Fix setup compares the current tunnel's
+ * target against it, so a failed redeploy is retried next time instead of
+ * being forgotten once the bootstrap state already holds the new URL.
+ */
+export function confirmedRelayTarget(credential, previousBootstrap) {
+  const fromCredential =
+    credential && typeof credential.targetUrl === "string" ? credential.targetUrl.trim() : "";
+  if (fromCredential) return fromCredential;
+  const relay = previousBootstrap && previousBootstrap.relay;
+  return relay && typeof relay.targetUrl === "string" ? relay.targetUrl.trim() : "";
 }
 
 function readBootstrapJson() {
@@ -1248,16 +1360,26 @@ async function handleFixSetup(req, res, options = {}) {
   // the app's worker instead of starting a second one. The only refusal left
   // is a build that does not ship the bootstrap script.
   const bootstrapScript = join(ROOT, "scripts", "bootstrap-local-discovery.mjs");
+  const deps = options.deps && typeof options.deps === "object" ? options.deps : {};
   const bootstrapRunner =
-    typeof options.bootstrapRunner === "function" ? options.bootstrapRunner : runScript;
-  if (!options.bootstrapRunner && !existsSync(bootstrapScript)) {
+    typeof deps.bootstrapRunner === "function" ? deps.bootstrapRunner : runScript;
+  const relayDeployRunner =
+    typeof deps.relayDeployRunner === "function" ? deps.relayDeployRunner : runScript;
+  const readCredential =
+    typeof deps.readRelayCredential === "function"
+      ? deps.readRelayCredential
+      : () => readRelayCredential(ROOT);
+  const readPrevious =
+    typeof deps.readPreviousBootstrap === "function" ? deps.readPreviousBootstrap : readBootstrapJson;
+  if (!deps.bootstrapRunner && !existsSync(bootstrapScript)) {
     res.writeHead(409, corsHeaders);
     res.end(JSON.stringify({
       ok: false,
       reason: "bootstrap_unavailable",
+      errorCode: "bootstrap_missing",
       message:
         "This JobBored build cannot set up the tunnel by itself. Run the setup command from a JobBored source folder instead.",
-      ...buildLocalRuntimeInfo(),
+      ...localRuntimeInfoFor(req),
     }));
     return;
   }
@@ -1267,7 +1389,7 @@ async function handleFixSetup(req, res, options = {}) {
   const phases = Array.isArray(options.extraPhases) ? [...options.extraPhases] : [];
   const emit = (phase, detail) => phases.push({ phase, ...detail });
 
-  const previousBootstrap = readBootstrapJson();
+  const previousBootstrap = readPrevious();
   const workerPort = resolveDiscoveryWorkerPort(options.workerPort);
   const dashboardOrigin = String(options.dashboardOrigin || "").trim();
 
@@ -1279,21 +1401,17 @@ async function handleFixSetup(req, res, options = {}) {
   const bootstrapResult = await bootstrapRunner(bootstrapScript, bootstrapArgs);
 
   if (!bootstrapResult.ok) {
-    const failureReason = summarizeBootstrapFailure(bootstrapResult);
-    emit("bootstrap_failed", {
-      message: "Bootstrap script failed.",
-      ...(failureReason ? { detail: failureReason } : {}),
-    });
+    const failure = classifyBootstrapFailure(bootstrapResult);
+    emit("bootstrap_failed", { message: failure.message, errorCode: failure.code });
     res.writeHead(500, corsHeaders);
     res.end(JSON.stringify({
       ok: false,
       phase: "bootstrap_failed",
-      message: failureReason
-        ? `Setup stopped: ${failureReason}`
-        : "Bootstrap script failed.",
-      ...(failureReason ? { failureReason } : {}),
+      errorCode: failure.code,
+      message: failure.message,
+      failureReason: failure.message,
       phases,
-      ...buildLocalRuntimeInfo(),
+      ...localRuntimeInfoFor(req),
     }));
     return;
   }
@@ -1317,6 +1435,14 @@ async function handleFixSetup(req, res, options = {}) {
     : "";
   const newTunnel = bootstrapData.tunnelPublicUrl || bootstrapData.ngrokPublicUrl || "";
   const tunnelChanged = !!oldTunnel && !!newTunnel && oldTunnel !== newTunnel;
+  // Compare against the target Cloudflare last confirmed, not the previous
+  // bootstrap file: that file already holds the new URL after a failed
+  // redeploy, which used to turn the retry into a false "no update needed".
+  const confirmedTarget = confirmedRelayTarget(readCredential(), previousBootstrap);
+  const newTarget = String(bootstrapData.publicTargetUrl || "").trim();
+  const relayStale = confirmedTarget
+    ? !!newTarget && confirmedTarget !== newTarget
+    : tunnelChanged;
 
   if (tunnelChanged) {
     emit("tunnel_rotated", {
@@ -1327,7 +1453,7 @@ async function handleFixSetup(req, res, options = {}) {
     });
   }
 
-  const needsRelayRedeploy = tunnelChanged;
+  const needsRelayRedeploy = relayStale;
 
   if (!needsRelayRedeploy) {
     emit("verified", { message: "Setup restored. No relay update needed." });
@@ -1371,7 +1497,7 @@ async function handleFixSetup(req, res, options = {}) {
   if (workerName) { deployArgs.push("--worker-name", workerName); }
   if (sheetId) { deployArgs.push("--sheet-id", sheetId); }
 
-  const deployResult = await runScript(
+  const deployResult = await relayDeployRunner(
     join(ROOT, "scripts", "deploy-cloudflare-relay.mjs"),
     deployArgs,
   );
@@ -1392,19 +1518,23 @@ async function handleFixSetup(req, res, options = {}) {
         ok: true,
         relayRedeployed: false,
         needsAuth: true,
+        relayUpdateNeeded: true,
+        errorCode: "relay_auth_needed",
         phases,
         bootstrap: bootstrapData,
       }));
       return;
     }
 
-    emit("relay_deploy_failed", {
-      message: "Relay deploy failed.",
-    });
+    const relayFailure = classifyRelayDeployFailure(deployResult);
+    emit("relay_deploy_failed", { message: relayFailure.message, errorCode: relayFailure.code });
     res.writeHead(500, corsHeaders);
     res.end(JSON.stringify({
       ok: false,
       relayRedeployed: false,
+      relayUpdateNeeded: true,
+      errorCode: relayFailure.code,
+      message: relayFailure.message,
       phases,
       bootstrap: bootstrapData,
     }));
@@ -3368,7 +3498,7 @@ function createRequestHandler({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
-  bootstrapRunner,
+  fixSetupDeps,
 }) {
   const log =
     logger && typeof logger.log === "function" ? logger.log.bind(logger) : () => {};
@@ -3499,7 +3629,7 @@ function createRequestHandler({
         return;
       }
       res.writeHead(200, { ...jsonCorsHeaders(req), "cache-control": "no-store" });
-      res.end(JSON.stringify({ ok: true, ...buildLocalRuntimeInfo() }));
+      res.end(JSON.stringify({ ok: true, ...localRuntimeInfoFor(req) }));
       return;
     }
 
@@ -3507,7 +3637,7 @@ function createRequestHandler({
       handleFixSetup(req, res, {
         workerPort: resolveDiscoveryWorkerPort(url.searchParams.get("port")),
         dashboardOrigin: resolveDashboardOrigin(req, currentPort),
-        bootstrapRunner,
+        deps: fixSetupDeps,
       }).catch((err) => {
         logError("  Fix-setup error:", err);
         if (!res.headersSent) {
@@ -3777,7 +3907,7 @@ export function createDevServer({
   discoveryWorkerStarter,
   dashboardConfigPath,
   tailnetStatusResolver,
-  bootstrapRunner,
+  fixSetupDeps,
 } = {}) {
   const currentPort = normalizePort(port);
   const useTls = normalizeBooleanFlag(tls);
@@ -3787,7 +3917,7 @@ export function createDevServer({
     discoveryWorkerStarter,
     dashboardConfigPath,
     tailnetStatusResolver,
-    bootstrapRunner,
+    fixSetupDeps,
   });
 
   if (useTls) {

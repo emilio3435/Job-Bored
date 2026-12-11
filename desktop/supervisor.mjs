@@ -189,6 +189,22 @@ export function createSupervisor({
     specs[name] = resolve(resolverOptions);
   }
 
+  /**
+   * Re-resolve a spec at every spawn: setup may have rewritten the worker's
+   * env file (new webhook secret, allowed origins) since the app started, and
+   * a respawn must pick that up. Falls back to the boot-time spec if the
+   * resolver now throws.
+   * @param {ServiceName} name
+   */
+  function freshSpec(name) {
+    try {
+      specs[name] = runtimeEnv[RESOLVER[name]](resolverOptions);
+    } catch (err) {
+      log(`${name}: kept the previous launch settings (${/** @type {Error} */ (err).message})`);
+    }
+    return specs[name];
+  }
+
   const services = Object.fromEntries(
     SERVICE_NAMES.map((name) => [
       name,
@@ -314,7 +330,7 @@ export function createSupervisor({
   async function spawnChild(s) {
     if (stopping || s.child) return;
     s.attachedPid = null;
-    const spec = specs[/** @type {ServiceName} */ (s.name)];
+    const spec = freshSpec(/** @type {ServiceName} */ (s.name));
     setState(s, s.restarts ? "restarting" : "starting", "");
     let child;
     try {

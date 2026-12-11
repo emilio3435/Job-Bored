@@ -333,3 +333,26 @@ test("F4: start() resolves only after a boot-time crash is handled (no stale 'st
   assert.equal(sup.snapshot().worker.state, "failed");
   await sup.stop();
 });
+
+test("B5: a worker respawn re-resolves its env, so a secret saved by setup takes effect", async () => {
+  let secret = "old-secret";
+  const wrapped = {
+    ...runtimeEnv,
+    resolveWorkerEnv: (/** @type {any} */ opts) => {
+      const spec = runtimeEnv.resolveWorkerEnv(opts);
+      return { ...spec, env: { ...spec.env, BROWSER_USE_DISCOVERY_WEBHOOK_SECRET: secret } };
+    },
+  };
+  const w = world();
+  const sup = supervisorFor(w, { runtimeEnv: wrapped });
+  await sup.start();
+  const workerSpawns = () => w.spawned.filter((s) => s.args[0] === "--experimental-strip-types");
+  assert.equal(workerSpawns()[0].opts.env.BROWSER_USE_DISCOVERY_WEBHOOK_SECRET, "old-secret");
+  // Setup writes a new secret, then stops the app's worker for a respawn.
+  secret = "new-secret";
+  workerSpawns()[0].child.exit(null, "SIGTERM");
+  for (let i = 0; i < 50 && workerSpawns().length < 2; i += 1) await tick(10);
+  assert.equal(workerSpawns().length, 2);
+  assert.equal(workerSpawns()[1].opts.env.BROWSER_USE_DISCOVERY_WEBHOOK_SECRET, "new-secret");
+  await sup.stop();
+});

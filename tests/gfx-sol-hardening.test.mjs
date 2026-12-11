@@ -168,14 +168,16 @@ test("GFX-SOL-11 desktop full boot never launches a worker; desktop fix setup ru
     discoveryWorkerStarter: async () => { starts += 1; return { ok: true }; },
     // The real runner spawns the script with process.env, so JOBBORED_DESKTOP=1
     // reaches it; the fake records the call and reports a tunnel failure.
-    bootstrapRunner: async (scriptPath, args) => {
-      bootstrapCalls.push({ scriptPath, args, desktop: process.env.JOBBORED_DESKTOP });
-      return {
-        ok: false,
-        code: 1,
-        stdout: "discovery:bootstrap-local: starting Cloudflare quick tunnel on port 8644...\n",
-        stderr: "discovery:bootstrap-local: cloudflared did not expose a quick tunnel for port 8644. Check the log.\n",
-      };
+    fixSetupDeps: {
+      bootstrapRunner: async (scriptPath, args) => {
+        bootstrapCalls.push({ scriptPath, args, desktop: process.env.JOBBORED_DESKTOP });
+        return {
+          ok: false,
+          code: 1,
+          stdout: "discovery:bootstrap-local: starting Cloudflare quick tunnel on port 8644...\n",
+          stderr: "discovery:bootstrap-local: cloudflared did not expose a quick tunnel for port 8644. Check the log.\n",
+        };
+      },
     },
   });
   const post = (route) => new Promise((resolve) => {
@@ -200,7 +202,8 @@ test("GFX-SOL-11 desktop full boot never launches a worker; desktop fix setup ru
     assert.equal(bootstrapCalls[0].desktop, "1");
     assert.equal(fix.status, 500);
     assert.equal(fix.body.phase, "bootstrap_failed");
-    assert.match(fix.body.failureReason, /cloudflared did not expose a quick tunnel/);
+    assert.equal(fix.body.errorCode, "quick_tunnel_unavailable");
+    assert.match(fix.body.message, /quick tunnel could not start/);
     assert.equal(fix.body.desktopRuntime, true);
     assert.ok(fix.body.repoRoot);
     for (const route of ["full-boot"]) {

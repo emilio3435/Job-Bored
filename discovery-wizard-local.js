@@ -361,6 +361,10 @@
    */
   function describeLocalSetupFailure(result) {
     if (!result || typeof result !== "object" || result.ok) return "";
+    // errorCode responses carry a fixed, safe message from the dev server.
+    if (asString(result.errorCode) && asString(result.message)) {
+      return asString(result.message);
+    }
     const reason = asString(result.failureReason).trim();
     if (reason) return `Setup stopped: ${reason}`;
     if (
@@ -674,7 +678,8 @@
         let setupResult = null;
         if (!bootstrapState.available) {
           setupResult = await requestLocalAutoSetup();
-          if (setupResult && setupResult.ok) {
+          // A relay failure after a good bootstrap still wrote the config.
+          if (setupResult && (setupResult.ok || setupResult.bootstrap)) {
             bootstrapState = await fetchLocalBootstrapState();
             refreshLocalComputedState();
           }
@@ -707,14 +712,18 @@
             },
           );
         }
+        const relayUpdateNeeded = !!(setupResult && setupResult.relayUpdateNeeded);
         return buildSuccessResult(
           actionId,
           "bootstrap",
-          "Config loaded.",
+          relayUpdateNeeded ? "Config loaded. The relay still needs an update." : "Config loaded.",
           [
             `Server: ${localWebhookUrl || "–"}`,
             `Tunnel: ${tunnelPublicUrl || "–"}`,
             `Target: ${publicTargetUrl || "–"}`,
+            ...(relayUpdateNeeded
+              ? [describeLocalSetupFailure({ ...setupResult, ok: false }) || "Relay: needs an update."]
+              : []),
           ].join(" · "),
           {
             kind: "bootstrap_ready",
@@ -723,6 +732,8 @@
             diagnostics: {
               bootstrapAvailable: true,
               ngrokDetected,
+              relayUpdateNeeded,
+              relayUpdateCode: relayUpdateNeeded ? asString(setupResult.errorCode) : "",
             },
             wizardStatePatch: buildStepStatePatch("bootstrap", wizardState, {
               currentStep: "local_health",
