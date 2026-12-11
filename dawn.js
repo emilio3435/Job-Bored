@@ -38,19 +38,6 @@
       .replace(/'/g, "&#39;");
   }
 
-  /** Cap the per-row tick count so a runaway pipeline can't blow up the DOM. */
-  var FUNNEL_TICK_CAP = 50;
-
-  /** Stage kind → tick CSS modifier. Mirrors the mockup color comment block. */
-  var TICK_KIND_MOD = {
-    "discovered":   "",                       /* navy (default) */
-    "researched":   " brief-funnel__tick--violet",
-    "applied":      " brief-funnel__tick--amber",
-    "phone_screen": " brief-funnel__tick--cyan",
-    "interview":    " brief-funnel__tick--mint",
-    "offer":        " brief-funnel__tick--green",
-  };
-
   function leadFactsHtml(facts) {
     return (facts || []).map(function (f) {
       var toneClass = f.tone === "mint"
@@ -108,6 +95,12 @@
     return escapeHtml(m[1]) + '<span class="underline">' + escapeHtml(m[2]) + '</span>';
   }
 
+  function freshChipHtml(f) {
+    if (!f || !f.chip) return "";
+    return '<span class="brief-fresh brief-fresh--' + escapeHtml(f.bucket) + '">' +
+      escapeHtml(f.chip) + ' · ' + escapeHtml(f.label) + '</span>';
+  }
+
   function leadCardHtml(lead) {
     var fit = Number.isFinite(lead.fitScore) ? lead.fitScore : null;
     /* Sticker (top-right of the lead card) replaces the old flat
@@ -121,6 +114,7 @@
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
+      freshChipHtml(lead.freshness),
       '  </div>',
       '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
@@ -199,7 +193,7 @@
     if (!leads.length) {
       return [
         '<section class="brief-leads-section brief-leads-section--empty">',
-        '  <p class="brief-leads-empty">No active roles to lead with today.</p>',
+        '  <p class="brief-leads-empty">No untouched roles waiting. Everything new has been triaged.</p>',
         '  <div class="brief-leads-empty__acts">',
         '    <button type="button" class="brief-btn brief-btn--primary" data-brief-empty="url">Add a job from a link</button>',
         '    <button type="button" class="brief-btn" data-brief-empty="discovery">Run discovery</button>',
@@ -246,7 +240,7 @@
     return [
       '<section class="brief-leads-section" data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
       '  <div class="brief-leads-head">',
-      '    <h2 class="brief-leads-title">Lead with these <span class="brief-leads-title__after">— next step first, then fit</span></h2>',
+      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— newest first, then fit</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
       '      <button type="button" class="brief-leads-nav__btn brief-leads-nav__btn--prev" data-leads-step="prev" aria-label="Previous lead">‹</button>',
       '      <span class="brief-leads-nav__counter" data-leads-counter aria-live="polite">', counterLabel, '</span>',
@@ -269,81 +263,208 @@
     ].join("");
   }
 
-  function statHtml(s) {
-    var toneClass = s.tone === "mint"
-      ? " brief-stat__n--mint"
-      : s.tone === "amber"
-        ? " brief-stat__n--amber"
-        : "";
+  /* ---------------- BRIEF-MOVES sections ---------------- */
+
+  var LAST_SEEN_KEY = "jb-brief-last-seen";
+  var GOALS_KEY = "jb-brief-goals";
+
+  function storageGet(key) {
+    try { return root.localStorage ? root.localStorage.getItem(key) : null; } catch (_) { return null; }
+  }
+  function storageSet(key, value) {
+    try { if (root.localStorage) root.localStorage.setItem(key, value); } catch (_) {}
+  }
+
+  /* The recap compares against the PREVIOUS visit. Read it once per page
+     load, then stamp this visit, so re-renders keep the same baseline. */
+  var sessionLastSeenMs;
+  function lastSeenForSession() {
+    if (sessionLastSeenMs !== undefined) return sessionLastSeenMs;
+    var raw = Number(storageGet(LAST_SEEN_KEY));
+    sessionLastSeenMs = Number.isFinite(raw) && raw > 0 ? raw : null;
+    storageSet(LAST_SEEN_KEY, String(Date.now()));
+    return sessionLastSeenMs;
+  }
+
+  function readGoals() {
+    try { return JSON.parse(storageGet(GOALS_KEY) || "null"); } catch (_) { return null; }
+  }
+
+  function stepGoal(which, delta) {
+    var vm = root.JobBoredDawn && root.JobBoredDawn._lastVM;
+    var current = (vm && vm.momentum && vm.momentum.goals) || readGoals() || {};
+    var next = { applied: current.applied || 5, followUps: current.followUps || 3 };
+    if (!Object.prototype.hasOwnProperty.call(next, which)) return;
+    next[which] = Math.max(1, Math.min(50, next[which] + delta));
+    storageSet(GOALS_KEY, JSON.stringify(next));
+  }
+
+  /* Rows closed from "Let these go" this session, newest first, so the
+     user can undo after the row has left the list. */
+  var closedThisSession = [];
+
+  function openRole(key) {
+    if (!key) return;
+    dispatchLeadAction("open-dossier", key);
+  }
+
+  /* One write intent on the bus, dispatched once (it bubbles to window,
+     where flowing-writes.js listens) — the same path Today uses. */
+  function writeIntent(jobKey, field, value) {
+    try {
+      document.dispatchEvent(new CustomEvent("jb:role:writeback", {
+        detail: { jobKey: String(jobKey), field: field, value: value },
+        bubbles: true,
+        cancelable: true,
+      }));
+    } catch (_) {}
+  }
+
+  function isoDayFromNow(days) {
+    var d = new Date();
+    d.setDate(d.getDate() + days);
+    var pad = function (n) { return String(n).padStart(2, "0"); };
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+
+  function recapHtml(recap) {
+    if (!recap || recap.isEmpty) return "";
+    var bits = [];
+    if (recap.newCount > 0) {
+      bits.push('<strong>' + recap.newCount + '</strong> new ' + (recap.newCount === 1 ? 'role' : 'roles') +
+        (recap.strongCount > 0 ? ', <strong>' + recap.strongCount + '</strong> strong fit' + (recap.strongCount === 1 ? '' : 's') : ''));
+    }
+    if (recap.replyCount > 0) {
+      bits.push('<strong>' + recap.replyCount + '</strong> ' + (recap.replyCount === 1 ? 'reply' : 'replies') + ' logged');
+    }
+    var chips = recap.replies.map(function (r) {
+      return '<button type="button" class="brief-recap__chip brief-recap__chip--reply" data-brief-open="' + escapeHtml(r.key) + '">' +
+        '<span class="brief-recap__chip-tag">Reply</span>' + escapeHtml(r.company) + '</button>';
+    }).concat(recap.top.map(function (r) {
+      var fit = Number.isFinite(r.fitScore) ? '<span class="brief-recap__chip-fit">' + r.fitScore + '/10</span>' : '';
+      return '<button type="button" class="brief-recap__chip" data-brief-open="' + escapeHtml(r.key) + '">' +
+        '<span class="brief-recap__chip-co">' + escapeHtml(r.company) + '</span>' + escapeHtml(r.title) + fit + '</button>';
+    }));
+    var since = recap.sinceLabel || "";
     return [
-      '<div class="brief-stat">',
-      '  <div class="brief-stat__n', toneClass, '">', escapeHtml(String(s.value)), '</div>',
-      '  <div class="brief-stat__label">', escapeHtml(s.label || ""), '</div>',
-      '  <div class="brief-stat__delta">', escapeHtml(s.delta || ""), '</div>',
+      '<section class="brief-recap" aria-label="Since you last looked">',
+      '  <div class="brief-recap__eyebrow">', escapeHtml(since.charAt(0).toUpperCase() + since.slice(1)), '</div>',
+      '  <p class="brief-recap__line">', bits.join(' · '), '</p>',
+      '  <div class="brief-recap__chips">', chips.join(''), '</div>',
+      '</section>',
+    ].join("");
+  }
+
+  function momentumHtml(m) {
+    if (!m) return "";
+    var rows = (m.items || []).map(function (it) {
+      var pct = Math.max(0, Math.min(100, Math.round((it.done / Math.max(1, it.goal)) * 100)));
+      var met = it.done >= it.goal;
+      var vs = it.lastWeek > 0 || it.done > 0 ? 'last week ' + it.lastWeek : '';
+      return [
+        '<div class="brief-goal', met ? ' brief-goal--met' : '', '">',
+        '  <div class="brief-goal__top">',
+        '    <span class="brief-goal__n">', escapeHtml(String(it.done)), '<span class="brief-goal__of"> / ', escapeHtml(String(it.goal)), '</span></span>',
+        '    <span class="brief-goal__step" role="group" aria-label="Adjust weekly goal">',
+        '      <button type="button" class="brief-goal__btn" data-goal-step="', escapeHtml(it.key), '" data-goal-delta="-1" aria-label="Lower goal">−</button>',
+        '      <button type="button" class="brief-goal__btn" data-goal-step="', escapeHtml(it.key), '" data-goal-delta="1" aria-label="Raise goal">+</button>',
+        '    </span>',
+        '  </div>',
+        '  <div class="brief-goal__bar" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', it.done, '" aria-label="', escapeHtml(it.label), '"><span style="width:', pct, '%"></span></div>',
+        '  <div class="brief-goal__label">', escapeHtml(it.label), vs ? ' <span class="brief-goal__vs">· ' + escapeHtml(vs) + '</span>' : '', '</div>',
+        '</div>',
+      ].join("");
+    }).join("");
+    return [
+      '<div class="brief-card brief-momentum-card">',
+      '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>',
+      rows,
+      '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
       '</div>',
     ].join("");
   }
 
-  function funnelTicksHtml(count, kind) {
-    var mod = TICK_KIND_MOD[kind] || "";
-    var capped = Math.max(0, Math.min(FUNNEL_TICK_CAP, count | 0));
-    if (capped === 0) return "";
-    var span = '<span class="brief-funnel__tick' + mod + '"></span>';
-    // Pre-allocate to avoid a 50-iteration concat.
-    var ticks = new Array(capped + 1).join(span);
-    return ticks;
-  }
-
-  function funnelRowBriefHtml(row) {
-    var stageAttr = row.kind === "phone_screen" ? "phone-screen" : (row.kind === "interview" ? "interviewing" : row.kind);
-    var ariaLabel = (row.label || "") + " " + (row.count || 0) + " in stage now";
+  function letGoHtml(letGo) {
+    var items = (letGo && letGo.items) || [];
+    var closed = closedThisSession.slice(0, 3);
+    var closedKeys = closed.map(function (c) { return c.key; });
+    items = items.filter(function (it) { return closedKeys.indexOf(String(it.key)) === -1; });
+    var stillListed = ((letGo && letGo.items) || []).length - items.length;
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - items.length - stillListed);
+    var body;
+    if (!items.length && !closed.length) {
+      body = '<p class="brief-letgo__empty">Nothing has gone cold. Every application is under ' +
+        escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + ' days old or has a reply.</p>';
+    } else {
+      body = items.map(function (it) {
+        var key = escapeHtml(String(it.key));
+        return [
+          '<div class="brief-letgo__row">',
+          '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
+          '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
+          '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
+          '    <span class="brief-letgo__detail">', escapeHtml(it.detail), '</span>',
+          '  </button>',
+          '  <div class="brief-letgo__acts">',
+          '    <button type="button" class="brief-btn brief-btn--small" data-letgo-action="close" data-key="', key, '" data-company="', escapeHtml(it.company), '">Let it go</button>',
+          '    <button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-action="wait" data-key="', key, '" title="Sets a follow-up two weeks out">Keep waiting</button>',
+          '  </div>',
+          '</div>',
+        ].join("");
+      }).join("") + closed.map(function (c) {
+        return '<div class="brief-letgo__row brief-letgo__row--closed"><span class="brief-letgo__closed">' +
+          escapeHtml(c.company) + ' moved to Passed.</span>' +
+          '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-action="undo" data-key="' + escapeHtml(c.key) + '">Undo</button></div>';
+      }).join("");
+    }
     return [
-      '<button type="button" class="brief-funnel__row" data-stage="', escapeHtml(stageAttr), '" data-kind="', escapeHtml(row.kind), '" aria-label="', escapeHtml(ariaLabel), '">',
-      '  <div class="brief-funnel__label">', escapeHtml(row.label || ""), '</div>',
-      '  <div class="brief-funnel__bar">', funnelTicksHtml(row.count, row.kind), '</div>',
-      '  <div class="brief-funnel__count">', escapeHtml(String(row.count || 0)), '</div>',
-      '</button>',
+      '<div class="brief-card brief-letgo-card">',
+      '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
+      items.length ? '  <p class="brief-letgo__lede">No reply in 30+ days. Close to half of applications never get one, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
+      body,
+      more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
+      '</div>',
     ].join("");
   }
 
-  /** Compose the newspaper-brief layout. The lead carousel renders up to 5
-   *  active roles ranked by data-fit; each card hooks into the existing
-   *  JobBoredFlowing.openRole.set / jb:role:action contracts. */
-  function buildHtml(vm) {
-    var stats = Array.isArray(vm.byTheNumbers) ? vm.byTheNumbers : [];
-    var funnel30 = Array.isArray(vm.funnel30d) ? vm.funnel30d : [];
-    var leads = Array.isArray(vm.leads) ? vm.leads : [];
+  function handleLetGo(action, key, company) {
+    if (!key) return;
+    if (action === "close") {
+      writeIntent(key, "passed", true);
+      closedThisSession = [{ key: String(key), company: company || "Role" }].concat(
+        closedThisSession.filter(function (c) { return c.key !== String(key); }));
+    } else if (action === "wait") {
+      writeIntent(key, "followupAt", isoDayFromNow(14));
+    } else if (action === "undo") {
+      writeIntent(key, "stage", "applied");
+      closedThisSession = closedThisSession.filter(function (c) { return c.key !== String(key); });
+    }
+    scheduleRender();
+  }
 
+  /** Compose the brief: masthead, what changed since the last visit, then
+   *  fresh roles on the left and this week's moves plus the let-go list on
+   *  the right. Today (the region above) owns replies, prep and
+   *  follow-ups; nothing here repeats it. */
+  function buildHtml(vm) {
+    var leads = Array.isArray(vm.leads) ? vm.leads : [];
     return [
-      // 1. Masthead row: edition stamp + read time
       '<div class="brief-masthead-row">',
       '  <div class="brief-edition">', escapeHtml(vm.edition || ""), '</div>',
       '  <div class="brief-read-time">', escapeHtml(vm.readTime || ""), '</div>',
       '</div>',
-
-      // 2. Masthead: big newspaper-style title + italic deck
       '<div class="brief-masthead">',
       '  <h1 class="brief-title">', escapeHtml(vm.title || "The Daily Brief"), '</h1>',
       '  <div class="brief-deck">', escapeHtml(vm.deckCopy || ""), '</div>',
       '</div>',
-
-      // 3. Main two-column area: leads stepper on the left, stats stack
-      //    on the right. Collapses to single-column below 1024px.
+      recapHtml(vm.recap),
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
       leadsStepperHtml(leads),
       '  </div>',
       '  <aside class="brief-main__right">',
-      '    <div class="brief-card brief-stats-card">',
-      '      <div class="brief-stats-card__eyebrow">BY THE NUMBERS</div>',
-      '      <div class="brief-stats-grid">',
-      stats.map(statHtml).join(""),
-      '      </div>',
-      '    </div>',
-      '    <div class="brief-card brief-funnel-card">',
-      '      <div class="brief-funnel-card__title">PIPELINE · IN STAGE NOW</div>',
-      funnel30.map(funnelRowBriefHtml).join(""),
-      '    </div>',
+      momentumHtml(vm.momentum),
+      vm.isEmpty ? '' : letGoHtml(vm.letGo),
       '  </aside>',
       '</div>',
     ].join("");
@@ -477,6 +598,26 @@
         return;
       }
 
+      var openBtn = e.target.closest('[data-brief-open]');
+      if (openBtn) {
+        e.preventDefault();
+        openRole(openBtn.getAttribute('data-brief-open'));
+        return;
+      }
+      var goalBtn = e.target.closest('[data-goal-step]');
+      if (goalBtn) {
+        e.preventDefault();
+        stepGoal(goalBtn.getAttribute('data-goal-step'), Number(goalBtn.getAttribute('data-goal-delta')) || 0);
+        scheduleRender();
+        return;
+      }
+      var letGoBtn = e.target.closest('[data-letgo-action]');
+      if (letGoBtn) {
+        e.preventDefault();
+        handleLetGo(letGoBtn.getAttribute('data-letgo-action'), letGoBtn.getAttribute('data-key'), letGoBtn.getAttribute('data-company'));
+        return;
+      }
+
       // Lead-card actions (open-dossier / draft-cover / mark-expired).
       var actor = e.target.closest('[data-lead-action]');
       if (actor) {
@@ -518,7 +659,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-step"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
@@ -597,7 +738,7 @@
         if (!shouldRun()) return; // flag may have flipped while idle
         var dataApi = root.JobBoredDawn && root.JobBoredDawn.data;
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
-        var vm = dataApi.getDawnViewModel();
+        var vm = dataApi.getDawnViewModel({ lastSeenMs: lastSeenForSession(), goals: readGoals() });
         var html = buildHtml(vm);
         var keep = null;
         if (region.__dawnHtml !== html) {

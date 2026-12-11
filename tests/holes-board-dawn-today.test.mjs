@@ -88,15 +88,15 @@ function lead(key, over = {}) {
   return { key, index: Number(key), title: `Role ${key}`, company: "Acme", stage: "researching", fitScore: 5, jobUrl: "", facts: [], nextStep: null, ...over };
 }
 
-function mountDawn({ bodyClass = "jb-v2", leads = [], jobs = null, withCap = false, html = "" } = {}) {
+function mountDawn({ bodyClass = "jb-v2", leads = [], jobs = null, withCap = false, html = "", letGo = null } = {}) {
   const env = createBoardEnv({ bodyClass, html: `${html}<section data-region="dawn"></section>` });
   const w = env.window;
-  const state = { leads, vmCalls: 0 };
+  const state = { leads, letGo, vmCalls: 0 };
   w.JobBoredDawn = {
     data: {
       getDawnViewModel() {
         state.vmCalls += 1;
-        return { byTheNumbers: [], funnel30d: [], leads: state.leads };
+        return { leads: state.leads, letGo: state.letGo };
       },
     },
   };
@@ -128,7 +128,7 @@ describe("B2 · the Daily Brief reads SHEETS' jb:data:* events", () => {
     emit(d, "jb:data:loaded", { generation: 2, rowCount: 0 });
     assert.match(d.region.textContent, /Loading your pipeline/);
     emit(d, "jb:data:loaded", { generation: 3, rowCount: 0 });
-    assert.match(d.region.textContent, /No active roles/);
+    assert.match(d.region.textContent, /No untouched roles waiting/);
   });
 });
 
@@ -230,5 +230,43 @@ describe("Grok nit · Draft cover letter brings the dossier into view", () => {
     assert.equal(actions.length, 1);
     assert.equal(actions[0].action, "resume-cover");
     assert.equal(scrolled, 1, "the role region is scrolled into view");
+  });
+});
+
+describe("BRIEF-MOVES · Let these go writes through the bus and can be undone", () => {
+  const cold = { key: "7", index: 7, title: "Ops Lead", company: "Globex", days: 41, detail: "Applied 41 days ago · no reply" };
+
+  function writes(d) {
+    const seen = [];
+    d.document.addEventListener("jb:role:writeback", (e) => seen.push(e.detail));
+    return seen;
+  }
+
+  it("should write Passed on Let it go, show Undo, and move the role back to Applied on Undo", () => {
+    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
+    const seen = writes(d);
+    d.region.querySelector('[data-letgo-action="close"]').click();
+    d.flush();
+    assert.deepEqual({ ...seen[0] }, { jobKey: "7", field: "passed", value: true });
+    assert.match(d.region.textContent, /Globex moved to Passed/);
+    assert.equal(d.region.querySelector('[data-letgo-action="close"]'), null, "the closed row leaves the list");
+    d.region.querySelector('[data-letgo-action="undo"]').click();
+    d.flush();
+    assert.deepEqual({ ...seen[1] }, { jobKey: "7", field: "stage", value: "applied" });
+    assert.doesNotMatch(d.region.textContent, /moved to Passed/);
+  });
+
+  it("should push the follow-up two weeks out on Keep waiting", () => {
+    const d = mountDawn({ letGo: { items: [cold], total: 1, thresholdDays: 30 } });
+    const seen = writes(d);
+    d.region.querySelector('[data-letgo-action="wait"]').click();
+    d.flush();
+    assert.equal(seen[0].field, "followupAt");
+    assert.match(seen[0].value, /^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  it("should say nothing has gone cold when the list is empty", () => {
+    const d = mountDawn({ letGo: { items: [], total: 0, thresholdDays: 30 } });
+    assert.match(d.region.textContent, /Nothing has gone cold/);
   });
 });
