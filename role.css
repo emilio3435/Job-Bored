@@ -29,8 +29,8 @@
 
 body.jb-v2 [data-region="role"] {
   display: block;
-  background: var(--jb-cream, #FBF7EE);
-  color: var(--jb-ink, #1B2B33);
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
   font-family: var(--font-body, "Geist", "Inter", system-ui, sans-serif);
   padding-bottom: 56px;
 }
@@ -41,7 +41,10 @@ body.jb-v2 [data-region="role"] *::after { box-sizing: border-box; }
 
 /* .jb-role-divider had no renderer left; removed (UX01 DS-09). */
 /* The empty-state shelf (.jb-shelf, .jb-hint) moved to flowing-chrome.css
-   (UX01 DS-09). */
+   (UX01 DS-09). PAINT D: role.js wraps its heading block in a .jb-empty with the curious
+   bean; the shelf keeps its own spacing over the kit's padding. */
+body.jb-v2 [data-region="role"] .jb-shelf .jb-shelf__empty { max-width: none; padding: 0; color: inherit; gap: 0; }
+body.jb-v2 [data-region="role"] .jb-shelf .jb-empty__bean { margin: 0 auto var(--jb-space-3); }
 /* ════════════════════════════════════════════════════════
    Dossier — Direction F two-card layout
    ════════════════════════════════════════════════════════ */
@@ -264,9 +267,9 @@ body.jb-v2 [data-region="role"] *::after { box-sizing: border-box; }
   border-color: var(--mint-deep);
 }
 .stepper__step--current {
-  background: var(--navy);
-  color: var(--jb-ink-inverse);
-  border-color: var(--navy);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  border-color: var(--jb-action);
   font-weight: 600;
 }
 .stepper__step:first-child {
@@ -367,8 +370,8 @@ body.jb-v2 .brief-materials {
   font-size: 9.5px;
   letter-spacing: 0.22em;
   color: var(--amber);
-  background: rgba(231, 181, 73, 0.12);
-  border: 1px solid rgba(231, 181, 73, 0.35);
+  background: color-mix(in srgb, var(--jb-amber) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--jb-amber) 35%, transparent);
   padding: 3px 8px;
   border-radius: 999px;
 }
@@ -429,15 +432,15 @@ body.jb-v2 .brief-materials {
   letter-spacing: 0.18em;
   text-transform: uppercase;
   color: var(--mint-deep);
-  background: rgba(63, 164, 106, 0.12);
-  border: 1px solid rgba(63, 164, 106, 0.32);
+  background: color-mix(in srgb, var(--jb-mint-deep) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--jb-mint-deep) 32%, transparent);
   padding: 2px 8px;
   border-radius: 999px;
 }
 .brief-materials__card-status[data-status="needs_review"] {
   color: var(--amber);
-  background: rgba(231, 181, 73, 0.14);
-  border-color: rgba(231, 181, 73, 0.4);
+  background: color-mix(in srgb, var(--jb-amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--jb-amber) 40%, transparent);
 }
 /* GRADE FIX4-R4-3: "Drafted" only says the file exists; the verdict button
    carries how it did, so the status is neutral, never green. */
@@ -448,8 +451,8 @@ body.jb-v2 .brief-materials {
 }
 .brief-materials__card-status[data-status="pending"] {
   color: var(--amber);
-  background: rgba(231, 181, 73, 0.14);
-  border-color: rgba(231, 181, 73, 0.4);
+  background: color-mix(in srgb, var(--jb-amber) 14%, transparent);
+  border-color: color-mix(in srgb, var(--jb-amber) 40%, transparent);
   position: relative;
   padding-left: 18px;
 }
@@ -467,7 +470,7 @@ body.jb-v2 .brief-materials {
 }
 .brief-materials__card--pending {
   background: var(--jb-paper-2);
-  border-color: rgba(231, 181, 73, 0.45);
+  border-color: color-mix(in srgb, var(--jb-amber) 45%, transparent);
   border-left: 3px solid var(--amber);
 }
 .brief-materials__hint {
@@ -486,8 +489,8 @@ body.jb-v2 .brief-materials {
   margin: 0 0 18px;
   padding: 14px 16px;
   border-radius: var(--radius-md, 10px);
-  background: linear-gradient(180deg, rgba(231, 181, 73, 0.14) 0%, rgba(231, 181, 73, 0.07) 100%);
-  border: 1px solid rgba(231, 181, 73, 0.42);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jb-amber) 14%, transparent) 0%, color-mix(in srgb, var(--jb-amber) 7%, transparent) 100%);
+  border: 1px solid color-mix(in srgb, var(--jb-amber) 42%, transparent);
   color: var(--navy);
   position: relative;
   overflow: hidden;
@@ -498,7 +501,7 @@ body.jb-v2 .brief-materials {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.32) 50%, transparent 70%);
+  background: linear-gradient(110deg, transparent 30%, color-mix(in srgb, var(--jb-paper) 32%, transparent) 50%, transparent 70%);
   transform: translateX(-100%);
   animation: brief-materials-shimmer 3800ms ease-in-out infinite;
   pointer-events: none;
@@ -507,21 +510,21 @@ body.jb-v2 .brief-materials {
    means earlier requests draft first). Calmer than "drafting": no
    shimmer, slower clock, parchment tone instead of amber. */
 .brief-materials__progress[data-phase="queued"] {
-  background: linear-gradient(180deg, rgba(120, 120, 120, 0.08) 0%, rgba(120, 120, 120, 0.04) 100%);
-  border-color: rgba(120, 120, 120, 0.35);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jb-ink-3) 8%, transparent) 0%, color-mix(in srgb, var(--jb-ink-3) 4%, transparent) 100%);
+  border-color: color-mix(in srgb, var(--jb-ink-3) 35%, transparent);
 }
 .brief-materials__progress[data-phase="queued"]::after { display: none; }
 .brief-materials__progress[data-phase="queued"] .brief-materials__progress-icon {
   color: var(--ink-soft);
 }
 .brief-materials__progress[data-phase="complete"] {
-  background: linear-gradient(180deg, rgba(76, 175, 116, 0.16) 0%, rgba(76, 175, 116, 0.08) 100%);
-  border-color: rgba(76, 175, 116, 0.55);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jb-mint-deep) 16%, transparent) 0%, color-mix(in srgb, var(--jb-mint-deep) 8%, transparent) 100%);
+  border-color: color-mix(in srgb, var(--jb-mint-deep) 55%, transparent);
 }
 .brief-materials__progress[data-phase="complete"]::after { display: none; }
 .brief-materials__progress[data-phase="failed"] {
-  background: linear-gradient(180deg, rgba(192, 76, 76, 0.14) 0%, rgba(192, 76, 76, 0.06) 100%);
-  border-color: rgba(192, 76, 76, 0.55);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jb-rose) 14%, transparent) 0%, color-mix(in srgb, var(--jb-rose) 6%, transparent) 100%);
+  border-color: color-mix(in srgb, var(--jb-rose) 55%, transparent);
 }
 .brief-materials__progress[data-phase="failed"]::after { display: none; }
 .brief-materials__progress-icon {
@@ -531,18 +534,18 @@ body.jb-v2 .brief-materials {
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.65);
+  background: color-mix(in srgb, var(--jb-paper) 65%, transparent);
   color: var(--amber);
   position: relative;
   z-index: 1;
 }
 .brief-materials__progress[data-phase="complete"] .brief-materials__progress-icon {
   color: var(--jb-mint-deep);
-  background: rgba(255, 255, 255, 0.85);
+  background: color-mix(in srgb, var(--jb-paper) 85%, transparent);
 }
 .brief-materials__progress[data-phase="failed"] .brief-materials__progress-icon {
   color: var(--jb-rose);
-  background: rgba(255, 255, 255, 0.85);
+  background: color-mix(in srgb, var(--jb-paper) 85%, transparent);
 }
 /* "Draft is being written" pen: the nib sweeps across while the baseline
    inks in, loops. Reads as active creation, not a stopwatch. */
@@ -718,8 +721,8 @@ body.jb-v2 .brief-materials {
   margin-left: 4px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(231, 181, 73, 0.20);
-  border: 1px solid rgba(231, 181, 73, 0.50);
+  background: color-mix(in srgb, var(--jb-amber) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--jb-amber) 50%, transparent);
   font-family: var(--mono);
   font-size: 10px;
   letter-spacing: 0.10em;
@@ -728,16 +731,16 @@ body.jb-v2 .brief-materials {
   vertical-align: middle;
 }
 .brief-materials__progress[data-phase="complete"] .brief-materials__progress-feature {
-  background: rgba(76, 175, 116, 0.18);
-  border-color: rgba(76, 175, 116, 0.55);
+  background: color-mix(in srgb, var(--jb-mint-deep) 18%, transparent);
+  border-color: color-mix(in srgb, var(--jb-mint-deep) 55%, transparent);
 }
 .brief-materials__progress[data-phase="failed"] .brief-materials__progress-feature {
-  background: rgba(192, 76, 76, 0.16);
-  border-color: rgba(192, 76, 76, 0.50);
+  background: color-mix(in srgb, var(--jb-rose) 16%, transparent);
+  border-color: color-mix(in srgb, var(--jb-rose) 50%, transparent);
 }
 .brief-materials__progress[data-phase="queued"] .brief-materials__progress-feature {
-  background: rgba(120, 120, 120, 0.12);
-  border-color: rgba(120, 120, 120, 0.40);
+  background: color-mix(in srgb, var(--jb-ink-3) 12%, transparent);
+  border-color: color-mix(in srgb, var(--jb-ink-3) 40%, transparent);
 }
 @keyframes brief-materials-pen-write {
   0%   { transform: translate(-2.5px, 1.5px) rotate(-7deg); }
@@ -766,16 +769,16 @@ body.jb-v2 .brief-materials {
 }
 /* "On it!" celebration state on the notes form submit button. */
 .brief-materials__notes-form--sent {
-  border-color: rgba(76, 175, 116, 0.55);
-  background: linear-gradient(180deg, rgba(76, 175, 116, 0.10) 0%, rgba(76, 175, 116, 0.04) 100%);
+  border-color: color-mix(in srgb, var(--jb-mint-deep) 55%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--jb-mint-deep) 10%, transparent) 0%, color-mix(in srgb, var(--jb-mint-deep) 4%, transparent) 100%);
 }
 .brief-materials__notes-form--sent .brief-materials__notes-eyebrow {
   color: var(--jb-mint-deep);
 }
 .brief-materials__notes-form--sent .brief-materials__btn--primary {
-  background: var(--jb-mint-deep);
-  border-color: var(--jb-mint-deep);
-  color: var(--jb-paper);
+  background: var(--jb-mint);
+  border-color: var(--jb-edge);
+  color: var(--jb-on-accent);
   cursor: default;
   animation: brief-materials-pop-in 260ms ease-out;
 }
@@ -830,35 +833,50 @@ body.jb-v2 .brief-materials {
 .brief-materials__btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 7px 12px;
-  font-family: var(--mono);
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  border-radius: 999px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 14px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  letter-spacing: normal;
+  text-transform: none;
+  border-radius: var(--jb-radius-sm);
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
-  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast), background-color var(--jb-transition-fast), color var(--jb-transition-fast);
+}
+.brief-materials__btn:hover:not(:disabled) {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.brief-materials__btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+@media (prefers-reduced-motion: reduce) {
+  .brief-materials__btn:is(:hover, :active) { transform: none; }
 }
 .brief-materials__btn--primary {
-  background: var(--navy);
-  color: var(--jb-ink-inverse);
-  border: 1px solid var(--navy);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  border: var(--jb-edge-w) solid var(--jb-edge);
 }
 .brief-materials__btn--primary:hover {
-  background: var(--crimson);
-  border-color: var(--crimson);
-  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 .brief-materials__btn--ghost {
-  background: transparent;
-  color: var(--navy);
-  border: 1px solid var(--border-strong);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  border: var(--jb-edge-w) solid var(--jb-edge);
 }
 .brief-materials__btn--ghost:hover {
-  background: var(--parchment-deep);
-  border-color: var(--navy);
+  background: var(--jb-paper-2);
 }
 .brief-materials--error .brief-materials__empty {
   color: var(--crimson);
@@ -917,7 +935,7 @@ body.jb-v2 .brief-materials {
 .brief-materials__notes-textarea:focus {
   outline: none;
   border-color: var(--navy);
-  box-shadow: 0 0 0 2px rgba(20, 32, 64, 0.12);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--jb-navy) 12%, transparent);
 }
 .brief-materials__notes-actions {
   display: flex;
@@ -983,7 +1001,7 @@ body.jb-v2 .brief-materials {
 .brief-materials__jd-hint code {
   font-family: var(--mono);
   font-size: 12px;
-  background: rgba(0, 0, 0, 0.04);
+  background: color-mix(in srgb, var(--jb-ink) 4%, transparent);
   padding: 1px 6px;
   border-radius: 4px;
 }
