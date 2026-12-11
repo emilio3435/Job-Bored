@@ -1070,6 +1070,15 @@
    * JobBoredDiscoveryHelpers.confirmHostChange, which names what changes and
    * logs the answer.
    */
+  /**
+   * The relay opt-in needs a person who saw a question naming the relay. With
+   * no window.confirm, askHostChange approves by default (sandboxes, workers),
+   * so the relay deploy stays off there: Fix setup reports relayUpdateNeeded.
+   */
+  function canAskPersonForRelay() {
+    return typeof window !== "undefined" && typeof window.confirm === "function";
+  }
+
   function askHostChange(opts) {
     const helpers = typeof window !== "undefined" ? window.JobBoredDiscoveryHelpers : null;
     if (helpers && typeof helpers.confirmHostChange === "function") {
@@ -1081,6 +1090,7 @@
           [
             opts && opts.writesEnv ? "update integrations/browser-use-discovery/.env" : "",
             opts && opts.restartsWorker ? "restart your local discovery worker" : "",
+            opts && opts.redeploysRelay ? "redeploy your discovery relay on Cloudflare" : "",
           ]
             .filter(Boolean)
             .join(", and ") +
@@ -1113,7 +1123,7 @@
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ allowRelayDeploy: true }),
+        body: JSON.stringify({ allowRelayDeploy: canAskPersonForRelay() }),
       });
       return await res.json();
     } catch (err) {

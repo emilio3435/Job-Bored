@@ -1099,3 +1099,27 @@ describe("Relay deploy needs an explicit, separate opt-in", () => {
     assert.deepEqual(no.posts, [false], "declining never sends the opt-in");
   });
 });
+
+describe("relay opt-in needs a person who saw the relay named", () => {
+  const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
+  for (const file of ["discovery-wizard-probes.js", "discovery-wizard-ui.js"]) {
+    it(`${file}: no hard-coded opt-in; fallback prompt names the relay`, () => {
+      const src = readFileSync(join(ROOT_DIR, file), "utf8");
+      assert.equal(/allowRelayDeploy:\s*true/.test(src), false, "opt-in must not be hard-coded");
+      assert.match(src, /allowRelayDeploy:\s*canAskPersonForRelay\(\)/);
+      assert.match(src, /redeploysRelay \? "redeploy your discovery relay on Cloudflare"/);
+    });
+  }
+  it("canAskPersonForRelay is false without window.confirm and true with it", () => {
+    const src = readFileSync(join(ROOT_DIR, "discovery-wizard-ui.js"), "utf8");
+    const start = src.indexOf("function canAskPersonForRelay()");
+    const end = src.indexOf("}", start) + 1;
+    const fnSrc = src.slice(start, end);
+    const noConfirm = vm.runInNewContext(`${fnSrc}; canAskPersonForRelay()`, { window: {} });
+    const withConfirm = vm.runInNewContext(`${fnSrc}; canAskPersonForRelay()`, { window: { confirm: () => true } });
+    const noWindow = vm.runInNewContext(`${fnSrc}; canAskPersonForRelay()`, {});
+    assert.equal(noConfirm, false);
+    assert.equal(noWindow, false);
+    assert.equal(withConfirm, true);
+  });
+});
