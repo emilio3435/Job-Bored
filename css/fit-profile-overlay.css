@@ -28,7 +28,7 @@
   border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: var(--jb-shadow-pop);
+  box-shadow: var(--jb-shadow-rest);
   font-weight: 600;
   text-decoration: none;
   font-size: var(--text-xs);
