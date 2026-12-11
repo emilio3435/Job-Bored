@@ -96,8 +96,8 @@ describe("paint-O: key objects consume the Fresh ink tokens", () => {
     assertConsumes(f, ".discovery-setup-wizard", [EDGE, FLOAT]);
     assertConsumes(f, ".discovery-setup-wizard__option-col", [EDGE, REST]);
     assertConsumes(f, ".go-live-wizard__path-card", [EDGE, REST]);
-    assertConsumes(f, ".discovery-setup-wizard__btn", [EDGE, POP]);
-    assertConsumes(f, ".discovery-setup-wizard__btn--primary", [ACTION, /color:\s*var\(--jb-on-action\)/]);
+    assertConsumes(f, ".discovery-setup-wizard__btn", [EDGE, REST]);
+    assertConsumes(f, ".discovery-setup-wizard__btn--primary", [ACTION, POP, /color:\s*var\(--jb-on-action\)/]);
     assertConsumes(f, ".discovery-setup-wizard__frame", [/border:\s*1px solid var\(--jb-line\)/, /box-shadow:\s*none/]);
   });
 
@@ -113,18 +113,61 @@ describe("paint-O: key objects consume the Fresh ink tokens", () => {
   });
 
   it("fit profile, details, voice and the celebration", () => {
-    assertConsumes("fit-profile.css", ".fp-btn", [EDGE, POP]);
-    assertConsumes("fit-profile.css", ".fp-btn--primary", [ACTION]);
+    assertConsumes("fit-profile.css", ".fp-btn", [EDGE, REST]);
+    assertConsumes("fit-profile.css", ".fp-btn--primary", [ACTION, POP]);
     assertConsumes("fit-profile.css", ".fp-template-card", [EDGE, REST]);
     assertConsumes("fit-profile.css", ".fp-input", [EDGE, INSET]);
     assertConsumes("css/profile-identity.css", ".jb-details .jb-details__input", [EDGE, INSET]);
-    assertConsumes("css/profile-voice.css", ".oneflow-voice .jb-voice__btn", [EDGE, POP]);
+    assertConsumes("css/profile-voice.css", ".oneflow-voice .jb-voice__btn", [EDGE, REST]);
     assertConsumes("css/onboarding-celebration.css", ".onboarding-celebration__card", [EDGE, FLOAT]);
     assertConsumes("css/onboarding-celebration.css", ".onboarding-celebration__cta", [EDGE, POP, ACTION]);
   });
 
   it("the fit profile head shares the content column (title no longer clipped)", () => {
     assertConsumes("fit-profile.css", ".fp-wizard__head-wrap", [/max-width:\s*720px/, /padding:\s*32px/]);
+  });
+});
+
+describe("paint-O: shadow hierarchy — only the one main action pops", () => {
+  // Integrator note (2026-12-11): the dark pop shadow is for the ONE main
+  // action in a group; secondaries rest; chips, tabs, toggles and icon
+  // buttons carry the edge alone; cards rest and selection is a fill.
+  const POP_ALLOWED = new Set([
+    "css/login-gate.css .login-gate__btn-google",
+    "css/login-gate.css .login-gate__btn-oauth-primary",
+    "css/discovery-setup-wizard.css .discovery-setup-wizard__btn--primary",
+    "css/discovery-setup-wizard.css .discovery-setup-wizard .btn-modal-primary",
+    "css/discovery-setup-wizard.css .discovery-setup-wizard__footer .btn-modal-primary",
+    "css/onboarding-celebration.css .onboarding-celebration__cta",
+    "fit-profile.css .fp-btn--primary",
+    "css/oneflow.css .oneflow-demo .oneflow-demo__invite-action--primary",
+  ]);
+
+  it("no selector outside the primaries carries --jb-shadow-pop", () => {
+    const offenders = [];
+    for (const file of FENCED_SHEETS) {
+      const src = stripComments(read(file));
+      const re = /([^{}]+)\{([^{}]*)\}/g;
+      let m;
+      while ((m = re.exec(src))) {
+        if (!/--jb-shadow-pop/.test(m[2])) continue;
+        const sels = m[1].split(",").map((s) => s.replace(/\s+/g, " ").trim().replace(/:focus-visible$/, ""));
+        for (const s of sels) {
+          if (!POP_ALLOWED.has(`${file} ${s}`)) offenders.push(`${file} ${s}`);
+        }
+      }
+    }
+    assert.deepEqual(offenders, [], "secondaries, cards, tabs and icon buttons must not pop");
+  });
+
+  it("selected cards change fill, not shadow weight", () => {
+    assertConsumes("fit-profile.css", ".fp-template-card[data-selected=\"true\"]", [REST, /background:\s*var\(--jb-mint-soft\)/]);
+    assertConsumes("css/oneflow.css", ".oneflow-ai .oneflow-ai__card[data-selected=\"true\"]", [REST]);
+  });
+
+  it("tabs and icon buttons carry the edge with no offset shadow", () => {
+    assertConsumes("css/profile-voice.css", ".oneflow-voice .oneflow-voice__tab[aria-selected=\"true\"]", [/border-color:\s*var\(--jb-edge\)/, /box-shadow:\s*none/]);
+    assertConsumes("css/profile-identity.css", ".jb-details .jb-details__remove", [EDGE, /box-shadow:\s*none/]);
   });
 });
 
