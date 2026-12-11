@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>JobBored — Streamline the Search</title>
+    <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
+         the first stylesheet paints, so Night shift never flashes Paper.
+         Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("jb-theme");
+          var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.setAttribute("data-theme", "night");
+        } catch (e) { /* storage blocked: Paper */ }
+      })();
+    </script>
     <script>
       (function () {
         var events = [];
@@ -233,6 +245,7 @@
     <link rel="stylesheet" href="css/oneflow.css" />
     <link rel="stylesheet" href="css/profile-identity.css" />
     <link rel="stylesheet" href="css/profile-voice.css" />
+    <link rel="stylesheet" href="jb-toys.css" />
     <link rel="stylesheet" href="jb-v2-legacy-hide.css" />
     <!-- HOLES · SCORE: the letter-grade button and the score modal -->
     <link rel="stylesheet" href="css/materials-score.css" />
@@ -240,6 +253,8 @@
     <!-- /HOLES · SCORE -->
     <script src="jb-text.js" defer></script>
     <script src="jb-ui.js" defer></script>
+    <script src="jb-theme.js" defer></script>
+    <script src="jb-bean.js" defer></script>
     <script src="jb-a11y.js" defer></script>
     <script src="welcome.js" defer></script>
     <script src="stage-registry.js" defer></script>
@@ -249,11 +264,13 @@
     <script src="dawn.js" defer></script>
     <script src="today-data.js" defer></script>
     <script src="today.js" defer></script>
+    <script src="jb-state-bean.js" defer></script>
     <script src="flowing-store.js" defer></script>
     <script src="flowing-chrome.js" defer></script>
     <script src="hosted-api-auth.js" defer></script>
     <script src="pipeline-transitions.js" defer></script>
     <script src="pipeline.js" defer></script>
+    <script src="jb-density.js" defer></script>
     <script src="leads-core.js" defer></script>
     <script src="leads.js" defer></script>
     <script src="leads-tune.js" defer></script>
@@ -279,6 +296,10 @@
     <script src="scribe-v2-versions.js" defer></script>
     <script src="scribe-v2.js" defer></script>
     <script src="pipeline-transition-adapter.js" defer></script>
+    <script src="jb-momentum.js" defer></script>
+    <script src="jb-milestones.js" defer></script>
+    <script src="jb-recap.js" defer></script>
+    <script src="jb-tab-badge.js" defer></script>
     <script src="jb-v2-boot-contract.js" defer></script>
     <script>
       // JB-V2 flag plumbing (Atlas). Sets body.jb-v2 from URL ?jb-v2=1|0
@@ -373,6 +394,9 @@
     <!-- the legacy DOM read-only; no new fetches, no schema changes.   -->
     <section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>
     <!-- region:dawn:end -->
+    <!-- PAINT host (SPEC §3.4): the weekly recap (jb-recap.js, lane T). A
+         sibling of the Dawn region, outside the element dawn.js renders. -->
+    <div data-jb-host="recap" class="jb-host-recap"></div>
 
     <!-- region:materials-queue:start
          Global materials-drafting queue strip. Mounted as a top-level
@@ -1385,6 +1409,9 @@
 <!-- @include partials/ingest-manual-modal.html -->
     <!-- Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
+    <!-- PAINT host (SPEC §3.4): milestone moments (jb-milestones.js, lane T),
+         a fixed layer at toast height. -->
+    <div data-jb-host="milestone" class="jb-host-milestone"></div>
 
     <!-- Vendored locally (vendor/) — the resume reader must not depend on a
          third-party CDN at parse time: the 1MB pdf.js worker was lazily

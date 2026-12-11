@@ -1,0 +1,106 @@
+{
+  "head": "3839e9536ce26b4467fb966136c3b0fd4b6abf11",
+  "timestamp": "2026-12-11T20:58:35.185Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 159.0.8154.6",
+  "theme": null,
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "kit",
+    "today",
+    "dawn",
+    "pipeline",
+    "login-gate",
+    "legal-privacy"
+  ],
+  "shots": [
+    {
+      "id": "login-gate",
+      "width": 1440,
+      "file": "login-gate-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "today",
+      "width": 1440,
+      "file": "today-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dawn",
+      "width": 1440,
+      "file": "dawn-1440.png",
+      "ok": true,
+      "note": "element shot of the Daily Brief region"
+    },
+    {
+      "id": "pipeline",
+      "width": 1440,
+      "file": "pipeline-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "legal-privacy",
+      "width": 1440,
+      "file": "legal-privacy-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "kit",
+      "width": 1440,
+      "file": "kit-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "login-gate",
+      "width": 390,
+      "file": "login-gate-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "today",
+      "width": 390,
+      "file": "today-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dawn",
+      "width": 390,
+      "file": "dawn-390.png",
+      "ok": true,
+      "note": "element shot of the Daily Brief region"
+    },
+    {
+      "id": "pipeline",
+      "width": 390,
+      "file": "pipeline-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "legal-privacy",
+      "width": 390,
+      "file": "legal-privacy-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "kit",
+      "width": 390,
+      "file": "kit-390.png",
+      "ok": true,
+      "note": ""
+    }
+  ]
+}

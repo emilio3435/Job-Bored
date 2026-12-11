@@ -23,10 +23,10 @@
  * run continues. Exit 0 when every CORE surface succeeded at every width.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { chromium } from "@playwright/test";
+import { cachedChromiumCandidates } from "./paint-chromium.mjs";
 import {
   DISPOSABLE_AUTH,
   HERMETIC_APPLICATION_SLUG,
@@ -679,16 +679,7 @@ async function launchBrowser(explicit) {
     return await chromium.launch({ headless: true });
   } catch (err) {
     if (!/Executable doesn't exist/.test(String(err && err.message))) throw err;
-    const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), "Library", "Caches", "ms-playwright");
-    const candidates = (existsSync(cache) ? readdirSync(cache) : [])
-      .filter((d) => /^chromium_headless_shell-\d+$/.test(d))
-      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))
-      .flatMap((d) => [
-        join(cache, d, "chrome-headless-shell-mac-arm64", "chrome-headless-shell"),
-        join(cache, d, "chrome-headless-shell-mac-x64", "chrome-headless-shell"),
-        join(cache, d, "chrome-headless-shell-linux64", "chrome-headless-shell"),
-      ])
-      .filter((p) => existsSync(p));
+    const candidates = cachedChromiumCandidates();
     if (!candidates.length) throw err;
     console.warn(`pinned Chromium missing; falling back to ${candidates[0]}`);
     return chromium.launch({ headless: true, executablePath: candidates[0] });
@@ -711,7 +702,7 @@ async function captureOne(browser, surface, width, opts) {
     viewport,
     deviceScaleFactor: 1,
     reducedMotion: "reduce",
-    colorScheme: "light",
+    colorScheme: opts.theme === "night" ? "dark" : "light",
     locale: "en-US",
     timezoneId: TIMEZONE,
   });
@@ -724,7 +715,9 @@ async function captureOne(browser, surface, width, opts) {
     if (opts.theme) {
       await page.addInitScript((theme) => {
         try { window.localStorage.setItem("jb-theme", theme); } catch { /* storage blocked */ }
-        document.documentElement.dataset.theme = theme;
+        // Same attribute the pre-paint snippet and jb-theme.js set: only
+        // Night shift writes it; Paper is the attribute's absence.
+        if (theme === "night") document.documentElement.dataset.theme = "night";
       }, opts.theme);
     }
     const result = (await withTimeout(surface.run(page, ctx), 60_000, surface.id)) || {};

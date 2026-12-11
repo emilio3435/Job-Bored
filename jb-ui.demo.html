@@ -3,91 +3,164 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>jb-ui demo — Forge / Phase 2</title>
+    <title>jb-ui demo — the Fresh ink kit</title>
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("jb-theme");
+          var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.setAttribute("data-theme", "night");
+        } catch (e) { /* storage blocked: Paper */ }
+      })();
+    </script>
+    <link rel="stylesheet" href="vendor/fonts/fonts.css" />
     <link rel="stylesheet" href="tokens-v2.css" />
     <link rel="stylesheet" href="jb-v2.css" />
+    <link rel="stylesheet" href="jb-type.css" />
     <link rel="stylesheet" href="jb-ui.css" />
     <link rel="stylesheet" href="jb-a11y.css" />
     <style>
       /* Demo-only layout. Token-only (no raw hex). */
-      body { margin: 0; padding: 32px; }
-      .jb-demo { margin-block: 32px; max-width: 960px; }
-      .jb-demo__row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 16px;
-        padding: 12px 0;
-      }
-      .jb-demo__grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-        gap: 16px;
-      }
+      body { margin: 0; padding: 32px clamp(16px, 4vw, 40px) 64px; background: var(--jb-paper-2); }
+      .jb-demo { margin-block: 40px; max-width: 1040px; }
+      .jb-demo > h2 { margin: 0 0 8px; }
+      .jb-demo > h3 { margin: 20px 0 4px; font-size: var(--jb-type-heading); }
+      .jb-demo__lede { max-width: 60ch; color: var(--jb-ink-2); }
+      .jb-demo__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; max-width: 1040px; }
+      .jb-demo__row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 0; }
+      .jb-demo__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; align-items: start; }
+      .jb-demo__stack { display: grid; gap: 12px; max-width: 560px; }
+      .jb-demo__beans figure { margin: 0; display: grid; justify-items: center; gap: 6px; }
+      .jb-demo__beans figcaption,
+      .jb-demo__caption { font: 500 var(--jb-type-label)/1.2 var(--jb-font-mono); letter-spacing: var(--jb-label-tracking); text-transform: uppercase; color: var(--jb-ink-3); }
+      .jb-demo__caption { display: block; margin-top: 8px; }
     </style>
   </head>
   <body class="jb-v2">
-    <header>
-      <h1>jb-ui demo</h1>
-      <p>
-        Visual regression surface for Forge components. Toggle
-        <code>body.jb-v2</code> off to confirm every custom element collapses
-        to <code>display: none</code>.
-      </p>
+    <header class="jb-demo__head">
+      <div>
+        <h1>The Fresh ink kit</h1>
+        <p class="jb-demo__lede">
+          Every part of JobBored drawn with one pen: an ink edge, a solid
+          shadow to sit on, a thin highlight along the top. Switch the theme
+          to check each part in Paper and Night shift.
+        </p>
+      </div>
+      <jb-theme-switch></jb-theme-switch>
     </header>
 
-    <!-- ============================================================
-         Section: jb-fit-ring + jb-spark (Forge-2a)
-         ============================================================ -->
-    <section class="jb-demo jb-demo--ring-spark" aria-labelledby="h-ring">
-      <h2 id="h-ring" class="jb-handwritten">Ring &amp; Spark</h2>
-
-      <h3>jb-fit-ring — percent ladder (default size: md)</h3>
-      <div class="jb-demo__row">
-        <jb-fit-ring percent="0"></jb-fit-ring>
-        <jb-fit-ring percent="15"></jb-fit-ring>
-        <jb-fit-ring percent="45"></jb-fit-ring>
-        <jb-fit-ring percent="60"></jb-fit-ring>
-        <jb-fit-ring percent="85"></jb-fit-ring>
-        <jb-fit-ring percent="99"></jb-fit-ring>
-        <jb-fit-ring percent="100"></jb-fit-ring>
-      </div>
-
-      <h3>jb-fit-ring — size variants</h3>
-      <div class="jb-demo__row">
-        <jb-fit-ring percent="72" size="sm"></jb-fit-ring>
-        <jb-fit-ring percent="72" size="md"></jb-fit-ring>
-        <jb-fit-ring percent="72" size="lg"></jb-fit-ring>
-      </div>
-
-      <h3>jb-fit-ring — custom label</h3>
-      <div class="jb-demo__row">
-        <jb-fit-ring percent="88" size="lg" label="A+"></jb-fit-ring>
-      </div>
-
-      <h3>jb-spark — series shapes</h3>
-      <div class="jb-demo__row">
-        <jb-spark data="1,2,1,5,3,7,8" color="mint" label="Rising activity"></jb-spark>
-        <jb-spark data="9,2,4,1,3,1,1" color="amber"></jb-spark>
-        <jb-spark data="0,0,0,0,0,0" color="ink-3"></jb-spark>
-        <jb-spark data="5" color="navy"></jb-spark>
-      </div>
-
-      <h3>jb-spark — sizing &amp; fill toggle</h3>
-      <div class="jb-demo__row">
-        <jb-spark data="[3,5,4,6,7,9,8,10]" width="120" height="28" color="mint"></jb-spark>
-        <jb-spark data="[3,5,4,6,7,9,8,10]" width="120" height="28" color="mint" fill="false"></jb-spark>
+    <section class="jb-demo" aria-labelledby="h-bean">
+      <h2 id="h-bean">The bean</h2>
+      <p class="jb-demo__lede">One drawing, four moods. Curious for setup and the logo, stoked for a reply or interview, proud for an offer, sleepy when nothing is due.</p>
+      <div class="jb-demo__row jb-demo__beans">
+        <figure><jb-bean mood="curious" size="lg"></jb-bean><figcaption>curious</figcaption></figure>
+        <figure><jb-bean mood="stoked" size="lg"></jb-bean><figcaption>stoked</figcaption></figure>
+        <figure><jb-bean mood="proud" size="lg"></jb-bean><figcaption>proud</figcaption></figure>
+        <figure><jb-bean mood="sleepy" size="lg"></jb-bean><figcaption>sleepy</figcaption></figure>
+        <figure><jb-bean mood="curious" size="sm" decorative></jb-bean><figcaption>sm</figcaption></figure>
+        <figure><jb-bean mood="curious" size="md" decorative></jb-bean><figcaption>md</figcaption></figure>
+        <figure><jb-bean mood="curious" size="xl" decorative></jb-bean><figcaption>xl</figcaption></figure>
       </div>
     </section>
 
-    <!-- ============================================================
-         Section: jb-stage-dot, jb-ai-chip, jb-kbd (Forge-2b)
-         ============================================================ -->
-    <section class="jb-demo jb-demo--chips" aria-labelledby="h-chips">
-      <h2 id="h-chips" class="jb-handwritten">Chips — stage / ai / kbd</h2>
+    <section class="jb-demo" aria-labelledby="h-btn">
+      <h2 id="h-btn">Buttons</h2>
+      <div class="jb-demo__row">
+        <button type="button" class="jb-btn jb-btn--primary">Open and reply</button>
+        <button type="button" class="jb-btn jb-btn--accent">Run discovery</button>
+        <button type="button" class="jb-btn jb-btn--secondary">Mark answered</button>
+        <button type="button" class="jb-btn jb-btn--ghost">Snooze</button>
+        <button type="button" class="jb-btn jb-btn--danger">Remove</button>
+        <button type="button" class="jb-btn jb-btn--icon" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+      </div>
+      <div class="jb-demo__row">
+        <button type="button" class="jb-btn jb-btn--primary jb-btn--sm">Small primary</button>
+        <button type="button" class="jb-btn jb-btn--secondary jb-btn--sm">Small secondary</button>
+        <button type="button" class="jb-btn jb-btn--primary" disabled>Disabled</button>
+      </div>
+    </section>
 
-      <h3>jb-stage-dot — every stage with label</h3>
-      <div class="jb-demo__row" aria-label="Stage dots with labels">
+    <section class="jb-demo" aria-labelledby="h-chip">
+      <h2 id="h-chip">Chips</h2>
+      <div class="jb-demo__row">
+        <span class="jb-chip">Remote</span>
+        <span class="jb-chip" data-tone="ok">Sent</span>
+        <span class="jb-chip" data-tone="warn">Due today</span>
+        <span class="jb-chip" data-tone="err">Failed</span>
+        <span class="jb-chip" data-tone="info">Synced</span>
+        <span class="jb-chip" data-tone="miss">Not set</span>
+      </div>
+      <div class="jb-demo__row">
+        <span class="jb-chip" data-stage="new">New</span>
+        <span class="jb-chip" data-stage="researching">Researching</span>
+        <span class="jb-chip" data-stage="applied">Applied</span>
+        <span class="jb-chip" data-stage="phone">Phone screen</span>
+        <span class="jb-chip" data-stage="interviewing">Interviewing</span>
+        <span class="jb-chip" data-stage="offer">Offer</span>
+        <span class="jb-chip" data-stage="rejected">Rejected</span>
+        <span class="jb-chip" data-stage="passed">Passed</span>
+      </div>
+      <div class="jb-demo__row" role="group" aria-label="Sort">
+        <button type="button" class="jb-chip" aria-pressed="true">Urgency</button>
+        <button type="button" class="jb-chip" aria-pressed="false">Fit</button>
+        <button type="button" class="jb-chip" aria-pressed="false">Newest</button>
+      </div>
+    </section>
+
+    <section class="jb-demo" aria-labelledby="h-field">
+      <h2 id="h-field">Fields</h2>
+      <div class="jb-demo__stack">
+        <label class="jb-field"><span>Role title</span><input class="jb-input" placeholder="Staff Product Designer" /></label>
+        <label class="jb-field"><span>Stage</span><select class="jb-select"><option>Applied</option><option>Phone screen</option></select></label>
+        <label class="jb-field"><span>Posting URL</span><input class="jb-input" aria-invalid="true" value="not a link" /><em class="jb-field__error">Paste the full link, starting with https://</em></label>
+      </div>
+    </section>
+
+    <section class="jb-demo" aria-labelledby="h-banner">
+      <h2 id="h-banner">Banners and toasts</h2>
+      <div class="jb-demo__stack">
+        <div class="jb-banner" data-tone="info"><p>Discovery runs every morning at 7.</p></div>
+        <div class="jb-banner" data-tone="ok"><p>Your sheet is connected.</p></div>
+        <div class="jb-banner" data-tone="warn"><p>Two follow-ups are due today.</p><div class="jb-banner__acts"><button type="button" class="jb-btn jb-btn--secondary jb-btn--sm">Show them</button></div></div>
+        <div class="jb-banner" data-tone="err"><p>This page couldn't reach your sheet.</p><div class="jb-banner__acts"><button type="button" class="jb-btn jb-btn--secondary jb-btn--sm">Try again</button></div></div>
+        <div class="jb-toast"><span class="jb-toast__message">Moved to Applied.</span><button type="button">Undo</button></div>
+        <div class="jb-toast" data-tone="err"><span class="jb-toast__message">Couldn't save the note.</span><button type="button">Retry</button></div>
+      </div>
+    </section>
+
+    <section class="jb-demo" aria-labelledby="h-card">
+      <h2 id="h-card">Cards, press and empty states</h2>
+      <div class="jb-demo__grid">
+        <article class="jb-card">
+          <h3>A card</h3>
+          <p>An object on the page: ink edge, rest shadow. What sits inside it uses a hairline, not another edge.</p>
+          <div class="jb-card__group">Nested group: hairline and desk fill.</div>
+        </article>
+        <article class="jb-card jb-press" tabindex="0">
+          <h3>A pressable card</h3>
+          <p>Add <code>.jb-press</code>: it lifts on hover and pushes into its shadow on press.</p>
+        </article>
+        <div class="jb-card">
+          <div class="jb-empty">
+            <jb-bean class="jb-empty__bean" mood="sleepy" size="lg" decorative></jb-bean>
+            <h3 class="jb-empty__title">Nothing due today</h3>
+            <p class="jb-empty__body">New replies and follow-ups show up here.</p>
+            <button type="button" class="jb-btn jb-btn--secondary jb-empty__action">Open the pipeline</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="jb-demo" aria-labelledby="h-parts">
+      <h2 id="h-parts">Fit ring, stage dot, AI chip</h2>
+      <div class="jb-demo__row">
+        <jb-fit-ring percent="15"></jb-fit-ring>
+        <jb-fit-ring percent="60"></jb-fit-ring>
+        <jb-fit-ring percent="85"></jb-fit-ring>
+        <jb-fit-ring percent="72" size="sm"></jb-fit-ring>
+        <jb-fit-ring percent="88" size="lg" label="A+"></jb-fit-ring>
+      </div>
+      <div class="jb-demo__row" aria-label="Stage dots">
         <jb-stage-dot stage="new" label="New"></jb-stage-dot>
         <jb-stage-dot stage="researching" label="Researching"></jb-stage-dot>
         <jb-stage-dot stage="applied" label="Applied"></jb-stage-dot>
@@ -97,172 +170,68 @@
         <jb-stage-dot stage="rejected" label="Rejected"></jb-stage-dot>
         <jb-stage-dot stage="passed" label="Passed"></jb-stage-dot>
       </div>
-
-      <h3>jb-stage-dot — dot only</h3>
-      <div class="jb-demo__row" aria-label="Stage dots without labels">
-        <jb-stage-dot stage="new"></jb-stage-dot>
-        <jb-stage-dot stage="researching"></jb-stage-dot>
-        <jb-stage-dot stage="applied"></jb-stage-dot>
-        <jb-stage-dot stage="phone"></jb-stage-dot>
-        <jb-stage-dot stage="interviewing"></jb-stage-dot>
-        <jb-stage-dot stage="offer"></jb-stage-dot>
-        <jb-stage-dot stage="rejected"></jb-stage-dot>
-        <jb-stage-dot stage="passed"></jb-stage-dot>
-      </div>
-
-      <h3>jb-ai-chip — all four variants</h3>
       <div class="jb-demo__row" aria-label="AI chip variants">
         <jb-ai-chip variant="default">Strong fit on backend systems</jb-ai-chip>
-        <jb-ai-chip variant="summary">Summary: Series B fintech, remote-friendly, hiring senior IC</jb-ai-chip>
-        <jb-ai-chip variant="tip">Tip: tailor your resume to ICs</jb-ai-chip>
-        <jb-ai-chip variant="warn">Warn: posting older than 30 days</jb-ai-chip>
-      </div>
-
-      <h3>jb-kbd — common shortcuts</h3>
-      <div class="jb-demo__row" aria-label="Keyboard chips">
-        <jb-kbd keys="cmd+k"></jb-kbd>
-        <jb-kbd keys="cmd+shift+p"></jb-kbd>
-        <jb-kbd keys="?"></jb-kbd>
-        <jb-kbd keys="esc"></jb-kbd>
-        <jb-kbd keys="ctrl+enter"></jb-kbd>
+        <jb-ai-chip variant="summary">Series B fintech, remote-friendly</jb-ai-chip>
+        <jb-ai-chip variant="tip">Tailor your resume to ICs</jb-ai-chip>
+        <jb-ai-chip variant="warn">Posting older than 30 days</jb-ai-chip>
       </div>
     </section>
 
-    <!-- ============================================================
-         Section: .jb-sticker (Forge-2c)
-         ============================================================ -->
-    <section class="jb-demo jb-demo--sticker" aria-labelledby="h-sticker">
-      <h2 id="h-sticker" class="jb-handwritten">Sticker primitive</h2>
-
+    <section class="jb-demo" aria-labelledby="h-sticker">
+      <h2 id="h-sticker">Sticker</h2>
       <div class="jb-demo__grid">
         <article class="jb-sticker">
-          <header class="jb-sticker__head">
-            <h3>Senior Product Engineer</h3>
-            <span class="jb-mono">Acme Corp</span>
-          </header>
-          <div class="jb-sticker__body">
-            <p>Default sticker, no tape. Hard 3/4px shadow gives the polaroid pop.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>Remote · US</span>
-            <span>$180k–$220k</span>
-          </footer>
+          <header class="jb-sticker__head"><h3>Senior Product Engineer</h3><span class="jb-mono">Acme Corp</span></header>
+          <div class="jb-sticker__body"><p>The default sticker: ink edge and rest shadow.</p></div>
+          <footer class="jb-sticker__foot"><span>Remote · US</span><span>$180k–$220k</span></footer>
         </article>
-
         <article class="jb-sticker" data-tape>
-          <header class="jb-sticker__head">
-            <h3>Staff Designer</h3>
-            <span class="jb-mono">Paperline</span>
-          </header>
-          <div class="jb-sticker__body">
-            <p>data-tape adds a 56×14 washi-tape strip, rotated -3deg at top-left.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>Hybrid · NYC</span>
-          </footer>
+          <header class="jb-sticker__head"><h3>Staff Designer</h3><span class="jb-mono">Paperline</span></header>
+          <div class="jb-sticker__body"><p><code>data-tape</code> adds a strip of tape at the top left.</p></div>
+          <footer class="jb-sticker__foot"><span>Hybrid · NYC</span></footer>
         </article>
-
-        <article class="jb-sticker" data-tape="long">
-          <header class="jb-sticker__head">
-            <h3>Head of Platform</h3>
-            <span class="jb-mono">Foundry Labs</span>
-          </header>
-          <div class="jb-sticker__body">
-            <p>data-tape="long" widens the strip to 88×14 for stickier emphasis.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>Onsite · SF</span>
-          </footer>
-        </article>
-
-        <article class="jb-sticker">
-          <header class="jb-sticker__head">
-            <h3>Hover preview</h3>
-          </header>
-          <div class="jb-sticker__body">
-            <p>Hover any sticker → softer 6px pencil shadow + 1px lift translate.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>transition: box-shadow, transform — var(--jb-transition-base)</span>
-          </footer>
-        </article>
-
         <article class="jb-sticker jb-sticker--selected">
-          <header class="jb-sticker__head">
-            <h3>Selected card</h3>
-            <span class="jb-mono">priority</span>
-          </header>
-          <div class="jb-sticker__body">
-            <p>2px navy outline floats 4px off the paper — no layout shift, pencil shadow promoted.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>Use for the active pipeline card.</span>
-          </footer>
+          <header class="jb-sticker__head"><h3>Selected</h3><span class="jb-mono">priority</span></header>
+          <div class="jb-sticker__body"><p>A ring off the edge; no layout shift.</p></div>
+          <footer class="jb-sticker__foot"><span>Use for the active card.</span></footer>
         </article>
-
         <article class="jb-sticker jb-sticker--muted">
-          <header class="jb-sticker__head">
-            <h3>Muted card</h3>
-            <span class="jb-mono">archived</span>
-          </header>
-          <div class="jb-sticker__body">
-            <p>Opacity 0.7, no shadow, no lift on hover. For passed / archived rows.</p>
-          </div>
-          <footer class="jb-sticker__foot">
-            <span>Closed 2 weeks ago</span>
-          </footer>
+          <header class="jb-sticker__head"><h3>Muted</h3><span class="jb-mono">archived</span></header>
+          <div class="jb-sticker__body"><p>Faded, no shadow. For passed and archived roles.</p></div>
+          <footer class="jb-sticker__foot"><span>Closed 2 weeks ago</span></footer>
         </article>
-
-        <article class="jb-sticker" aria-busy="true">
-          <header class="jb-sticker__head"><h3>Loading…</h3></header>
-          <div class="jb-sticker__body"><p>Shimmer skeleton placeholder.</p></div>
-          <footer class="jb-sticker__foot"><span>—</span></footer>
-        </article>
-
+        <div>
+          <article class="jb-sticker" aria-busy="true">
+            <header class="jb-sticker__head"><h3>Loading</h3></header>
+            <div class="jb-sticker__body"><p>Skeleton placeholder.</p></div>
+            <footer class="jb-sticker__foot"><span>—</span></footer>
+          </article>
+          <span class="jb-demo__caption">Loading: aria-busy="true"</span>
+        </div>
         <article class="jb-sticker" data-tape>
-          <header class="jb-sticker__head">
-            <h3>Senior Backend Engineer</h3>
-            <span class="jb-mono">Quill &amp; Ink</span>
-            <jb-fit-ring percent="78" size="md" style="margin-left:auto;"></jb-fit-ring>
-          </header>
+          <header class="jb-sticker__head"><h3>Senior Backend Engineer</h3><jb-fit-ring percent="78" size="md" style="margin-left:auto;"></jb-fit-ring></header>
           <div class="jb-sticker__body">
-            <p>Composition with the fit-ring custom element registered by Forge-2a.</p>
+            <p>Quill &amp; Ink</p>
             <jb-ai-chip variant="default">Strong fit on async systems</jb-ai-chip>
             <jb-stage-dot stage="applied" label="Applied"></jb-stage-dot>
           </div>
-          <footer class="jb-sticker__foot">
-            <span>Remote · EU</span>
-            <span>€110k–€140k</span>
-          </footer>
+          <footer class="jb-sticker__foot"><span>Remote · EU</span><span>€110k–€140k</span></footer>
         </article>
       </div>
     </section>
 
-    <!-- F3-D shared a11y primitives (live region, overlay, 44px Move-to) -->
-    <section class="jb-demo jb-demo--a11y" aria-labelledby="h-a11y">
-      <h2 id="h-a11y" class="jb-handwritten">A11y primitives</h2>
-      <div
-        id="jb-live-region"
-        class="jb-live-region"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
-      ></div>
-      <div
-        class="jb-overlay"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Example overlay"
-      >
-        <p>Focus stays inside this dialog until it closes.</p>
-        <button type="button">Close</button>
-      </div>
+    <section class="jb-demo" aria-labelledby="h-a11y">
+      <h2 id="h-a11y">Accessibility primitives</h2>
+      <div id="jb-live-region" class="jb-live-region" role="status" aria-live="polite" aria-atomic="true"></div>
       <div class="jb-demo__row">
-        <button type="button" class="jb-move-to" aria-label="Move to stage">Move to</button>
+        <button type="button" class="jb-move-to jb-btn jb-btn--secondary" aria-label="Move to stage">Move to</button>
       </div>
     </section>
 
-    <script type="module" src="jb-ui.js"></script>
-    <script src="jb-a11y.js"></script>
+    <script src="jb-theme.js" defer></script>
+    <script src="jb-bean.js" defer></script>
+    <script src="jb-ui.js" defer></script>
+    <script src="jb-a11y.js" defer></script>
   </body>
 </html>

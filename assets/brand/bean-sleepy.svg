@@ -1,0 +1,9 @@
+<!-- bean-sleepy.svg — PAINT F0. Same shapes as <jb-bean mood="sleepy">, fixed Paper colours. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-labelledby="t">
+  <title id="t">JobBored bean, sleepy</title>
+  <path d="M64 17c0-10 9-15 16-9" fill="none" stroke="#1B6E48" stroke-width="4" stroke-linecap="round"/>
+  <path d="M60 17c24 0 39 21 39 48s-16 41-39 41-39-15-39-41 15-48 39-48z" fill="#59CB89" stroke="#003851" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M33 48c3-11 11-18 21-20" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>
+  <path d="M37 58q10 8 20 0M64 58q10 8 20 0" fill="none" stroke="#003851" stroke-width="3.5" stroke-linecap="round"/>
+  <ellipse cx="61" cy="81" rx="4" ry="5" fill="#003851"/>
+</svg>

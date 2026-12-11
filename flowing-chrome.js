@@ -274,11 +274,24 @@
     return btn;
   }
 
+  /* PAINT hosts (SPEC §3.4): built with the cluster, so every path that
+     (re)creates it — buildTop and ensureActionsShell — carries them.
+     Momentum is filled by jb-momentum.js; theme holds the compact
+     <jb-theme-switch> (jb-theme.js). */
+  function buildPaintHosts() {
+    return [
+      el("div", { class: "page-top__host page-top__host--momentum", "data-jb-host": "momentum" }),
+      el("div", { class: "page-top__host page-top__host--theme", "data-jb-host": "theme" }, [
+        el("jb-theme-switch", { compact: "" }),
+      ]),
+    ];
+  }
+
   function buildActionsShell() {
     return el("div", {
       class: "page-top__actions",
       "aria-label": "Dashboard actions",
-    });
+    }, buildPaintHosts());
   }
 
   function fixtureMode() {

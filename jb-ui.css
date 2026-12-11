@@ -121,6 +121,12 @@ body.jb-v2 jb-ai-chip .jb-ai-chip__icon { font-size: 11px; flex: 0 0 auto; }
 body.jb-v2 jb-ai-chip[data-variant="summary"] { background: color-mix(in srgb, var(--jb-violet-soft) 80%, var(--jb-paper-2) 20%); }
 body.jb-v2 jb-ai-chip[data-variant="warn"] { background: var(--jb-amber-soft); color: var(--jb-warn); }
 
+/* <jb-bean> — the mascot (jb-bean.js). No body.jb-v2 kill-switch: the
+   login gate and the legal pages use it too; jb-bean.js sizes the SVG
+   itself, so this rule is a nicety, not a dependency. */
+jb-bean { display: inline-block; line-height: 0; vertical-align: middle; }
+jb-bean svg { display: block; overflow: visible; }
+
 /* .jb-sticker — signature CSS-only primitive */
 body.jb-v2 .jb-sticker {
   --sticker-padding: 18px 20px;
@@ -128,22 +134,21 @@ body.jb-v2 .jb-sticker {
   box-sizing: border-box;
   padding: var(--sticker-padding);
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
-  box-shadow: var(--jb-shadow-sticker);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-rest);
   color: var(--jb-ink);
-  transition: box-shadow var(--jb-transition-base), transform var(--jb-transition-base);
+  transition: box-shadow var(--jb-transition-fast), transform var(--jb-transition-fast);
 }
 body.jb-v2 .jb-sticker:hover,
-body.jb-v2 .jb-sticker:focus-within { box-shadow: var(--jb-shadow-pencil); }
-body.jb-v2 .jb-sticker:hover { transform: translate(-1px, -1px); }
+body.jb-v2 .jb-sticker:focus-within { box-shadow: var(--jb-shadow-pop); }
 body.jb-v2 .jb-sticker__head {
   display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px;
 }
 body.jb-v2 .jb-sticker__body > * + * { margin-block-start: 8px; }
 body.jb-v2 .jb-sticker__foot {
   display: flex; gap: 8px; margin-top: 12px; padding-top: 10px;
-  border-top: 1px dashed var(--jb-line-soft);
+  border-top: 1px dashed var(--jb-line);
   font-size: var(--jb-text-sm); color: var(--jb-ink-2);
 }
 body.jb-v2 .jb-sticker[data-tape]::before {
@@ -155,9 +160,9 @@ body.jb-v2 .jb-sticker[data-tape]::before {
 body.jb-v2 .jb-sticker[data-tape="long"]::before { width: 88px; }
 body.jb-v2 .jb-sticker--selected {
   outline: 2px solid var(--jb-navy); outline-offset: 4px;
-  box-shadow: var(--jb-shadow-pencil);
+  box-shadow: var(--jb-shadow-pop);
 }
-body.jb-v2 .jb-sticker--muted { opacity: 0.7; box-shadow: none; }
+body.jb-v2 .jb-sticker--muted { opacity: 0.7; box-shadow: none; border-color: var(--jb-line); }
 body.jb-v2 .jb-sticker--muted:hover { transform: none; box-shadow: none; }
 
 body.jb-v2 .jb-sticker[aria-busy="true"] {
@@ -183,6 +188,11 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
    adjust it. Token-only. Recipes and migration notes: JB-UI.md.
    ============================================================ */
 
+/* Fresh ink (PAINT F0, SPEC §2.3): every object is drawn with the same
+   pen — an ink edge (--jb-edge-w solid --jb-edge), a solid shadow to sit
+   on, a thin gloss along the top. Pressable things lift on hover and push
+   into their shadow on press; reduced motion keeps the shadow change only. */
+
 /* .jb-btn — primary · accent · secondary · ghost · icon · danger; sm / md */
 .jb-btn {
   --jb-btn-h: 36px;
@@ -193,53 +203,81 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
   box-sizing: border-box;
   min-height: var(--jb-btn-h);
   padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: var(--jb-radius-md);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
   background: var(--jb-paper);
-  color: var(--jb-action);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
   font: 600 var(--jb-type-small)/1 var(--jb-font-body);
   text-decoration: none;
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color var(--jb-transition-fast), border-color var(--jb-transition-fast), color var(--jb-transition-fast);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
 .jb-btn svg { width: 15px; height: 15px; flex: none; }
-.jb-btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-focus); }
+.jb-btn:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.jb-btn:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+.jb-btn:focus-visible { outline: none; box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
 .jb-btn:disabled,
-.jb-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
+.jb-btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; box-shadow: var(--jb-shadow-rest); }
 .jb-btn--sm { --jb-btn-h: 32px; padding: 0 12px; }
-.jb-btn--primary { background: var(--jb-action); color: var(--jb-on-action); border-color: var(--jb-action); }
-.jb-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--jb-action) 82%, var(--jb-ink)); }
-.jb-btn--accent { background: var(--jb-accent); color: var(--jb-on-accent); border-color: var(--jb-accent); }
-.jb-btn--secondary { background: var(--jb-paper); color: var(--jb-action); border-color: var(--jb-line); }
-.jb-btn--ghost { background: transparent; color: var(--jb-action); }
-.jb-btn--secondary:hover:not(:disabled),
-.jb-btn--ghost:hover:not(:disabled) { background: var(--jb-paper-3); }
-.jb-btn--icon { width: var(--jb-btn-h); padding: 0; background: transparent; color: var(--jb-ink-2); border-color: var(--jb-line-soft); }
-.jb-btn--icon:hover:not(:disabled) { background: var(--jb-paper-3); color: var(--jb-ink); }
-.jb-btn--danger { background: var(--jb-paper); color: var(--jb-err); border-color: var(--jb-line); }
+.jb-btn--primary { background: var(--jb-action); color: var(--jb-on-action); border-color: var(--jb-edge); }
+.jb-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); }
+.jb-btn--accent { background: var(--jb-accent); color: var(--jb-on-accent); }
+.jb-btn--accent:hover:not(:disabled) { background: var(--jb-mint-hover); }
+.jb-btn--secondary { background: var(--jb-paper); color: var(--jb-navy); }
+.jb-btn--ghost { background: transparent; color: var(--jb-navy); border-color: transparent; box-shadow: none; }
+.jb-btn--ghost:hover:not(:disabled) { background: var(--jb-paper-3); transform: none; box-shadow: none; }
+.jb-btn--ghost:active:not(:disabled) { transform: none; box-shadow: none; }
+.jb-btn--secondary:hover:not(:disabled) { background: var(--jb-paper-2); }
+.jb-btn--icon { width: var(--jb-btn-h); padding: 0; color: var(--jb-ink-2); }
+.jb-btn--icon:hover:not(:disabled) { color: var(--jb-ink); }
+.jb-btn--danger { background: var(--jb-paper); color: var(--jb-err); }
 .jb-btn--danger:hover:not(:disabled) { background: var(--jb-err-tint); }
 
-/* .jb-chip[data-tone] — status and stage in one shape */
+/* .jb-chip[data-tone] — status and stage in one shape. A chip is inked;
+   a chip you can press (button, link) also gets the pop shadow. */
 .jb-chip {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   box-sizing: border-box;
-  min-height: 22px;
+  min-height: 24px;
   padding: 0 var(--jb-space-2);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
-  background: var(--jb-paper-3);
+  background: var(--jb-paper);
   color: var(--jb-ink-2);
-  font: 500 var(--jb-type-label)/1 var(--jb-font-mono);
+  font: 600 var(--jb-type-label)/1 var(--jb-font-mono);
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
-.jb-chip[data-tone="ok"] { background: var(--jb-ok-bg); color: var(--jb-ok); }
-.jb-chip[data-tone="warn"] { background: var(--jb-warn-bg); color: var(--jb-warn); }
-.jb-chip[data-tone="err"] { background: var(--jb-err-bg); color: var(--jb-err); }
-.jb-chip[data-tone="info"] { background: var(--jb-info-bg); color: var(--jb-info); }
-.jb-chip[data-tone="miss"] { background: transparent; color: var(--jb-ink-2); box-shadow: inset 0 0 0 1px var(--jb-line); }
+.jb-chip:is(button, a, [role="button"]) {
+  cursor: pointer;
+  box-shadow: var(--jb-shadow-pop);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+}
+.jb-chip:is(button, a, [role="button"]):hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.jb-chip:is(button, a, [role="button"]):active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+.jb-chip[aria-pressed="true"] { background: var(--jb-action); color: var(--jb-on-action); }
+.jb-chip[data-tone="ok"] { background: var(--jb-ok-tint); color: var(--jb-ok); }
+.jb-chip[data-tone="warn"] { background: var(--jb-warn-tint); color: var(--jb-warn); }
+.jb-chip[data-tone="err"] { background: var(--jb-err-tint); color: var(--jb-err); }
+.jb-chip[data-tone="info"] { background: var(--jb-info-tint); color: var(--jb-info); }
+.jb-chip[data-tone="miss"] { background: transparent; color: var(--jb-ink-2); border-style: dashed; border-color: var(--jb-line); }
 .jb-chip[data-stage]::before {
   content: "";
   width: 8px;
@@ -257,7 +295,7 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
 .jb-chip[data-stage="passed"] { --jb-chip-stage: var(--jb-stage-passed); }
 .jb-chip[data-stage="expired"] { --jb-chip-stage: var(--jb-stage-expired); }
 
-/* .jb-field > span + .jb-input / .jb-select */
+/* .jb-field > span + .jb-input / .jb-select — inked well on the desk tone */
 .jb-field { display: grid; gap: 5px; }
 .jb-field > span {
   font: 500 var(--jb-type-label)/1.2 var(--jb-font-mono);
@@ -278,15 +316,16 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
   width: 100%;
   min-height: 38px;
   padding: var(--jb-space-2) 11px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
   color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-inset);
   font: 400 var(--jb-type-small)/1.4 var(--jb-font-body);
 }
 .jb-input::placeholder { color: var(--jb-ink-3); }
 .jb-input:focus-visible,
-.jb-select:focus-visible { outline: none; border-color: var(--jb-action); box-shadow: var(--jb-shadow-focus); }
+.jb-select:focus-visible { outline: none; background: var(--jb-paper); box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus); }
 .jb-input[aria-invalid="true"],
 .jb-select[aria-invalid="true"] { border-color: var(--jb-err); }
 .jb-field__hint { font-size: var(--jb-type-small); color: var(--jb-ink-3); }
@@ -298,10 +337,11 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
   align-items: flex-start;
   gap: var(--jb-space-3);
   padding: 10px var(--jb-space-3);
-  border: 1px solid transparent;
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-md);
-  background: var(--jb-info-bg);
+  background: var(--jb-info-tint);
   color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-rest);
   font-size: var(--jb-type-small);
   line-height: 1.45;
 }
@@ -309,16 +349,17 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
 .jb-banner > p,
 .jb-banner .jb-banner__body { margin: 0; flex: 1; min-width: 0; font-size: inherit; line-height: inherit; }
 .jb-banner .jb-banner__acts { display: flex; flex-wrap: wrap; gap: 6px; }
-.jb-banner[data-tone="ok"] { background: var(--jb-ok-bg); }
+.jb-banner[data-tone="ok"] { background: var(--jb-ok-tint); }
 .jb-banner[data-tone="ok"] svg { color: var(--jb-ok); }
-.jb-banner[data-tone="warn"] { background: var(--jb-warn-bg); }
+.jb-banner[data-tone="warn"] { background: var(--jb-warn-tint); }
 .jb-banner[data-tone="warn"] svg { color: var(--jb-warn); }
-.jb-banner[data-tone="err"] { background: var(--jb-err-bg); }
+.jb-banner[data-tone="err"] { background: var(--jb-err-tint); }
 .jb-banner[data-tone="err"] svg { color: var(--jb-err); }
-.jb-banner[data-tone="info"] { background: var(--jb-info-bg); }
+.jb-banner[data-tone="info"] { background: var(--jb-info-tint); }
 .jb-banner[data-tone="info"] svg { color: var(--jb-info); }
 
-/* .jb-toast — navy slip; an error toast always carries an action (SS-23) */
+/* .jb-toast — an action-coloured slip floating above the page (ink edge +
+   float, no hard offset); an error toast always carries an action (SS-23) */
 .jb-toast {
   display: flex;
   align-items: center;
@@ -326,14 +367,15 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
   box-sizing: border-box;
   max-width: min(420px, calc(100vw - 32px));
   padding: 10px var(--jb-space-3) 10px 14px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-md);
   background: var(--jb-action);
   color: var(--jb-on-action);
   font: 500 var(--jb-type-small)/1.4 var(--jb-font-body);
-  box-shadow: var(--jb-shadow-lg);
+  box-shadow: var(--jb-shadow-float);
 }
-.jb-toast[data-tone="err"] { box-shadow: inset 4px 0 0 var(--jb-err), var(--jb-shadow-lg); }
-.jb-toast[data-tone="warn"] { box-shadow: inset 4px 0 0 var(--jb-amber), var(--jb-shadow-lg); }
+.jb-toast[data-tone="err"] { box-shadow: inset 4px 0 0 var(--jb-err), var(--jb-shadow-float); }
+.jb-toast[data-tone="warn"] { box-shadow: inset 4px 0 0 var(--jb-amber), var(--jb-shadow-float); }
 .jb-toast .jb-toast__message { flex: 1; min-width: 0; overflow-wrap: break-word; }
 .jb-toast button {
   flex: none;
@@ -347,6 +389,129 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
 }
 .jb-toast button:hover { background: color-mix(in srgb, var(--jb-on-action) 12%, transparent); }
 .jb-toast button:focus-visible { outline: 2px solid var(--jb-on-action); outline-offset: 2px; }
+
+/* .jb-card — an object on the page. Edge budget: one edged level deep;
+   anything nested inside uses .jb-card__group (hairline + desk fill). */
+.jb-card {
+  box-sizing: border-box;
+  padding: var(--jb-space-5);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-rest);
+}
+.jb-card--pop { box-shadow: var(--jb-shadow-pop); }
+.jb-card__group {
+  padding: var(--jb-space-3) var(--jb-space-4);
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+}
+
+/* .jb-press — opt any edged object into lift-on-hover, push-on-press. */
+.jb-press {
+  cursor: pointer;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+}
+.jb-press:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.jb-press:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+/* .jb-empty — empty, waiting or error state: bean slot, title, body, one
+   action. Sits inside a region or card, so it carries no edge of its own. */
+.jb-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--jb-space-2);
+  box-sizing: border-box;
+  max-width: 36rem;
+  margin-inline: auto;
+  padding: var(--jb-space-8) var(--jb-space-5);
+  text-align: center;
+  color: var(--jb-ink-2);
+}
+.jb-empty__bean { display: block; margin-bottom: var(--jb-space-1); line-height: 0; }
+.jb-empty__title {
+  margin: 0;
+  font: 700 var(--jb-type-title)/1.1 var(--jb-font-display);
+  color: var(--jb-navy);
+}
+.jb-empty__body { margin: 0; max-width: 32rem; font-size: var(--jb-type-body); line-height: 1.5; color: var(--jb-ink-2); }
+.jb-empty__action { margin-top: var(--jb-space-2); }
+
+/* <jb-theme-switch> — Paper / Night shift / Match system (jb-theme.js).
+   Full: a three-way segmented control. Compact (top bar): one toggle. */
+jb-theme-switch {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+}
+.jb-theme-switch__group {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-paper-2);
+}
+.jb-theme-switch__opt,
+.jb-theme-switch__toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--jb-radius-pill);
+  background: transparent;
+  color: var(--jb-ink-2);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  cursor: pointer;
+}
+.jb-theme-switch__opt svg,
+.jb-theme-switch__toggle svg { width: 16px; height: 16px; flex: none; }
+.jb-theme-switch__opt:hover { color: var(--jb-ink); background: var(--jb-paper-3); }
+.jb-theme-switch__opt[aria-pressed="true"] { background: var(--jb-action); color: var(--jb-on-action); }
+.jb-theme-switch__opt:focus-visible,
+.jb-theme-switch__toggle:focus-visible { outline: none; box-shadow: var(--jb-shadow-focus); }
+.jb-theme-switch__toggle {
+  width: 36px;
+  padding: 0;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-pop);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast);
+}
+.jb-theme-switch__toggle:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+.jb-theme-switch__toggle:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .jb-btn { transition: none; }
+  .jb-btn,
+  .jb-chip,
+  .jb-press,
+  .jb-theme-switch__toggle { transition: none; }
+  .jb-btn:hover:not(:disabled):not([aria-disabled="true"]),
+  .jb-btn:active:not(:disabled):not([aria-disabled="true"]),
+  .jb-chip:is(button, a, [role="button"]):hover,
+  .jb-chip:is(button, a, [role="button"]):active,
+  .jb-press:hover,
+  .jb-press:active,
+  .jb-theme-switch__toggle:hover,
+  .jb-theme-switch__toggle:active { transform: none; }
 }
