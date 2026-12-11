@@ -146,7 +146,8 @@ async function main() {
     console.log(`dry run: worker up on 127.0.0.1:${args.port}; leads go to ${output} (no sheet writes)`);
 
     const dispatch = await runNode(
-      [join(REPO_ROOT, "scripts/run-scheduled-discovery.mjs"), "--trigger", "cli", "--no-start-worker", "--port", String(args.port)],
+      // The dry-run worker is already healthy, so the runner never starts one.
+      [join(REPO_ROOT, "scripts/run-scheduled-discovery.mjs"), "--trigger", "cli", "--port", String(args.port)],
       env,
     );
     const ack = dispatch.stdout.slice(dispatch.stdout.indexOf("{"));
