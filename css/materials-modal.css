@@ -385,8 +385,26 @@
   max-width: 980px;
 }
 
+/* PAINT U: the shared modal chassis. The capture card held a body capped
+   at 80vh on top of its header and footer, so at 1440x900 it ran edge to
+   edge. The card now caps at the settings modal's height and the body
+   scrolls inside it, leaving the overlay's gap above and below. */
+.modal-card.profile-modal.profile-modal--capture {
+  display: flex;
+  flex-direction: column;
+  max-height: min(90vh, 900px);
+}
+
+.profile-modal--capture > .profile-modal__header,
+.profile-modal--capture > .profile-modal__footer {
+  flex-shrink: 0;
+}
+
 .profile-modal__body--capture {
   gap: var(--space-3);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
 }
 
 .linkedincap-guide {

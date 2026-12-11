@@ -195,7 +195,7 @@
   margin: 0;
   padding: var(--jb-space-3, 12px) var(--jb-space-4, 16px);
   border-radius: var(--jb-radius-md, 10px);
-  background: var(--jb-info-bg, var(--surface));
+  background: var(--jb-info-bg);
   font-size: var(--jb-type-small, 0.8125rem);
   line-height: 1.45;
   color: var(--jb-ink-2, var(--text));
@@ -239,6 +239,13 @@
   /* A tab: selection is a fill and an edge, no offset shadow. */
   border-color: var(--jb-edge);
   box-shadow: none;
+}
+
+/* The selected tab's "no offset shadow" above out-ranks the shared focus
+   rule, so its ring is restated here (lane U). */
+.oneflow-voice .oneflow-voice__tab[aria-selected="true"]:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
 }
 
 .oneflow-voice .oneflow-voice__panel {

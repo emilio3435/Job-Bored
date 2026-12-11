@@ -687,6 +687,22 @@ body.jb-v2 [data-region="dawn"] .brief-btn--primary:focus-visible {
   box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
+/* Shadow hierarchy (lane U): the lead's actions are one group, so only the
+   first ("Open dossier") is the main action. A following primary rests as a
+   secondary: paper fill, light shadow, pop on hover. */
+body.jb-v2 [data-region="dawn"] .brief-btn--primary ~ .brief-btn--primary {
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
+}
+body.jb-v2 [data-region="dawn"] .brief-btn--primary ~ .brief-btn--primary:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-pop);
+}
+body.jb-v2 [data-region="dawn"] .brief-btn--primary ~ .brief-btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
 /* --- Responsive ------------------------------------------- */
 @media (max-width: 1100px) {
   body.jb-v2 [data-region="dawn"] .brief-hero {

@@ -93,6 +93,12 @@
       && document.body.classList.contains("jb-v2"));
   }
 
+  /** Opens a .mat-hist__empty line as the kit's empty/waiting state with a
+   *  small decorative bean (sleepy while waiting, curious on an error). */
+  function histEmpty(mood) {
+    return '<p class="mat-hist__empty jb-empty"><jb-bean class="jb-empty__bean" mood="' + mood + '" size="sm" decorative></jb-bean>';
+  }
+
   function escapeHtml(s) {
     if (s == null) return "";
     return String(s)
@@ -2007,8 +2013,8 @@
         + escapeHtml(tone || "drafted") + '</span>'
       + '<div class="case__doc-meta">LinkedIn note + email</div>'
       + '<div class="case__doc-qa" data-outreach-body>' + (body || (hit && hit.state === "none"
-        ? '<p class="mat-hist__empty">The note isn\u2019t on disk any more. Draft the letter again with the outreach note.</p>'
-        : '<p class="mat-hist__empty">Loading the note\u2026</p>')) + '</div>'
+        ? histEmpty("curious") + 'The note isn\u2019t on disk any more. Draft the letter again with the outreach note.</p>'
+        : histEmpty("sleepy") + 'Loading the note\u2026</p>')) + '</div>'
     + '</div>';
   }
 
@@ -2158,13 +2164,13 @@
     var panel = document.createElement("div");
     panel.className = "mat-hist";
     panel.setAttribute("data-hist-for", type);
-    panel.innerHTML = '<p class="mat-hist__empty">Loading versions\u2026</p>';
+    panel.innerHTML = histEmpty("sleepy") + 'Loading versions\u2026</p>';
     row.appendChild(panel);
     btn.setAttribute("aria-expanded", "true");
     fetchJson(materialsBase() + "/api/applications/" + encodeURIComponent(slug) + "/runs").then(function (body) {
       panel.innerHTML = mi.historyHtml(body && body.runs, type, { base: materialsBase(), rescore: true });
     }).catch(function (err) {
-      panel.innerHTML = '<p class="mat-hist__empty">' + escapeHtml("Couldn\u2019t load versions: " + ((err && err.message) || "unknown error")) + "</p>";
+      panel.innerHTML = histEmpty("curious") + escapeHtml("Couldn\u2019t load versions: " + ((err && err.message) || "unknown error")) + "</p>";
     });
   }
 
@@ -2222,12 +2228,12 @@
     var slug = section.getAttribute("data-slug") || "";
     var doc = btn.getAttribute("data-feature") || "resume";
     if (!a || !b || !out || !slug) return;
-    out.innerHTML = '<p class="mat-hist__empty">Comparing\u2026</p>';
+    out.innerHTML = histEmpty("sleepy") + 'Comparing\u2026</p>';
     fetchJson(materialsBase() + "/api/applications/" + encodeURIComponent(slug) + "/runs-diff?a="
       + encodeURIComponent(a.value) + "&b=" + encodeURIComponent(b.value) + "&doc=" + encodeURIComponent(doc))
       .then(function (diff) { out.innerHTML = mi.diffHtml(diff); })
       .catch(function (err) {
-        out.innerHTML = '<p class="mat-hist__empty">' + escapeHtml("Couldn\u2019t compare: " + ((err && err.message) || "unknown error")) + "</p>";
+        out.innerHTML = histEmpty("curious") + escapeHtml("Couldn\u2019t compare: " + ((err && err.message) || "unknown error")) + "</p>";
       });
   }
 

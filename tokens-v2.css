@@ -34,11 +34,15 @@
   --jb-paper-3:        #EFE8D6;
   --jb-surface:        var(--jb-paper);
   --jb-surface-raised: var(--jb-paper-2);
+  /* Generated-document previews (résumé, cover letter) are printed pages:
+     a fixed light sheet in both themes, never the theme's paper or the
+     system Canvas (which turns dark under color-scheme: dark). */
+  --jb-doc-sheet:      #FFFFFF;
 
   /* Lines */
   --jb-line:        #D6CDB8;
   --jb-line-soft:   #E8E1CF;
-  --jb-line-strong: rgba(0, 56, 81, 0.12);
+  --jb-line-strong: #BFB398;   /* a hairline one step darker than --jb-line (PAINT U) */
 
   /* Ink */
   --jb-ink:         #10242E;   /* 15.7:1 */
@@ -238,6 +242,10 @@
   --jb-shadow-pop:     3px 3px 0 rgba(var(--jb-shade), 0.95), inset 0 1px 0 var(--jb-gloss);
   --jb-shadow-lift:    5px 5px 0 rgba(var(--jb-shade), 0.95), inset 0 1px 0 var(--jb-gloss);
   --jb-shadow-pressed: 0 0 0 rgba(var(--jb-shade), 0), inset 0 1px 0 var(--jb-gloss);
+  /* Edge-only: chips, toggles, tabs, segmented controls, icon buttons and
+     badges carry the ink edge and no offset shadow. A real (transparent)
+     shadow rather than `none`, so it composes with --jb-shadow-focus. */
+  --jb-shadow-none:    0 0 0 0 transparent;
   --jb-shadow-float:   0 14px 36px rgba(var(--jb-shade), 0.24);
   --jb-shadow-inset:   inset 2px 2px 0 rgba(var(--jb-shade), 0.08);
   /* Legacy names, re-pointed so surfaces on them inherit the coat. */
@@ -314,7 +322,7 @@
   --jb-paper-3:        #163A4B;
   --jb-line:           #2C5568;
   --jb-line-soft:      #1F4354;
-  --jb-line-strong:    rgba(246, 241, 226, 0.14);
+  --jb-line-strong:    #3E6A7E;
 
   /* Ink */
   --jb-ink:            #F6F1E2;   /* 13.2:1 */

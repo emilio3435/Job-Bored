@@ -333,29 +333,54 @@
    full-viewport scrim, `pointer-events: auto`, z-index 100002, and
    `Run discovery now` unclickable underneath it for the whole sample
    (NEW-1, BLOCKER). The burst variant is the same DOM with the modal
-   taken out of it — no scrim, no blur, no hit testing, and a card that
-   sits at the top of the viewport instead of over the beat's actions.
+   taken out of it — no scrim, no blur, no hit testing.
+
+   PAINT U: the card sat at the top of the viewport and covered the
+   wizard's "Set up JobBored" title and its progress bar. It now floats
+   low, a compact strip with the bean beside the two lines, clear of the
+   wizard's head at every width.
    ============================================================ */
 .onboarding-celebration--burst {
   pointer-events: none;
   background: none;
   backdrop-filter: none;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: center;
-  padding-top: var(--space-6);
+  padding: 0 0 var(--jb-space-6);
 }
 
 /* Opaque on purpose: the burst sits ON the beat, and a translucent card
    let B6's own headline ghost through it on a 390 px screen. */
 .onboarding-celebration--burst .onboarding-celebration__card {
-  width: min(340px, calc(100vw - 2 * var(--space-5)));
-  padding: var(--space-3) var(--space-5) var(--space-4);
-  gap: var(--space-1);
+  width: min(420px, calc(100vw - 2 * var(--jb-space-4)));
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  justify-items: start;
+  column-gap: var(--jb-space-4);
+  row-gap: 0;
+  padding: var(--jb-space-3) var(--jb-space-5);
+  text-align: left;
   box-shadow: var(--jb-shadow-float);
 }
 
 .onboarding-celebration--burst .onboarding-celebration__mascot {
-  width: 72px;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 56px;
+}
+
+/* jb-bean sizes its SVG from the markup's size="148"; the strip wants a
+   small bean beside the lines. */
+.onboarding-celebration--burst .onboarding-celebration__mascot svg {
+  width: 56px;
+  height: 56px;
+}
+
+.onboarding-celebration--burst .onboarding-celebration__title,
+.onboarding-celebration--burst .onboarding-celebration__sub {
+  grid-column: 2;
+  margin: 0;
 }
 
 .onboarding-celebration--burst .onboarding-celebration__title {

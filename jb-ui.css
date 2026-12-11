@@ -425,7 +425,6 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
    action. Sits inside a region or card, so it carries no edge of its own. */
 .jb-empty {
   display: grid;
-  justify-items: center;
   gap: var(--jb-space-2);
   box-sizing: border-box;
   max-width: 36rem;
@@ -434,13 +433,18 @@ body.jb-v2 .jb-sticker[aria-busy="true"] > * { visibility: hidden; }
   text-align: center;
   color: var(--jb-ink-2);
 }
+/* Centring lives on the kit's own parts, not on the container: Chromium now
+   honours justify-items in block layout too, so a container-level
+   justify-items: center shrink-wrapped every child of a block host that
+   adds .jb-empty. Title and body stay full width, centred by text-align. */
+.jb-empty > :where(.jb-empty__bean, .jb-empty__action, jb-bean, button, a) { justify-self: center; }
 .jb-empty__bean { display: block; margin-bottom: var(--jb-space-1); line-height: 0; }
 .jb-empty__title {
   margin: 0;
   font: 700 var(--jb-type-title)/1.1 var(--jb-font-display);
   color: var(--jb-navy);
 }
-.jb-empty__body { margin: 0; max-width: 32rem; font-size: var(--jb-type-body); line-height: 1.5; color: var(--jb-ink-2); }
+.jb-empty__body { margin: 0 auto; max-width: 32rem; font-size: var(--jb-type-body); line-height: 1.5; color: var(--jb-ink-2); }
 .jb-empty__action { margin-top: var(--jb-space-2); }
 
 /* <jb-theme-switch> — Paper / Night shift / Match system (jb-theme.js).

@@ -204,9 +204,11 @@
   padding: 1px 7px;
   border-radius: var(--jb-radius-pill);
   border: 1px solid;
-  background: var(--jb-warn-tint);
-  border-color: var(--jb-warn);
-  color: var(--jb-warn);
+  /* The amber ink pair (PAINT U): amber text on its dark tint was
+     low-contrast in Night; the ink/soft pair reads in both themes. */
+  background: var(--jb-amber-soft);
+  border-color: var(--jb-amber-ink);
+  color: var(--jb-amber-ink);
   font-size: 9px;
   letter-spacing: 0.10em;
 }

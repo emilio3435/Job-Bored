@@ -341,6 +341,17 @@
   background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
 }
 
+/* Shadow hierarchy (lane U): "Save profile" is the tab's main action. The
+   logo row's "Add" and the details card's own save rest light. */
+.fp-brand-logos__add-row > .fp-btn--primary,
+.fp-btn--primary.jb-details-settings__save {
+  box-shadow: var(--jb-shadow-rest);
+}
+.fp-brand-logos__add-row > .fp-btn--primary:focus-visible,
+.fp-btn--primary.jb-details-settings__save:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
 .fp-btn--ghost {
   background: transparent;
   border-color: transparent;

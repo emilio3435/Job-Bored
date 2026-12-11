@@ -53,7 +53,7 @@ import { applyOps, deriveNodes } from "../server/materials-nodes.mjs";
 /* ------------------------------------------------------------------ */
 
 function parseArgs(argv) {
-  const out = { out: "", only: [], theme: "", widths: [1440, 390], list: false };
+  const out = { out: "", only: [], theme: "", widths: [1440, 390], list: false, focusAudit: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => {
@@ -68,6 +68,9 @@ function parseArgs(argv) {
     else if (arg === "--widths") {
       out.widths = next().split(",").map((s) => Number.parseInt(s, 10)).filter((n) => n > 0);
     } else if (arg === "--list") out.list = true;
+    else if (arg === "--focus-audit") out.focusAudit = true;
+    else if (arg === "--shadow-audit") out.shadowAudit = true;
+    else if (arg === "--button-audit") out.buttonAudit = true;
     else if (arg === "--help" || arg === "-h") out.help = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -621,6 +624,21 @@ const SURFACES = [
     },
   },
   {
+    // Opt-in (extra): not part of the default set, run with --only linkedin-capture.
+    id: "linkedin-capture",
+    extra: true,
+    async run(page, ctx) {
+      await bootSignedIn(page, ctx);
+      await page.evaluate(() => {
+        const modal = document.getElementById("linkedInCaptureModal");
+        if (modal) modal.style.display = "flex";
+      });
+      await page.locator("#linkedInCaptureModal .profile-modal--capture").waitFor({ state: "visible" });
+      await settle(page);
+      return { fullPage: false };
+    },
+  },
+  {
     id: "legal-privacy",
     async run(page, ctx) {
       await installHermeticNetworkFence(page, { baseUrl: ctx.baseUrl });
@@ -696,6 +714,95 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * --focus-audit: after the shot, give every visible control keyboard focus
+ * and report the ones whose :focus-visible state draws no ring (no outline of
+ * 2px or more and no box-shadow that differs from the resting one).
+ */
+async function auditFocusRings(page) {
+  await page.keyboard.press("Tab").catch(() => {});
+  return page.evaluate(() => {
+    const sel = 'button, [role="button"], [role="tab"], [role="switch"], a[href], summary, input[type="checkbox"], input[type="radio"], select';
+    const seen = new Set();
+    const misses = [];
+    let checked = 0;
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.getClientRects().length || el.closest("[hidden], [inert]")) continue;
+      if (document.activeElement === el) el.blur();
+      const cs0 = window.getComputedStyle(el);
+      if (cs0.visibility === "hidden" || cs0.display === "none") continue;
+      if (el.disabled || el.tabIndex < 0 && !el.matches("[role=tab]")) continue;
+      const rest = { shadow: cs0.boxShadow };
+      el.focus({ preventScroll: true });
+      if (document.activeElement !== el) continue;
+      const cs = window.getComputedStyle(el);
+      const fv = el.matches(":focus-visible");
+      const outline = cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) >= 2;
+      const shadow = cs.boxShadow !== "none" && cs.boxShadow !== rest.shadow;
+      checked += 1;
+      if (fv && (outline || shadow)) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+      const key = el.tagName.toLowerCase() + (cls ? "." + cls : "");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      misses.push({ key, text: (el.textContent || el.getAttribute("aria-label") || "").trim().slice(0, 40), fv });
+    }
+    document.activeElement?.blur?.();
+    return { checked, misses };
+  });
+}
+
+/**
+ * --shadow-audit: list the visible elements that rest with the solid pop
+ * shadow (a hard 3px offset at .95 alpha), grouped by their nearest
+ * container, so a group with two main actions stands out.
+ */
+async function auditPopShadows(page) {
+  return page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll("body *")) {
+      if (!el.getClientRects().length) continue;
+      const cs = window.getComputedStyle(el);
+      if (cs.visibility === "hidden") continue;
+      if (!/0\.95\)\s+[35]px\s+[35]px\s+0px/.test(cs.boxShadow)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+      const parent = el.parentElement;
+      const pcls = parent && typeof parent.className === "string" ? parent.className.trim().split(/\s+/)[0] : "";
+      out.push({ key: el.tagName.toLowerCase() + (cls ? "." + cls : ""), text: (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30), group: (parent ? parent.tagName.toLowerCase() : "") + (pcls ? "." + pcls : "") });
+    }
+    return out;
+  });
+}
+
+/**
+ * --button-audit: the height, corner radius and font of every visible
+ * button, so a button that drifted off the kit's sizes stands out.
+ */
+async function auditButtons(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const sel = "button, [role='button'], a.jb-btn, .btn, input[type='button'], input[type='submit']";
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.getClientRects().length) continue;
+      const cs = window.getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none") continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
+      out.push({
+        key: el.tagName.toLowerCase() + (cls ? "." + cls : ""),
+        text: (el.textContent || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 24),
+        h: Math.round(r.height),
+        radius: cs.borderTopLeftRadius,
+        font: cs.fontSize + " " + cs.fontWeight + " " + cs.fontFamily.split(",")[0].replace(/"/g, ""),
+      });
+    }
+    return out;
+  });
+}
+
 async function captureOne(browser, surface, width, opts) {
   const viewport = { width, height: HEIGHTS[width] || 900 };
   const context = await browser.newContext({
@@ -742,7 +849,10 @@ async function captureOne(browser, surface, width, opts) {
       await page.screenshot({ ...shotOpts, fullPage: result.fullPage !== false });
     }
     const notes = [result.note, pageErrors.length ? `page errors: ${pageErrors.join(" | ")}` : ""].filter(Boolean);
-    return { id: surface.id, width, file, ok: true, note: notes.join("; ") };
+    const focus = opts.focusAudit ? await auditFocusRings(page) : undefined;
+    const pops = opts.shadowAudit ? await auditPopShadows(page) : undefined;
+    const buttons = opts.buttonAudit ? await auditButtons(page) : undefined;
+    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}), ...(pops ? { pops } : {}), ...(buttons ? { buttons } : {}) };
   } catch (err) {
     const msg = String(err && err.message ? err.message : err).split("\n")[0].slice(0, 300);
     return { id: surface.id, width, file: null, ok: false, note: msg };
@@ -774,7 +884,7 @@ async function main() {
   }
   const out = resolve(process.cwd(), args.out);
   mkdirSync(out, { recursive: true });
-  const surfaces = SURFACES.filter((s) => selected(s.id, args.only));
+  const surfaces = SURFACES.filter((s) => selected(s.id, args.only) && (!s.extra || args.only.includes(s.id)));
   if (!surfaces.length) {
     console.error(`no surface matches --only ${args.only.join(",")} (try --list)`);
     process.exit(2);
@@ -788,7 +898,7 @@ async function main() {
     const ctx = { baseUrl: app.baseUrl, scribeModel: scribeModel() };
     for (const width of args.widths) {
       for (const surface of surfaces) {
-        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx });
+        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit, shadowAudit: args.shadowAudit, buttonAudit: args.buttonAudit });
         shots.push(shot);
         console.log(`${shot.ok ? "ok  " : "FAIL"} ${String(width).padStart(4)} ${surface.id}${shot.ok ? "" : `  ${shot.note}`}`);
       }
