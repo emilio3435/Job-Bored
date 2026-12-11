@@ -133,33 +133,54 @@ body.jb-v2 [data-region="role"] .case--workflow .case__work-terms li::before {
 body.jb-v2 [data-region="role"] .case--workflow .case__work-terms li[data-term="pay"]::before { background: var(--jb-mint-deep); border-radius: 50%; }
 body.jb-v2 [data-region="role"] .case--workflow .case__work-terms li[data-term="date"]::before { background: var(--jb-amber); }
 
-/* The one next action. */
+/* The status and next move share the same color cue, with the stage always named. */
 body.jb-v2 [data-region="role"] .case--workflow .case__next {
+  --wf-status: var(--jb-navy);
+  --wf-status-tint: var(--jb-info-tint);
+  --wf-status-ink: var(--jb-navy);
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 6px;
-  padding: var(--jb-space-4);
-  border: 1px solid var(--wf-line);
+  gap: 8px;
+  padding: var(--jb-space-4) var(--jb-space-5);
+  border: 1px solid color-mix(in srgb, var(--wf-status) 36%, var(--wf-paper));
+  border-inline-start: 4px solid var(--wf-status);
   border-radius: var(--jb-radius-md);
-  background: var(--wf-cream);
+  background: var(--wf-status-tint);
 }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage-line { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; }
+body.jb-v2 [data-region="role"] .case--workflow[data-workflow-stage="researching"] .case__next {
+  --wf-status: var(--jb-stage-researching); --wf-status-tint: var(--jb-violet-soft); --wf-status-ink: var(--jb-violet-ink);
+}
+body.jb-v2 [data-region="role"] .case--workflow[data-workflow-stage="applied"] .case__next {
+  --wf-status: var(--jb-stage-applied); --wf-status-tint: var(--jb-amber-soft); --wf-status-ink: var(--jb-warn);
+}
+body.jb-v2 [data-region="role"] .case--workflow[data-workflow-stage="phone-screen"] .case__next {
+  --wf-status: var(--jb-stage-phone); --wf-status-tint: color-mix(in srgb, var(--jb-stage-phone) 12%, var(--wf-paper)); --wf-status-ink: var(--jb-navy);
+}
+body.jb-v2 [data-region="role"] .case--workflow:is([data-workflow-stage="interviewing"], [data-workflow-stage="offer"]) .case__next {
+  --wf-status: var(--jb-mint-deep); --wf-status-tint: var(--jb-mint-soft); --wf-status-ink: var(--jb-green-ink);
+}
+body.jb-v2 [data-region="role"] .case--workflow[data-workflow-stage="rejected"] .case__next {
+  --wf-status: var(--jb-err); --wf-status-tint: color-mix(in srgb, var(--jb-err) 7%, var(--wf-paper)); --wf-status-ink: var(--jb-err);
+}
+body.jb-v2 [data-region="role"] .case--workflow:is([data-workflow-stage="passed"], [data-workflow-stage="expired"], [data-workflow-stage="dismissed"]) .case__next {
+  --wf-status: var(--jb-stage-passed); --wf-status-tint: var(--wf-cream); --wf-status-ink: var(--wf-ink-2);
+}
+body.jb-v2 [data-region="role"] .case--workflow .case__stage-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 4px; }
 body.jb-v2 [data-region="role"] .case--workflow :is(.case__stage, .case__decision-tag) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border-radius: var(--jb-radius-pill);
-  font: 600 var(--jb-type-small)/1.5 var(--jb-font-body);
-  background: var(--wf-cream-2);
-  color: var(--wf-ink-2);
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 3px 10px; border-radius: var(--jb-radius-pill);
+  font: 650 var(--jb-type-small)/1.45 var(--jb-font-body);
+  background: var(--wf-cream-2); color: var(--wf-ink-2);
 }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--jb-stage-new); }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage[data-stage="researching"] { background: var(--jb-violet-soft); color: var(--jb-violet-ink); }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage[data-stage="researching"]::before { background: var(--jb-stage-researching); }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage[data-stage="applying"] { background: var(--jb-amber-soft); color: var(--jb-warn); }
-body.jb-v2 [data-region="role"] .case--workflow .case__stage[data-stage="applying"]::before { background: var(--jb-amber); }
+body.jb-v2 [data-region="role"] .case--workflow .case__stage {
+  padding: 4px 11px; color: var(--wf-status-ink); background: var(--wf-paper);
+  border: 1px solid color-mix(in srgb, var(--wf-status) 50%, var(--wf-paper));
+  font-size: 1.02rem; font-weight: 750;
+}
+body.jb-v2 [data-region="role"] .case--workflow .case__stage::before {
+  content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--wf-status);
+}
 body.jb-v2 [data-region="role"] .case--workflow .case__decision-tag[data-decision="apply"] { background: var(--jb-ok-tint); color: var(--jb-ok); }
 body.jb-v2 [data-region="role"] .case--workflow .case__decision-tag[data-decision="hold"] { background: var(--jb-warn-tint); color: var(--jb-warn); }
 body.jb-v2 [data-region="role"] .case--workflow .case__decision-tag[data-decision="pass"] { background: var(--jb-paper-3); color: var(--jb-ink-2); }
@@ -175,7 +196,7 @@ body.jb-v2 [data-region="role"] .case--workflow .case__pairs-head span {
 body.jb-v2 [data-region="role"] .case--workflow .case__next-copy {
   margin: 0 0 var(--jb-space-2);
   color: var(--wf-ink);
-  font: 600 var(--jb-type-body)/1.4 var(--jb-font-body);
+  font: 700 clamp(0.98rem, 1.25vw, 1.12rem)/1.36 var(--jb-font-body);
 }
 body.jb-v2 [data-region="role"] .case--workflow .case__next .case__btn { width: 100%; }
 body.jb-v2 [data-region="role"] .case--workflow .case__hint:empty { display: none; }

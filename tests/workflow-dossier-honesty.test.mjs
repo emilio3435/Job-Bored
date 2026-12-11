@@ -176,7 +176,7 @@ describe("workflow dossier says only what its data establishes", () => {
     for (const stage of ["applied", "passed"]) {
       const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, { state: "unavailable", label: "", detail: "", checkedAt: "" }, { stage }));
       const next = html.match(/class="case__next"[\s\S]*?<\/header>/)[0];
-      assert.match(next, /data-case-tab="notes">Open notes/, stage);
+      assert.match(next, stage === "applied" ? /data-case-notes data-case-note-field="followupAt">Set follow-up/ : /data-case-notes>Open notes/, stage);
       assert.doesNotMatch(next, /Open posting/, stage);
     }
   });
@@ -382,5 +382,28 @@ describe("workflow dossier says only what its data establishes", () => {
     WIN.JBRoleWorkflow = { clearFailures: (key, id) => { cleared = [key, id]; return { ok: true, cleared: 1 }; } };
     Case.handleWorkflowClick({ querySelector: () => null }, { getAttribute: (name) => name === "data-action-id" ? "a-1" : null, closest: () => null, disabled: false }, "clear-failed", "job-1");
     assert.deepEqual(cleared, ["job-1", "a-1"], "B45: only the shown failure is dismissed");
+  });
+});
+
+describe("dossier work area", () => {
+  it("keeps notes and history available only in their own tab", () => {
+    const html = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }, undefined, {
+      stage: "applied", appliedAt: "2026-12-08", notes: { body: "Ask about the analytics team.", editedAt: "" },
+    }));
+    assert.match(html, /data-stage="applied">Applied<\/span>/);
+    assert.match(html, /Watch for a reply\. Set a follow-up date/);
+    assert.match(html, /data-case-notes data-case-note-field="followupAt">Set follow-up/);
+    assert.doesNotMatch(html, /case__dossier-rail|data-case-page="application"/);
+    assert.match(html, /data-case-tab="notes"[^>]*><span class="case__tab-label">Notes &amp; history/);
+    assert.match(html, /data-case-page="notes" hidden>[\s\S]*?Ask about the analytics team\./);
+    assert.equal((html.match(/data-action="notes"/g) || []).length, 1);
+  });
+
+  it("keeps application prep for a role in progress and keeps receipt details after submission", () => {
+    const active = render(model({ role: { dossier: ready(), jobs: {} }, transport: {} }));
+    assert.match(active, /data-case-tab="application"[^>]*><span class="case__tab-label">Application prep</);
+    const applied = render(model({ role: { dossier: ready(), receipt: { id: "saved", confirmedAt: "2026-12-08", status: "recorded", files: [] }, jobs: {} }, transport: {} }, undefined, { stage: "applied" }));
+    assert.match(applied, /data-case-tab="application"[^>]*><span class="case__tab-label">Submission details</);
+    assert.doesNotMatch(applied, /class="case__tab-label">Application prep/);
   });
 });

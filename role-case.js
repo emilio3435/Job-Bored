@@ -783,8 +783,19 @@
   function wfNext(m, s) {
     var tab = function (target, label, extra) { return '<button type="button" class="case__btn case__btn--primary" data-case-tab="' + target + '"' + (extra || "") + ">" + esc(label) + "</button>"; };
     if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
-    if (s.receipt) return { copy: "Submitted. Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
-    if (!s.active) return { copy: m.stage.terminal ? "This role is closed. Its history stays in your notes." : "Track replies and follow-ups in your notes.", action: tab("notes", "Open notes") };
+    var notes = function (label, field) {
+      return '<button type="button" class="case__btn case__btn--primary" data-case-notes' + (field ? ' data-case-note-field="' + attr(field) + '"' : "") + '>' + esc(label) + "</button>";
+    };
+    var people = m.moves && m.moves.people || {};
+    var status = m.stage.current;
+    if (status === "applied") {
+      if (people.replied === "Yes") return { copy: "Review the employer’s reply and record what happens next.", action: notes("Open notes") };
+      var followUp = dateWords(people.followUpAt);
+      return { copy: followUp ? "Follow up " + followUp + " if you haven’t heard back." : "Watch for a reply. Set a follow-up date so this doesn’t get lost.", action: notes(followUp ? "Open notes" : "Set follow-up", "followupAt") };
+    }
+    if (status === "phone-screen" || status === "interviewing") return { copy: "Capture the time, who you’ll meet, and what you want to ask.", action: notes("Add interview notes") };
+    if (status === "offer") return { copy: "Write down the terms, response deadline, and anything you want to negotiate.", action: notes("Review offer notes") };
+    if (!s.active) return { copy: status === "expired" ? "The posting expired. Keep the record for reference." : m.stage.terminal ? "This role is closed. Your notes and history stay on file." : "Track replies and follow-ups in your notes.", action: notes("Open notes") };
     if (s.applying) {
       var handoff = s.appView && s.appView.handoff || {};
       if (s.preparing) return { copy: "Checking the application form and documents.", action: tab("application", "View checks") };
@@ -822,7 +833,9 @@
 
   function wfHeader(m, s, stageKey) {
     var id = m.identity;
-    var stageLabel = { new: "Discovered", researching: "Researching", applying: "Applying" }[stageKey] || m.stage.label || stageKey;
+    var stageLabel = { new: "Discovered", researching: "Researching", applying: "Applying", applied: "Applied",
+      "phone-screen": "Phone Screen", interviewing: "Interviewing", offer: "Offer", rejected: "Rejected",
+      passed: "Passed", expired: "Expired" }[stageKey] || m.stage.label || stageKey;
     var closes = s.facts.closesAt && !(previewFixture() && s.facts.closesAt === "2099-12-31") ? dateWords(s.facts.closesAt) : "";
     var terms = [
       ["type", employmentWords(s.facts.employmentType || id.employment)],
@@ -841,7 +854,7 @@
           return '<li data-term="' + t[0] + '">' + esc(t[1]) + "</li>";
         }).join("") + "</ul>" : "") +
       "</div>" +
-      '<div class="case__next" role="group" aria-label="Next step">' +
+      '<div class="case__next" role="group" aria-label="Status and next step">' +
         '<p class="case__stage-line"><span class="case__stage" data-stage="' + attr(stageKey) + '">' + esc(stageLabel) + "</span>" +
           (s.decision && DECISION_WORDS[s.decision] && stageKey !== "applying" ? '<span class="case__decision-tag" data-decision="' + attr(s.decision) + '">' + esc(DECISION_WORDS[s.decision]) + "</span>" : "") + "</p>" +
         '<p class="case__next-k">Next step</p><p class="case__next-copy">' + esc(next.copy) + "</p>" + next.action +
@@ -1743,14 +1756,14 @@
     var applying = Boolean(role.receipt ||
       (model.workflow.transport && model.workflow.transport.preparing && model.stage.current === "researching"));
     var currentStage = applying && !role.receipt ? "applying" : model.stage.current;
-    var phase = applying ? "application" : role.packet ? "drafts" : "posting";
+    var phase = applying && !role.receipt ? "application" : role.packet ? "drafts" : "posting";
     var sections = [
       ["posting", "Posting", wfPosting(model, s)],
       ["fit", "Fit & evidence", wfFit(model, s)],
       ["drafts", "Résumé & letter", wfMaterials(model, s)],
-      ["application", "Application prep", wfApplication(model, s)],
-      ["notes", "Notes & history", wfNotes(model)],
     ];
+    if (role.receipt || s.active) sections.push(["application", role.receipt ? "Submission details" : "Application prep", wfApplication(model, s)]);
+    sections.push(["notes", "Notes & history", wfNotes(model)]);
     return '<div class="case case--workflow" data-workflow-stage="' + attr(currentStage) + '" data-case-phase="' + phase + '">' + wfHeader(model, s, currentStage) +
       '<nav class="case__work-nav" aria-label="Dossier sections">' + sections.map(function (entry) {
         return '<button type="button" data-case-tab="' + entry[0] + '"><span class="case__tab-label">' + esc(entry[1]) + "</span>" + tabMark(entry[0], model, s) + "</button>";
@@ -1765,6 +1778,8 @@
     var owner = mount.closest('[data-region="role"]') || mount;
     var previous = owner.__workflowPage;
     function select(target, focus) {
+      var panels = page.querySelectorAll("[data-case-page]");
+      if (!Array.from(panels).some(function (panel) { return panel.dataset.casePage === target; })) target = phase;
       owner.__workflowPage = { jobKey: jobKey, phase: phase, target: target };
       page.querySelectorAll("[data-case-page]").forEach(function (panel) {
         panel.hidden = panel.dataset.casePage !== target;
@@ -1775,8 +1790,10 @@
       });
       if (focus) {
         var selected = page.querySelector('.case__work-nav [aria-current="page"]');
-        selected.focus({ preventScroll: true });
-        if (focus === "jump") selected.scrollIntoView({ block: "nearest" });
+        if (selected) {
+          selected.focus({ preventScroll: true });
+          if (focus === "jump") selected.scrollIntoView({ block: "nearest" });
+        }
       }
     }
     select(previous && previous.jobKey === jobKey && previous.phase === phase ? previous.target : phase);
@@ -1811,6 +1828,19 @@
           if (first) first.focus({ preventScroll: false });
           else if (!open) toggle.focus();
         }
+        return;
+      }
+      var jumpNotes = event.target.closest("[data-case-notes]");
+      if (jumpNotes) {
+        select("notes", true);
+        var rail = page.querySelector('[data-case-page="notes"]');
+        var followup = jumpNotes.getAttribute("data-case-note-field") === "followupAt";
+        var notes = rail && rail.querySelector(followup ? '[data-field="followupAt"]' : '[data-action="notes"]');
+        if (notes && followup) {
+          var contact = notes.closest("details");
+          if (contact) contact.open = true;
+        }
+        if (notes) notes.focus();
         return;
       }
       var button = event.target.closest("[data-case-tab]");
