@@ -2336,6 +2336,9 @@ body.jb-v2 .expired-review-item__link {
 }
 /* Icon buttons: ink edge only */
 .profile-match-modal__close { box-shadow: none; }
+/* One link per expired row: a row action rests; the card's Run is the
+   group's main action (lane U, shadow hierarchy). */
+.expired-review-item__link { box-shadow: var(--jb-shadow-rest); }
 .btn-empty-cta:hover,
 .btn-doc-primary:hover,
 .expired-review-item__link:hover {

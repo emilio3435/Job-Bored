@@ -474,7 +474,7 @@ body.jb-v2 [data-region="pipeline"] .pipe-url-modal__primary {
 body.jb-v2 [data-region="pipeline"] .pipe-url-modal__secondary {
   background: var(--jb-paper);
   color: var(--jb-navy);
-  box-shadow: none;
+  box-shadow: var(--jb-shadow-rest);
 }
 
 body.jb-v2 [data-region="pipeline"] .pipe-url-modal__primary {

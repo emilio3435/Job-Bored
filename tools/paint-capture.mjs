@@ -69,6 +69,7 @@ function parseArgs(argv) {
       out.widths = next().split(",").map((s) => Number.parseInt(s, 10)).filter((n) => n > 0);
     } else if (arg === "--list") out.list = true;
     else if (arg === "--focus-audit") out.focusAudit = true;
+    else if (arg === "--shadow-audit") out.shadowAudit = true;
     else if (arg === "--help" || arg === "-h") out.help = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -735,6 +736,30 @@ async function auditFocusRings(page) {
   });
 }
 
+/**
+ * --shadow-audit: list the visible elements that rest with the solid pop
+ * shadow (a hard 3px offset at .95 alpha), grouped by their nearest
+ * container, so a group with two main actions stands out.
+ */
+async function auditPopShadows(page) {
+  return page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll("body *")) {
+      if (!el.getClientRects().length) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden") continue;
+      if (!/0\.95\)\s+[35]px\s+[35]px\s+0px/.test(cs.boxShadow)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 3).join(".") : "";
+      const parent = el.parentElement;
+      const pcls = parent && typeof parent.className === "string" ? parent.className.trim().split(/\s+/)[0] : "";
+      out.push({ key: el.tagName.toLowerCase() + (cls ? "." + cls : ""), text: (el.textContent || "").trim().replace(/\s+/g, " ").slice(0, 30), group: (parent ? parent.tagName.toLowerCase() : "") + (pcls ? "." + pcls : "") });
+    }
+    return out;
+  });
+}
+
 async function captureOne(browser, surface, width, opts) {
   const viewport = { width, height: HEIGHTS[width] || 900 };
   const context = await browser.newContext({
@@ -782,7 +807,8 @@ async function captureOne(browser, surface, width, opts) {
     }
     const notes = [result.note, pageErrors.length ? `page errors: ${pageErrors.join(" | ")}` : ""].filter(Boolean);
     const focus = opts.focusAudit ? await auditFocusRings(page) : undefined;
-    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}) };
+    const pops = opts.shadowAudit ? await auditPopShadows(page) : undefined;
+    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}), ...(pops ? { pops } : {}) };
   } catch (err) {
     const msg = String(err && err.message ? err.message : err).split("\n")[0].slice(0, 300);
     return { id: surface.id, width, file: null, ok: false, note: msg };
@@ -828,7 +854,7 @@ async function main() {
     const ctx = { baseUrl: app.baseUrl, scribeModel: scribeModel() };
     for (const width of args.widths) {
       for (const surface of surfaces) {
-        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit });
+        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit, shadowAudit: args.shadowAudit });
         shots.push(shot);
         console.log(`${shot.ok ? "ok  " : "FAIL"} ${String(width).padStart(4)} ${surface.id}${shot.ok ? "" : `  ${shot.note}`}`);
       }

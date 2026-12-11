@@ -324,6 +324,15 @@
   outline-offset: 2px;
 }
 
+/* Shadow hierarchy (lane U): "Run now" repeats on every hunt row, so it
+   rests; the drawer's "Run discovery" is the one main action. */
+.hunts-item__actions .hunts-btn.btn-modal-primary {
+  box-shadow: var(--jb-shadow-rest);
+}
+.hunts-item__actions .hunts-btn.btn-modal-primary:hover:not(:disabled) {
+  box-shadow: var(--jb-shadow-pop);
+}
+
 /* ---- one-off searches ---- */
 
 .hunts-oneoffs[hidden] {
