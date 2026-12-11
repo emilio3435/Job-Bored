@@ -4,11 +4,18 @@ name: PR lint
 # status check (wire it into branch protection alongside the required jobs in
 # ci.yml: contract-tests, test, lint, audit:prod, coverage).
 on:
-  pull_request_target:
+  # pull_request, not pull_request_target: GitHub blocks pull_request_target
+  # on public repositories by default, so the workflow failed at startup and
+  # never reported this required check. The job only reads the PR title, so
+  # the read-only token a pull_request run gets is enough.
+  pull_request:
     # synchronize is required: pr-lint is a required status check, so every
     # new head SHA must report it. opened/edited/reopened alone leaves later
     # pushes sitting on "Expected — Waiting for status to be reported".
     types: [opened, edited, reopened, synchronize]
+
+permissions:
+  pull-requests: read
 
 jobs:
   pr-lint:
