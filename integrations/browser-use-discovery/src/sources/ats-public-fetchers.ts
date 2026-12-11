@@ -337,6 +337,15 @@ const COMPENSATION_INTERVALS: Array<[RegExp, string]> = [
   [/^(?:per )?(?:1 )?(?:hour|hr|hourly)(?: salary| wage)?$/, " / hour"],
 ];
 
+function currencyMinorDigits(currency: string): number {
+  try {
+    return new Intl.NumberFormat("en-US", { style: "currency", currency })
+      .resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+
 function compensationAmount(value: number, currency: string, fractionDigits: number): string {
   const options = { minimumFractionDigits: fractionDigits, maximumFractionDigits: fractionDigits };
   try {
@@ -351,7 +360,7 @@ function compensationAmount(value: number, currency: string, fractionDigits: num
 
 /**
  * Format a structured pay range from an ATS posting, e.g. "$135,000–$180,000",
- * "$20.05–$20.45 / hour" or "PLN 10,000–12,000 / month". Returns "" unless a
+ * "$20.05–$20.45 / hour" or "PLN 10,000–PLN 12,000 / month". Returns "" unless a
  * currency and at least one positive amount are present, and "" for a stated
  * period it does not know (e.g. Lever "one-time"). Cents are kept when any
  * amount has them; a year carries no suffix.
@@ -380,8 +389,12 @@ export function formatCompensationRange(input: {
     if (!known) return "";
     suffix = known[1];
   }
-  const hasCents = [low, high].some((value) => Math.round(value * 100) % 100 !== 0);
-  const digits = hasCents ? 2 : 0;
+  // Minor units follow the currency (2 for USD, 3 for KWD/BHD/JOD/OMR/TND)
+  // and are shown only when an amount has them.
+  const minorDigits = currencyMinorDigits(currency);
+  const scale = 10 ** minorDigits;
+  const hasMinor = [low, high].some((value) => Math.round(value * scale) % scale !== 0);
+  const digits = hasMinor ? minorDigits : 0;
   const range =
     low === high || high < low
       ? compensationAmount(low, currency, digits)

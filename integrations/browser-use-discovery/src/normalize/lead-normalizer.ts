@@ -32,7 +32,6 @@ import {
   scoreListingForProfile,
   type ProfileAwareScoreResult,
 } from "./profile-aware-scorer.ts";
-import { buildJobSummary } from "./job-summary.ts";
 import type {
   LlmFitScoreResult,
   PreFilterResult,
@@ -480,8 +479,6 @@ export async function normalizeLeadWithDiagnostics(
       followUpDate: "",
       talkingPoints,
       logoUrl,
-      // The raw description keeps its line breaks, so headings can be skipped.
-      summary: buildJobSummary(rawListing.descriptionText || ""),
       discoveredAt,
       approvalStatus: "",
       metadata: {

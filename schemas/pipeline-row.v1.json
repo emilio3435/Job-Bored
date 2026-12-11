@@ -39,8 +39,7 @@
     "Work Mode",
     "Scorer",
     "Last Seen",
-    "Possible Duplicate",
-    "Summary"
+    "Possible Duplicate"
   ],
   "columns": [
     {
@@ -307,16 +306,6 @@
       "description": "Set when discovery appended this row although it looks like another row (same company, title and location) without a matching URL or job id: holds that row's Link. Clear it to dismiss the flag; re-discovery never changes it.",
       "sheetIndex": 28,
       "discoveryMerge": "preserve",
-      "optionalColumn": true
-    },
-    {
-      "id": "summary",
-      "letter": "AD",
-      "headerLabel": "Summary",
-      "type": "string",
-      "description": "One plain-text line (at most 160 characters) drawn from the posting's job description, for scanning the board. Discovery fills an empty cell and never replaces a filled one.",
-      "sheetIndex": 29,
-      "discoveryMerge": "fillIfEmpty",
       "optionalColumn": true
     }
   ]

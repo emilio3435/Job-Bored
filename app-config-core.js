@@ -271,9 +271,8 @@
     "Scorer",
     "Last Seen",
     "Possible Duplicate",
-    "Summary",
   ];
-  // Column letter for a 1-based column number: 26 -> "Z", 30 -> "AD".
+  // Column letter for a 1-based column number: 26 -> "Z", 29 -> "AC".
   function columnLetter(columnNumber) {
     let n = columnNumber;
     let out = "";

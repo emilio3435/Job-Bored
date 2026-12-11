@@ -1,6 +1,6 @@
-// Sheets whose grid ends before the newest optional columns (an A–AC sheet
-// from before Summary, or an A–Y sheet from before Work Mode) keep working:
-// readers stop at the columns they use, and the writer reads what fits.
+// An A–Y Sheet (from before Work Mode) keeps working: the patcher and the
+// expired-job cleanup read only through Y, and the discovery writer reads the
+// header that fits before growing the grid.
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -70,23 +70,23 @@ function row(width: number, cells: Record<number, string>): string[] {
   return out;
 }
 
-test("B2: the patcher marks a role Applied on a 29-column (A–AC) grid", async () => {
+test("the patcher marks a role Applied on a 25-column (A–Y) grid", async () => {
   const { sheet, fetchImpl } = gridSheet([
-    PIPELINE_HEADER_ROW.slice(0, 29),
-    row(29, { 1: "Engineer", 2: "Acme", 4: URL_1, 12: "New" }),
-  ], 29);
+    PIPELINE_HEADER_ROW.slice(0, 25),
+    row(25, { 1: "Engineer", 2: "Acme", 4: URL_1, 12: "New" }),
+  ], 25);
   const patcher = createPipelinePatcher(runtimeConfig, { fetchImpl, now: () => NOW });
   const result = await patcher.patch("sheet_1", { job: { url: URL_1 }, fields: { stage: "Applied" } });
   assert.equal(result.matched, true);
   assert.equal(sheet.tabs.get("Pipeline")![1][PIPELINE_COL.status], "Applied");
 });
 
-test("B2: expired-job cleanup runs on a 29-column (A–AC) grid", async () => {
+test("expired-job cleanup runs on a 25-column (A–Y) grid", async () => {
   const link = "https://x.example/jobs/1";
   const { fetchImpl } = gridSheet([
-    PIPELINE_HEADER_ROW.slice(0, 29),
-    row(29, { 1: "X", 2: "Xco", 4: link, 12: "New" }),
-  ], 29);
+    PIPELINE_HEADER_ROW.slice(0, 25),
+    row(25, { 1: "X", 2: "Xco", 4: link, 12: "New" }),
+  ], 25);
   const result = await runExpiredJobCleanup({
     sheetId: "sheet_1",
     runtimeConfig,
@@ -95,41 +95,17 @@ test("B2: expired-job cleanup runs on a 29-column (A–AC) grid", async () => {
   assert.equal(result.results.length, 1);
 });
 
-test("B2: the discovery writer handles a 25-column (A–Y) grid: grows it and adds Work Mode", async () => {
+test("the discovery writer handles a 25-column (A–Y) grid: grows it and adds Work Mode", async () => {
   const { sheet, fetchImpl, columns } = gridSheet([PIPELINE_HEADER_ROW.slice(0, 25)], 25);
   const writer = createPipelineWriter(runtimeConfig, { fetchImpl, now: () => NOW, retries: 0 });
   const result = await writer.write("sheet_1", [lead({})]);
   assert.equal(result.appended, 1);
-  assert.ok(columns() >= 30);
-  const rows = sheet.tabs.get("Pipeline")!;
-  assert.equal(rows[0][PIPELINE_COL.workMode], "Work Mode");
-  assert.equal(rows[0][PIPELINE_COL.summary], "Summary");
+  assert.equal(columns(), PIPELINE_HEADER_ROW.length, "grown to A–AC, no further");
+  assert.equal(sheet.tabs.get("Pipeline")![0][PIPELINE_COL.workMode], "Work Mode");
 });
 
-test("B2: an A–Y grid that cannot grow fails loudly at the header upgrade, not with a read error", async () => {
+test("an A–Y grid that cannot grow fails loudly at the header upgrade, not with a read error", async () => {
   const { fetchImpl } = gridSheet([PIPELINE_HEADER_ROW.slice(0, 25)], 25, { growStatus: 403 });
   const writer = createPipelineWriter(runtimeConfig, { fetchImpl, now: () => NOW, retries: 0 });
   await assert.rejects(writer.write("sheet_1", [lead({})]), /header grid upgrade/);
-});
-
-test("B3: on an A–AC grid that cannot grow, AA Scorer is still kept with the new Fit Score", async () => {
-  const { sheet, fetchImpl } = gridSheet([
-    PIPELINE_HEADER_ROW.slice(0, 29),
-    row(29, {
-      0: "2026-12-01", 1: "Engineer", 2: "Acme", 3: "Remote", 4: URL_1, 5: "Greenhouse",
-      7: "5", 10: "old heuristic reasons", 12: "New", 26: "heuristic",
-    }),
-  ], 29, { growStatus: 403 });
-  const writer = createPipelineWriter(runtimeConfig, { fetchImpl, now: () => NOW, retries: 0 });
-  const result = await writer.write("sheet_1", [
-    lead({ fitScore: 9, fitAssessment: "LLM reasons", scorer: "llm:gemini-flash", summary: "A summary." }),
-  ]);
-  assert.equal(result.updated, 1);
-  const updated = sheet.tabs.get("Pipeline")![1];
-  assert.equal(updated[PIPELINE_COL.fitScore], "9");
-  assert.equal(updated[PIPELINE_COL.fitAssessment], "LLM reasons");
-  assert.equal(updated[PIPELINE_COL.scorer], "llm:gemini-flash");
-  assert.equal(updated[PIPELINE_COL.summary] || "", "", "AD does not exist on this grid");
-  assert.ok(result.warnings.some((w) => /AD Summary/.test(w)), result.warnings.join(" | "));
-  assert.equal(result.warnings.some((w) => /AA Scorer/.test(w)), false);
 });

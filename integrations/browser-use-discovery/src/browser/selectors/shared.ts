@@ -55,14 +55,21 @@ const WHOLE_PERIOD_PAY = new RegExp(
   String.raw`^${AMOUNT}(?:\s*(?:[-–—]|to)\s*${AMOUNT})?\s+(?:an?|per)\s+(?:hour|day|week|month|year)$`,
   "i",
 );
-// An ISO currency code before an amount ("PLN 10,000"), as structured ATS
-// pay is formatted for currencies without a listed symbol.
-const ISO_CODE_AMOUNT = /\b[A-Z]{3} \d/;
+// An ISO 4217 currency code before an amount ("PLN 10,000"), as structured
+// ATS pay is formatted for currencies without a listed symbol. Only real
+// codes count, so a reference like "REQ 12345" is not pay.
+const ISO_CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
+function hasIsoCodeAmount(text: string): boolean {
+  for (const match of text.matchAll(/\b([A-Z]{3}) \d/g)) {
+    if (ISO_CURRENCY_CODES.has(match[1])) return true;
+  }
+  return false;
+}
 
 export function looksLikeCompensation(text: string): boolean {
   return /[$€£¥₹₩]|(?:usd|cad|eur|gbp|aud|nzd|chf|sgd|hkd|jpy|inr|sek|nok|dkk|brl|mxn)\b|salary|compensation|pay range|\bote\b|equity\s+(?:range|grant|package|vesting|refresh)|per\s+(?:hour|year|annum)|\/(?:hour|yr|year|annum)|\b\d{2,3}k\b|\b\d{2,3}(?:,\d{3})?(?:\s*-\s*|\s+to\s+)\d{2,3}(?:,\d{3})?\b/i.test(
     text,
-  ) || WHOLE_PERIOD_PAY.test(text.trim()) || ISO_CODE_AMOUNT.test(text);
+  ) || WHOLE_PERIOD_PAY.test(text.trim()) || hasIsoCodeAmount(text);
 }
 
 export function sanitizeCompensationText(input: string): string {

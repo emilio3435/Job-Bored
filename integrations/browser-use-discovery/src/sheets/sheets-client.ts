@@ -35,10 +35,10 @@ export type PipelineColumnId =
   | "status" | "appliedDate" | "notes" | "followUpDate" | "talkingPoints"
   | "lastHeardFrom" | "responseFlag" | "logoUrl" | "matchScore" | "favorite"
   | "dismissedAt" | "approvalStatus" | "editLock" | "workMode"
-  | "scorer" | "lastSeen" | "possibleDuplicate" | "summary";
+  | "scorer" | "lastSeen" | "possibleDuplicate";
 
-/** Optional columns after Z (AA–AD). Each may be absent or carry a user's own label. */
-export const PIPELINE_EXTENSION_COLUMN_IDS = ["scorer", "lastSeen", "possibleDuplicate", "summary"] as const;
+/** Optional columns after Z (AA–AC). Each may be absent or carry a user's own label. */
+export const PIPELINE_EXTENSION_COLUMN_IDS = ["scorer", "lastSeen", "possibleDuplicate"] as const;
 export type PipelineExtensionColumnId = (typeof PIPELINE_EXTENSION_COLUMN_IDS)[number];
 export type PipelineHeaderState = "missing" | "ready" | "foreign";
 
@@ -105,7 +105,7 @@ export class PipelineHeaderMismatchError extends Error {
  * Check row 1 of the Pipeline tab against the schema. Columns A..Q must sit
  * at their schema positions; optional columns may be blank (a legacy Sheet)
  * but never carry another label. U accepts the legacy Match Score label and
- * leaves a foreign label untouched. Z and the AA–AD extensions follow the
+ * leaves a foreign label untouched. Z and the AA–AC extensions follow the
  * same foreign-header rule: a user's own label there is left alone and never
  * written under.
  */
@@ -125,7 +125,6 @@ export function checkPipelineHeader(
     scorer: "missing",
     lastSeen: "missing",
     possibleDuplicate: "missing",
-    summary: "missing",
   };
   for (const column of PIPELINE_COLUMNS) {
     const raw = headerRow[column.sheetIndex];
@@ -173,16 +172,6 @@ const FORMULA_PREFIX = /^[=+\-@\t\r]/;
 export function escapeCellForUserEntered(value: unknown): string {
   const text = value == null ? "" : String(value);
   return FORMULA_PREFIX.test(text) ? `'${text}` : text;
-}
-
-/**
- * Store free text exactly as given under USER_ENTERED: the leading apostrophe
- * also stops Sheets turning "2026" or "March 5" into a number or date.
- * escapeCellForUserEntered leaves the result alone (it starts with ').
- */
-export function literalCellForUserEntered(value: unknown): string {
-  const text = value == null ? "" : String(value);
-  return text ? `'${text}` : text;
 }
 
 function escapeRows(rows: unknown[][]): string[][] {
@@ -569,23 +558,11 @@ function authHeaders(token: string, json: boolean): Record<string, string> {
   };
 }
 
-/** A number or boolean cell is content too; only null/undefined read as empty. */
-function cellText(cell: unknown): string {
-  if (typeof cell === "number" || typeof cell === "boolean") return String(cell);
-  return asText(cell);
-}
-
 function normalizeValues(values: unknown): string[][] {
   return Array.isArray(values)
-    ? values.map((row) => (Array.isArray(row) ? row.map((cell) => cellText(cell)) : []))
+    ? values.map((row) => (Array.isArray(row) ? row.map((cell) => asText(cell)) : []))
     : [];
 }
-
-/**
- * FORMATTED_VALUE shows what a user sees (a formula that renders "" reads as
- * empty); FORMULA shows what a cell holds, so it decides whether a cell is free.
- */
-export type ValueRender = "FORMATTED_VALUE" | "FORMULA";
 
 export async function getSheetValues(
   sheetId: string,
@@ -593,13 +570,12 @@ export async function getSheetValues(
   token: string,
   fetchImpl: FetchLike,
   retry?: RetryOptions,
-  render: ValueRender = "FORMATTED_VALUE",
 ): Promise<string[][]> {
   const url = new URL(
     `${SHEETS_API}/${encodeURIComponent(sheetId)}/values/${encodeURIComponent(range)}`,
   );
   url.searchParams.set("majorDimension", "ROWS");
-  url.searchParams.set("valueRenderOption", render);
+  url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
   url.searchParams.set("dateTimeRenderOption", "FORMATTED_STRING");
   const response = await sendWithRetry(
     fetchImpl,
@@ -625,13 +601,12 @@ export async function batchGetSheetValues(
   token: string,
   fetchImpl: FetchLike,
   retry?: RetryOptions,
-  render: ValueRender = "FORMATTED_VALUE",
 ): Promise<string[][][]> {
   if (!ranges.length) return [];
   const url = new URL(`${SHEETS_API}/${encodeURIComponent(sheetId)}/values:batchGet`);
   for (const range of ranges) url.searchParams.append("ranges", range);
   url.searchParams.set("majorDimension", "ROWS");
-  url.searchParams.set("valueRenderOption", render);
+  url.searchParams.set("valueRenderOption", "FORMATTED_VALUE");
   url.searchParams.set("dateTimeRenderOption", "FORMATTED_STRING");
   const response = await sendWithRetry(
     fetchImpl,

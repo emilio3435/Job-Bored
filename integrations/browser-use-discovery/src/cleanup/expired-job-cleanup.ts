@@ -102,7 +102,7 @@ const NOTES_COLUMN_INDEX = 14;
 const LINK_COLUMN_INDEX = 4;
 const MIN_HEADER_COUNT = 17;
 // Cleanup reads through Y (Edit Lock) only: it uses Link, Status and Notes,
-// and a grid that ends before the optional AA–AD columns must still work.
+// and a grid that ends before the optional Z–AC columns must still work.
 const LAST_COLUMN_LETTER = columnIndexToLetter(PIPELINE_COL.editLock + 1);
 const ELIGIBLE_STATUS_KEYS = new Set(["", "new", "researching"]);
 const PROTECTED_STATUS_KEYS = new Set([

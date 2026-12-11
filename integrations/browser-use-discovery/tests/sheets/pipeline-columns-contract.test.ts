@@ -53,7 +53,7 @@ test("D19: every column declares a discovery merge rule", () => {
   }
 });
 
-test("Work Mode stays at Z, fill-if-empty; HOLES appends AA–AC and Summary AD after it", () => {
+test("Work Mode stays at Z, fill-if-empty; HOLES appends AA–AC after it", () => {
   const workMode = schema.columns.find((c) => c.id === "workMode")! as (typeof schema.columns)[number] & { enum?: string[] };
   assert.deepEqual(
     { letter: workMode.letter, sheetIndex: workMode.sheetIndex, discoveryMerge: workMode.discoveryMerge, values: workMode.enum },
@@ -65,10 +65,9 @@ test("Work Mode stays at Z, fill-if-empty; HOLES appends AA–AC and Summary AD 
       { id: "scorer", letter: "AA", headerLabel: "Scorer", discoveryMerge: "overwrite" },
       { id: "lastSeen", letter: "AB", headerLabel: "Last Seen", discoveryMerge: "overwrite" },
       { id: "possibleDuplicate", letter: "AC", headerLabel: "Possible Duplicate", discoveryMerge: "preserve" },
-      { id: "summary", letter: "AD", headerLabel: "Summary", discoveryMerge: "fillIfEmpty" },
     ],
   );
-  assert.equal(schema.headerRow.at(-1), "Summary");
+  assert.equal(schema.headerRow.at(-1), "Possible Duplicate");
 });
 
 test("D19: the browser planner letters (pipeline-transitions.js) match the schema", () => {

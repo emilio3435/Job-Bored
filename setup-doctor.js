@@ -342,7 +342,6 @@
       "Scorer",
       "Last Seen",
       "Possible Duplicate",
-      "Summary",
     ],
     "statuses": [
       "New",
@@ -581,7 +580,7 @@
                   properties: {
                     title: "Pipeline",
                     index: 0,
-                    // A new tab has 26 columns; the header row runs to AD.
+                    // A new tab has 26 columns; the header row runs to AC.
                     gridProperties: { columnCount: Math.max(26, contract.headerRow.length) },
                   },
                 },
@@ -684,7 +683,7 @@
       const needsWorkMode = !String(headers[25] || "").trim();
       if (needsCoreUpgrade || needsSearchMatch || needsWorkMode) {
         // This repair writes A1:Y1, U1 and Z1 only; the discovery worker adds
-        // AA–AD (Scorer, Last Seen, Possible Duplicate, Summary) on its next write.
+        // AA–AC (Scorer, Last Seen, Possible Duplicate) on its next write.
         const gridError = await ensurePipelineGridWidth(sheetId, token, 26);
         if (gridError) return { ok: false, error: gridError };
       }

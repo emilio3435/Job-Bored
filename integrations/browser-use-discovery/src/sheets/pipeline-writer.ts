@@ -31,7 +31,6 @@ import {
   ensureSheetGridColumns,
   getSheetValues,
   isRetryableStatus,
-  literalCellForUserEntered,
   pipelineLetter,
   readPipelineLinks,
   resolveAccessToken,
@@ -256,7 +255,6 @@ function buildLeadRow(lead: NormalizedLead, now: Date): string[] {
     fitScore ? lead.scorer || "" : "",
     localCalendarDay(now),
     "",
-    lead.summary || "",
   ];
 }
 
@@ -484,30 +482,31 @@ export function createPipelineWriter(
     const isGridLimit = (error: unknown) =>
       error instanceof SheetsHttpError && error.status === 400 &&
       /grid limits|exceeds|out of bounds/i.test(error.body || error.message);
-    // A legacy grid may end at Y (before Work Mode) or anywhere in AA–AD.
-    // Read only what the grid holds, so a narrow grid can be grown below and
-    // a present AA Scorer is still seen when AD does not fit.
-    let core: string[];
-    try {
-      core = (await getSheetValues(sheetId, `${sheetName}!A1:Z1`, accessToken, fetchImpl, retry))[0] || [];
-    } catch (error) {
+    // An A–Y grid (from before Work Mode) has no Z: read what it holds, and
+    // the header upgrade below grows it.
+    const headerValues = await getSheetValues(
+      sheetId,
+      `${sheetName}!A1:Z1`,
+      accessToken,
+      fetchImpl,
+      retry,
+    ).catch((error) => {
       if (!isGridLimit(error)) throw error;
-      core = (await getSheetValues(sheetId, `${sheetName}!A1:Y1`, accessToken, fetchImpl, retry))[0] || [];
+      return getSheetValues(sheetId, `${sheetName}!A1:Y1`, accessToken, fetchImpl, retry);
+    });
+    // A legacy grid may end at Z. Read extensions separately so a missing
+    // grid can be grown below without making the initial header read fail.
+    try {
+      const extensions = await getSheetValues(
+        sheetId, `${sheetName}!AA1:AC1`, accessToken, fetchImpl, retry,
+      );
+      const core = (headerValues[0] || []).slice(0, 26);
+      while (core.length < 26) core.push("");
+      headerValues[0] = [...core, ...(extensions[0] || [])];
+    } catch (error) {
+      if (!(error instanceof SheetsHttpError) || error.status !== 400 ||
+          !/grid limits|exceeds|out of bounds/i.test(error.body || error.message)) throw error;
     }
-    core = core.slice(0, PIPELINE_COL.scorer);
-    while (core.length < PIPELINE_COL.scorer) core.push("");
-    let extensionHeaders: string[] = [];
-    for (let last = COLUMN_COUNT - 1; last >= PIPELINE_COL.scorer; last -= 1) {
-      try {
-        extensionHeaders = (await getSheetValues(
-          sheetId, `${sheetName}!AA1:${pipelineLetter(last)}1`, accessToken, fetchImpl, retry,
-        ))[0] || [];
-        break;
-      } catch (error) {
-        if (!isGridLimit(error)) throw error;
-      }
-    }
-    const headerValues: string[][] = [[...core, ...extensionHeaders]];
     const headerState = checkPipelineHeader(headerValues[0] || [], sheetName);
     const coreHeaderUpgrade = headerState.needsUpgrade || headerState.searchMatchHeader === "legacy" ||
       headerState.searchMatchHeader === "missing" || headerState.workModeHeader === "missing";
@@ -515,7 +514,7 @@ export function createPipelineWriter(
       (id) => headerState.extensionHeaders[id] === "missing",
     );
     // Columns the writer leaves blank: a user's own label there (never
-    // written under) or an AA–AD header that could not be added this run.
+    // written under) or an AA–AC header that could not be added this run.
     const blankedColumns = new Set<number>();
     if (headerState.workModeHeader === "foreign") blankedColumns.add(PIPELINE_COL.workMode);
     if (headerState.searchMatchHeader === "foreign") blankedColumns.add(PIPELINE_COL.matchScore);
@@ -535,7 +534,7 @@ export function createPipelineWriter(
     };
     let gridReady = false;
     if (missingExtensions.length) {
-      // AA–AD are optional: a grid that cannot grow never blocks the leads.
+      // AA–AC are optional: a grid that cannot grow never blocks the leads.
       try {
         await ensureSheetGridColumns({
           sheetId,
@@ -633,18 +632,16 @@ export function createPipelineWriter(
       }
     }
     if (missingExtensions.length && rowWidth === COLUMN_COUNT) {
-      // Re-read AA1:AD1 right before writing: a cell someone filled since the
+      // Re-read AA1:AC1 right before writing: a cell someone filled since the
       // header read is theirs now, and is left alone like any custom label.
-      // FORMULA rendering: a formula that displays "" still occupies the cell.
       let fresh: string[] | null = null;
       try {
         const values = await getSheetValues(
           sheetId,
-          `${sheetName}!${pipelineLetter(PIPELINE_COL.scorer)}1:${PIPELINE_LAST_COLUMN_LETTER}1`,
+          `${sheetName}!${pipelineLetter(PIPELINE_COL.scorer)}1:${pipelineLetter(PIPELINE_COL.possibleDuplicate)}1`,
           accessToken,
           fetchImpl,
           retry,
-          "FORMULA",
         );
         fresh = (values[0] || []).map(asText);
       } catch (error) {
@@ -845,20 +842,6 @@ export function createPipelineWriter(
           matched += entry.leadRows.length;
           for (const leadRow of entry.leadRows) matchedLinks.push(leadRow[PIPELINE_COL.link]);
         });
-        // Summary (AD) is fill-if-empty, judged by what the cell holds: a
-        // formula showing "", a number or a boolean is the user's, not free.
-        const summaryRangePrefix = `${sheetName}!${pipelineLetter(PIPELINE_COL.summary)}`;
-        const summaryWrites = data.filter((entry) =>
-          entry.range.startsWith(summaryRangePrefix) && /^\d+$/.test(entry.range.slice(summaryRangePrefix.length)));
-        if (summaryWrites.length) {
-          const held = await batchGetSheetValues(
-            sheetId, summaryWrites.map((entry) => entry.range), accessToken, fetchImpl, retry, "FORMULA",
-          );
-          summaryWrites.forEach((entry, index) => {
-            if ((held[index]?.[0]?.[0] || "") !== "") data.splice(data.indexOf(entry), 1);
-            else entry.values = [[literalCellForUserEntered(entry.values[0][0])]];
-          });
-        }
         if (data.length) {
           const response = await batchUpdateSheetValues(
             sheetId,
@@ -952,9 +935,7 @@ export function createPipelineWriter(
           response = await appendSheetValues(
             sheetId,
             `${sheetName}!A:${pipelineLetter(rowWidth - 1)}`,
-            // Summary (AD) is stored as literal text, never a number or date.
-            appends.map((row) => row.map((value, index) =>
-              index === PIPELINE_COL.summary ? literalCellForUserEntered(value) : value)),
+            appends,
             accessToken,
             fetchImpl,
             { retries: 0 },

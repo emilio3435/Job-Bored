@@ -71,14 +71,14 @@ function sheetWithGrid(header: string[], gridColumns: number, opts: { growStatus
   return { sheet, fetchImpl, columns: () => columns };
 }
 
-test("an A–Z Sheet gains Scorer, Last Seen, Possible Duplicate and Summary at AA–AD on a writer touch", async () => {
+test("an A–Z Sheet gains Scorer, Last Seen and Possible Duplicate at AA–AC on a writer touch", async () => {
   const { sheet, fetchImpl, columns } = sheetWithGrid(A_TO_Z, 26);
   const writer = createPipelineWriter(runtimeConfig, { fetchImpl, now: () => NOW, retries: 0 });
   const result = await writer.write("sheet_1", [lead({ scorer: "llm:gemini-flash" })]);
   assert.equal(result.appended, 1);
-  assert.ok(columns() >= 30, "the grid grew to fit AA–AD");
+  assert.ok(columns() >= 29, "the grid grew to fit AA–AC");
   const rows = sheet.tabs.get("Pipeline")!;
-  assert.deepEqual(rows[0].slice(26, 30), ["Scorer", "Last Seen", "Possible Duplicate", "Summary"]);
+  assert.deepEqual(rows[0].slice(26, 29), ["Scorer", "Last Seen", "Possible Duplicate"]);
   assert.equal(rows[1][1], "Engineer");
 });
 
@@ -104,35 +104,11 @@ test("when the grid cannot grow, leads are still written without AA–AC", async
   );
 });
 
-test("an A–AC Sheet gains only the AD1 Summary header; its headers and data are kept", async () => {
-  const header = PIPELINE_HEADER_ROW.slice(0, 29);
-  const { sheet, fetchImpl, columns } = sheetWithGrid(header, 29);
-  const existing = new Array(29).fill("");
-  Object.assign(existing, {
-    1: "Engineer", 2: "Acme", 3: "Remote", 4: "https://boards.greenhouse.io/acme/jobs/1", 12: "New", 14: "my notes",
-  });
-  sheet.tabs.get("Pipeline")!.push(existing);
-  const writer = createPipelineWriter(runtimeConfig, { fetchImpl, now: () => NOW, retries: 0 });
-  await writer.write("sheet_1", [lead({ summary: "Own the checkout experience." })]);
-  const headerWrites = sheet.calls
-    .filter((c) => c.kind === "values.batchUpdate")
-    .flatMap((c) => JSON.parse(c.body).data.map((d: { range: string }) => d.range))
-    .filter((range: string) => /![A-Z]+1$/.test(range));
-  assert.deepEqual(headerWrites, ["Pipeline!AD1"]);
-  assert.ok(columns() >= 30, "the grid grew to fit AD");
-  const rows = sheet.tabs.get("Pipeline")!;
-  assert.deepEqual(rows[0].slice(0, 29), header);
-  assert.equal(rows[0][29], "Summary");
-  assert.equal(rows[1][14], "my notes");
-  assert.equal(rows[1][29], "Own the checkout experience.");
-});
-
 test("custom labels after Z never block a write", () => {
   const state = checkPipelineHeader([...A_TO_Z, "Mine 1", "Mine 2", "Mine 3"]);
   assert.deepEqual(state.extensionHeaders, {
     scorer: "foreign",
     lastSeen: "foreign",
     possibleDuplicate: "foreign",
-    summary: "missing",
   });
 });

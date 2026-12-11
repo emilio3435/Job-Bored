@@ -388,7 +388,6 @@ The dashboard reads the **Pipeline** tab (and ignores other tabs).
 | AA: Scorer         | Optional. Which scorer produced the Fit Score: `llm:<model>`, `heuristic`, or `prefilter` (a rescore hard-constraint miss). A non-LLM score replaces a filled Fit Score only when its existing Scorer is explicitly `heuristic`; blank provenance is protected. | Auto |
 | AB: Last Seen      | Optional. The last day discovery found the posting live. An Expired row seen again shows up in Review to reopen. | Auto |
 | AC: Possible Duplicate | Optional. The Link of a row this one looks like (same company, title and location) but with no matching URL or job id. Clear it to dismiss the flag. | Auto (you can clear it) |
-| AD: Summary        | Optional. One plain-text line (at most 160 characters) from the job description. Discovery fills an empty cell and never replaces yours. | Auto or **You** |
 
 ## Agentic discovery (optional)
 

@@ -231,6 +231,22 @@ test("B5: several Greenhouse ranges keep the first, labelled, only when they sha
   );
 });
 
+test("only a real ISO 4217 code before an amount reads as pay", () => {
+  assert.ok(looksLikeCompensation("PLN 10,000–PLN 12,000 / month"));
+  assert.ok(looksLikeCompensation("KWD 1,250.500"));
+  assert.equal(looksLikeCompensation("REQ 12345"), false);
+  assert.equal(looksLikeCompensation("Job ID ABC 123"), false);
+});
+
+test("three-decimal currencies keep three decimals when an amount has them", () => {
+  assert.equal(
+    formatCompensationRange({ currency: "KWD", min: 1250.5, max: 1500.25, interval: "per-month-salary" }),
+    "KWD 1,250.500–KWD 1,500.250 / month",
+  );
+  assert.equal(formatCompensationRange({ currency: "BHD", min: 900, max: 1100 }), "BHD 900–BHD 1,100");
+  assert.equal(formatCompensationRange({ currency: "JPY", min: 6000000, max: 8000000 }), "¥6,000,000–¥8,000,000");
+});
+
 test("#9: the relaxed pay wording accepts whole amounts or ranges only", () => {
   assert.ok(looksLikeCompensation("20–25 an hour"));
   assert.ok(looksLikeCompensation("67K–89K a year"));

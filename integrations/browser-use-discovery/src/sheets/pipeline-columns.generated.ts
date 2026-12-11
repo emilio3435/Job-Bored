@@ -42,5 +42,4 @@ export const PIPELINE_COLUMNS: readonly PipelineColumn[] = [
   { id: "scorer", letter: "AA", headerLabel: "Scorer", sheetIndex: 26, discoveryMerge: "overwrite" },
   { id: "lastSeen", letter: "AB", headerLabel: "Last Seen", sheetIndex: 27, discoveryMerge: "overwrite" },
   { id: "possibleDuplicate", letter: "AC", headerLabel: "Possible Duplicate", sheetIndex: 28, discoveryMerge: "preserve" },
-  { id: "summary", letter: "AD", headerLabel: "Summary", sheetIndex: 29, discoveryMerge: "fillIfEmpty" },
 ];

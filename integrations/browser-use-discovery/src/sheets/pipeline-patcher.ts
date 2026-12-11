@@ -26,7 +26,7 @@ export { PIPELINE_STATUS_VALUES, type PipelineStatus };
 
 // The patcher edits columns up to S and checks the header through Y (Edit
 // Lock). It never reads further, so a Sheet whose grid ends before the newest
-// optional columns (AA–AD) can still be patched.
+// optional columns (Z–AC) can still be patched.
 const PATCH_LAST_LETTER = pipelineLetter(PIPELINE_COL.editLock);
 
 export const DID_THEY_REPLY_VALUES = ["Yes", "No", "Unknown"] as const;
