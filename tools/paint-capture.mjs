@@ -70,6 +70,7 @@ function parseArgs(argv) {
     } else if (arg === "--list") out.list = true;
     else if (arg === "--focus-audit") out.focusAudit = true;
     else if (arg === "--shadow-audit") out.shadowAudit = true;
+    else if (arg === "--button-audit") out.buttonAudit = true;
     else if (arg === "--help" || arg === "-h") out.help = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -775,6 +776,33 @@ async function auditPopShadows(page) {
   });
 }
 
+/**
+ * --button-audit: the height, corner radius and font of every visible
+ * button, so a button that drifted off the kit's sizes stands out.
+ */
+async function auditButtons(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const sel = "button, [role='button'], a.jb-btn, .btn, input[type='button'], input[type='submit']";
+    for (const el of document.querySelectorAll(sel)) {
+      if (!el.getClientRects().length) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none") continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4) continue;
+      const cls = typeof el.className === "string" ? el.className.trim().split(/\s+/).slice(0, 2).join(".") : "";
+      out.push({
+        key: el.tagName.toLowerCase() + (cls ? "." + cls : ""),
+        text: (el.textContent || el.getAttribute("aria-label") || "").trim().replace(/\s+/g, " ").slice(0, 24),
+        h: Math.round(r.height),
+        radius: cs.borderTopLeftRadius,
+        font: cs.fontSize + " " + cs.fontWeight + " " + cs.fontFamily.split(",")[0].replace(/"/g, ""),
+      });
+    }
+    return out;
+  });
+}
+
 async function captureOne(browser, surface, width, opts) {
   const viewport = { width, height: HEIGHTS[width] || 900 };
   const context = await browser.newContext({
@@ -823,7 +851,8 @@ async function captureOne(browser, surface, width, opts) {
     const notes = [result.note, pageErrors.length ? `page errors: ${pageErrors.join(" | ")}` : ""].filter(Boolean);
     const focus = opts.focusAudit ? await auditFocusRings(page) : undefined;
     const pops = opts.shadowAudit ? await auditPopShadows(page) : undefined;
-    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}), ...(pops ? { pops } : {}) };
+    const buttons = opts.buttonAudit ? await auditButtons(page) : undefined;
+    return { id: surface.id, width, file, ok: true, note: notes.join("; "), ...(focus ? { focus } : {}), ...(pops ? { pops } : {}), ...(buttons ? { buttons } : {}) };
   } catch (err) {
     const msg = String(err && err.message ? err.message : err).split("\n")[0].slice(0, 300);
     return { id: surface.id, width, file: null, ok: false, note: msg };
@@ -869,7 +898,7 @@ async function main() {
     const ctx = { baseUrl: app.baseUrl, scribeModel: scribeModel() };
     for (const width of args.widths) {
       for (const surface of surfaces) {
-        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit, shadowAudit: args.shadowAudit });
+        const shot = await captureOne(browser, surface, width, { out, theme: args.theme, ctx, focusAudit: args.focusAudit, shadowAudit: args.shadowAudit, buttonAudit: args.buttonAudit });
         shots.push(shot);
         console.log(`${shot.ok ? "ok  " : "FAIL"} ${String(width).padStart(4)} ${surface.id}${shot.ok ? "" : `  ${shot.note}`}`);
       }

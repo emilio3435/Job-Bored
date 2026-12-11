@@ -158,3 +158,24 @@ describe("B8-B10", () => {
     });
   }
 });
+
+describe("B11–B13 chassis, runs table and kit button heights", () => {
+  it("B11 the LinkedIn capture modal is a flex column whose body scrolls", () => {
+    const b = block(read("css/materials-modal.css"), ".modal-card.profile-modal.profile-modal--capture");
+    assert.ok(b, "capture modal rule present");
+    assert.match(b, /display: flex;/);
+    assert.match(b, /flex-direction: column;/);
+  });
+  it("B12 'Save as hunt' stacks under the reason and never wraps", () => {
+    const b = block(read("css/runs-log.css"), ".runs-table .runs-why-cell .hunts-switch--row");
+    assert.ok(b, "runs-why-cell switch rule present");
+    assert.match(b, /display: flex;/);
+    assert.match(b, /white-space: nowrap;/);
+    assert.match(b, /width: max-content;/);
+  });
+  it("B13 off-kit buttons sit on the kit heights (36 default, 32 small)", () => {
+    assert.match(block(read("pipeline.css"), 'body.jb-v2 [data-region="pipeline"] .pipe-tool__btn--url'), /min-height: 36px;/);
+    assert.match(read("css/oneflow.css"), /\.oneflow-google__client-id-save \{\n  \/\* PAINT U[^*]*\*\/\n  min-height: 32px;/);
+    assert.match(read("role-case.css"), /\.case__fit-cta button \{[^}]*min-height: 32px;/);
+  });
+});

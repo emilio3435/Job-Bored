@@ -665,8 +665,9 @@
 
 .oneflow-google .oneflow-google__detour-copy,
 .oneflow-google .oneflow-google__client-id-save {
-  min-height: 28px;
-  padding: 4px 10px;
+  /* PAINT U: the kit's small button height (32). */
+  min-height: 32px;
+  padding: 0 12px;
   border-radius: var(--jb-radius-sm);
   border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);

@@ -208,7 +208,11 @@ body.jb-v2 [data-region="pipeline"] .pipe-tool__btn--ghost {
 }
 
 body.jb-v2 [data-region="pipeline"] .pipe-tool__btn--url {
-  min-height: 34px;
+  /* PAINT U: kit button height (36), not padding-driven 38. */
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding-block: 0;
   white-space: nowrap;
 }
 
