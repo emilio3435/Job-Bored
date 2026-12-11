@@ -73,7 +73,7 @@ The gate lives in `server/shared/listing-prefilter.mjs`; discovery and the serve
 
 1. **`skipTitles`** — case-insensitive whole-word match on `rawListing.title`; a phrase also covers its plural and "-ship" form (`intern` skips "Interns" and "Internship", never "International"). Hit → reject `skip_title_match`.
 2. **`workMode`** —
-   - `remote_only`: listing's resolved `remoteBucket` must be `remote`. Else reject `work_mode_mismatch`. Negated text such as "not a remote position", "isn't a remote position", "non-remote" and "cannot be remote" is not a remote signal; an explicit Work Mode still takes precedence.
+   - `remote_only`: a resolved `remoteBucket` of `hybrid` or `onsite` rejects `work_mode_mismatch`. `unknown` (the listing never says) passes with the flag `remote_not_stated` (Stage 2c, owner decision 2026-12-10): discovery keeps the lead, tags it "Remote not stated" in Tags, and ranks it after every confirmed-remote lead; the dashboard's Leads view does not hide it. Negated text such as "not a remote position", "isn't a remote position", "non-remote" and "cannot be remote" is not a remote signal; an explicit Work Mode still takes precedence.
    - `hybrid_ok`: `remote` or `hybrid` accepted; `onsite` uses the conservative location check below.
    - `onsite_ok`: all modes accepted; onsite still uses the conservative location check below.
    - `any`: no work-mode check.

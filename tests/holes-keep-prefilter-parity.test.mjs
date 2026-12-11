@@ -85,9 +85,14 @@ describe("R2: rescore infers remote the way discovery does", () => {
         c.description,
         remoteOnly,
       );
-      const expected = c.expected === "remote" ? "pass" : "work_mode_mismatch";
+      // Stage 2c: "unknown" passes flagged remote_not_stated; only a stated
+      // hybrid/on-site bucket is a work_mode_mismatch.
+      const expected = c.expected === "remote" || c.expected === "unknown" ? "pass" : "work_mode_mismatch";
       assert.equal(outcome(worker), expected, "profile-aware-scorer");
       assert.equal(outcome(server), expected, "profile-rescore-worker");
+      const expectedFlags = c.expected === "unknown" ? ["remote_not_stated"] : undefined;
+      if (worker.pass) assert.deepEqual(worker.flags, expectedFlags, "scorer flags");
+      if (server.pass) assert.deepEqual(server.flags, expectedFlags, "rescore flags");
       if (!worker.pass) assert.equal(worker.remoteBucket, c.expected, "scorer bucket");
       if (!server.pass) assert.equal(server.remoteBucket, c.expected, "rescore bucket");
     });

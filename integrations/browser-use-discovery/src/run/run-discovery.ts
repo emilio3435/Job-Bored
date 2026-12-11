@@ -120,7 +120,7 @@ import {
   selectBacklogPromotions,
   type RunCandidateLedger,
 } from "./candidate-catalog.ts";
-import { compareNormalizedLeads } from "./lead-ranking.ts";
+import { compareNormalizedLeads, flagRemoteNotStated } from "./lead-ranking.ts";
 import {
   atsBoardKey,
   atsCompanyIdentityKey,
@@ -3690,7 +3690,11 @@ function selectLeadsForWrite(
   config: ResolvedRunSettings,
   initialSelected: NormalizedLead[] = [],
 ): NormalizedLead[] {
-  const ranked = [...leads].sort(compareNormalizedLeads);
+  // Stage 2c: a remote_only profile keeps leads that do not state remote,
+  // tagged "Remote not stated" and ranked after confirmed-remote ones.
+  const workMode = config.userProfile?.hardConstraints?.workMode;
+  initialSelected = flagRemoteNotStated(initialSelected, workMode);
+  const ranked = flagRemoteNotStated(leads, workMode).sort(compareNormalizedLeads);
   if (
     config.maxLeadsPerRun <= 0 ||
     initialSelected.length + ranked.length <= config.maxLeadsPerRun
