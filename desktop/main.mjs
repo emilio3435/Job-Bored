@@ -15,9 +15,9 @@
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -33,6 +33,15 @@ import {
   resolveSmokePorts,
 } from "./app-config.mjs";
 import { QUIT, blockingProblem, conflictDialog, pingIsOurs } from "./conflict-flow.mjs";
+import {
+  SIGN_IN_STORE,
+  SMOKE_CLIENT_ID,
+  chooseGoogleBackend,
+  createGoogleAuth,
+  createSessionStore,
+  installClientFile,
+  readClientFile,
+} from "./google-auth.mjs";
 import { readBuildFingerprint } from "./identity.mjs";
 import { registerIpc } from "./ipc.mjs";
 import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch-policy.mjs";
@@ -54,10 +63,11 @@ const launchGate = createLaunchGate();
 /** The origin the window may show: the live dashboard, or the smoke run's. */
 let appOrigin = new URL(DASHBOARD_URL).origin;
 
-/* A smoke run must leave nothing in the owner's Library: Chromium writes
-   its profile under userData, which has to move before 'ready'. */
-const smokeUserData = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-userdata-")) : null;
-if (smokeUserData) app.setPath("userData", smokeUserData);
+/* A smoke run must leave nothing in the owner's Library or home: its
+   throwaway HOME is made here, before 'ready', so Chromium's profile
+   (userData) can live inside it and goes away with it. */
+const smokeHome = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-")) : null;
+if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -85,6 +95,8 @@ let startupSettled = false;
 let lockLost = false;
 /** Per launch, in memory only: the API child requires it on the nightly claim. */
 const autopilotToken = randomBytes(32).toString("base64url");
+/** The installed Google "Desktop app" client's ID, read at startup and after Choose file. */
+let googleClientId = /** @type {string | null} */ (null);
 
 const log = (/** @type {string} */ line) => logs?.event(line);
 
@@ -169,9 +181,9 @@ function bridgeInfo(/** @type {string} */ build) {
     version: app.getVersion(),
     build,
     platform: "mac",
-    googleClientId: null,
-    // Sign-in in the window is W3-S3; until then the page sends it to the browser.
-    capabilities: { googleSignIn: false, handoff: false },
+    googleClientId,
+    // W3-S3: the window signs in through the bridge (system browser + loopback).
+    capabilities: { googleSignIn: true, handoff: false },
   };
 }
 
@@ -518,6 +530,70 @@ async function offerLaunchAgentMigration(home) {
   return !result.declined && result.migrated.length > 0;
 }
 
+// ---- Google sign-in (W3-S3) ---------------------------------------------------
+
+/**
+ * The bridge's sign-in. A smoke run gets the fixed sample (PLAN 4.4); every
+ * other run the real flow, which keeps its files under the given HOME.
+ * @param {string} home
+ */
+function createGoogleBridge(home) {
+  const dir = join(home, ".jobbored", "desktop");
+  const clientFile = join(dir, "google-oauth-client.json");
+  const backend = chooseGoogleBackend({
+    smoke,
+    makeReal: () =>
+      createGoogleAuth({
+        readClient: () => readClientFile(clientFile),
+        store: createSessionStore({ kind: SIGN_IN_STORE, safeStorage, file: join(dir, "google-session.json"), log }),
+        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
+        openBrowser: (url) => openExternal(url),
+        log,
+        onSignedIn: () => showWindow(),
+      }),
+  });
+  return {
+    ...backend,
+    async chooseClientFile() {
+      if (smoke) return { ok: false, reason: "cancelled" };
+      const picked = await dialog.showOpenDialog({
+        title: "Choose your Google client file",
+        properties: ["openFile"],
+        filters: [{ name: "Google client file", extensions: ["json"] }],
+      });
+      const path = picked.canceled ? "" : picked.filePaths[0] || "";
+      if (!path) return { ok: false, reason: "cancelled" };
+      let text = "";
+      try {
+        if (statSync(path).size > 64 * 1024) return { ok: false, reason: "unreadable" };
+        text = readFileSync(path, "utf8");
+      } catch {
+        return { ok: false, reason: "unreadable" };
+      }
+      const installed = await installClientFile({ text, dest: clientFile });
+      log(`google: client file ${installed.ok ? "installed" : `refused (${installed.reason})`}`);
+      if (!installed.ok) return installed;
+      googleClientId = installed.clientId;
+      // The client ID reaches the page through the window's launch argument,
+      // so the window is made again to carry the new one.
+      setImmediate(() => {
+        mainWindow?.destroy();
+        mainWindow = null;
+        openMainWindow({ show: true });
+        void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
+      });
+      return { ok: true };
+    },
+  };
+}
+
+/** @param {string} home */
+async function loadGoogleClientId(home) {
+  if (smoke) return SMOKE_CLIENT_ID;
+  const client = await readClientFile(join(home, ".jobbored", "desktop", "google-oauth-client.json"));
+  return client ? client.clientId : null;
+}
+
 // ---- normal run --------------------------------------------------------------
 
 async function runApp() {
@@ -569,7 +645,16 @@ async function runApp() {
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
   });
-  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(desktopBuild), openInBrowser, log });
+  googleClientId = await loadGoogleClientId(home);
+  registerIpc({
+    ipcMain,
+    appOrigin,
+    getWindow: () => mainWindow,
+    info: () => bridgeInfo(desktopBuild),
+    openInBrowser,
+    google: createGoogleBridge(home),
+    log,
+  });
 
   /* A login-item start (or a relaunch that asked to stay hidden) keeps the
      window hidden with the Dock icon present (S-11); everything else shows
@@ -648,7 +733,15 @@ async function smokeWindowCheck(ports, build) {
     log,
   });
   mainWindow = win;
-  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(build), openInBrowser: () => {}, log });
+  registerIpc({
+    ipcMain,
+    appOrigin,
+    getWindow: () => mainWindow,
+    info: () => bridgeInfo(build),
+    openInBrowser: () => {},
+    google: createGoogleBridge(/** @type {string} */ (smokeHome)),
+    log,
+  });
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   try {
@@ -678,7 +771,8 @@ async function runSmoke() {
   const started = Date.now();
   /** @type {Record<string, unknown>} */
   const result = { ok: false, packaged: app.isPackaged, version: app.getVersion() };
-  const home = mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-"));
+  const home = /** @type {string} */ (smokeHome);
+  googleClientId = await loadGoogleClientId(home);
   logs = createLogSink(join(home, ".jobbored", "logs"));
   /** @type {Record<string, string>} */
   const tails = { dashboard: "", api: "", worker: "" };
@@ -788,7 +882,6 @@ async function runSmoke() {
   if (!result.ok) result.logs = tails;
   process.stdout.write(`JOBBORED_DESKTOP_SMOKE_RESULT ${JSON.stringify(result)}\n`);
   rmSync(home, { recursive: true, force: true });
-  if (smokeUserData) rmSync(smokeUserData, { recursive: true, force: true });
   app.exit(result.ok ? 0 : 1);
 }
 

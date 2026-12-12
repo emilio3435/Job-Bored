@@ -8,8 +8,9 @@
  * Present only on the app's own origin. Its presence is how the page knows
  * it runs inside the app. It exposes no openExternal (links go through the
  * window's navigation rule) and no setBadgeCount (main sets the Dock badge).
- * Google sign-in lands in W3-S3; until then capabilities.googleSignIn is
- * false and the page sends sign-in to the browser.
+ * google.* (W3-S3) exists only when capabilities.googleSignIn is true; it
+ * hands the page an access token and reason codes, never the refresh token
+ * or the client secret.
  */
 
 const { contextBridge, ipcRenderer } = require("electron");
@@ -53,6 +54,22 @@ if (info && typeof info.appOrigin === "string" && globalThis.location && locatio
       }),
       /** Opens the dashboard (a constant in main) in the system browser. */
       openInBrowser: () => ipcRenderer.invoke("jb:open-in-browser"),
+      ...(capabilities.googleSignIn
+        ? {
+            google: Object.freeze({
+              status: () => ipcRenderer.invoke("jb:google-status"),
+              /** @param {{ interactive?: boolean, forceConsent?: boolean }} [request] */
+              getAccessToken: (request) =>
+                ipcRenderer.invoke("jb:google-token", {
+                  interactive: Boolean(request && request.interactive === true),
+                  forceConsent: Boolean(request && request.forceConsent === true),
+                }),
+              cancelSignIn: () => ipcRenderer.invoke("jb:google-cancel"),
+              signOut: () => ipcRenderer.invoke("jb:google-sign-out"),
+              chooseClientFile: () => ipcRenderer.invoke("jb:google-choose-client"),
+            }),
+          }
+        : {}),
     }),
   );
 }

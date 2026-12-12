@@ -28,9 +28,22 @@ Any web page can fire a `jobbored://` link, so the handler trusts none of it.
 - **Navigation.** Only `http:` on the app origin (compared as a parsed origin, so look-alike hosts and `user@host` tricks fail) stays in the window. Other `http:`/`https:` and `mailto:` links open in the system browser, at most five per ten seconds. Everything else (`file:`, `data:`, `javascript:`, `blob:`, `jobbored:`, unknown schemes) is blocked and only its scheme is logged.
 - **No child windows.** `setWindowOpenHandler` always denies; an external link goes to the browser, a same-origin one loads in the window. `<webview>` is refused. The same locks are applied to every webContents the app creates.
 - **Permissions.** Everything is denied except `clipboard-sanitized-write` for the app origin (Copy buttons).
-- **Google's embedded sign-in script** (`accounts.google.com/gsi/*`) is cancelled in the window's session. Until sign-in moves into the app (W3-S3), the page sends sign-in to the browser and says so.
-- **The bridge** (`window.jobboredDesktop`) exists only on the app origin. It holds static app info and `openInBrowser()`, which opens a constant URL. There is no `openExternal` and no `setBadgeCount`, and the page can never pass a URL, path or channel name through it. Every IPC handler checks that the sender is the window's own top frame on the app origin.
+- **Google's embedded sign-in script** (`accounts.google.com/gsi/*`) is cancelled in the window's session. Sign-in runs in the owner's own browser instead (below). A smoke window also cancels every Google address, so its sample token never leaves the Mac.
+- **The bridge** (`window.jobboredDesktop`) exists only on the app origin. It holds static app info, `openInBrowser()` (a constant URL) and `google.*` (below). There is no `openExternal` and no `setBadgeCount`, and the page can never pass a URL, path or channel name through it: the sign-in request carries two booleans and nothing else is read. Every IPC handler checks that the sender is the window's own top frame on the app origin.
 - **Page console** warnings and errors are written to `~/.jobbored/logs/desktop.log` (first 500 characters) so a packaged failure can be diagnosed without developer tools.
+
+## Google sign-in (`google-auth.mjs`)
+
+Read against Google's pages on 2026-12-11: "OAuth 2.0 for Mobile & Desktop Apps" and "Using OAuth 2.0 to Access Google APIs".
+
+- **The flow.** Google's documented flow for desktop apps: the authorization code with PKCE (S256, a 64-byte verifier) and a 32-byte `state`, in the owner's own browser. The redirect goes to a listener the app opens on `127.0.0.1` at a port the system picks; it answers one GET to `/` with the matching `state` (anything else gets 400 and is ignored), replies with a static page with no script, and closes after that one use, on Cancel, or after 5 minutes.
+- **The client.** The owner creates a Google OAuth client of type "Desktop app" and chooses its downloaded file in the app. A "Web application" file is refused. The app keeps only the client ID and secret, re-serialized to `~/.jobbored/desktop/google-oauth-client.json` (0600). Google treats a Desktop client as a public client whose secret cannot stay secret and makes it optional in the token request; the app sends it when the file has one and still never logs it or shows it to the page.
+- **What the page gets.** An access token and its expiry, nothing more. The refresh token, the client secret, the code and the verifier stay in the main process. The page keeps its access token in `sessionStorage`, as in a browser.
+- **Where the sign-in lives (decision D-4).** `SIGN_IN_STORE` in `google-auth.mjs`. Shipped: `"memory"`, so the long-lived sign-in lasts until the app quits. The alternative, `"keychain"`, writes `~/.jobbored/desktop/google-session.json` (0600) encrypted with Electron `safeStorage`, whose key is in the login keychain ("JobBored Safe Storage"); a file that will not decrypt (for example after a differently signed rebuild) reads as signed out and is removed.
+- **Refresh and sign-out.** A cached access token is handed out until 60 s before it expires, then the refresh grant runs. `invalid_grant` forgets the sign-in; a network error keeps it. Sign-out revokes the refresh token at Google (best effort) and forgets it.
+- **Testing mode.** Google expires refresh tokens after 7 days when the project's consent screen is External and in "Testing" (unless only name, email and profile are asked; Sheets is not). When a refresh is refused within 8 days of sign-in, the page adds one sentence saying so. The owner fixes it by setting the consent screen to "In production".
+- **Logs** carry reason codes and the store kind only: never a token, code, verifier, secret, `state` or URL.
+- **Smoke sign-in.** In a smoke run only (`JOBBORED_DESKTOP_SMOKE=1`), the bridge says signed in and hands out a fixed sample token that no Google API accepts, so the release check can reach the morning page in the real window. `chooseGoogleBackend` is the one place that picks it; a unit test proves any other environment gets the real flow.
 
 ## LaunchAgent migration (`launchagents.mjs`)
 
@@ -43,11 +56,16 @@ The servers run on Electron's own Node: the app's binary runs again with `ELECTR
 **The cost.** Any local process running as the user can start `JobBored.app/Contents/MacOS/JobBored` as a plain Node interpreter and run arbitrary JavaScript under JobBored's code signature. On macOS, that means it inherits any TCC grants (privacy permissions) the user gave JobBored. This is a known class of issue for Electron apps that keep RunAsNode.
 
 **Why we accept it.**
-- JobBored requests no TCC-protected access: no camera, microphone, contacts, full-disk access, automation or accessibility, and no keychain items of its own. Borrowing its signature gains an attacker nothing they don't already have as the same user.
+- JobBored requests no TCC-protected access: no camera, microphone, contacts, full-disk access, automation or accessibility. Borrowing its signature gains an attacker little they don't already have as the same user.
 - The attacker must already be able to execute code as the user.
 - The remaining fuses are hardened. `NODE_OPTIONS` and `--inspect` are disabled, so the app process can't be hijacked through environment or debugger flags. The app loads only from its integrity-checked `app.asar`, cookie encryption is on, and `file://` has no extra privileges.
 
-**Revisit if** the app ever asks for a TCC permission or stores secrets in the keychain. At that point, either ship a separately signed Node for the children and turn RunAsNode off, or move the servers into Electron `utilityProcess`.
+**The Google sign-in changes the stakes (W3-S3).** After sign-in the app holds a long-lived Google credential for all of the owner's spreadsheets, where a browser tab held a 1-hour token. With the shipped memory store it exists only inside the running app. With the keychain store (D-4), honestly:
+- Against another process running as the same user, keychain protection adds little. With RunAsNode on and `cs.disable-library-validation` in the entitlements, such a process can run code under JobBored's signature and ask the keychain for the key. A 0600 plaintext file would be equally exposed to that attacker.
+- Encryption at rest still helps against the ordinary ways a file leaks: backups, sync tools, a copied home folder, and other tools or agents that read dotfiles.
+- That standing credential is the price of an app that stays signed in and can act overnight.
+
+**Revisit if** the app ever asks for a TCC permission, or the keychain store is turned on and the credential needs protection from same-user processes. At that point, either ship a separately signed Node for the children and turn RunAsNode off, or move the servers into Electron `utilityProcess`.
 
 ## Hardened runtime entitlements (`entitlements.mac.plist`)
 
