@@ -272,15 +272,19 @@
   }
 
   /**
-   * The buttons a card offers, in the order approve, edit, retry, skip,
-   * restore, from the verbs the item lists. Refusals, before any verb:
+   * The buttons a card offers: one per verb the item lists, in the order
+   * approve, edit, retry, skip, restore, each under its own label (Approve
+   * under the item's approveLabel), whatever the item's kind or state.
+   * Refusals, before any verb:
    *   - an item that does not promise `sends: false`, or that has no
    *     sentence saying what Approve does, gets no Approve (honesty rule 4);
    *     the first also loses every verb but Open;
    *   - a role listed twice in the Sheet gets no one-tap button at all;
-   *   - an item that matches no loaded row cannot be opened.
-   * Open (not an inbox verb, just the dossier) stands in for Edit when the
-   * item lists no edit verb, so every matched card can be looked at.
+   *   - an item that matches no loaded row cannot be edited or opened.
+   * Open (not an inbox verb, just the dossier) is added only when the item
+   * lists no edit verb, so every matched card can be looked at.
+   * At most one button is the solid primary: Approve, else Try again, else
+   * the first enabled Edit / Open / Restore. Skip never is.
    * Returns { buttons: [{ verb, label, primary, disabled }], note }.
    */
   function cardActionsOf(card) {
@@ -300,14 +304,24 @@
       return { buttons: buttons, note: note };
     }
     if (has("approve") && textOf(it.approveEffect)) {
-      buttons.push({ verb: "approve", label: textOf(it.approveLabel) || "Approve", primary: true, disabled: false });
+      buttons.push({ verb: "approve", label: textOf(it.approveLabel) || "Approve", primary: false, disabled: false });
     }
-    var editLabel = it.state === "ready" ? "Edit" : "Open";
-    if (has("edit")) buttons.push({ verb: "edit", label: editLabel, primary: false, disabled: !canOpen });
+    /* Edit is the item's verb and goes through act(); it keeps its own name
+       in every state, so a failed or approved application still says what
+       the owner can do with it rather than a bare Open. */
+    if (has("edit")) buttons.push({ verb: "edit", label: "Edit", primary: false, disabled: !canOpen });
     else if (it.state !== "skipped" && card.matched) buttons.push({ verb: "open", label: "Open", primary: false, disabled: !canOpen });
-    if (has("retry")) buttons.push({ verb: "retry", label: "Try again", primary: !buttons.some(function (b) { return b.primary; }), disabled: false });
+    if (has("retry")) buttons.push({ verb: "retry", label: "Try again", primary: false, disabled: false });
     if (has("skip")) buttons.push({ verb: "skip", label: "Skip", primary: false, disabled: false });
     if (has("restore")) buttons.push({ verb: "restore", label: "Restore", primary: false, disabled: false });
+    var lead = null;
+    ["approve", "retry", "edit", "open", "restore"].some(function (verb) {
+      for (var i = 0; i < buttons.length; i++) {
+        if (buttons[i].verb === verb && !buttons[i].disabled) { lead = buttons[i]; return true; }
+      }
+      return false;
+    });
+    if (lead) lead.primary = true;
     if (!card.matched) note = "This role is not in your Pipeline right now.";
     return { buttons: buttons, note: note };
   }
@@ -425,8 +439,13 @@
       /* Sol F16: the reason the row also needs the owner is drawn once, on
          this card, and not again when the item's own text already says it
          (a follow-up item's summary is that same headline). */
-      var line = owned && urgent[m.key] ? textOf(urgent[m.key].headline) : "";
+      var why = owned ? urgent[m.key] : null;
+      var line = why ? textOf(why.headline) : "";
       if (line && (sameText(line, textOf(it.summary)) || sameText(line, textOf(it.detail)))) line = "";
+      /* A follow-up card is that follow-up: its summary already says it is
+         due, in the provider's words, so the page's own "Follow up today" /
+         "Follow-up slipped 2 days" would draw the same headline twice. */
+      if (line && it.kind === "follow-up" && (why.reason === "follow-up" || why.reason === "due")) line = "";
       var card = {
         item: it,
         key: m.key,

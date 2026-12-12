@@ -110,6 +110,12 @@ body.jb-v2 [data-region="morning"] .morning-changed__jump {
   min-height: 44px;
 }
 
+/* The fixed "Nothing here is sent" line belongs to the heading above it,
+   not to the first card: without this it sat flush on both. */
+body.jb-v2 [data-region="morning"] .morning-ready__rule {
+  margin-block: var(--jb-space-1) var(--jb-space-3);
+}
+
 body.jb-v2 [data-region="morning"] .morning-ready__list {
   display: flex;
   flex-direction: column;

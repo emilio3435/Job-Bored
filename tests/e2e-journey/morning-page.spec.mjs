@@ -182,6 +182,21 @@ test("should render a seeded pipeline as page state ready, six sections in order
   expect(fence.unexpectedExternal).toEqual([]);
 });
 
+test("should draw a follow-up card's headline once and give every card its own verbs with one solid primary", async ({ page }) => {
+  await bootSignedIn(page);
+  await registerInbox(page);
+  const followUp = page.locator('[data-morning-card][data-morning-item="fu-juniper"]');
+  await expect(followUp.getByText("Your follow-up is two days late.")).toHaveCount(1);
+  await expect(followUp.locator("[data-morning-urgent]")).toHaveCount(0);
+  /* Nor anywhere else on the home page (the board in Pipeline keeps its own). */
+  await expect(page.locator(`${MORNING}, ${TODAY}, ${DAWN}`).getByText(/Follow-up slipped/)).toHaveCount(0);
+  const app = page.locator('[data-morning-card][data-morning-item="app-lumen"] .morning-card__acts button');
+  await expect(app).toHaveText(["Review", "Edit", "Skip"]);
+  for (const card of await page.locator('[data-morning-section="ready"] [data-morning-card]').all()) {
+    await expect(card.locator(".jb-btn--primary")).toHaveCount(1);
+  }
+});
+
 test("should head the page with the sync bar, not put it between Ready and Needs", async ({ page }) => {
   await bootSignedIn(page);
   await registerInbox(page);
