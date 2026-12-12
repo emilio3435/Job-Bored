@@ -13,6 +13,7 @@ import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { NO_EVIDENCE, NO_PDF } from "../server/autopilot-plan.mjs";
 import { PDF_BROWSER_MISSING } from "../server/materials-pdf.mjs";
+import { PROBE_REUSE_MS } from "../server/autopilot-api.mjs";
 import { GROWTH, SHEET, fakeOperations, pdfOk, row, runToEnd, setupRun } from "./autopilot-fixtures.mjs";
 
 /** @param {any} fixture */
@@ -81,15 +82,20 @@ async function pickPort() {
  * The real API mount on a private port with fake operations.
  * @param {import("node:test").TestContext} t @param {import("../server/autopilot.mjs").PdfProbe} probePdf
  */
-async function mountApi(t, probePdf) {
+/**
+ * @param {import("node:test").TestContext} t
+ * @param {import("../server/autopilot.mjs").PdfProbe} probePdf
+ * @param {{ clock?: () => Date, env?: Record<string, string> }} [options]
+ */
+async function mountApi(t, probePdf, { clock, env = {} } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "jobbored-honesty-"));
   const operations = fakeOperations();
   const port = await pickPort();
   const app = express();
   app.use(express.json());
   const api = await registerWorkflowApi(app, {
-    env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory }, host: "127.0.0.1", port,
-    operations: /** @type {any} */ (operations), autopilot: { intervalMs: 10, log: () => {}, probePdf },
+    env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, ...env }, host: "127.0.0.1", port,
+    operations: /** @type {any} */ (operations), autopilot: { intervalMs: 10, log: () => {}, probePdf, ...(clock ? { clock } : {}) },
   });
   assert.ok(api);
   const server = app.listen(port, "127.0.0.1");
@@ -100,9 +106,9 @@ async function mountApi(t, probePdf) {
     await rm(directory, { recursive: true, force: true });
   });
   const base = `http://127.0.0.1:${port}/api/workflow`;
-  /** @param {string} path @param {{ method?: string, body?: unknown }} [options] */
-  const call = async (path, { method = "GET", body } = {}) => {
-    const response = await fetch(`${base}${path}`, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  /** @param {string} path @param {{ method?: string, body?: unknown, headers?: Record<string, string> }} [options] */
+  const call = async (path, { method = "GET", body, headers = {} } = {}) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { ...(body ? { "content-type": "application/json" } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
     return { status: response.status, body: await response.json() };
   };
   return { directory, operations, api, call };
@@ -157,24 +163,84 @@ test("evidence changed after drafting shows as failed, and Approve is refused by
   assert.ok(refused.status >= 400);
 });
 
-test("health says which PDF browser was found; a plain read never starts one, ?probe=1 does", async (t) => {
+test("health says which PDF browser was found; a plain read never starts one, POST .../health/probe does", async (t) => {
   let probes = 0;
+  let now = Date.parse("2026-12-11T09:00:00.000Z");
   /** @type {Awaited<ReturnType<import("../server/autopilot.mjs").PdfProbe>>} */
   let answer = { ok: true, browser: { name: "Google Chrome", source: "installed" } };
-  const { call } = await mountApi(t, async () => { probes += 1; return answer; });
+  const { call } = await mountApi(t, async () => { probes += 1; return answer; }, { clock: () => new Date(now) });
   const plain = (await call("/autopilot/health")).body;
   assert.equal(plain.pdfEngine, "unchecked");
   assert.equal(plain.pdfBrowser, null);
   assert.equal(probes, 0, "a plain health read launches nothing");
-  const probed = (await call("/autopilot/health?probe=1")).body;
+  const probed = (await call("/autopilot/health/probe", { method: "POST" })).body;
   assert.equal(probes, 1);
   assert.equal(probed.pdfEngine, "ok");
   assert.deepEqual(probed.pdfBrowser, { name: "Google Chrome", source: "installed" });
   assert.ok(probed.pdfCheckedAt);
   assert.equal((await call("/autopilot/health")).body.pdfBrowser.name, "Google Chrome", "the last check is remembered");
   answer = { ok: false, missing: true, detail: PDF_BROWSER_MISSING };
-  const missing = (await call("/autopilot/health?probe=1")).body;
+  now += PROBE_REUSE_MS + 1_000;
+  const missing = (await call("/autopilot/health/probe", { method: "POST" })).body;
+  assert.equal(probes, 2, "an answer older than 30 s is checked again");
   assert.equal(missing.pdfEngine, "unavailable");
   assert.equal(missing.pdfBrowser, null);
   assert.equal(missing.pdfDetail, "Install Google Chrome so JobBored can create PDF files.");
+});
+
+test("a GET with ?probe=1 and no Origin launches nothing (a cross-site <img> or <script> sends exactly that)", async (t) => {
+  let probes = 0;
+  const { call } = await mountApi(t, async () => { probes += 1; return pdfOk(); });
+  const answer = await call("/autopilot/health?probe=1");
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.pdfEngine, "unchecked", "?probe=1 is ignored on a plain GET");
+  assert.equal(probes, 0);
+});
+
+test("with the app's timer token, GET ?probe=1 runs the check; a wrong token does not", async (t) => {
+  let probes = 0;
+  const { call } = await mountApi(t, async () => { probes += 1; return pdfOk(); }, { env: { JOBBORED_AUTOPILOT_TOKEN: "timer-secret" } });
+  assert.equal((await call("/autopilot/health?probe=1", { headers: { "x-jobbored-autopilot-token": "wrong" } })).body.pdfEngine, "unchecked");
+  assert.equal(probes, 0, "a wrong token launches nothing");
+  assert.equal((await call("/autopilot/health?probe=1", { headers: { "x-jobbored-autopilot-token": "timer-secret" } })).body.pdfEngine, "ok");
+  assert.equal(probes, 1);
+});
+
+test("a probe POST from a non-loopback Origin is refused with 403 and launches nothing", async (t) => {
+  let probes = 0;
+  const { call } = await mountApi(t, async () => { probes += 1; return pdfOk(); });
+  for (const origin of ["https://evil.example", "null", "http://localhost.evil.example"]) {
+    const refused = await call("/autopilot/health/probe", { method: "POST", headers: { origin } });
+    assert.equal(refused.status, 403, origin);
+    assert.equal(refused.body.code, "origin_not_allowed", origin);
+  }
+  assert.equal(probes, 0);
+});
+
+test("two probe POSTs at once launch one browser; a second POST inside 30 s reuses the answer", async (t) => {
+  let probes = 0;
+  /** @type {(value: Awaited<ReturnType<import("../server/autopilot.mjs").PdfProbe>>) => void} */
+  let finish = () => {};
+  let now = Date.parse("2026-12-11T09:00:00.000Z");
+  const { call } = await mountApi(t, () => {
+    probes += 1;
+    return new Promise((resolve) => { finish = resolve; });
+  }, { clock: () => new Date(now) });
+  const first = call("/autopilot/health/probe", { method: "POST" });
+  const second = call("/autopilot/health/probe", { method: "POST", headers: { origin: "http://127.0.0.1:8080" } });
+  for (let index = 0; index < 200 && probes === 0; index += 1) await sleep(5);
+  await sleep(50); // let the second request reach the route while the first launch is still running
+  assert.equal(probes, 1, "one launch while the first is running");
+  finish({ ok: true, browser: { name: "Google Chrome", source: "installed" } });
+  const answers = await Promise.all([first, second]);
+  for (const answer of answers) {
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.pdfEngine, "ok");
+  }
+  assert.equal(answers[0].body.pdfCheckedAt, answers[1].body.pdfCheckedAt, "both got the one check");
+  assert.equal(probes, 1);
+  now += PROBE_REUSE_MS - 1_000;
+  const reused = await call("/autopilot/health/probe", { method: "POST" });
+  assert.equal(probes, 1, "an answer less than 30 s old is reused, not launched again");
+  assert.equal(reused.body.pdfCheckedAt, answers[0].body.pdfCheckedAt);
 });

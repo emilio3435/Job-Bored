@@ -103,6 +103,7 @@ const privateRoutes = (base) => [
   { url: `${base}/api/workflow/autopilot/settings` },
   { url: `${base}/api/workflow/autopilot/settings`, method: "PUT", body: { maxRoles: 3 } },
   { url: `${base}/api/workflow/autopilot/health` },
+  { url: `${base}/api/workflow/autopilot/health/probe`, method: "POST" },
 ];
 
 test("the origin rule: only loopback pages, never a remote origin, '*' or a malformed one", () => {
@@ -251,7 +252,9 @@ test("a skip survives a restart and 'restored' removes it; the inbox lists work 
   const health = await call(`${api.base}/api/workflow/autopilot/health`);
   assert.equal(health.body.evidence, "ok");
   assert.equal(health.body.pdfEngine, "unchecked", "the restarted API has not checked the PDF browser yet");
-  const probed = await call(`${api.base}/api/workflow/autopilot/health?probe=1`);
+  const ignored = await call(`${api.base}/api/workflow/autopilot/health?probe=1`);
+  assert.equal(ignored.body.pdfEngine, "unchecked", "a plain GET ignores ?probe=1");
+  const probed = await call(`${api.base}/api/workflow/autopilot/health/probe`, { method: "POST" });
   assert.equal(probed.body.pdfEngine, "ok");
   assert.deepEqual(probed.body.pdfBrowser, { name: "Test Chromium", source: "playwright" });
   assert.equal(health.body.drafting, true);

@@ -26,6 +26,8 @@ export const AUTOPILOT_PATH = "/api/workflow/autopilot";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const DECISIONS = new Set(["skipped", "restored", "approved"]);
 const TOKEN_HEADER = "x-jobbored-autopilot-token";
+/** A PDF browser check this recent is reused instead of launching another. */
+export const PROBE_REUSE_MS = 30_000;
 
 /**
  * These routes hold the owner's target list and can start work, so they answer only JobBored's own pages
@@ -68,6 +70,8 @@ export function registerAutopilotApi(app, {
   const store = createAutopilotStore(directory);
   const autopilot = createAutopilot({ service, store, clock, intervalMs, tickMs, log, probePdf });
   const timerToken = text(env.JOBBORED_AUTOPILOT_TOKEN, 400);
+  /** The Mac app's own token, when it shares one with this API. @param {Request} req */
+  const hasTimerToken = (req) => !!timerToken && sameToken(String(req.get(TOKEN_HEADER) || ""), timerToken);
 
   /** @param {(req:Request,res:Response)=>unknown} handler @returns {import("express").RequestHandler} */
   const route = (handler) => async (req, res, next) => {
@@ -149,7 +153,7 @@ export function registerAutopilotApi(app, {
        and nothing else; when the app shares a token with this API, the timer must also show it. */
     if (body.trigger === "nightly") {
       if (req.get("origin")) throw workflowError("autopilot_nightly_refused", "Only the JobBored app starts the nightly run.", 403);
-      if (timerToken && !sameToken(String(req.get(TOKEN_HEADER) || ""), timerToken)) {
+      if (timerToken && !hasTimerToken(req)) {
         throw workflowError("autopilot_nightly_refused", "Only the JobBored app starts the nightly run.", 403);
       }
     }
@@ -175,20 +179,36 @@ export function registerAutopilotApi(app, {
     res.json({ settings });
   }));
 
-  /* `?probe=1` launches and closes the PDF browser now (a second or two); without it the answer is the
-     last check, from a run or an earlier probe, so a plain health read never starts a browser. */
-  app.get(`${AUTOPILOT_PATH}/health`, route(async (req, res) => {
+  /**
+   * The health answer. Launching the PDF browser happens only through `POST .../health/probe` (or a
+   * request carrying the app's timer token): a cross-site page can fire a no-cors GET with no Origin
+   * from an <img> or <script> tag, but its form POST carries an Origin and the route refuses it.
+   * @param {{ probe?: boolean }} [options]
+   */
+  async function health({ probe = false } = {}) {
     const sheetId = store.latestSheetId();
     const evidence = await service.evidenceVersion(sheetId ?? "autopilot-health", "autopilot:health").catch(() => null);
-    const pdf = await autopilot.pdfEngine({ probe: req.query.probe === "1" });
-    res.json({
+    const pdf = await autopilot.pdfEngine(probe ? { probe: true, reuseMs: PROBE_REUSE_MS } : {});
+    return {
       ok: true, contract: AUTOPILOT_CONTRACT, nightly: store.settings().nightly,
       evidence: evidence ? "ok" : "missing",
       pdfEngine: pdf.state, pdfBrowser: pdf.browser, pdfCheckedAt: pdf.at,
       ...(pdf.state === "unavailable" ? { pdfDetail: pdf.detail } : {}),
       drafting: true,
       candidatesAt: sheetId ? store.candidatesAt(sheetId) : null,
-    });
+    };
+  }
+
+  /* A plain GET reports the last check and launches nothing; `?probe=1` is honoured only with the app's
+     timer token (a header a cross-site tag cannot add). */
+  app.get(`${AUTOPILOT_PATH}/health`, route(async (req, res) => {
+    res.json(await health({ probe: req.query.probe === "1" && hasTimerToken(req) }));
+  }));
+
+  /* Launch and close the PDF browser now (a second or two). One check at a time; an answer less than
+     30 seconds old is returned instead of launching again. */
+  app.post(`${AUTOPILOT_PATH}/health/probe`, route(async (_req, res) => {
+    res.json(await health({ probe: true }));
   }));
 
   return {

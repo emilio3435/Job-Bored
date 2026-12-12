@@ -102,16 +102,26 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
     return service.act(body);
   }
 
-  /** Launch and close the PDF browser once, and remember what was found for the health answer. */
-  async function checkPdf() {
-    /** @type {Awaited<ReturnType<PdfProbe>>} */
-    const result = await probePdf().catch(() => ({ ok: false, detail: "the browser did not launch" }));
-    pdfEngine = {
-      state: result.ok ? "ok" : "unavailable", browser: result.ok && result.browser ? result.browser : null,
-      detail: result.ok ? "" : result.missing ? PDF_BROWSER_MISSING : result.detail || "the browser did not launch",
-      at: clock().toISOString(),
-    };
-    return result;
+  /** @type {Promise<Awaited<ReturnType<PdfProbe>>> | null} */
+  let pdfCheck = null;
+
+  /**
+   * Launch and close the PDF browser once, and remember what was found for the health answer. A check
+   * already in flight is shared, so at most one browser is ever being launched for it.
+   */
+  function checkPdf() {
+    if (pdfCheck) return pdfCheck;
+    pdfCheck = (async () => {
+      /** @type {Awaited<ReturnType<PdfProbe>>} */
+      const result = await probePdf().catch(() => ({ ok: false, detail: "the browser did not launch" }));
+      pdfEngine = {
+        state: result.ok ? "ok" : "unavailable", browser: result.ok && result.browser ? result.browser : null,
+        detail: result.ok ? "" : result.missing ? PDF_BROWSER_MISSING : result.detail || "the browser did not launch",
+        at: clock().toISOString(),
+      };
+      return result;
+    })().finally(() => { pdfCheck = null; });
+    return pdfCheck;
   }
 
   /**
@@ -421,9 +431,16 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         events: store.events(runId),
       };
     },
-    /** What the last PDF browser check found; `probe` runs one now. @param {{ probe?: boolean }} [options] */
-    async pdfEngine({ probe = false } = {}) {
-      if (probe) await checkPdf();
+    /**
+     * What the last PDF browser check found. `probe` runs one now unless a check finished less than
+     * `reuseMs` ago (then that answer is returned) or one is already running (then it is awaited).
+     * @param {{ probe?: boolean, reuseMs?: number }} [options]
+     */
+    async pdfEngine({ probe = false, reuseMs = 0 } = {}) {
+      if (!probe) return pdfEngine;
+      const at = pdfEngine.at ? Date.parse(pdfEngine.at) : Number.NaN;
+      const fresh = !pdfCheck && Number.isFinite(at) && clock().getTime() - at < reuseMs;
+      if (!fresh) await checkPdf();
       return pdfEngine;
     },
     close() {

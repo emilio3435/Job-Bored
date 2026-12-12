@@ -19,7 +19,8 @@ The routes live under `/api/workflow/` rather than `/api/inbox` and `/api/autopi
 | `POST /api/workflow/autopilot/runs/:id/stop` | | `{ run }`. Nothing more is queued; work already queued finishes |
 | `GET /api/workflow/autopilot/settings` | | `{ settings, defaults, bounds }` |
 | `PUT /api/workflow/autopilot/settings` | partial settings | `{ settings }`; out-of-range or unknown keys are 400, never clamped |
-| `GET /api/workflow/autopilot/health?probe=1` | `probe=1` launches and closes the PDF browser now; without it nothing is launched and the last check is reported | `{ ok, contract: "job-bored-autopilot.v1", nightly, evidence: "ok" \| "missing", pdfEngine: "ok" \| "unavailable" \| "unchecked", pdfBrowser: null \| { name, source: "configured" \| "playwright" \| "installed" }, pdfCheckedAt, pdfDetail? (only when unavailable), drafting: true, candidatesAt }` |
+| `GET /api/workflow/autopilot/health` | Launches nothing: reports the last PDF browser check (from a run or a probe). `?probe=1` is ignored unless the request carries the app's timer token in `X-JobBored-Autopilot-Token` | `{ ok, contract: "job-bored-autopilot.v1", nightly, evidence: "ok" \| "missing", pdfEngine: "ok" \| "unavailable" \| "unchecked", pdfBrowser: null \| { name, source: "configured" \| "playwright" \| "installed" }, pdfCheckedAt, pdfDetail? (only when unavailable), drafting: true, candidatesAt }` |
+| `POST /api/workflow/autopilot/health/probe` | No body. Launches and closes the PDF browser now (a second or two). At most one check runs at a time (a second request waits for the running one); a check that finished less than 30 seconds ago is returned instead of launching again | Same as `GET .../health` |
 
 Errors use the workflow shape `{ error, code }` (plus the API's shared envelope). Every answer sets `Cache-Control: no-store`.
 
@@ -29,6 +30,7 @@ Errors use the workflow shape `{ error, code }` (plus the API's shared envelope)
 
 - The API's shared checks run first: Host allowlist (DNS rebinding), the shared CORS policy, the token gate on a non-loopback listener, the rate limiter.
 - On top of those, these routes answer a browser page only when its `Origin` is `http(s)://localhost`, `127.0.0.1` or `[::1]` on any port. A configured remote origin, `*`, `null` or a malformed origin gets `403 { code: "origin_not_allowed" }` with no `Access-Control-Allow-Origin`. A request with no `Origin` (the Mac app's main process, curl) is not a page and is let in.
+- The PDF browser check launches a process, so a GET never starts it: a cross-site `<img>` or `<script>` tag sends a no-cors GET with no `Origin`, which the rule above lets in. The check runs only on `POST .../health/probe` (a cross-site form POST carries its `Origin` and is refused) or on a GET carrying the app's timer token.
 - `trigger: "nightly"` is refused (`403 autopilot_nightly_refused`) whenever an `Origin` is present: only the app's timer claims a night. When `JOBBORED_AUTOPILOT_TOKEN` is set in the API's environment, the claim must also carry it in `X-JobBored-Autopilot-Token`. The desktop app (W3, `scripts/lib/runtime-env.mjs`) has to pass the same value to the API child and the timer for this to bind; until then the no-Origin rule is the only check.
 
 ## Settings
