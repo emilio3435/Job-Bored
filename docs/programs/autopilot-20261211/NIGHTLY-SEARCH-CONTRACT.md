@@ -110,3 +110,16 @@ What the caller (slice W1-S6) must handle:
 - `startedAt` is absent (not null) on a queued run. `POST` normally answers `running`.
 - `maxLeads` is optional, a whole number from 1 to 1000.
 - `kind` and `night` survive a worker restart.
+
+## r4 (2026-12-12): the run reports the rows it wrote
+
+Reason: the app's prepare run only knows the rows the page last sent, so the same night's run would not see what the search just added
+(reviewer finding `autopilot-w1-train-B7`).
+
+- A finished run's `GET /runs/:id` includes `"writtenRows"`: at most 200 rows, each
+  `{ "title", "company", "link", "location", "source", "salary", "fitScore", "status", "dateFound", "summary" }` with the values exactly
+  as written to the Sheet (strings; `fitScore` a number or null; missing values as empty strings). Order: as appended.
+  Absent or empty when nothing was written.
+- The caller posts those rows to its own API (`POST /api/workflow/autopilot/candidates/append`) before starting the prepare run.
+- No Google token, no Sheet id beyond what the run already carries, and no other personal data in the response.
+- Worker test owed: a run that appended N rows returns exactly those N in `writtenRows`; a failed run returns none.
