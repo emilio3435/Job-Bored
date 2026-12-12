@@ -391,61 +391,13 @@
     }
   }
 
-  /* ============================================================
-     Phase-2 (newspaper-brief) editorial extensions.
-     Used by the v2 Brief layout (newspaper masthead, lead story,
-     by-the-numbers, 30-day funnel, "also today" stories).
-     Read-only; no schema additions to legacy DOM.
-     ============================================================ */
-
-  /** Mockup-style edition line: "TUE · MAY 6, 2026 · LOCAL EDITION". */
-  function buildEdition(now) {
-    try {
-      var d = now instanceof Date ? now : new Date();
-      var weekday = d.toLocaleDateString(undefined, { weekday: "long" }).toUpperCase();
-      var month = d.toLocaleDateString(undefined, { month: "long" }).toUpperCase();
-      var day = d.getDate();
-      var year = d.getFullYear();
-      return "THE DAILY BRIEF · " + weekday + ", " + month + " " + day + ", " + year + " · LOCAL EDITION";
-    } catch (e) {
-      return "THE DAILY BRIEF · LOCAL EDITION";
-    }
-  }
-
-  /** Short read-time string for the masthead. Pipeline-scaled, capped. */
-  function buildReadTime(total) {
-    var n = Math.max(1, Math.min(8, Math.round((total || 0) / 5) || 2));
-    return n + " min read";
-  }
-
-  /** Short italic deck under the masthead: what changed and where the
-   *  week stands, in one line. Reads the same recap/momentum/leads the
-   *  sections below render, so the line and the cards can't disagree. */
-  function buildDeck(recap, momentum, leads) {
-    var parts = [];
-    if (recap && recap.newCount > 0) {
-      parts.push(recap.newCount + (recap.newCount === 1 ? " new role " : " new roles ") + recap.sinceLabel);
-    }
-    if (recap && recap.replyCount > 0) {
-      parts.push(recap.replyCount + (recap.replyCount === 1 ? " new reply" : " new replies"));
-    }
-    var fresh = (leads || []).filter(function (l) { return l.freshness && l.freshness.bucket === "fresh"; }).length;
-    if (fresh > 0) parts.push(fresh + " still inside the apply-early window");
-    if (momentum && momentum.items && momentum.items[0]) {
-      var a = momentum.items[0];
-      parts.push(a.done + " of " + a.goal + " applications this week");
-    }
-    if (parts.length === 0) return "Fresh roles first, your week at a glance, and what to let go.";
-    var line = parts.join(" · ") + ".";
-    return line.charAt(0).toUpperCase() + line.slice(1);
-  }
-
   /* ------------------------------------------------------------------
      BRIEF-MOVES: the Brief stops repeating Today. Today owns "what is
      waiting on you" (replies, prep, follow-ups). The Brief owns four
      things Today does not show:
        leads     — untouched roles, freshest first (apply early)
-       recap     — what changed since you last opened the page
+       recap     — what changed since you last opened the page (counts;
+                   the morning page's "What changed" draws them)
        momentum  — actions you took this week against your own goals
        letGo     — applications that have gone cold, to close in one tap
      Dates in the Sheet are often date-only ("2026-12-09"); those parse as
@@ -777,8 +729,11 @@
    *    new roles  untouched rows the last visit did not have
    *    replies    rows that now show a reply and did not then
    *  With no snapshot (first visit) it falls back to roles found in the
-   *  last day and claims no replies. */
-  function buildRecap(jobs, nowDate, seen, sheet, hideKeys) {
+   *  last day and claims no replies.
+   *  Counts only, plus the keys of the new roles: the morning page's "What
+   *  changed" draws the numbers and points at the section that owns those
+   *  roles, so it never draws a role card of its own. */
+  function buildRecap(jobs, nowDate, seen, sheet) {
     var nowMs = nowDate.getTime();
     var list = (Array.isArray(jobs) ? jobs : []).filter(function (j) { return !j.dismissedAt; });
     var keyCount = Object.create(null);
@@ -817,17 +772,11 @@
       : sinceDays <= 0 ? "since earlier today"
       : sinceDays === 1 ? "since yesterday"
       : "since your last visit " + sinceDays + " days ago";
-    function notHidden(j) { return !(hideKeys && hideKeys[String(j.key)]); }
-    function pick(j) {
-      return { key: j.key, index: j.index, title: j.title || "Untitled role", company: j.company || "Unknown company", fitScore: j.fitScore };
-    }
     return {
       sinceLabel: sinceLabel,
       newCount: fresh.length,
       strongCount: strong,
-      /* Counts cover everything; the links skip rows Today is showing. */
-      top: fresh.filter(notHidden).slice(0, 3).map(pick),
-      replies: replies.filter(notHidden).slice(0, 3).map(pick),
+      newKeys: fresh.map(function (j) { return String(j.key); }),
       replyCount: replies.length,
       isEmpty: fresh.length === 0 && replies.length === 0,
     };
@@ -875,27 +824,37 @@
     }).filter(Boolean);
   }
 
-  /** Today's queue, built ONCE per view-model from the same rows today.js
-   *  reads, plus the keys of the items Today is showing right now. The
-   *  Brief never repeats one: Today owns what is waiting on you, the Brief
-   *  owns the rest. */
-  function todayQueueFor(records, nowDate, rawRows) {
-    var out = { items: [], visible: Object.create(null) };
+  /** Which surface owns each row, decided ONCE per view-model by
+   *  JobBoredToday.data.getOwnership (today-data.js) from the same rows
+   *  today.js reads. Ownership is by kind, never by Today's display cap, so
+   *  a role is drawn once and a capped list can never make one vanish.
+   *  `owner` maps record key -> "ready" | "needs" | "fresh" | "letgo"; null
+   *  when today-data.js is absent, which means "no exclusions" (the Brief
+   *  then behaves as it did before Today existed). */
+  function ownershipFor(records, nowDate, rawRows, readyKeys) {
+    var out = { items: [], owner: null, totals: null };
     var todayData = root.JobBoredToday && root.JobBoredToday.data;
-    if (!todayData || typeof todayData.getTodayQueue !== "function") return out;
+    if (!todayData || typeof todayData.getOwnership !== "function") return out;
+    var own;
     try {
-      var queue = todayData.getTodayQueue({
+      own = todayData.getOwnership({
         jobs: rawRows || jobsToTodayRecords(records),
         now: nowDate,
+        readyKeys: readyKeys || null,
       });
-      out.items = queue && Array.isArray(queue.items) ? queue.items : [];
     } catch (_) {
       return out;
     }
-    out.items.slice(0, todayData.VISIBLE_ITEMS || 7).forEach(function (item) {
-      if (rawRows) { out.visible[String(item.jobKey)] = true; return; }
-      var rec = records[item.jobKey];
-      if (rec) out.visible[String(rec.key)] = true;
+    if (!own || !own.byKey) return out;
+    out.items = own.needs && Array.isArray(own.needs.items) ? own.needs.items : [];
+    out.totals = own.totals || null;
+    out.owner = Object.create(null);
+    Object.keys(own.byKey).forEach(function (idx) {
+      /* With raw rows the ownership key IS the record key (both are the
+         pipeline index); a fake-doc harness passes records positionally. */
+      if (rawRows) { out.owner[idx] = own.byKey[idx]; return; }
+      var rec = records[Number(idx)];
+      if (rec) out.owner[String(rec.key)] = own.byKey[idx];
     });
     return out;
   }
@@ -960,14 +919,20 @@
     /* The Today queue has exactly one ranking engine: JobBoredToday.data
        (today-data.js). The vm keeps its `today` slot; nothing here
        classifies a row itself. Empty when today-data.js is absent. */
-    var todayQueue = todayQueueFor(records, nowDate, rawRows);
-    var today = todayQueue.items;
-    var notOnToday = live.filter(function (j) { return !todayQueue.visible[String(j.key)]; });
-    var leads = buildLeads(notOnToday, nowDate, 5);
+    var own = ownershipFor(records, nowDate, rawRows, opts && opts.readyKeys);
+    var today = own.items;
+    function ownedBy(owner) {
+      return function (j) { return !own.owner || own.owner[String(j.key)] === owner; };
+    }
+    var freshRows = live.filter(ownedBy("fresh"));
+    /* Every fresh-owned role is drawn somewhere: the carousel shows the top
+       five, "See all in Leads" reaches the rest (freshTotal). */
+    var leads = buildLeads(freshRows, nowDate, 5);
+    var freshTotal = freshRows.filter(function (j) { return FRESH_LEAD_STAGES[j.stage]; }).length;
     var sheet = opts && opts.sheet ? String(opts.sheet) : "";
-    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet, todayQueue.visible);
+    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet);
     var momentum = buildMomentum(records, nowDate, opts && opts.goals);
-    var letGo = buildLetGo(notOnToday, nowDate, 5, records);
+    var letGo = buildLetGo(live.filter(ownedBy("letgo")), nowDate, 5, records);
 
     return {
       date: readDate(doc),
@@ -984,13 +949,11 @@
       isEmpty: isEmpty,
       total: jobs.length,
 
-      // ---- Phase-2 newspaper-brief slots (additive; legacy fields untouched) ----
-      edition: buildEdition(nowDate),
-      readTime: buildReadTime(jobs.length),
-      title: "The Daily Brief",
-      deckCopy: live.length === 0 ? "An empty pipeline today. Start a discovery run, or add a role to start the day." : buildDeck(recap, momentum, leads),
       leads: leads,
+      freshTotal: freshTotal,
       today: today,
+      /* Section totals from getOwnership; null without today-data.js. */
+      owned: own.totals,
       recap: recap,
       momentum: momentum,
       letGo: letGo,
@@ -1026,13 +989,10 @@
       headline: "Your pipeline is empty. Run discovery, or add a role to start the day.",
       isEmpty: true,
       total: 0,
-      // Phase-2 newspaper-brief slots — present but empty so the renderer is safe.
-      edition: "THE DAILY BRIEF · LOCAL EDITION",
-      readTime: "1 min read",
-      title: "The Daily Brief",
-      deckCopy: "An empty pipeline today. Start a discovery run, or add a role to start the day.",
       leads: [],
-      recap: { sinceLabel: "", newCount: 0, strongCount: 0, top: [], replies: [], replyCount: 0, isEmpty: true },
+      freshTotal: 0,
+      owned: null,
+      recap: { sinceLabel: "", newCount: 0, strongCount: 0, newKeys: [], replyCount: 0, isEmpty: true },
       momentum: buildMomentum([], new Date(), null),
       letGo: { items: [], total: 0, thresholdDays: LET_GO_DAYS },
       today: [],

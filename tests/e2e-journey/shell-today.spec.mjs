@@ -118,16 +118,28 @@ async function bootSignedIn(page, rows = ROWS) {
   return { fence, writes };
 }
 
+const MORNING = '[data-region="morning"]';
 const TODAY = '[data-region="today"]';
+const DAWN = '[data-region="dawn"]';
 const PIPELINE = '[data-region="pipeline"]';
 const ROLE = '[data-region="role"]';
 
 test("should open on Today and show one view at a time, moving focus to the view picked", async ({ page }) => {
   const { fence } = await bootSignedIn(page);
 
+  await expect(page.locator(MORNING)).toBeVisible();
   await expect(page.locator(TODAY)).toBeVisible();
   await expect(page.locator(PIPELINE)).toBeHidden();
   await expect(page.locator(ROLE)).toBeHidden();
+
+  /* W2-S4: the six section roots, in reading order; Ready is hidden in the
+     browser while no inbox provider is registered. */
+  await expect(page.locator(MORNING)).toHaveAttribute("data-morning-page-state", "ready");
+  expect(await page.$$eval("[data-morning-section]", (els) => els.map((e) => e.getAttribute("data-morning-section"))))
+    .toEqual(["changed", "ready", "needs", "fresh", "week", "letgo"]);
+  await expect(page.locator('[data-morning-section="ready"]')).toBeHidden();
+  await expect(page.locator("h1:visible")).toHaveCount(1);
+  await expect(page.locator("h1:visible")).toHaveId("jb-view-morning-title");
 
   const nav = page.getByRole("navigation", { name: "Views" });
   await expect(nav.getByRole("button", { name: /Today/ })).toHaveAttribute("aria-current", "page");
@@ -137,6 +149,11 @@ test("should open on Today and show one view at a time, moving focus to the view
   await expect(page.locator(TODAY)).toBeHidden();
   await expect(nav.getByRole("button", { name: /Pipeline/ })).toHaveAttribute("aria-current", "page");
   expect(await page.evaluate(() => !!document.activeElement.closest('[data-region="pipeline"]'))).toBe(true);
+
+  await nav.getByRole("button", { name: /Today/ }).click();
+  await expect(page.locator(MORNING)).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).toBe("jb-view-morning-title");
+  await nav.getByRole("button", { name: /Pipeline/ }).click();
 
   /* AX-23: no build tag in any landmark name. */
   const labels = await page.$$eval("[data-region][aria-label]", (els) => els.map((e) => e.getAttribute("aria-label")));
@@ -236,7 +253,11 @@ test("should band Today and clear a slipped follow-up with one Done, writing eac
   const today = page.locator(TODAY);
   await expect(today.getByRole("heading", { name: "You owe an answer" })).toBeVisible();
   await expect(today.getByRole("heading", { name: "Follow-up slipped" })).toBeVisible();
-  await expect(today.getByRole("heading", { name: "Worth a look" })).toBeVisible();
+  // W2-S2: an untouched role is the Brief's fresh card, not a Today band.
+  await expect(today.getByRole("heading", { name: "Worth a look" })).toHaveCount(0);
+  const fresh = page.locator(DAWN).locator('[data-morning-section="fresh"]');
+  await expect(fresh.getByRole("heading", { name: /Apply while it.s fresh/ })).toBeVisible();
+  await expect(fresh.locator('[data-morning-owner="fresh"]', { hasText: "Lumen" })).toHaveCount(1);
 
   const juniper = today.locator('[data-today-reason="follow-up"]', { hasText: "Juniper" });
   await expect(juniper.getByRole("button", { name: "Snooze" })).toBeVisible();
@@ -253,6 +274,23 @@ test("should band Today and clear a slipped follow-up with one Done, writing eac
   await expect(tidewater.getByRole("button", { name: "Mark answered" })).toBeVisible();
   await tidewater.getByRole("button", { name: "Mark answered" }).click();
   await expect(today.locator('[data-today-reason="reply"]', { hasText: "Tidewater" })).toHaveCount(0);
+});
+
+test("should reach every quiet application from the home page and draw no role twice", async ({ page }) => {
+  const quiet = Array.from({ length: 9 }, (_, i) => row({
+    title: `Quiet role ${i}`, company: `Quietco ${i}`, status: "Applied", applied: localIso(-(10 + i)),
+  }));
+  await bootSignedIn(page, [...quiet, ...ROWS]);
+  const today = page.locator(TODAY);
+  await expect(today).toHaveAttribute("data-morning-count", "11");
+  await today.locator('[data-morning-more="needs"]').click();
+  for (let i = 0; i < 9; i += 1) {
+    await expect(today.locator('[data-morning-owner="needs"]', { hasText: `Quietco ${i}` })).toHaveCount(1);
+  }
+  const roles = await page.locator(`${TODAY} [data-morning-card], ${DAWN} [data-morning-card]`)
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-morning-role")).filter(Boolean));
+  expect(roles.length).toBeGreaterThan(9);
+  expect(roles.filter((k, i) => roles.indexOf(k) !== i), "no data-morning-role occurs twice").toEqual([]);
 });
 
 test("should keep the bar usable at 375: views on screen, account whole, More menu closes on Escape", async ({ page }) => {

@@ -1289,6 +1289,12 @@ function endSessionLocally(message) {
   } catch (e) {
     /* best effort: the region may not be on this page */
   }
+  // R-1: the hidden legacy brief still holds role titles and companies.
+  try {
+    window.JobBoredApp?.brief?.clear?.();
+  } catch (e) {
+    /* best effort: the legacy brief may not be on this page */
+  }
   try {
     host().renderPipeline();
   } catch (e) {

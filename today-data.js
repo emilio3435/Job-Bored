@@ -789,7 +789,8 @@
     NEEDS_BANDS: NEEDS_BANDS.slice(),
     OWNERS: OWNERS.slice(),
     BANDS: BANDS.slice(),
-    /* How many items today.js draws; the Brief skips exactly these. */
+    /* How many needs items today.js draws before "Show more". A display cap
+       only: getOwnership decides which section owns a row, never this. */
     VISIBLE_ITEMS: 7,
   };
 })(typeof window !== "undefined" ? window : globalThis);

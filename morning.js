@@ -1,0 +1,570 @@
+/* ============================================================
+   morning.js — the morning region: head, What changed, Ready (W2-S4)
+   ------------------------------------------------------------
+   Renders [data-region="morning"], the first of the home page's three
+   regions (morning, today, dawn). It draws:
+     - the page's one h1 (the date) and a summary whose numbers jump to
+       the section that holds those roles;
+     - "What changed": counts since the last visit and the overnight run,
+       each pointing at a section, never at a role;
+     - the host of "Ready for your approval", with its loading, empty,
+       unavailable and failed states, the inbox cards the provider lists
+       (Open only; Approve, Edit and Skip arrive with W2-S5), and the
+       stable <div data-morning-slot="inbox-controls"> W1 draws its run
+       controls into.
+
+   Reads, never writes: JobBoredToday.data.getOwnership (who owns a row),
+   JobBoredDawn.getLastViewModel (the recap; dawn.js keeps the "since you
+   last looked" baseline), window.JobBoredInbox (optional, read lazily).
+
+   Publishes window.JobBoredMorning { version, pageState, getModel,
+   readyKeys, scheduleRender, data } and fires jb:morning:rendered.
+   Re-renders on state signals only; it observes no DOM subtree.
+   ============================================================ */
+(function (root) {
+  "use strict";
+
+  var REGION_SELECTOR = '[data-region="morning"]';
+
+  var dataState = "unknown";
+  var dataGeneration = null;
+  var scheduled = false;
+  var wired = false;
+  var bodyObserver = null;
+  var showAllReady = false;
+  var retrying = false;
+  var lastModel = null;
+  /* W1's run controls live in this node; it is moved, never rebuilt, so
+     what inbox-controls.js drew survives every re-render. */
+  var controlsSlot = null;
+
+  function data() {
+    return (root.JobBoredMorning && root.JobBoredMorning.data) || null;
+  }
+
+  function getRegion() {
+    return document.querySelector(REGION_SELECTOR);
+  }
+
+  function shouldRun() {
+    return !!(document.body && document.body.classList && document.body.classList.contains("jb-v2"));
+  }
+
+  function el(tag, attrs, kids) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      for (var k in attrs) {
+        if (!Object.prototype.hasOwnProperty.call(attrs, k)) continue;
+        var v = attrs[k];
+        if (v == null || v === false) continue;
+        if (k === "class") node.className = v;
+        else if (k === "text") node.textContent = String(v);
+        else node.setAttribute(k, v === true ? "" : String(v));
+      }
+    }
+    if (kids) {
+      var arr = Array.isArray(kids) ? kids : [kids];
+      for (var i = 0; i < arr.length; i++) {
+        var c = arr[i];
+        if (c == null || c === false) continue;
+        node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+      }
+    }
+    return node;
+  }
+
+  /* ---------------- reading the page's sources ---------------- */
+
+  function pipelineRows() {
+    var api = root.JobBored;
+    if (!api || typeof api.getPipelineJobs !== "function") return null;
+    try {
+      var rows = api.getPipelineJobs();
+      return Array.isArray(rows) ? rows : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function sheetId() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getSheetId === "function" && api.getSheetId()) || ""; } catch (_) { return ""; }
+  }
+
+  function provider() {
+    var p = root.JobBoredInbox;
+    return p && typeof p.getState === "function" ? p : null;
+  }
+
+  function inboxState(p) {
+    if (!p) return null;
+    try {
+      var st = p.getState();
+      return st && typeof st === "object" ? st : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /* Matching is recomputed only when the provider's answer, the rows or the
+     Sheet change, and it is read on demand (not kept current by a listener),
+     so the order listeners run in on jb:inbox:changed cannot give a stale read. */
+  var matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
+
+  function inboxMatches(state) {
+    var d = data();
+    if (!d || !state || state.status !== "ready" || !Array.isArray(state.items)) return [];
+    var rows = pipelineRows() || [];
+    var sheet = sheetId();
+    if (matchMemo.state === state && matchMemo.updatedAt === state.updatedAt && matchMemo.rows === rows &&
+        matchMemo.sheet === sheet && matchMemo.items === state.items) {
+      return matchMemo.matches;
+    }
+    var sw = root.sheetsWrite;
+    var wf = root.JBRoleWorkflow;
+    var matches = d.matchItems(state.items, {
+      rows: rows,
+      sheetId: sheet,
+      indexOfJobRef: sw && typeof sw.indexOfJobRef === "function" ? sw.indexOfJobRef : null,
+      roleIdFor: wf && typeof wf.roleIdFor === "function" ? wf.roleIdFor : null,
+    });
+    matchMemo = { state: state, updatedAt: state.updatedAt, rows: rows, sheet: sheet, items: state.items, matches: matches };
+    return matches;
+  }
+
+  /** The rows the inbox holds, for getOwnership: { "<jobKey>": true | "skipped" }.
+   *  Today and the Brief read this same getter, so every region agrees. */
+  function readyKeys() {
+    var d = data();
+    if (!d) return {};
+    return d.readyKeysOf(inboxMatches(inboxState(provider())));
+  }
+
+  function ownership() {
+    var today = root.JobBoredToday && root.JobBoredToday.data;
+    if (!today || typeof today.getOwnership !== "function") return null;
+    try { return today.getOwnership({ readyKeys: readyKeys() }); } catch (_) { return null; }
+  }
+
+  function briefModel() {
+    var dawn = root.JobBoredDawn;
+    if (!dawn || typeof dawn.getLastViewModel !== "function") return null;
+    try { return dawn.getLastViewModel(); } catch (_) { return null; }
+  }
+
+  /** Everything the region draws, from the sources above. */
+  function buildModel() {
+    var d = data();
+    var rows = pipelineRows();
+    var pageState = d.pageStateOf({ dataState: dataState, size: rows ? rows.length : null });
+    var own = ownership();
+    var p = provider();
+    var state = inboxState(p);
+    var ready = d.readyOf({
+      provider: !!p,
+      inbox: state,
+      matches: inboxMatches(state),
+      byKey: own ? own.byKey : null,
+      urgent: own ? own.urgent : null,
+      required: d.inboxRequired(),
+      now: Date.now(),
+    });
+    var vm = briefModel();
+    var totals = {
+      ready: ready.count,
+      needs: own ? own.totals.needs : 0,
+      /* The Brief's own total, which is what its section says it holds. */
+      fresh: vm && Number.isFinite(vm.freshTotal) ? vm.freshTotal : (own ? own.totals.fresh : 0),
+      letgo: own ? own.totals.letgo : 0,
+    };
+    var readyShown = !ready.hidden;
+    return {
+      pageState: pageState,
+      title: d.titleFor(Date.now()),
+      summary: d.summaryOf({ pageState: pageState, counts: totals, readyShown: readyShown && ready.state === "ready" }),
+      changed: d.changedOf({
+        recap: vm ? vm.recap : null,
+        byKey: own ? own.byKey : null,
+        inbox: state,
+        readyShown: readyShown,
+      }),
+      ready: ready,
+      totals: totals,
+    };
+  }
+
+  /* ---------------- drawing ---------------- */
+
+  function sectionTitle(id, text, extra) {
+    return el("h2", { class: "morning-section__title", id: "morning-section-" + id + "-title", tabindex: "-1" }, [text].concat(extra || []));
+  }
+
+  function jumpButton(section, label, cls) {
+    return el("button", { type: "button", class: cls, "data-morning-jump": section }, label);
+  }
+
+  function headHtml(model) {
+    var summary;
+    if (model.summary.jumps.length) {
+      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true },
+        model.summary.jumps.map(function (j) { return jumpButton(j.section, j.label, "morning-head__jump jb-btn jb-btn--secondary jb-btn--sm"); }));
+    } else {
+      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true, text: model.summary.text });
+    }
+    return el("header", { class: "morning-head" }, [
+      el("h1", { class: "morning-head__title", id: "jb-view-morning-title", tabindex: "-1", text: model.title }),
+      summary,
+    ]);
+  }
+
+  function changedSection(model) {
+    var c = model.changed;
+    /* Only a page with rows has anything to compare; before the Brief has
+       read them the recap is unknown, and unknown is not "nothing new". */
+    var hidden = model.pageState !== "ready" || c.state === "loading";
+    var body = null;
+    if (hidden) {
+      /* Nothing to say yet, not even in a hidden node. */
+    } else if (c.lines.length) {
+      body = el("ul", { class: "morning-changed__list" }, c.lines.map(function (line) {
+        var attrs = { class: "morning-changed__item", "data-morning-change": line.id };
+        if (line.tone) attrs["data-tone"] = line.tone;
+        if (line.jump) return el("li", attrs, jumpButton(line.jump, line.text, "morning-changed__jump jb-btn jb-btn--ghost jb-btn--sm"));
+        attrs.text = line.text;
+        return el("li", attrs);
+      }));
+    } else if (c.emptyText) {
+      body = el("p", { class: "morning-changed__empty", text: c.emptyText });
+    }
+    return el("section", {
+      class: "morning-section morning-changed",
+      "data-morning-section": "changed",
+      "data-morning-state": !hidden ? c.state
+        : model.pageState === "failed" ? "failed"
+        : model.pageState === "first-run" ? "empty"
+        : "loading",
+      "aria-labelledby": "morning-section-changed-title",
+      hidden: hidden,
+    }, [
+      sectionTitle("changed", "What changed ", c.sinceLabel ? [el("span", { class: "morning-section__since", text: c.sinceLabel })] : []),
+      body,
+    ]);
+  }
+
+  function inboxCard(card) {
+    var it = card.item;
+    var id = String(it.id || "");
+    var note = "";
+    if (card.listedTwice) note = "This role is listed twice in your Sheet. Open it from Pipeline.";
+    else if (!card.matched) note = "This role is not in your Pipeline right now.";
+    var canOpen = card.matched && !card.listedTwice;
+    return el("article", {
+      class: "morning-card",
+      role: "listitem",
+      "data-morning-card": true,
+      "data-morning-owner": "ready",
+      "data-morning-role": card.role,
+      "data-morning-item": id,
+      "data-morning-kind": it.kind,
+      "data-morning-item-state": it.state,
+    }, [
+      el("div", { class: "morning-card__lede" }, [
+        el("span", { class: "morning-card__eyebrow", text: it.company || "" }),
+        el("h3", { class: "morning-card__title", text: it.title || "Untitled role" }),
+        it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
+        it.detail ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
+        card.urgent ? el("p", { class: "morning-card__urgent", text: card.urgent }) : null,
+        it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + it.failure + "." }) : null,
+        it.state === "working" ? el("p", { class: "morning-card__detail", text: "Still drafting. This card updates when it is ready." }) : null,
+        it.approveEffect ? el("p", { class: "morning-card__effect", text: it.approveEffect }) : null,
+        note ? el("p", { class: "morning-card__note", text: note }) : null,
+      ]),
+      el("div", { class: "morning-card__acts" }, [
+        el("button", {
+          type: "button",
+          class: "morning-card__action jb-btn jb-btn--secondary",
+          "data-morning-action": "open",
+          "data-morning-item": id,
+          "data-morning-role": canOpen ? card.key : null,
+          disabled: !canOpen,
+        }, "Open"),
+      ]),
+      el("p", { class: "morning-card__status", "data-morning-status": true }),
+    ]);
+  }
+
+  function readySection(model) {
+    var r = model.ready;
+    var kids = [
+      sectionTitle("ready", "Ready for your approval", r.count ? [" ", el("span", { class: "morning-section__n", text: String(r.count) })] : []),
+      el("p", { class: "morning-ready__rule", text: "Nothing here is sent to an employer." }),
+    ];
+    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.state === "failed" ? "warn" : null, text: r.line }));
+    if (r.retry) {
+      kids.push(el("button", {
+        type: "button",
+        class: "morning-ready__retry jb-btn jb-btn--secondary",
+        "data-morning-action": "inbox-retry",
+        disabled: retrying,
+        "aria-busy": retrying ? "true" : null,
+      }, retrying ? "Trying again…" : "Try again"));
+    }
+    if (r.runLine) kids.push(el("p", { class: "morning-ready__run", "data-tone": r.runLine.tone, text: r.runLine.text }));
+    if (r.checked) kids.push(el("p", { class: "morning-ready__checked", text: r.checked }));
+    if (r.cards.length) {
+      var shown = showAllReady ? r.cards : r.cards.slice(0, r.cap);
+      kids.push(el("div", { class: "morning-ready__list", role: "list" }, shown.map(inboxCard)));
+      if (r.cards.length > r.cap) {
+        kids.push(el("button", {
+          type: "button",
+          class: "morning-more jb-btn jb-btn--ghost",
+          "data-morning-more": "ready",
+          "aria-expanded": showAllReady ? "true" : "false",
+        }, showAllReady ? "Show fewer" : "Show " + (r.cards.length - r.cap) + " more"));
+      }
+    }
+    if (r.skipped.length) {
+      kids.push(el("details", { class: "morning-ready__skipped" }, [
+        el("summary", { text: "Skipped (" + r.skipped.length + ")" }),
+        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(inboxCard)),
+      ]));
+    }
+    kids.push(slot());
+    var attrs = {
+      class: "morning-section morning-ready",
+      "data-morning-section": "ready",
+      "data-morning-state": r.state,
+      "data-morning-count": String(r.count),
+      "aria-labelledby": "morning-section-ready-title",
+      hidden: r.hidden,
+    };
+    if (retrying) attrs["aria-busy"] = "true";
+    return el("section", attrs, kids);
+  }
+
+  function slot() {
+    if (!controlsSlot) controlsSlot = el("div", { class: "morning-ready__controls", "data-morning-slot": "inbox-controls" });
+    return controlsSlot;
+  }
+
+  /* A rebuild replaces every node but the controls slot: remember the
+     focused control by its data attributes and put focus back on its twin. */
+  var FOCUS_ATTRS = ["data-morning-jump", "data-morning-more"];
+  function captureFocus(region) {
+    var ae = document.activeElement;
+    if (!ae || !ae.getAttribute || !region.contains || !region.contains(ae) || ae === region) return null;
+    if (controlsSlot && controlsSlot.contains && controlsSlot.contains(ae)) return null;
+    var action = ae.getAttribute("data-morning-action");
+    if (action) {
+      var item = ae.getAttribute("data-morning-item");
+      return '[data-morning-action="' + action + '"]' + (item != null ? '[data-morning-item="' + item + '"]' : "");
+    }
+    for (var i = 0; i < FOCUS_ATTRS.length; i++) {
+      var v = ae.getAttribute(FOCUS_ATTRS[i]);
+      if (v != null) {
+        /* Two jumps can name one section (the head and What changed); keep
+           the one in the same part of the region. */
+        var part = ae.closest(".morning-head") ? ".morning-head " : ae.closest(".morning-changed") ? ".morning-changed " : "";
+        return part + "[" + FOCUS_ATTRS[i] + '="' + v + '"]';
+      }
+    }
+    if (ae.id) return "#" + ae.id;
+    return null;
+  }
+
+  function render() {
+    var region = getRegion();
+    if (!region) return;
+    if (!shouldRun()) {
+      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      region.innerHTML = "";
+      region.removeAttribute("data-morning-page-state");
+      return;
+    }
+    if (!data()) return;
+    var focusSel = captureFocus(region);
+    var model = buildModel();
+    lastModel = model;
+    if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+    region.innerHTML = "";
+    region.setAttribute("data-morning-page-state", model.pageState);
+    region.appendChild(headHtml(model));
+    region.appendChild(changedSection(model));
+    region.appendChild(readySection(model));
+    bind(region);
+    if (focusSel) {
+      var next = region.querySelector(focusSel);
+      if (next && typeof next.focus === "function" && !next.disabled) next.focus();
+    }
+    dispatch("jb:morning:rendered", { pageState: model.pageState, totals: model.totals });
+  }
+
+  function dispatch(name, detail) {
+    if (typeof root.CustomEvent !== "function") return;
+    try { document.dispatchEvent(new root.CustomEvent(name, { detail: detail })); } catch (_) { /* */ }
+  }
+
+  /* ---------------- acting ---------------- */
+
+  function prefersReducedMotion() {
+    try { return !!(root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (_) { return false; }
+  }
+
+  /** Bring a section into view and put focus on its heading. Never opens or
+   *  names a role: a count is followed to the place that holds the roles. */
+  function jumpTo(sectionId) {
+    var section = document.querySelector('[data-morning-section="' + sectionId + '"]');
+    if (!section || section.hasAttribute("hidden")) return;
+    var labelId = section.getAttribute("aria-labelledby");
+    var heading = (labelId && document.getElementById(labelId)) ||
+      section.querySelector(".morning-section__title") || section;
+    if (!heading.hasAttribute("tabindex")) heading.setAttribute("tabindex", "-1");
+    try {
+      section.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+    } catch (_) {
+      if (typeof section.scrollIntoView === "function") section.scrollIntoView();
+    }
+    try { heading.focus({ preventScroll: true }); } catch (_) { heading.focus(); }
+  }
+
+  function openRole(key) {
+    var store = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
+    if (store && typeof store.set === "function") store.set(String(key));
+  }
+
+  function retryInbox() {
+    var p = provider();
+    if (!p || typeof p.refresh !== "function" || retrying) return;
+    retrying = true;
+    scheduleRender();
+    var done = function () {
+      retrying = false;
+      scheduleRender();
+    };
+    var result;
+    try { result = p.refresh(); } catch (_) { done(); return; }
+    if (result && typeof result.then === "function") result.then(done, done);
+    else done();
+  }
+
+  function bind(region) {
+    if (region.__morningBound) return;
+    region.__morningBound = true;
+    region.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || typeof t.closest !== "function") return;
+      var jump = t.closest("[data-morning-jump]");
+      if (jump) {
+        e.preventDefault();
+        jumpTo(jump.getAttribute("data-morning-jump"));
+        return;
+      }
+      var more = t.closest('[data-morning-more="ready"]');
+      if (more) {
+        e.preventDefault();
+        showAllReady = !showAllReady;
+        render();
+        return;
+      }
+      var act = t.closest("[data-morning-action]");
+      if (!act || act.disabled) return;
+      var verb = act.getAttribute("data-morning-action");
+      if (verb === "inbox-retry") {
+        e.preventDefault();
+        retryInbox();
+      } else if (verb === "open") {
+        var key = act.getAttribute("data-morning-role");
+        if (key) {
+          e.preventDefault();
+          openRole(key);
+        }
+      }
+    });
+  }
+
+  /* ---------------- when to draw ---------------- */
+
+  function scheduleRender() {
+    if (scheduled) return;
+    scheduled = true;
+    var run = function () {
+      scheduled = false;
+      render();
+    };
+    if (typeof root.requestAnimationFrame === "function") root.requestAnimationFrame(run);
+    else setTimeout(run, 0);
+  }
+
+  var SIGNALS = [
+    "jb:pipeline:rendered",
+    "jb:write:succeeded",
+    "jb:write:failed",
+    "jb:workflow:changed",
+    "jb:inbox:changed",
+    "jb:brief:rendered",
+  ];
+
+  function wireLive() {
+    if (wired) return;
+    wired = true;
+    SIGNALS.forEach(function (name) { document.addEventListener(name, scheduleRender); });
+    scheduleRender();
+  }
+
+  /* The Sheet read's contract (spec §1b.10), generation-guarded as in
+     today.js: an event older than the newest seen is stale. Bound at load,
+     because the first read can start before body.jb-v2 is set. */
+  function onDataEvent(next, e) {
+    var d = (e && e.detail) || {};
+    var gen = typeof d.generation === "number" && isFinite(d.generation) ? d.generation : null;
+    if (gen != null && dataGeneration != null && gen < dataGeneration) return;
+    if (gen != null) dataGeneration = gen;
+    dataState = next;
+    if (shouldRun()) scheduleRender();
+  }
+  document.addEventListener("jb:data:loading", function (e) { onDataEvent("loading", e); });
+  document.addEventListener("jb:data:loaded", function (e) { onDataEvent("loaded", e); });
+  document.addEventListener("jb:data:failed", function (e) { onDataEvent("failed", e); });
+  document.addEventListener("jb:data:load-failed", function (e) { onDataEvent("failed", e); });
+
+  /* body.jb-v2 arrives on DOMContentLoaded, after deferred scripts: watch
+     the body's class attribute only, never its subtree. */
+  function observeBodyClass() {
+    if (bodyObserver || !document.body || typeof root.MutationObserver !== "function") return;
+    bodyObserver = new root.MutationObserver(function () {
+      if (!shouldRun()) {
+        render();
+        return;
+      }
+      if (wired) scheduleRender();
+      else wireLive();
+    });
+    bodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  }
+
+  root.JobBoredMorning = root.JobBoredMorning || {};
+  root.JobBoredMorning.version = 1;
+  root.JobBoredMorning.readyKeys = readyKeys;
+  root.JobBoredMorning.scheduleRender = scheduleRender;
+  root.JobBoredMorning.pageState = function () {
+    if (lastModel) return lastModel.pageState;
+    var rows = pipelineRows();
+    return data() ? data().pageStateOf({ dataState: dataState, size: rows ? rows.length : null }) : "loading";
+  };
+  root.JobBoredMorning.getModel = function () {
+    if (!lastModel) return null;
+    return { pageState: lastModel.pageState, summary: lastModel.summary, changed: lastModel.changed, ready: lastModel.ready, totals: lastModel.totals };
+  };
+
+  function init() {
+    observeBodyClass();
+    if (!shouldRun()) return;
+    wireLive();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  } else {
+    init();
+  }
+})(typeof window !== "undefined" ? window : globalThis);

@@ -294,25 +294,36 @@ describe("Dawn view-model Today slot handoff (R2)", () => {
       { jobKey: 0, band: "follow-up", title: "Staff Engineer" },
       { jobKey: 1, band: "reply", title: "Backend" },
     ];
+    const readyKeys = { 1: true };
+    /* W2-S2: the Brief reads ownership (one call), not the capped queue. */
     const api = loadDawnWithTodayData(makeDoc(cards), {
       data: {
-        getTodayQueue(opts) {
+        getTodayQueue() {
+          throw new Error("the Brief must not rank the queue a second time");
+        },
+        getOwnership(opts) {
           calls.push(opts);
-          return { items: queued, counts: {}, empty: false };
+          return {
+            byKey: { 0: "needs", 1: "needs" },
+            needs: { items: queued, counts: {} },
+            totals: { ready: 0, needs: 2, fresh: 0, letgo: 0 },
+          };
         },
       },
     });
 
-    const vmObj = api.getDawnViewModel({ doc: makeDoc(cards), now: NOW });
+    const vmObj = api.getDawnViewModel({ doc: makeDoc(cards), now: NOW, readyKeys });
     assert.ok(Array.isArray(vmObj.today), "getDawnViewModel() must expose today[] (F3C-UX01-TODAY)");
     assert.deepEqual(
       vmObj.today,
       queued,
-      "the slot must be the canonical engine's items, not a locally re-ranked copy",
+      "the slot must be the canonical engine's needs items, not a locally re-ranked copy",
     );
+    assert.deepEqual(vmObj.owned, { ready: 0, needs: 2, fresh: 0, letgo: 0 }, "vm.owned carries the section totals");
 
-    assert.equal(calls.length, 1, "the queue should be built once per view-model");
+    assert.equal(calls.length, 1, "ownership should be decided once per view-model");
     const handed = calls[0];
+    assert.equal(handed.readyKeys, readyKeys, "the inbox keys reach the one ownership function");
     assert.equal(handed.now, NOW, "the engine must classify against the caller's clock");
     assert.ok(Array.isArray(handed.jobs) && handed.jobs.length === 2);
     const overdue = handed.jobs.find((j) => j.jobKey === "overdue-1");
