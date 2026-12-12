@@ -373,10 +373,11 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "::error::DESKTOP_RELEASES_TOKEN is not set"; exit 1; }
           tag="desktop-v$VERSION"
           # The artifact's root is desktop/dist, so the check's files sit in
-          # release/release-check/. A draft without all six pictures is refused.
+          # release/release-check/. A draft without all seven pictures (six from
+          # the journey, one from the app window, RC-9) is refused.
           shots=$(ls release/release-check/release-check-*.png 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$shots" != "6" ]; then
-            echo "::error::expected 6 release-check screenshots in the build artifact, found $shots"
+          if [ "$shots" != "7" ]; then
+            echo "::error::expected 7 release-check screenshots in the build artifact, found $shots"
             exit 1
           fi
           [ -f release/release-check/release-check.md ] || { echo "::error::release-check.md missing from the build artifact"; exit 1; }
@@ -384,7 +385,7 @@ jobs:
             release/release-check/release-check-*.png release/release-check/release-check.md)
           notes=$(printf '%s\n\n%s\n' \
             "Signed and notarized macOS build from $GITHUB_REPOSITORY@$GITHUB_SHA. Draft: publish by hand." \
-            "Release check passed. Six screenshots attached; they show sample data only.")
+            "Release check passed. Seven screenshots attached; they show sample data only.")
           if gh release view "$tag" -R "$FEED_REPO" >/dev/null 2>&1; then
             draft=$(gh release view "$tag" -R "$FEED_REPO" --json isDraft -q .isDraft)
             if [ "$draft" != "true" ]; then

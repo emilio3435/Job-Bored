@@ -12,10 +12,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   CHECKS,
+  CHECK_CDP_PORT,
   CHECK_PORTS,
   DEFAULT_OUT,
   EXPECTED_SCREENSHOTS,
+  NOT_APPLICABLE,
   NOT_CHECKED,
+  SOURCE_NOT_CHECKED,
+  WINDOW_DIFFERENCE,
+  WINDOW_SCREENSHOT,
   PACKAGED_DIFFERENCE,
   PACKAGED_HOLD_SECONDS,
   REPO_ROOT,
@@ -38,6 +43,7 @@ import {
   readPlaywrightResults,
   readScreenshots,
   readyProblems,
+  windowProblems,
   renderSummary,
   resolveAppBundle,
   sourceRuntimeEnv,
@@ -46,7 +52,7 @@ import {
 import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
 import { readBuildFingerprint } from "../../desktop/identity.mjs";
 import { READY_PREFIX as APP_READY_PREFIX, smokeReadyLine } from "../../desktop/smoke-hold.mjs";
-import { CASES, judgeCase } from "./canary.mjs";
+import { CASES, casesFor, judgeCase } from "./canary.mjs";
 
 await loadAppConfig();
 
@@ -268,9 +274,9 @@ test("assembleReport: ok when every step, check, picture and network list is cle
     assert.equal(report.ok, true, report.failures.join("\n"));
     assert.equal(report.schema, "jobbored-release-check.v1");
     assert.equal(report.mode, "source");
-    assert.equal(report.checks.length, 7);
+    assert.equal(report.checks.length, CHECKS.length);
     assert.equal(report.screenshots.length, 6);
-    assert.deepEqual(report.notChecked, [...NOT_CHECKED]);
+    assert.deepEqual(report.notChecked, [...NOT_CHECKED, SOURCE_NOT_CHECKED]);
   });
 });
 
@@ -344,7 +350,7 @@ function caughtReport(kase) {
     else steps[check] = { ok: false, detail: tag };
   }
   const serverEgress = (kase.egress || []).map((kind) => ({ kind }));
-  return { break: kase.name, ok: false, steps, checks, network: { serverEgress } };
+  return { break: kase.name, ok: false, mode: kase.packaged ? "packaged" : "source", steps, checks, network: { serverEgress } };
 }
 
 test("canary: api-unmounted expects exactly the driver's dossier-missing startup failure (C-9)", () => {
@@ -687,4 +693,105 @@ test("sourceStackEnv: dotenv is pointed at an empty file, and a checkout .env ca
     rmSync(home, { recursive: true, force: true });
     rmSync(checkout, { recursive: true, force: true });
   }
+});
+
+// ---- RC-9: the journey in the app's own window (W4-S5) ---------------------
+
+const APP_WINDOW = { loaded: true, origin: "http://localhost:18580", title: "JobBored", view: "today", bridge: "object" };
+
+test("RC-9: source mode reports the window check as not applicable, never passed, and still passes", () => {
+  withPictures((dir) => {
+    // Whatever Playwright says about RC-9 in source mode (it skips it), the driver says not applicable.
+    const json = pwReport({ "RC-9": { status: "skipped", results: [{ status: "skipped" }] } });
+    const checks = readPlaywrightResults(json, "source");
+    const rc9 = checks.find((c) => c.id === "RC-9");
+    assert.equal(rc9.status, NOT_APPLICABLE);
+    assert.equal(rc9.ok, false, "not applicable is never ok");
+    assert.match(rc9.detail, /not applicable in source mode/);
+    assert.equal(journeyStep({ code: 0 }, json, checks).ok, true);
+    const input = { ...goodInput(dir), checks };
+    const report = assembleReport(input);
+    assert.equal(report.ok, true, report.failures.join("\n"));
+    assert.ok(report.notChecked.includes(SOURCE_NOT_CHECKED));
+    const md = renderSummary(report);
+    assert.match(md, /\| RC-9 App window \| not applicable \| not applicable in source mode/);
+    assert.doesNotMatch(md, /\| RC-9 App window \| passed/);
+    // Even a passing RC-9 from Playwright is not reported as passed in source mode.
+    assert.equal(readPlaywrightResults(pwReport(), "source").find((c) => c.id === "RC-9").status, NOT_APPLICABLE);
+  });
+});
+
+test("RC-9: a packaged run fails when the window check is skipped, absent, failed or marked not applicable", () => {
+  withPictures((dir) => {
+    writeFileSync(join(dir, WINDOW_SCREENSHOT), Buffer.alloc(20 * 1024, 1));
+    const packaged = (checks) => assembleReport({ ...goodInput(dir), mode: "packaged", checks, screenshots: readScreenshots(dir, "packaged") });
+    assert.equal(packaged(readPlaywrightResults(pwReport(), "packaged")).ok, true);
+    for (const o of [{ status: "skipped", results: [{ status: "skipped" }] }, { absent: true }, { status: "unexpected", results: [{ status: "failed", error: { message: "Error: [RC-9:bridge] missing" } }] }]) {
+      const checks = readPlaywrightResults(pwReport({ "RC-9": o }), "packaged");
+      assert.equal(checks.find((c) => c.id === "RC-9").ok, false);
+      assert.equal(packaged(checks).ok, false, JSON.stringify(o));
+    }
+    const forged = readPlaywrightResults(pwReport(), "packaged").map((c) => (c.id === "RC-9" ? { ...c, ok: false, status: NOT_APPLICABLE } : c));
+    assert.equal(packaged(forged).ok, false, "not applicable is accepted in source mode only");
+    const report = packaged(readPlaywrightResults(pwReport(), "packaged"));
+    assert.ok(report.differences.includes(WINDOW_DIFFERENCE));
+    assert.ok(!report.notChecked.includes(SOURCE_NOT_CHECKED));
+  });
+});
+
+test("RC-9: packaged runs expect a seventh picture from the app window; source runs do not", () => {
+  withPictures((dir) => {
+    assert.equal(readScreenshots(dir).length, 6);
+    const shots = readScreenshots(dir, "packaged");
+    assert.equal(shots.length, 7);
+    assert.deepEqual(shots.at(-1), { file: WINDOW_SCREENSHOT, bytes: 0, ok: false });
+    writeFileSync(join(dir, WINDOW_SCREENSHOT), Buffer.alloc(20 * 1024, 1));
+    assert.equal(readScreenshots(dir, "packaged").every((s) => s.ok), true);
+  });
+});
+
+test("RC-9: the packaged app gets a debugging port, the source stack none; the port is never a check or live port", () => {
+  assert.equal(parseArgs(["--source"], {}).cdpPort, null);
+  assert.equal(parseArgs(["--app", "auto"], {}).cdpPort, CHECK_CDP_PORT);
+  assert.equal(parseArgs(["--app", "auto", "--cdp-port", "19133"], {}).cdpPort, 19133);
+  for (const port of ["18580", "8080", "3847", "8644"]) assert.throws(() => parseArgs(["--app", "auto", "--cdp-port", port], {}), /check or live port/);
+  assert.throws(() => parseArgs(["--app", "auto", "--cdp-port", "80"], {}), /1024-65535/);
+  const env = packagedAppEnv({ ports: { ...CHECK_PORTS }, home: "/tmp/h", tmp: "/tmp/h/tmp", cdpPort: CHECK_CDP_PORT, env: { PATH: "/usr/bin" } });
+  assert.equal(env.JOBBORED_SMOKE_CDP_PORT, String(CHECK_CDP_PORT));
+  assert.equal(env.JOBBORED_SMOKE_HOLD, "1", "the port is read only in hold mode");
+  assert.equal("JOBBORED_SMOKE_CDP_PORT" in packagedAppEnv({ ports: { ...CHECK_PORTS }, home: "/tmp/h", tmp: "/tmp/h/tmp", env: {} }), false);
+});
+
+test("RC-9: the window break is the only break a packaged check accepts; source refuses it", () => {
+  assert.equal(parseArgs(["--app", "auto"], { JOBBORED_RELEASE_CHECK_BREAK: "window-bridge-missing" }).breakName, "window-bridge-missing");
+  assert.throws(() => parseArgs(["--source"], { JOBBORED_RELEASE_CHECK_BREAK: "window-bridge-missing" }), /not one of/);
+  const kase = CASES.find((c) => c.name === "window-bridge-missing");
+  assert.deepEqual(kase.expect, [{ check: "RC-9", tag: "[RC-9:bridge]" }]);
+  assert.deepEqual(casesFor("auto").map((c) => c.name), ["window-bridge-missing"]);
+  assert.ok(!casesFor("").some((c) => c.packaged), "the plain canary runs no packaged break");
+  // A source report cannot stand in for the packaged break.
+  assert.match(judgeCase(kase, { ...caughtReport(kase), mode: "source" }).join("\n"), /needs the packaged app/);
+  const passed = caughtReport(kase);
+  Object.assign(passed.checks.find((c) => c.id === "RC-9"), { ok: true, status: "passed", detail: "" });
+  passed.ok = true;
+  assert.notDeepEqual(judgeCase(kase, passed), []);
+});
+
+test("RC-9: READY and RESULT must carry the window fields when the window is driven", () => {
+  const ports = { ...CHECK_PORTS };
+  const ready = { ...parseSmokeLine(RECORDED_READY).payload, cdpPort: CHECK_CDP_PORT, window: APP_WINDOW };
+  assert.deepEqual(readyProblems(ready, ports, CHECK_CDP_PORT), []);
+  assert.match(readyProblems({ ...ready, cdpPort: undefined }, ports, CHECK_CDP_PORT).join(), /debugging port undefined != 18583/);
+  assert.match(readyProblems({ ...ready, window: undefined }, ports, CHECK_CDP_PORT).join(), /READY says the app window did not load/);
+  assert.match(readyProblems({ ...ready, window: { ...APP_WINDOW, origin: "http://localhost:8080" } }, ports, CHECK_CDP_PORT).join(), /origin http:\/\/localhost:8080 != http:\/\/localhost:18580/);
+  assert.match(readyProblems({ ...ready, window: { ...APP_WINDOW, bridge: "undefined" } }, ports, CHECK_CDP_PORT).join(), /no jobboredDesktop bridge/);
+  assert.deepEqual(windowProblems("RESULT", APP_WINDOW, ports), []);
+  const good = { how: "released by closing stdin", released: true, result: { ok: true, holdEndedBy: "stdin", held: true, window: APP_WINDOW }, ready, exited: { code: 0, signal: null }, ports };
+  assert.deepEqual(packagedStopProblems(good), []);
+  assert.match(packagedStopProblems({ ...good, result: { ...good.result, window: { loaded: false } } }).join(), /RESULT says the app window did not load/);
+});
+
+test("package.json carries the packaged window canary", () => {
+  const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts;
+  assert.equal(scripts["release-check:canary:packaged"], "node tests/release-check/canary.mjs --app auto");
 });

@@ -28,7 +28,7 @@ export const READY_PREFIX = "JOBBORED_DESKTOP_SMOKE_READY";
  * @property {boolean} hold
  * @property {number} seconds longest hold
  * @property {string | null} artifactsDir absolute folder for app-written captures, or null
- * @property {number | null} cdpPort Chromium debugging port for the app window (wired in W4-S5), or null
+ * @property {number | null} cdpPort Chromium debugging port for the app window (W4-S5), or null
  */
 
 /**
@@ -76,6 +76,29 @@ export function resolveSmokeHold(env) {
   }
 
   return { hold: true, seconds, artifactsDir, cdpPort };
+}
+
+/**
+ * The Chromium switches that open the app window to the release check's
+ * driver (W4-S5, RC-9): a debugging port, only in hold mode and only when
+ * JOBBORED_SMOKE_CDP_PORT is set. main.mjs appends them before 'ready'.
+ * A normal launch, plain smoke and a hold without the port all get none:
+ * the port would let any local program drive the window.
+ *
+ * A malformed value yields none here instead of throwing at import time;
+ * runSmoke reads the same settings again and fails the run with the reason.
+ * @param {Record<string, string | undefined>} env
+ * @returns {Array<[string, string]>}
+ */
+export function smokeCdpSwitches(env) {
+  let hold;
+  try {
+    hold = resolveSmokeHold(env);
+  } catch {
+    return [];
+  }
+  if (!hold.hold || hold.cdpPort === null) return [];
+  return [["remote-debugging-port", String(hold.cdpPort)]];
 }
 
 /**

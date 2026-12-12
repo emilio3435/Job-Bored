@@ -1,4 +1,4 @@
-/* global window, document -- evaluated in the browser page */
+/* global window, document, location -- evaluated in the browser page */
 /**
  * The release check's browser journey (W4 3.4): RC-1 to RC-7 against a stack
  * the driver (scripts/desktop-release-check.mjs) already started on the check
@@ -11,10 +11,11 @@
  */
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
-import { test as base, expect } from "@playwright/test";
-import { installReleaseFence, FORBIDDEN_LISTS, BREAK_ENV } from "./fence.mjs";
-import { SEAMS } from "./seams.mjs";
-import { DOSSIER_COMPANY, SAMPLE_COMPANIES, bootSignedIn } from "./fixtures.mjs";
+import { test as base, expect, chromium } from "@playwright/test";
+import { installReleaseFence, FORBIDDEN_LISTS, BREAK_ENV, PACKAGED_BREAKS } from "./fence.mjs";
+import { SEAMS, morningHead } from "./seams.mjs";
+import { CONFIG_OVERRIDES_KEY, DISPOSABLE_AUTH, DOSSIER_COMPANY, SAMPLE_COMPANIES, bootSignedIn } from "./fixtures.mjs";
+import { WINDOW_SHEETS_LOG, installWindowFence } from "./window-fence.mjs";
 
 const ENV = process.env;
 const PORTS = {
@@ -27,9 +28,17 @@ const VERSION = ENV.JOBBORED_RELEASE_CHECK_VERSION || "";
 const BUILD = ENV.JOBBORED_RELEASE_CHECK_BUILD || "";
 const OUT = ENV.JOBBORED_RELEASE_CHECK_OUT || "";
 const EGRESS_LOG = ENV.JOBBORED_RELEASE_CHECK_EGRESS_LOG || "";
-const BREAK = ENV.JOBBORED_RELEASE_CHECK_MODE === "source" ? ENV[BREAK_ENV] || "" : "";
+const MODE = ENV.JOBBORED_RELEASE_CHECK_MODE || "";
+// Source breaks act on the checkout; the one packaged break acts only on what
+// this spec does in the app window, never on the app (canary.mjs).
+const BREAK = MODE === "source" || PACKAGED_BREAKS.includes(ENV[BREAK_ENV] || "") ? ENV[BREAK_ENV] || "" : "";
+/** RC-9: the app window's debugging port (packaged hold mode only) and the origin it must show. */
+const CDP_PORT = Number(ENV.JOBBORED_RELEASE_CHECK_CDP_PORT) || 0;
+const APP_ORIGIN = `http://localhost:${PORTS.dashboard}`;
 const JOURNAL = OUT ? join(OUT, "journal") : "";
 const DESKTOP = { width: 1440, height: 900 };
+/** The seventh picture: the morning page inside the app window (RC-9, packaged only). */
+const WINDOW_SCREENSHOT = "release-check-07-app-window.png";
 const NARROW = { width: 390, height: 844 };
 
 if (!PORTS.dashboard || !PORTS.api || !PORTS.worker || !OUT) {
@@ -249,4 +258,92 @@ test("RC-7 Clean run", async ({ page, rc }) => {
   clean("assets", "a script or stylesheet failed to load from the dashboard", [...rc.assetFailures, ...earlier.assetFailures]);
   clean("network", "the page touched a live port or tried to send something", [...own, ...earlier.forbidden]);
   clean("server-egress", "the check stack tried to reach the outside", egress);
+});
+
+/**
+ * RC-9 (W4-S5): the journey's opening inside the packaged app's own hidden
+ * window, reached over the debugging port the app opens in hold mode. The
+ * page is signed in only by the bridge's smoke sign-in (google-auth.mjs):
+ * no browser-staged session, so passing the gate proves the window's own
+ * sign-in path. Source mode has no app window: the driver reports this
+ * check as not applicable there, never as passed.
+ */
+test("RC-9 App window", async ({ browserName }, testInfo) => {
+  void browserName;
+  test.skip(!CDP_PORT, "not applicable in source mode: the checkout runs under Node, with no app window");
+  const browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 20_000 });
+  const pageErrors = [];
+  let records = null;
+  let sheets = { reads: [], writes: [] };
+  try {
+    const context = browser.contexts()[0];
+    const page = context?.pages().find((p) => p.url().startsWith(`${APP_ORIGIN}/`));
+    expect(page, `[RC-9:window] no app window on ${APP_ORIGIN} (windows: ${(context?.pages() || []).map((p) => p.url()).join(", ") || "none"})`).toBeTruthy();
+    page.on("pageerror", (err) => pageErrors.push(String(err && err.message ? err.message : err)));
+    // The fence goes on before the window loads anything again; the reload
+    // below is the window's first navigation under it.
+    records = await installWindowFence(context, page, PORTS);
+    await page.addInitScript(
+      ({ key, sheetId }) => {
+        // Only the sample Sheet's id: the sign-in comes from the bridge.
+        const saved = JSON.parse(globalThis.localStorage.getItem(key) || "{}");
+        saved.sheetId = sheetId;
+        delete saved.jobPostingScrapeUrl;
+        globalThis.localStorage.setItem(key, JSON.stringify(saved));
+      },
+      { key: CONFIG_OVERRIDES_KEY, sheetId: DISPOSABLE_AUTH.sheetId },
+    );
+    // Canary: the same dashboard under another host name, where the app's
+    // preload withholds the bridge (it is exposed on the app origin only).
+    const target = BREAK === "window-bridge-missing" ? `http://127.0.0.1:${PORTS.dashboard}/` : `${APP_ORIGIN}/`;
+    await page.goto(target, { waitUntil: "load" });
+    await page.evaluate(async () => {
+      await globalThis.CommandCenterUserContent.completeInfraSetup();
+      await globalThis.CommandCenterUserContent.completeOnboarding();
+    });
+    await page.reload({ waitUntil: "load" });
+
+    const seen = await page.evaluate((name) => {
+      const bridge = window[name];
+      const caps = bridge && bridge.info && bridge.info.capabilities;
+      return {
+        origin: String(location.origin),
+        bridge: typeof bridge,
+        googleSignIn: caps ? caps.googleSignIn : undefined,
+        hasGoogle: !!(bridge && bridge.google),
+      };
+    }, SEAMS.bridge);
+    // Soft, so a canary sees every reason at once (as RC-7 does).
+    expect.soft(seen.origin, "[RC-9:origin] the app window does not show the check dashboard").toBe(APP_ORIGIN);
+    expect.soft(seen.bridge, "[RC-9:bridge] window.jobboredDesktop is missing in the app window").toBe("object");
+    expect.soft(seen.googleSignIn, "[RC-9:sign-in] the bridge does not offer Google sign-in (info.capabilities.googleSignIn)").toBe(true);
+    expect.soft(seen.hasGoogle, "[RC-9:sign-in] the bridge has no google.* methods").toBe(true);
+
+    const gate = page.locator(SEAMS.signInGate);
+    await expect(gate, "[RC-9:gate] the sign-in gate still covers the page after the smoke sign-in").toBeHidden({ timeout: 30_000 });
+    await expect(page.locator("body"), "[RC-9:morning] the window did not open on the morning view").toHaveAttribute(SEAMS.viewAttr, SEAMS.morningView);
+    await expect(page.locator(morningHead()), "[RC-9:morning] the morning page did not render in the app window").toBeVisible({ timeout: 30_000 });
+    await expect(page.locator(SEAMS.today), `[RC-9:morning] the sample rows did not reach the app window (${DOSSIER_COMPANY} missing)`).toContainText(DOSSIER_COMPANY);
+    sheets = await page.evaluate((key) => globalThis[key] || { reads: [], writes: [] }, WINDOW_SHEETS_LOG);
+    expect.soft(sheets.writes, "[RC-9:network] the app window tried to write to the Sheet").toEqual([]);
+    const forbidden = FORBIDDEN_LISTS.flatMap((list) => records[list].map((r) => `${list}: ${r}`));
+    expect.soft(forbidden, "[RC-9:network] the app window touched a live port or tried to send something").toEqual([]);
+    expect.soft(pageErrors, "[RC-9:errors] uncaught page errors in the app window").toEqual([]);
+    await page.evaluate(() => document.fonts.ready.then(() => true));
+    await page.screenshot({ path: join(OUT, WINDOW_SCREENSHOT), fullPage: true });
+  } finally {
+    if (records) {
+      mkdirSync(JOURNAL, { recursive: true });
+      writeFileSync(
+        join(JOURNAL, `RC-9-try${testInfo.retry}.json`),
+        JSON.stringify(
+          { id: "RC-9", status: testInfo.status, records: { ...records, sheetWrites: [...records.sheetWrites, ...sheets.writes] }, pageErrors, consoleErrors: [], assetFailures: [], rolesStatuses: [] },
+          null,
+          2,
+        ),
+      );
+    }
+    // Disconnects only: the app keeps its window and servers until the driver lets go.
+    await browser.close().catch(() => {});
+  }
 });

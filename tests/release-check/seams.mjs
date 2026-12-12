@@ -30,4 +30,15 @@ export const SEAMS = Object.freeze({
   requiredTabs: Object.freeze(["posting", "fit", "drafts", "notes"]),
   offlineNotice: "Workflow API offline",
   inbox: null, // W4-S6: W2's [data-morning-item] and [data-morning-action]
+  // RC-9 (W4-S5): the sign-in / setup gate that covers the page until the
+  // page holds a token and its rows; the bridge the app window exposes.
+  signInGate: "#sheetAccessGateScreen",
+  signInGateMode: "data-gate-mode",
+  bridge: "jobboredDesktop",
 });
+
+/**
+ * The head of the morning page: W2's morning host once SEAMS.layout is
+ * "morning" (W4-S6a), until then the Today region it sits above.
+ */
+export const morningHead = () => (SEAMS.layout === "morning" ? SEAMS.morningReady : SEAMS.today);

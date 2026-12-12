@@ -5,7 +5,7 @@
  *     before anything is uploaded; a failed check skips "Upload build
  *     artifacts", so draft-release has nothing to draft;
  *   - the evidence is uploaded whether the check passed or not;
- *   - the draft carries exactly six pictures and the summary;
+ *   - the draft carries exactly seven pictures (six + the app window, RC-9) and the summary;
  *   - a change to the check's own files runs the packaged check (defect W4-2);
  *   - ci.yml runs the source check and its canary on every PR, advisory only
  *     (defect W4-5), and never names the desktop workflow.
@@ -127,13 +127,13 @@ test("Upload build artifacts cannot run after a failed check, so draft-release h
   assert.equal(download.with.name, "jobbored-mac-${{ needs.build-mac.outputs.version }}", "the draft comes from the gated artifact only");
 });
 
-test("draft-release attaches exactly six pictures and the summary, and says the check passed", () => {
+test("draft-release attaches exactly seven pictures and the summary, and says the check passed", () => {
   const run = DESKTOP.jobs["draft-release"].steps.map((s) => s.run ?? "").join("\n");
   assert.match(run, /shots=\$\(ls release\/release-check\/release-check-\*\.png/);
-  assert.match(run, /if \[ "\$shots" != "6" \]; then/);
+  assert.match(run, /if \[ "\$shots" != "7" \]; then/);
   assert.match(run, /release\/release-check\/release-check-\*\.png release\/release-check\/release-check\.md\)/);
-  assert.match(run, /Release check passed\. Six screenshots attached; they show sample data only\./);
-  const count = run.indexOf('"$shots" != "6"');
+  assert.match(run, /Release check passed\. Seven screenshots attached; they show sample data only\./);
+  const count = run.indexOf('"$shots" != "7"');
   assert.ok(count >= 0 && count < run.indexOf("gh release create") && count < run.indexOf("gh release upload"), "count before any upload");
 });
 
