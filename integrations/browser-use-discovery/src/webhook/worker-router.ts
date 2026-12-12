@@ -6,6 +6,7 @@ import type { WorkerRuntimeConfig } from "../config.ts";
 import type { NormalizedLead, PipelineWriteResult, DiscoveryRunStatusPayload } from "../contracts.ts";
 import {
   CANDIDATE_CATALOG_STATUSES,
+  PIPELINE_APPENDED_ROWS_CAP,
   type CandidateCatalogListQuery,
   type CandidateCatalogListResult,
   type CandidateCatalogStatus,
@@ -24,7 +25,13 @@ import {
   type WebhookResponseLike,
 } from "./handle-discovery-webhook.ts";
 import type { HuntsRouteHandler } from "./handle-hunts.ts";
-import { runStatusContractFields, type NightlyRunHandler } from "./handle-nightly-run.ts";
+import {
+  runStatusContractFields,
+  type NightlyRunCaller,
+  type NightlyRunHandler,
+} from "./handle-nightly-run.ts";
+import { redactCredentials } from "../sheets/redact-credentials.ts";
+import type { PipelineAppendedRow } from "../contracts.ts";
 import type { RunCancelRegistry } from "./run-async-lifecycle.ts";
 import { appendRunStatusToken, createRunStatusToken, hasValidRunStatusToken, parseRunStatusPath } from "./run-status-auth.ts";
 
@@ -95,12 +102,52 @@ export const WORKER_POST_ROUTES: Readonly<
 const RUN_CANCEL_PATH = /^\/runs\/([^/]+)\/cancel$/;
 const RUN_RETRY_WRITE_PATH = /^\/runs\/([^/]+)\/retry-write$/;
 
+type PrivateRunStatusField = "selectedLeads" | "appendedRows" | "uncertainRows" | "nightly" | "googleAccessRejected";
+
+/** The legacy run-status shape: no private write payloads, no nightly fields. */
 function publicRunStatus(
   status: DiscoveryRunStatusPayload | null,
-): Omit<DiscoveryRunStatusPayload, "selectedLeads" | "appendedRows"> | null {
+): Omit<DiscoveryRunStatusPayload, PrivateRunStatusField> | null {
   if (!status) return null;
-  const { selectedLeads: _privateLeads, appendedRows: _privateRows, ...publicStatus } = status;
+  const {
+    selectedLeads: _privateLeads,
+    appendedRows: _privateRows,
+    uncertainRows: _uncertainRows,
+    nightly: _nightly,
+    googleAccessRejected: _googleAccessRejected,
+    ...publicStatus
+  } = status;
   return publicStatus;
+}
+
+/** The request as the nightly handler's caller checks see it. */
+function nightlyCallerOf(request: IncomingMessage): NightlyRunCaller {
+  return {
+    headers: headersForHandler(request.headers),
+    socket: request.socket
+      ? {
+          localAddress: request.socket.localAddress,
+          localPort: request.socket.localPort,
+          remoteAddress: request.socket.remoteAddress,
+          encrypted: "encrypted" in request.socket && request.socket.encrypted === true,
+        }
+      : null,
+  };
+}
+
+/** Rows by link, earlier rows first, capped (Sol nightly-worker-B4 retries). */
+function mergeAppendedRows(
+  earlier: PipelineAppendedRow[] | undefined,
+  later: PipelineAppendedRow[] | undefined,
+): PipelineAppendedRow[] | undefined {
+  const seen = new Set<string>();
+  const merged: PipelineAppendedRow[] = [];
+  for (const row of [...(earlier || []), ...(later || [])]) {
+    if (seen.has(row.link)) continue;
+    seen.add(row.link);
+    merged.push(row);
+  }
+  return merged.length ? merged.slice(0, PIPELINE_APPENDED_ROWS_CAP) : undefined;
 }
 
 const CANDIDATES_PATH = "/candidates";
@@ -227,8 +274,16 @@ async function handleWorkerRequest(
   // the configured tunnel hosts get through. The guard applies to the local
   // run mode; a hosted worker sits behind a reverse proxy that connects over
   // 127.0.0.1 with its public Host, and the webhook secret gates it instead.
+  // Sol nightly #7: a nightly start (POST /runs) answers in the contract's
+  // gate order: Origin -> origin_not_allowed, then a non-loopback or tunnel
+  // Host -> loopback_only. Its handler checks the Host itself, strictly
+  // (loopback names only, no tunnel hosts), so the shared guard steps aside.
+  const nightlyStart =
+    !!deps.nightlyRuns &&
+    (request.method || "GET").toUpperCase() === "POST" &&
+    parseWorkerRequestUrl(request.url)?.pathname === "/runs";
   const hostCheck =
-    runtimeConfig.runMode === "local"
+    runtimeConfig.runMode === "local" && !nightlyStart
       ? checkLoopbackRequestHost(request, {
           tunnelHosts: runtimeConfig.allowedHosts || [],
         })
@@ -301,7 +356,17 @@ async function handleWorkerRequest(
   }
 
   if (requestPath === "/health") {
-    finishJson(200, await deps.buildHealthPayload(), corsHeaders);
+    const health = await deps.buildHealthPayload();
+    // The Mac app's launch challenge: proof that this worker holds the
+    // launch's app token, answered only to a direct loopback caller.
+    const launchProof = deps.nightlyRuns?.launchProof?.(nightlyCallerOf(request)) || "";
+    finishJson(
+      200,
+      launchProof && health && typeof health === "object" && !Array.isArray(health)
+        ? { ...(health as Record<string, unknown>), launchProof }
+        : health,
+      corsHeaders,
+    );
     return;
   }
 
@@ -411,7 +476,19 @@ async function handleWorkerRequest(
       );
       return;
     }
-    finishJson(200, { ok: true, ...publicRunStatus(payload), ...runStatusContractFields(payload) }, corsHeaders);
+    // Sol nightly-worker-B2: the contract fields, with the rows a run wrote,
+    // go only to the Mac app itself (direct loopback + app token). Everyone
+    // else, a tunnel or the dashboard included, gets the legacy shape.
+    const appCaller = deps.nightlyRuns?.mayReadRunRows?.(nightlyCallerOf(request)) === true;
+    finishJson(
+      200,
+      {
+        ok: true,
+        ...publicRunStatus(payload),
+        ...(appCaller ? runStatusContractFields(payload, { includeRows: true }) : {}),
+      },
+      corsHeaders,
+    );
     return;
   }
 
@@ -552,15 +629,7 @@ async function handleNightlyRunStart(
   let result;
   try {
     result = await handler({
-      headers: headersForHandler(request.headers),
-      socket: request.socket
-        ? {
-            localAddress: request.socket.localAddress,
-            localPort: request.socket.localPort,
-            remoteAddress: request.socket.remoteAddress,
-            encrypted: "encrypted" in request.socket && request.socket.encrypted === true,
-          }
-        : null,
+      ...nightlyCallerOf(request),
       readBody: () => readBody(request),
     });
   } catch (error) {
@@ -754,7 +823,7 @@ async function handleRunRetryWrite(
   }
   retryingWrites.add(runId);
   try {
-    const { appendedRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
+    const { appendedRows, uncertainRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
     const warnings = current.warnings.filter((entry) => !entry.startsWith("Sheet write failed during"));
     warnings.push(...writeResult.warnings);
     const status = warnings.length ? "partial" : "completed";
@@ -769,8 +838,10 @@ async function handleRunRetryWrite(
       selectedLeads: undefined,
       warnings,
       writeResult,
-      // Nightly search r4: the rows the retried write appended.
-      appendedRows: appendedRows?.length ? appendedRows : undefined,
+      // Nightly search r4 / Sol nightly-worker-B4: the rows the first attempt
+      // appended stay, followed by the rows the retry appended.
+      appendedRows: mergeAppendedRows(current.appendedRows, appendedRows),
+      uncertainRows: mergeAppendedRows(current.uncertainRows, uncertainRows),
       ...(current.lifecycle ? { lifecycle: { ...current.lifecycle, state: status, completedAt: updatedAt } } : {}),
       ...(current.runStats?.funnel ? { runStats: {
         ...current.runStats,
@@ -781,13 +852,20 @@ async function handleRunRetryWrite(
     deps.logEvent("discovery.run.write_retry_completed", { runId, appended: writeResult.appended, updated: writeResult.updated });
     finishJson(200, { ok: true, runId, run: publicRunStatus(updated) }, corsHeaders);
   } catch (error) {
-    const message = formatError(error);
+    // Sol nightly-worker-B3: the retry's own token never reaches the record.
+    const message = redactCredentials(formatError(error), [googleAccessToken]);
+    const partial = error instanceof Error && "partialResult" in error
+      ? (error as { partialResult?: PipelineWriteResult }).partialResult
+      : undefined;
     const updated = {
       ...current,
       status: "write_failed" as const,
       message: `Write retry failed: ${message}`,
       error: message,
       updatedAt: new Date().toISOString(),
+      // Sol nightly-worker-B4: rows the failed retry still appended are kept.
+      appendedRows: mergeAppendedRows(current.appendedRows, partial?.appendedRows),
+      uncertainRows: mergeAppendedRows(current.uncertainRows, partial?.uncertainRows),
     };
     try { deps.runStatusStore.finishWriteRetry(updated); } catch { /* Original write set stays durable. */ }
     deps.logEvent("discovery.run.write_retry_failed", { runId, error: message });

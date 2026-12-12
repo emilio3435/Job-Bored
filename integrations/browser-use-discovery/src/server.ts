@@ -58,6 +58,7 @@ import { createHuntScheduler } from "./scheduler/hunt-scheduler.ts";
 import {
   createDiscoveryRunAdmission,
   handleDiscoveryWebhook,
+  type TrustedRunIdentity,
   type WebhookRequestLike,
 } from "./webhook/handle-discovery-webhook.ts";
 import {
@@ -1016,9 +1017,11 @@ const discoveryAdmission = createDiscoveryRunAdmission(isDiscoveryRunActive);
 function handleDiscovery(
   request: WebhookRequestLike,
   log: RouteLog,
-  options: { allowMissingSheetsCredential?: boolean; forceAsync?: boolean } = {},
+  options: { allowMissingSheetsCredential?: boolean; forceAsync?: boolean; trustedRun?: TrustedRunIdentity } = {},
 ) {
   return handleDiscoveryWebhook(request, {
+    // Sol nightly-worker-B1: only the in-process nightly handler sets this.
+    ...(options.trustedRun ? { trustedRun: options.trustedRun } : {}),
     runSynchronously: options.forceAsync ? false : !runtimeConfig.asyncAckByDefault,
     runStatusPathForRun: buildRunStatusPath,
     runStatusStore,
@@ -1083,11 +1086,11 @@ const nightlyRuns = createNightlyRunHandler({
   webhookSecret: runtimeConfig.webhookSecret,
   readAutopilotToken: () => String(process.env[AUTOPILOT_TOKEN_ENV] || ""),
   runStatusStore,
-  handleDiscovery: (request) =>
+  handleDiscovery: (request, trusted) =>
     handleDiscovery(
       request,
       (event, details) => logEvent(event, { source: "nightly", ...(details || {}) }),
-      { forceAsync: true },
+      { forceAsync: true, ...(trusted ? { trustedRun: trusted } : {}) },
     ),
   loadStoredWorkerConfig: (sheetId: string) =>
     loadStoredWorkerConfig(runtimeConfig, sheetId),

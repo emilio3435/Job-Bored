@@ -123,6 +123,8 @@ export function buildAcceptedRunStatus(input: {
     "sheetId" | "variationKey" | "requestedAt"
   >;
   acceptedAt: string;
+  /** Sol nightly-worker-B1: only the worker's own nightly handler sets this. */
+  nightly?: { night: string };
 }): DiscoveryRunStatusPayload {
   return {
     runId: input.runId,
@@ -135,6 +137,7 @@ export function buildAcceptedRunStatus(input: {
     updatedAt: input.acceptedAt,
     warnings: [],
     sources: [],
+    ...(input.nightly ? { nightly: { night: input.nightly.night } } : {}),
   };
 }
 
@@ -169,8 +172,8 @@ export function buildCompletedRunStatus(
     warnings: result.warnings,
   });
   // Nightly search r4: the appended rows live in a private field, not in the
-  // public writeResult.
-  const { appendedRows, ...writeResult } = result.writeResult;
+  // public writeResult (B6: so do the rows whose append outcome is unknown).
+  const { appendedRows, uncertainRows, ...writeResult } = result.writeResult;
   return {
     runId: result.run.runId,
     status: result.writeResult.writeError ? "write_failed" : result.lifecycle.state,
@@ -194,6 +197,9 @@ export function buildCompletedRunStatus(
     },
     writeResult,
     ...(appendedRows?.length ? { appendedRows: appendedRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
+    ...(uncertainRows?.length ? { uncertainRows: uncertainRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
+    // Sol nightly-worker-B5: Google refused the token on the history write.
+    ...(result.historyCredentialRejected ? { googleAccessRejected: true } : {}),
     ...(result.runStats ? { runStats: result.runStats } : {}),
     warnings: [...result.warnings],
     ...(error ? { error } : {}),
@@ -261,8 +267,12 @@ export function createDiscoveryRunStatusStore(
       String(
         payload.updatedAt || payload.completedAt || payload.acceptedAt,
       ).trim() || new Date().toISOString();
-    const merged: DurableDiscoveryRunStatusPayload = {
+    // Sol nightly-worker-B1: the nightly marker is set once by the worker's
+    // own POST /runs handler and kept across every later status write.
+    const nightly = existing?.nightly || payload.nightly;
+    const merged: DurableDiscoveryRunStatusPayload = keepRowCopiesForNightlyOnly({
       ...payload,
+      ...(nightly ? { nightly } : {}),
       runId,
       updatedAt,
       ...(payload.status === "write_failed" && existing?.selectedLeads && !payload.selectedLeads
@@ -271,7 +281,7 @@ export function createDiscoveryRunStatusStore(
       ...(existing?.progress && !payload.progress && !payload.terminal
         ? { progress: existing.progress }
         : {}),
-    };
+    });
     const wireSafePayload = toWireSafeRunStatus(merged);
     // BEAUDIT A2: disk first, so a failed write never leaves memory terminal.
     if (persistenceEnabled) {
@@ -288,11 +298,12 @@ export function createDiscoveryRunStatusStore(
       if (existing?.status !== "write_failed" || !existing.selectedLeads?.length) {
         throw new Error("Run has no saved write to retry.");
       }
-      const updated: DurableDiscoveryRunStatusPayload = {
+      const updated: DurableDiscoveryRunStatusPayload = keepRowCopiesForNightlyOnly({
         ...payload,
+        ...(existing.nightly ? { nightly: existing.nightly } : {}),
         runId,
         ...(payload.status === "write_failed" ? { selectedLeads: existing.selectedLeads } : { selectedLeads: undefined }),
-      };
+      });
       const wireSafePayload = toWireSafeRunStatus(updated);
       if (persistenceEnabled) writeRunStatusSnapshot(resolvedDirectory, wireSafePayload);
       statuses.set(runId, wireSafePayload);
@@ -353,6 +364,19 @@ export function createDiscoveryRunStatusStore(
     },
     close() {},
   };
+}
+
+/**
+ * Sol nightly #10: only a trusted nightly run keeps copies of the rows it
+ * wrote (the Mac app reads them back); every other run record drops them.
+ */
+function keepRowCopiesForNightlyOnly(
+  payload: DurableDiscoveryRunStatusPayload,
+): DurableDiscoveryRunStatusPayload {
+  if (payload.nightly) return payload;
+  if (payload.appendedRows === undefined && payload.uncertainRows === undefined) return payload;
+  const { appendedRows: _appendedRows, uncertainRows: _uncertainRows, ...rest } = payload;
+  return rest;
 }
 
 export function summarizeRun(status: DurableDiscoveryRunStatusPayload): DiscoveryRunListSummary {
