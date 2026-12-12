@@ -29,8 +29,10 @@
  * @property {boolean} [desktopWindow] Desktop mode: the app shows the
  *   dashboard in its own window. The ping answers `desktopWindow: true`.
  * @property {string} [autopilotToken] The secret the app's nightly timer
- *   sends as `X-JobBored-Autopilot-Token`. Given only to the API child, as
- *   JOBBORED_AUTOPILOT_TOKEN; the dashboard and worker never see it. 16-400
+ *   sends as `X-JobBored-Autopilot-Token`. Given to the API child and the
+ *   discovery worker child (which answers the nightly search, contract
+ *   NIGHTLY-SEARCH-CONTRACT), as JOBBORED_AUTOPILOT_TOKEN; the dashboard
+ *   never sees it. 16-400
  *   characters of A-Z, a-z, 0-9, `-` and `_` (base64url).
  * @property {RuntimePorts} [ports] Port overrides; distinct, 1-65535.
  * @property {Record<string, string | undefined>} [baseEnv] Environment the
@@ -56,8 +58,8 @@
  * that includes /usr/sbin (F2). On a non-default dashboard port the API
  * child also trusts that port's two loopback origins
  * (COMMAND_CENTER_ALLOWED_ORIGINS) unless the environment already names some.
- * JOBBORED_AUTOPILOT_TOKEN reaches the API child only when `autopilotToken`
- * is given; in desktop mode an inherited value is dropped from every child.
+ * JOBBORED_AUTOPILOT_TOKEN reaches the API and worker children only when
+ * `autopilotToken` is given; in desktop mode an inherited value is dropped from every child.
  * Invalid options throw TypeError: nothing is spawned on a guess.
  */
 
@@ -214,7 +216,8 @@ function desktopBaseEnv(o) {
     JOBBORED_DESKTOP_VERSION: o.desktopVersion || undefined,
     JOBBORED_DESKTOP_BUILD: o.desktopBuild || undefined,
     JOBBORED_DESKTOP_WINDOW: o.desktopWindow ? "1" : undefined,
-    // Only the API child gets the timer's secret (resolveScraperEnv).
+    // Only the API and worker children get the timer's secret, and only the
+    // app's own value (resolveScraperEnv, resolveWorkerEnv).
     JOBBORED_AUTOPILOT_TOKEN: undefined,
     JOBBORED_REPO: o.appRoot,
     JOBBORED_HOME: jobBoredHome,
@@ -451,6 +454,9 @@ export function resolveWorkerEnv(opts) {
     BROWSER_USE_DISCOVERY_BROWSER_COMMAND: resolveBrowserUseCommand(o, fromFiles),
     BROWSER_USE_DISCOVERY_GEMINI_API_KEY: fallbackGemini,
   };
+  // The worker refuses a nightly POST /runs without this secret, so the
+  // timer's search can only start from this app.
+  if (o.autopilotToken) runtimeEnv.JOBBORED_AUTOPILOT_TOKEN = o.autopilotToken;
   return {
     cmd: o.execPath || "node",
     args: ["--experimental-strip-types", WORKER_ENTRY],
