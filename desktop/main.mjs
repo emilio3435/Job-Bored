@@ -40,6 +40,7 @@ import {
   createGoogleAuth,
   createSessionStore,
   installClientFile,
+  mintGoogleAccessToken,
   readClientFile,
 } from "./google-auth.mjs";
 import {
@@ -114,6 +115,8 @@ const autopilotToken = randomBytes(32).toString("base64url");
 let googleClientId = /** @type {string | null} */ (null);
 /** @type {ReturnType<typeof createAutopilotTimer> | null} */
 let autopilotTimer = null;
+/** The window's sign-in, kept so the nightly search mints from the same store. @type {ReturnType<typeof createGoogleBridge> | null} */
+let googleBridge = null;
 /** @type {Notification | null} */
 let runNotification = null;
 
@@ -772,13 +775,14 @@ async function runApp() {
     log,
   });
   googleClientId = await loadGoogleClientId(home);
+  googleBridge = createGoogleBridge(home);
   registerIpc({
     ipcMain,
     appOrigin,
     getWindow: () => mainWindow,
     info: () => bridgeInfo(desktopBuild),
     openInBrowser,
-    google: createGoogleBridge(home),
+    google: googleBridge,
     handoff: handoffBridge,
     log,
   });
@@ -810,11 +814,11 @@ async function runApp() {
     power: powerMonitor,
     apiState: () => supervisor?.snapshot().api,
     apiPort: DEFAULT_PORTS.api,
-    /* W1-S6: the weekday search goes only to this app's own worker. The integrator connects W3-F's
-       sign-in store as the minter; until then nobody counts as signed in and the night skips its search. */
+    /* W1-S6: the weekday search goes only to this app's own worker, with a token minted fresh from
+       the window's own sign-in store (W3-F). It resolves to the token or null; only the reason is logged. */
     workerState: () => supervisor?.snapshot().worker,
     workerPort: DEFAULT_PORTS.worker,
-    mintGoogleAccessToken: async () => null,
+    mintGoogleAccessToken: () => (googleBridge ? mintGoogleAccessToken(googleBridge, { log }) : Promise.resolve(null)),
     token: autopilotToken,
     onRunFinished: (finished) => {
       const notice = runFinishedNotice(finished);
