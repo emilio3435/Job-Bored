@@ -3,10 +3,13 @@
  * context-wide route("**\/*") handler (Sol W4-B5: a page route misses a
  * popup's first request), rules in a fixed order:
  *
- *   dashboard /__proxy/* reads  a ?port= other than the check worker is
- *                               re-pointed (8644) or refused as a live-port
- *                               hit; ngrok-tunnels (port 4040) is answered
- *                               empty here (Sol W4-B4)
+ *   dashboard /__proxy/* reads  the worker port is pinned to the check
+ *                               worker (missing, 8644, or anything the
+ *                               dashboard reads as 8644) or refused as a
+ *                               live-port hit; ngrok-tunnels and
+ *                               discovery-state (both reach 4040 from the
+ *                               dashboard process) are answered here
+ *                               (Sol W4-B4)
  *   dashboard GET/HEAD          passed (config.js is never replaced)
  *   dashboard other methods     503 stub, recorded in hostWritesStubbed
  *   loopback :8644              re-pointed to the check worker
@@ -34,6 +37,8 @@ import { DISPOSABLE_AUTH, PIPELINE_HEADERS, SHEET_TABS, sampleRows } from "./fix
 
 /** Canary breaks (canary.mjs). Read only here and by the source-mode driver. */
 export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+/** The one packaged-mode break: RC-9's window is pointed where the bridge is withheld (canary.mjs). */
+export const PACKAGED_BREAKS = Object.freeze(["window-bridge-missing"]);
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
 
 export const LIVE_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker: 8644 });
@@ -89,6 +94,67 @@ function gsiStub() {
     initTokenClient: function () { return { requestAccessToken: function () {} }; },
     revoke: function (_token, callback) { if (callback) callback(); }
   } } };`;
+}
+
+/** Dashboard reads that take the worker's port, explicitly or by fallback (dev-server.mjs). */
+const PORT_READS = new Set(["/__proxy/local-health", "/__proxy/discovery-health"]);
+
+/**
+ * The port the dashboard itself will connect to for a ?port= value, read the
+ * way dev-server.mjs resolveDiscoveryWorkerPort reads it: parseInt, and an
+ * unusable or missing value falls back toward the live worker (8644). The
+ * fence must agree with that reading, not with Number(): "0x4ab2" is 19122 to
+ * Number but 8644 to the dashboard (Sol W4-B4).
+ * @param {string | null} raw
+ */
+export function dashboardPortFor(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return LIVE_PORTS.worker;
+  const port = Number.parseInt(text, 10);
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : LIVE_PORTS.worker;
+}
+
+/**
+ * The discovery-state answer for the check stack: the check worker is up and
+ * there is no tunnel. The real handler probes ngrok's inspector on 4040, the
+ * owner's live service, so it is never reached (Sol W4-B4).
+ * @param {{ worker: number }} ports
+ */
+export function discoveryStateFixture(ports) {
+  return {
+    ok: true,
+    releaseCheck: true,
+    envSources: {},
+    worker: { up: true, port: ports.worker, originAllowed: true },
+    ngrok: { up: false },
+    cloudflared: { up: false },
+    relay: { reachable: false },
+    recommendation: "ready",
+  };
+}
+
+/**
+ * What the fence does with a dashboard GET/HEAD /__proxy/* read.
+ *   fixture  answered here; the dashboard never sees it
+ *   pass     sent on, to `url` when the worker port had to be pinned
+ *   refuse   a port that is neither the check worker nor the live worker
+ * @param {URL} url
+ * @param {{ worker: number }} ports
+ * @returns {{ action: "fixture", body: unknown } | { action: "pass", url?: string } | { action: "refuse", asked: string }}
+ */
+export function dashboardProxyRead(url, ports) {
+  if (url.pathname === "/__proxy/ngrok-tunnels") return { action: "fixture", body: { tunnels: [] } };
+  if (url.pathname === "/__proxy/discovery-state") return { action: "fixture", body: discoveryStateFixture(ports) };
+  const asked = url.searchParams.get("port");
+  if (asked === null && !PORT_READS.has(url.pathname)) return { action: "pass" };
+  const resolved = dashboardPortFor(asked);
+  if (resolved !== ports.worker && resolved !== LIVE_PORTS.worker) return { action: "refuse", asked: String(asked) };
+  if (asked === String(ports.worker)) return { action: "pass" };
+  // Missing, the live port, or anything the dashboard would read as the live
+  // port: pin it to the check worker in a form both sides read the same way.
+  const moved = new URL(url.href);
+  moved.searchParams.set("port", String(ports.worker));
+  return { action: "pass", url: moved.href };
 }
 
 /**
@@ -150,22 +216,21 @@ export async function installReleaseFence(where, ports, options = {}) {
     if (isLoopback(url)) {
       if (port === ports.dashboard) {
         if (url.pathname.startsWith("/__proxy/") && (method === "GET" || method === "HEAD")) {
-          // The dashboard proxies these reads to another loopback port; the
-          // owner's live worker is one of them (Sol W4-B4).
-          if (url.pathname === "/__proxy/ngrok-tunnels") {
+          // The dashboard serves these reads by connecting to other loopback
+          // ports from its own process, outside Chromium and its proxy; in a
+          // packaged run nothing fences that process (Sol W4-B4).
+          const decision = dashboardProxyRead(url, ports);
+          if (decision.action === "fixture") {
             records.proxyReadsStubbed.push(label);
-            return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tunnels: [] }) });
+            return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(decision.body) });
           }
-          const asked = url.searchParams.get("port");
-          if (asked !== null && Number(asked) !== ports.worker) {
-            if (Number(asked) === LIVE_PORTS.worker) {
-              const moved = new URL(url.href);
-              moved.searchParams.set("port", String(ports.worker));
-              records.repointed += 1;
-              return pass(route, moved.href);
-            }
-            records.livePortHits.push(`${label}?port=${asked}`);
+          if (decision.action === "refuse") {
+            records.livePortHits.push(`${label}?port=${decision.asked}`);
             return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ ok: false, releaseCheck: true }) });
+          }
+          if (decision.url) {
+            records.repointed += 1;
+            return pass(route, decision.url);
           }
         }
         if (method === "GET" || method === "HEAD") {

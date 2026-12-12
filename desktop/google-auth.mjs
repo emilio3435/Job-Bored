@@ -30,14 +30,6 @@ import { createServer } from "node:http";
 import { readFile, rm, writeFile, mkdir, chmod } from "node:fs/promises";
 import { dirname } from "node:path";
 
-/**
- * Decision D-4: where the long-lived sign-in lives. "memory" until the owner
- * confirms; "keychain" keeps it on disk encrypted with safeStorage, whose
- * key is in the login keychain. Core logic, not a UI switch.
- * @type {"memory" | "keychain"}
- */
-export const SIGN_IN_STORE = "memory";
-
 export const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 /** The same three scopes the page asks for in a browser (auth-session.js). */
 export const SCOPES = Object.freeze([
@@ -201,18 +193,73 @@ export function createKeychainStore({ safeStorage, file, fs = { readFile, writeF
   };
 }
 
+/** What the sign-in status tells the owner about where the sign-in is kept. */
+export const KEPT_NOTES = Object.freeze({
+  keychain: "Your sign-in is kept on this Mac, locked with your login keychain.",
+  memory: "Your Mac's keychain was not available, so your sign-in lasts until you quit JobBored.",
+});
+
 /**
- * The store decision D-4 names.
- * @param {{ kind?: string, safeStorage?: any, file?: string, fs?: any, log?: (line: string) => void }} input
+ * Decision D-4 (confirmed): the sign-in is kept on disk, encrypted with a key
+ * in the login keychain. When the keychain is not available or refuses to
+ * encrypt, the sign-in is held in memory instead, so the owner still gets
+ * one, and `kind` says "memory" from then on so the status can tell them.
+ * A refusal is not retried within a run: the next launch tries again.
+ * @param {{ safeStorage?: { isEncryptionAvailable(): boolean, encryptString(s: string): Buffer, decryptString(b: Buffer): string } | null,
+ *           file: string, fs?: any, log?: (line: string) => void }} input
  * @returns {SessionStore}
  */
-export function createSessionStore({ kind = SIGN_IN_STORE, safeStorage, file, fs, log } = {}) {
-  if (kind === "keychain") {
-    if (!safeStorage || !file) throw new Error("the keychain store needs safeStorage and a file");
-    return createKeychainStore({ safeStorage, file, fs, log });
+export function createSessionStore({ safeStorage, file, fs, log = () => {} }) {
+  if (!file) throw new Error("the sign-in store needs a file");
+  const memory = createMemoryStore();
+  const keychain = safeStorage ? createKeychainStore({ safeStorage, file, fs, log }) : null;
+  /** @type {"keychain" | "memory" | null} null until the keychain is first asked */
+  let mode = null;
+
+  /** @param {string} why */
+  function fallBack(why) {
+    mode = "memory";
+    log(`google: the keychain ${why}; the sign-in lasts until the app quits`);
   }
-  if (kind === "memory") return createMemoryStore();
-  throw new Error(`unknown sign-in store: ${kind}`);
+
+  function current() {
+    if (mode) return mode;
+    let available = false;
+    try {
+      available = Boolean(keychain && safeStorage?.isEncryptionAvailable());
+    } catch {
+      available = false;
+    }
+    if (available) mode = "keychain";
+    else fallBack("is not available");
+    return /** @type {"keychain" | "memory"} */ (mode);
+  }
+
+  return {
+    get kind() {
+      return current();
+    },
+    async load() {
+      if (current() === "memory") return memory.load();
+      return /** @type {SessionStore} */ (keychain).load();
+    },
+    async save(session) {
+      if (current() === "keychain") {
+        try {
+          await /** @type {SessionStore} */ (keychain).save(session);
+          return;
+        } catch {
+          fallBack("refused to keep the sign-in");
+        }
+      }
+      await memory.save(session);
+    },
+    async clear() {
+      await memory.clear();
+      // A file left by an earlier run goes too, whichever store is in use now.
+      if (keychain) await keychain.clear();
+    },
+  };
 }
 
 // ---- PKCE and the loopback listener --------------------------------------------
@@ -525,15 +572,22 @@ export function createGoogleAuth({
         configured: Boolean(client),
         signedIn: Boolean(client && (fromCache() || held)),
         ...(held && held.email ? { email: held.email } : {}),
+        // Decision D-4: the owner is told where the sign-in is kept.
+        keptIn: store.kind,
+        keptNote: KEPT_NOTES[/** @type {"keychain" | "memory"} */ (store.kind)] || "",
       };
     },
 
-    /** @param {{ interactive?: boolean, forceConsent?: boolean }} [request] @returns {Promise<TokenAnswer>} */
-    async getAccessToken({ interactive = false, forceConsent = false } = {}) {
+    /**
+     * `fresh` skips the cached access token and refreshes with the kept
+     * sign-in, so the caller gets a full hour (the nightly search).
+     * @param {{ interactive?: boolean, forceConsent?: boolean, fresh?: boolean }} [request] @returns {Promise<TokenAnswer>}
+     */
+    async getAccessToken({ interactive = false, forceConsent = false, fresh = false } = {}) {
       const client = await readClient();
       if (!client) return { ok: false, reason: "no_client" };
       if (!forceConsent) {
-        const hit = fromCache();
+        const hit = fresh ? null : fromCache();
         if (hit) return hit;
         const held = await loadSession();
         if (held) {
@@ -568,6 +622,30 @@ export function createGoogleAuth({
       return { ok: true };
     },
   };
+}
+
+/**
+ * The main process's one way to get a Google access token without the
+ * window (the nightly search, NIGHTLY-SEARCH-CONTRACT "Google access"):
+ * refreshes with the kept sign-in and returns a fresh access token, or null
+ * when nobody is signed in or the refresh did not work. Never opens the
+ * browser. Logs a reason code only, never the token.
+ * @param {{ getAccessToken(request?: { interactive?: boolean, fresh?: boolean }): Promise<TokenAnswer> }} google
+ *   the backend createGoogleAuth (or chooseGoogleBackend) made for this run
+ * @param {{ log?: (line: string) => void }} [opts]
+ * @returns {Promise<string | null>}
+ */
+export async function mintGoogleAccessToken(google, { log = () => {} } = {}) {
+  /** @type {TokenAnswer} */
+  let answer;
+  try {
+    answer = await google.getAccessToken({ interactive: false, fresh: true });
+  } catch {
+    answer = { ok: false, reason: "network" };
+  }
+  if (answer.ok && typeof answer.accessToken === "string" && answer.accessToken) return answer.accessToken;
+  log(`google: no access token for the main process (${answer.ok ? "empty" : answer.reason})`);
+  return null;
 }
 
 /**

@@ -132,7 +132,11 @@
         matchMemo.sheet === sheet && matchMemo.items === state.items) {
       return matchMemo.matches;
     }
-    var sw = root.sheetsWrite;
+    /* sheets-writeback.js publishes the writer under JobBoredApp; there is
+       no bare window.sheetsWrite, and without this the job-ref match never
+       ran and two rows with one posting id fell back to "listed twice". */
+    var app = root.JobBoredApp;
+    var sw = app && app.sheetsWrite;
     var wf = root.JBRoleWorkflow;
     var matches = d.matchItems(state.items, {
       rows: rows,
