@@ -2,28 +2,30 @@
 // ------------------------------------------------------------
 // One card under the top bar, on every view, for the run this page is
 // following. While the run works it says what the worker last reported;
-// when the run ends it says what the run added, with "See them" for the
-// new cards on the board.
+// when the run ends it says what the run added.
 //
-// Where the data comes from (nothing here is invented):
+// Rule: a number the run did not report is left out, never estimated.
+//
+// Where the data comes from:
 //   - The run: window.JobBoredDiscovery.runTracker (discovery-run-tracker.js)
 //     through its "jobbored:job-discovery-run-updated" event. Live steps,
-//     lanes and counters come from runTracker.deriveLiveRunView, the same
-//     view-model the drawer and the Runs row render. A run without a
-//     progress object gets the honest indeterminate line (elapsed time and
-//     the last health text), never a made-up number.
-//   - The counts: writeResult.appended / updated / skippedDuplicates, kept
-//     by the tracker as leadsWritten / leadsUpdated / leadsSkippedDuplicates.
-//     "Show salary" and "remote" are read from the new rows themselves
-//     (Salary column G, Work Mode column Z) and shown only when the rows
-//     this page can name match the worker's appended count exactly.
-//   - The new rows: the Pipeline's row keys are remembered when the run
-//     starts (localStorage "jb-run-moment:baseline"), and the rows that are
-//     not in that list after the board reloads are the run's new roles.
+//     lanes and counters come from runTracker.deriveLiveRunView. A run
+//     without a progress object gets elapsed time and the health line.
+//   - The counts: writeResult.appended / updated, kept by the tracker as
+//     leadsWritten / leadsUpdated. A run that reported no writeResult has
+//     no count (writeResultReported is false), so it never reads as zero.
 //   - Every failure message and fix action comes from
-//     JobBoredDiscovery.status.describeDiscoveryRunStatus, the same wording
-//     the toasts used. While this card is on the page the status toasts
-//     stay quiet (ownsRunStatus), so nothing says the same thing twice.
+//     JobBoredDiscovery.status.describeDiscoveryRunStatus, the wording the
+//     toasts use. ownsRunStatus() tells the status toasts when this card is
+//     showing that state, so the same message is not said twice.
+//
+// Whose run it is: a run belongs to one Sheet — the worker's
+// request.sheetId (tracker state.sheetId), or, before the first poll, the
+// Sheet that was open when this page first saw the run (stored in
+// localStorage "jb-run-moment:owners"). The card renders, announces and
+// claims toasts only when that Sheet is the one open now, and only while
+// signed in. Its own flags (seen, dismissed) live in sessionStorage keyed
+// by Sheet and dispatch, and are cleared on sign-out.
 //
 // Classic script, off-by-failure, no network, no Sheet writes. Exposes
 // window.JobBoredRunMoment.
@@ -32,17 +34,13 @@
   if (!root) return;
   var doc = root.document;
 
-  var BASELINE_KEY = "jb-run-moment:baseline";
+  var OWNERS_KEY = "jb-run-moment:owners";
   var SEEN_KEY = "jb-run-moment:seen";
   var DISMISSED_KEY = "jb-run-moment:dismissed";
-  var MAX_BASELINE_KEYS = 5000;
+  var MAX_OWNERS = 20;
   var ACTIVE = ["pending", "running", "polling_error"];
   var TERMINAL = ["completed", "empty", "partial", "failed", "write_failed"];
-  // Pipeline sizes worth a proud bean when a run carries the board past one.
-  var MILESTONES = [25, 50, 100, 250, 500, 1000];
-  // Phases after which the worker may already have written rows: a baseline
-  // taken this late could already hold the run's own roles.
-  var LATE_PHASES = ["write", "learn"];
+  var CANCELLED = /^cancelled by user\.?$/i;
 
   function warn(err) {
     try { root.console && root.console.warn("[jb-run-moment]", err); } catch (_) { /* */ }
@@ -74,120 +72,39 @@
     try {
       var s = store(kind);
       var raw = s && s.getItem(key);
-      return raw ? JSON.parse(raw) : null;
+      var v = raw ? JSON.parse(raw) : null;
+      return v && typeof v === "object" ? v : null;
     } catch (_) { return null; }
   }
   function writeJson(kind, key, value) {
     try { var s = store(kind); if (s) s.setItem(key, JSON.stringify(value)); } catch (_) { /* best-effort */ }
   }
-
-  /* ------------------------- pure: row keys ------------------------- */
-
-  /** A link as a row identity: no fragment, no trailing slash, any case. */
-  function normalizeLink(url) {
-    var s = String(url == null ? "" : url).trim();
-    if (!s) return "";
-    s = s.replace(/#.*$/, "").replace(/\/+$/, "");
-    return s.toLowerCase();
+  function removeKey(kind, key) {
+    try { var s = store(kind); if (s) s.removeItem(key); } catch (_) { /* best-effort */ }
   }
 
-  /** The key a Pipeline row is remembered by: its link, else title + company. */
-  function rowKey(job) {
-    if (!job) return "";
-    var link = normalizeLink(job.link);
-    if (link) return "l:" + link;
-    var title = String(job.title || "").trim().toLowerCase();
-    var company = String(job.company || "").trim().toLowerCase();
-    return title || company ? "t:" + title + "|" + company : "";
-  }
-
-  function baselineFrom(jobs) {
-    var keys = [];
-    var list = Array.isArray(jobs) ? jobs : [];
-    for (var i = 0; i < list.length && keys.length < MAX_BASELINE_KEYS; i++) {
-      var k = rowKey(list[i]);
-      if (k) keys.push(k);
-    }
-    return keys;
-  }
-
-  /** A row the worker just wrote sits in the first stage. */
-  function isFirstStage(job) {
-    var s = String((job && job.status) || "").trim().toLowerCase();
-    return s === "" || s === "new" || s === "discovered";
-  }
+  /* ---------------------- pure: identity ---------------------- */
 
   /**
-   * The rows that were not on the board when the run started, in board
-   * order. Each entry is { index, job }; index is the Pipeline job key.
+   * One dispatch, even before the worker gave it a run ID: an unconfirmed
+   * dispatch is told apart by when it was requested.
    */
-  function newRowsSince(jobs, baselineKeys) {
-    if (!Array.isArray(jobs) || !Array.isArray(baselineKeys)) return [];
-    var known = Object.create(null);
-    baselineKeys.forEach(function (k) { known[k] = true; });
-    var out = [];
-    jobs.forEach(function (job, index) {
-      var k = rowKey(job);
-      if (!k || known[k] || !isFirstStage(job)) return;
-      out.push({ index: index, job: job });
-    });
-    return out;
-  }
-
-  /**
-   * Counts for the result card. written/updated/duplicates come from the
-   * run; salary/remote from the new rows, only when those rows are exactly
-   * the run's appended rows (identified). Absent data is null, never 0.
-   */
-  function deriveCounts(state, rows, baselineAvailable, boardSizeBefore, boardSizeAfter) {
+  function dispatchId(state) {
     var s = state || {};
-    var written = count(s.leadsWritten);
-    var updated = count(s.leadsUpdated);
-    var dupRaw = s.leadsSkippedDuplicates;
-    var duplicates = Number.isFinite(dupRaw) && dupRaw >= 0 ? Math.floor(dupRaw) : null;
-    var list = Array.isArray(rows) ? rows : [];
-    var identified = !!baselineAvailable && written > 0 && list.length === written;
-    var salary = null;
-    var remote = null;
-    var firstKey = null;
-    var milestone = null;
-    if (identified) {
-      salary = 0;
-      remote = 0;
-      list.forEach(function (r) {
-        var job = r.job || {};
-        if (job.salary != null && String(job.salary).trim() !== "") salary += 1;
-        if (String(job.workMode || "").trim().toLowerCase() === "remote") remote += 1;
-      });
-      firstKey = list[0].index;
-      var before = Number(boardSizeBefore);
-      var after = Number(boardSizeAfter);
-      if (Number.isFinite(before) && Number.isFinite(after)) {
-        MILESTONES.forEach(function (m) {
-          if (before < m && after >= m) milestone = m;
-        });
-      }
-    }
-    return {
-      written: written,
-      updated: updated,
-      duplicates: duplicates,
-      salary: salary,
-      remote: remote,
-      identified: identified,
-      firstKey: firstKey,
-      milestone: milestone,
-    };
+    var runId = String(s.runId || "").trim();
+    if (runId) return runId;
+    var at = String(s.requestedAt || s.initiatedAt || "").trim();
+    return at ? "dispatch@" + at : "";
   }
 
-  /** The short facts under a result, only the ones the data supports. */
-  function resultFacts(c) {
-    var facts = [];
-    if (c.salary != null && c.salary > 0) facts.push(c.salary + " show salary");
-    if (c.remote != null && c.remote > 0) facts.push(c.remote + " remote");
-    if (c.updated > 0) facts.push(plural(c.updated, "role updated", "roles updated"));
-    if (c.duplicates != null && c.duplicates > 0) facts.push(c.duplicates + " skipped as duplicates");
-    return facts;
+  /** The Sheet a run belongs to: the worker's word first, then the stamp. */
+  function runSheetId(state, owners) {
+    var s = state || {};
+    var reported = String(s.sheetId || "").trim();
+    if (reported) return reported;
+    var id = dispatchId(s);
+    var stamped = id && owners && typeof owners[id] === "string" ? owners[id] : "";
+    return stamped;
   }
 
   /* ---------------------- pure: progress mapping ---------------------- */
@@ -197,11 +114,12 @@
     ["listingsProcessed", "checked", "checked"],
     ["leadsQualified", "kept so far", "kept so far"],
   ];
+  var LANE_STATE_TEXT = { pending: "Waiting", running: "Running", done: "Done", skipped: "Skipped" };
 
   /**
    * deriveLiveRunView's output → what the card says while the run works.
-   * Only fields the worker sent appear; a legacy view has no lanes and no
-   * counters, so the card falls back to elapsed time and the health line.
+   * Only fields the worker sent appear: a lane with a total but no "done"
+   * says its state, not "0 of 5", and gets no bar.
    */
   function progressFromLiveView(view) {
     var v = view || {};
@@ -215,15 +133,19 @@
       if (Number.isInteger(n) && n >= 0) facts.push(n + " " + (n === 1 ? f[1] : f[2]));
     });
     var laneLines = lanes.slice(0, 3).map(function (lane) {
-      return { label: String(lane.label || ""), text: String(lane.text || ""), state: lane.state || "" };
+      var text = String(lane.text || "");
+      if (!Number.isInteger(lane.done) && /^0 of \d+$/.test(text)) {
+        text = LANE_STATE_TEXT[lane.state] || "Running";
+      }
+      return { label: String(lane.label || ""), text: text, state: lane.state || "" };
     });
-    // The one bar: the first lane the worker gave a total for.
+    // The one bar: the first lane the worker gave both a done and a total.
     var bar = null;
     for (var i = 0; i < lanes.length; i++) {
       var t = lanes[i].total;
-      if (Number.isInteger(t) && t > 0) {
-        var d = Number.isInteger(lanes[i].done) ? Math.min(lanes[i].done, t) : 0;
-        bar = { done: d, total: t };
+      var d = lanes[i].done;
+      if (Number.isInteger(t) && t > 0 && Number.isInteger(d) && d >= 0) {
+        bar = { done: Math.min(d, t), total: t };
         break;
       }
     }
@@ -242,8 +164,6 @@
 
   /* ------------------------ pure: the view ------------------------ */
 
-  var CANCELLED = /^cancelled by user\.?$/i;
-
   function stripLead(message, lead) {
     var m = String(message || "");
     return m.indexOf(lead) === 0 ? m.slice(lead.length).trim() : m;
@@ -255,15 +175,16 @@
    *   live       deriveLiveRunView(state, now)
    *   described  describeDiscoveryRunStatus(state)
    *   settled    tracker.isSettled() — the browser stopped watching
-   *   counts     deriveCounts(...) for a terminal run
-   * Returns { kind: hidden|running|watching|result|empty|warning|failed|cancelled, ... }.
+   *   boardReady the Pipeline reloaded after the run ended
+   * Returns { kind: hidden|running|watching|result|finished|empty|warning|failed|cancelled, ... }.
    */
   function deriveMoment(input) {
     var i = input || {};
     var s = i.state || {};
     var status = String(s.status || "idle");
     var d = i.described || { message: "", tone: "info", action: "" };
-    var base = { kind: "hidden", runId: String(s.runId || ""), tone: "info", mood: "", title: "", body: "", facts: [], lanes: [], bar: null, meta: [], note: "", actions: [] };
+    var base = { kind: "hidden", dispatch: dispatchId(s), status: status, tone: "info", mood: "", title: "", body: "", facts: [], lanes: [], bar: null, meta: [], note: "", actions: [] };
+    var fix = d.action && d.action !== "view" ? [d.action] : [];
 
     if (ACTIVE.indexOf(status) !== -1 && i.settled) {
       // Not a failure: the browser stopped hearing about the run.
@@ -272,7 +193,7 @@
         tone: "warning",
         title: status === "pending" ? "Discovery started" : "We stopped getting updates",
         body: d.message,
-        actions: d.action ? [d.action] : [],
+        actions: fix,
       });
     }
     if (ACTIVE.indexOf(status) !== -1) {
@@ -289,13 +210,17 @@
         facts: p.facts,
         bar: p.bar,
         meta: meta,
-        live: p.live,
         actions: ["open_runs"],
       });
     }
     if (TERMINAL.indexOf(status) === -1) return base;
 
-    var c = i.counts || deriveCounts(s, [], false);
+    var reported = !!s.writeResultReported;
+    var written = reported ? count(s.leadsWritten) : 0;
+    var updated = reported ? count(s.leadsUpdated) : 0;
+    var facts = updated > 0 ? [plural(updated, "role updated", "roles updated")] : [];
+    var open = i.boardReady ? ["open_pipeline"] : [];
+
     if (status === "failed" && CANCELLED.test(String(s.errorMessage || "").trim())) {
       return Object.assign(base, { kind: "cancelled", title: "Discovery run cancelled" });
     }
@@ -305,7 +230,7 @@
         tone: "warning",
         title: "Your search key needs a refresh",
         body: d.message,
-        actions: d.action ? [d.action] : [],
+        actions: fix,
       });
     }
     if (status === "failed") {
@@ -314,33 +239,34 @@
         tone: "error",
         title: "Discovery didn't finish",
         body: stripLead(d.message, "Discovery didn't finish."),
-        actions: d.action ? [d.action] : [],
+        actions: fix,
       });
     }
     if (status === "write_failed") {
+      // The writer can append rows and then fail: say what was saved, and
+      // keep the way to retry the rest.
       return Object.assign(base, {
         kind: "failed",
         tone: "error",
-        title: "Roles found, but not saved",
+        title: written > 0 ? plural(written, "new role saved", "new roles saved") : "Roles found, but not saved",
         body: d.message,
-        actions: d.action ? [d.action] : [],
+        facts: facts,
+        actions: (written > 0 ? open : []).concat(fix),
       });
     }
-    if (c.written > 0) {
+    if (written > 0) {
       var view = Object.assign(base, {
         kind: "result",
         tone: "ok",
-        mood: c.milestone ? "proud" : "stoked",
-        title: plural(c.written, "new role", "new roles"),
-        facts: resultFacts(c),
-        firstKey: c.firstKey,
-        actions: ["see_them"],
+        mood: "stoked",
+        title: plural(written, "new role", "new roles"),
+        facts: facts,
+        actions: open.slice(),
       });
-      if (c.milestone) view.body = "Your Pipeline just passed " + c.milestone + " roles.";
       if (status === "partial") {
         view.tone = "warning";
         view.note = d.message;
-        view.actions = ["see_them", "open_runs"];
+        view.actions = open.concat(fix);
       }
       return view;
     }
@@ -350,18 +276,28 @@
         tone: "warning",
         title: "Some sources didn't answer",
         body: d.message,
-        facts: resultFacts(c),
-        actions: d.action ? [d.action] : [],
+        facts: facts,
+        actions: fix,
       });
     }
-    // completed or empty with nothing new: a kind zero, not a failure.
+    if (status === "empty" || reported) {
+      // Zero is confirmed: the worker said "empty", or reported appended: 0.
+      return Object.assign(base, {
+        kind: "empty",
+        tone: "info",
+        mood: "sleepy",
+        title: "No new roles today",
+        body: "Your searches are up to date.",
+        facts: facts,
+      });
+    }
+    // Completed without a write report: the count is unknown.
     return Object.assign(base, {
-      kind: "empty",
+      kind: "finished",
       tone: "info",
-      mood: "sleepy",
-      title: "No new roles today",
-      body: "Your searches are up to date.",
-      facts: resultFacts(c),
+      title: "Discovery finished",
+      body: "This run didn't report how many roles it added.",
+      actions: ["open_runs"],
     });
   }
 
@@ -379,14 +315,31 @@
       .join(". ") + ".";
   }
 
+  /** One key per thing worth saying: a run starting, or each settled state. */
+  function announcementKey(view) {
+    if (!view || view.kind === "hidden") return "";
+    if (view.kind === "running") return view.dispatch + "|running";
+    return [view.dispatch, view.kind, view.status, view.title, view.body, view.note].join("|");
+  }
+
+  /**
+   * What a dismissal hides: this dispatch in this kind, status and fix
+   * action. A later state (stopped watching with Retry status, a retried
+   * write) is a different key and shows again. Running and reconnecting
+   * share one key so a dismissed progress card stays dismissed.
+   */
+  function dismissKey(view) {
+    var actions = (view.actions || []).filter(function (a) { return a !== "open_pipeline"; });
+    return [view.dispatch, view.kind, view.kind === "running" ? "" : view.status, actions.join(",")].join("|");
+  }
+
   /* ---------------------------- markup ---------------------------- */
 
   var ACTION_HTML = {
-    see_them: '<button type="button" class="jb-btn jb-btn--primary jb-btn--sm" data-run-moment-action="see_them">See them</button>',
+    open_pipeline: '<button type="button" class="jb-btn jb-btn--primary jb-btn--sm" data-run-moment-action="open_pipeline">Open Pipeline</button>',
     open_runs: '<button type="button" class="jb-btn jb-btn--secondary jb-btn--sm" data-run-moment-action="open_runs">Open runs</button>',
     retry_status: '<button type="button" class="jb-btn jb-btn--primary jb-btn--sm" data-run-moment-action="retry_status">Retry status</button>',
     open_settings: '<button type="button" class="jb-btn jb-btn--primary jb-btn--sm" data-run-moment-action="open_settings">Open settings</button>',
-    view: '<button type="button" class="jb-btn jb-btn--primary jb-btn--sm" data-run-moment-action="see_them">See them</button>',
   };
   var CLOSE_SVG = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 
@@ -420,7 +373,7 @@
 
   /** Stable across ticks: changes only when the frame around the copy does. */
   function frameSignature(view) {
-    return [view.kind, view.tone, view.mood, (view.actions || []).join(",")].join("|");
+    return [view.dispatch, view.kind, view.tone, view.mood, (view.actions || []).join(",")].join("|");
   }
 
   function html(view, opts) {
@@ -441,7 +394,7 @@
     );
   }
 
-  /* ------------------------- "See them" ------------------------- */
+  /* ------------------------- Open Pipeline ------------------------- */
 
   function prefersReducedMotion() {
     try {
@@ -449,43 +402,26 @@
     } catch (_) { return false; }
   }
 
-  function cssEscape(v) {
-    var s = String(v);
-    if (root.CSS && typeof root.CSS.escape === "function") return root.CSS.escape(s);
-    return s.replace(/["\\]/g, "\\$&");
-  }
-
   /**
-   * Show the Pipeline and land on the first new card. pipeline.js's
-   * focusJob opens its column, selects it and scrolls smoothly; under
-   * reduced motion the card is then put in view at once, which ends the
-   * smooth scroll. Without a card to name, the board itself comes into
-   * view. Returns "card" or "board".
+   * Show the Pipeline view and move focus to it. The view switch jumps to
+   * the top (no smooth scroll) and focuses the region without scrolling;
+   * without the view API the region is brought into view — smoothly only
+   * when motion is welcome — and focused. Returns true when focus landed.
    */
-  function seeThem(view) {
-    var reduced = prefersReducedMotion();
+  function openPipeline() {
     var flowing = root.JobBoredFlowing && root.JobBoredFlowing.views;
-    if (flowing && typeof flowing.show === "function") flowing.show("pipeline", { focus: false });
-    var pipe = root.JobBoredPipeline;
-    var key = view && view.firstKey != null ? String(view.firstKey) : "";
-    var behavior = reduced ? "auto" : "smooth";
-    if (key && pipe && typeof pipe.focusJob === "function") {
-      var landed = pipe.focusJob(key);
-      if (reduced || !landed) {
-        root.setTimeout(function () {
-          var card = doc && doc.querySelector('.pipe-sticker[data-stable-key="' + cssEscape(key) + '"]');
-          if (card && typeof card.scrollIntoView === "function") {
-            card.scrollIntoView({ behavior: behavior, block: "center" });
-          }
-        }, 30);
+    if (flowing && typeof flowing.show === "function") flowing.show("pipeline", { focus: true });
+    var region = doc && doc.querySelector('[data-region="pipeline"]');
+    if (!region) return false;
+    if (doc.activeElement !== region) {
+      if (!flowing && typeof region.scrollIntoView === "function") {
+        region.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
       }
-      return "card";
+      if (typeof region.focus === "function") {
+        try { region.focus({ preventScroll: true }); } catch (_) { region.focus(); }
+      }
     }
-    var board = doc && doc.querySelector('[data-region="pipeline"]');
-    if (board && typeof board.scrollIntoView === "function") {
-      board.scrollIntoView({ behavior: behavior, block: "start" });
-    }
-    return "board";
+    return doc.activeElement === region || !!(region.contains && region.contains(doc.activeElement));
   }
 
   /* ------------------------- the live card ------------------------- */
@@ -497,9 +433,9 @@
     var b = doc && doc.body;
     return !!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains(cls));
   }
-  /** The card shows only on the signed-in v2 dashboard. */
+  /** Signed in on the v2 dashboard, with a Sheet open. */
   function canShow() {
-    return bodyHas("jb-v2") && bodyHas("jb-authed") && !!hostEl();
+    return bodyHas("jb-v2") && bodyHas("jb-authed") && !!hostEl() && !!sheetId();
   }
 
   function tracker() {
@@ -509,13 +445,6 @@
   function statusApi() {
     return (root.JobBoredDiscovery && root.JobBoredDiscovery.status) || null;
   }
-  function jobsNow() {
-    try {
-      var api = root.JobBored;
-      var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      return Array.isArray(jobs) ? jobs : null;
-    } catch (_) { return null; }
-  }
   function sheetId() {
     try {
       var api = root.JobBored;
@@ -524,86 +453,96 @@
     } catch (_) { return ""; }
   }
 
-  var dataLoaded = false;
-  var baselineRunId = "";
-  var rendered = { sig: "", copy: "", runId: "", kind: "" };
-  var announced = { key: "" };
+  var rendered = { sig: "", copy: "", dispatch: "", kind: "" };
+  var announcedKey = "";
   var tick = null;
+  var dataLoadSeq = 0;
+  var terminalSeq = Object.create(null);
+  var wasAuthed = false;
 
-  function seenMap() { return readJson("session", SEEN_KEY) || {}; }
-  function markSeen(runId) {
-    if (!runId) return;
-    var m = seenMap();
-    if (m[runId]) return;
-    m[runId] = 1;
+  function flagKey(sheet, view) { return sheet + "|" + view.dispatch; }
+  function isSeen(sheet, view) { return !!(readJson("session", SEEN_KEY) || {})[flagKey(sheet, view)]; }
+  function markSeen(sheet, view) {
+    var m = readJson("session", SEEN_KEY) || {};
+    if (m[flagKey(sheet, view)]) return;
+    m[flagKey(sheet, view)] = 1;
     writeJson("session", SEEN_KEY, m);
   }
-  function dismissKey(view) { return view.runId + ":" + (view.kind === "running" || view.kind === "watching" ? "live" : "outcome"); }
-  function isDismissed(view) {
-    var m = readJson("session", DISMISSED_KEY) || {};
-    return !!m[dismissKey(view)];
+  function isDismissed(sheet, view) {
+    return !!(readJson("session", DISMISSED_KEY) || {})[sheet + "|" + dismissKey(view)];
   }
-  function setDismissed(view) {
+  function setDismissed(sheet, view) {
     var m = readJson("session", DISMISSED_KEY) || {};
-    m[dismissKey(view)] = 1;
+    m[sheet + "|" + dismissKey(view)] = 1;
     writeJson("session", DISMISSED_KEY, m);
   }
 
-  /** Remember the board as it is when the run starts. */
-  function maybeCaptureBaseline(state, live) {
-    var runId = String(state.runId || "");
-    if (!runId || baselineRunId === runId) return;
-    var saved = readJson("local", BASELINE_KEY);
-    if (saved && saved.runId === runId) { baselineRunId = runId; return; }
-    var phase = live && live.phaseKey ? String(live.phaseKey) : "";
-    if (LATE_PHASES.indexOf(phase) !== -1) return;
-    var jobs = jobsNow();
-    if (!jobs || (!jobs.length && !dataLoaded)) return;
-    writeJson("local", BASELINE_KEY, { runId: runId, sheetId: sheetId(), size: jobs.length, keys: baselineFrom(jobs) });
-    baselineRunId = runId;
+  /** Stamp the open Sheet on a run the worker hasn't named a Sheet for yet. */
+  function stampOwner(state, sheet) {
+    var id = dispatchId(state);
+    if (!id || !sheet || String(state.sheetId || "").trim()) return;
+    var owners = readJson("local", OWNERS_KEY) || {};
+    if (owners[id]) return;
+    owners[id] = sheet;
+    var keys = Object.keys(owners);
+    while (keys.length > MAX_OWNERS) delete owners[keys.shift()];
+    writeJson("local", OWNERS_KEY, owners);
   }
 
-  function countsFor(state) {
-    var saved = readJson("local", BASELINE_KEY);
-    var usable = !!(saved && saved.runId === state.runId && Array.isArray(saved.keys) && (!saved.sheetId || saved.sheetId === sheetId()));
-    var jobs = jobsNow();
-    var rows = usable && jobs ? newRowsSince(jobs, saved.keys) : [];
-    return deriveCounts(state, rows, usable && !!jobs, usable ? saved.size : null, jobs ? jobs.length : null);
-  }
-
-  /** The current view, or a hidden one when this page should stay quiet. */
-  function currentView(nowMs) {
+  /** The tracker state and whose Sheet it is, or null without a tracker. */
+  function context() {
     var rt = tracker();
-    if (!rt) return { kind: "hidden" };
+    if (!rt) return null;
     var t = rt.discoveryRunTracker;
     var state = t.getState() || {};
     var status = String(state.status || "idle");
-    var runId = String(state.runId || "");
-    var live = typeof rt.deriveLiveRunView === "function" ? rt.deriveLiveRunView(state, nowMs) : null;
+    var current = sheetId();
+    if (ACTIVE.indexOf(status) !== -1 && current) stampOwner(state, current);
+    var id = dispatchId(state);
+    if (TERMINAL.indexOf(status) !== -1 && id && terminalSeq[id] === undefined) terminalSeq[id] = dataLoadSeq;
+    return {
+      rt: rt,
+      t: t,
+      state: state,
+      status: status,
+      current: current,
+      runSheet: runSheetId(state, readJson("local", OWNERS_KEY)),
+    };
+  }
+
+  /**
+   * The view this page shows now, or hidden. claim: the status toast is
+   * about to show this state, so a terminal outcome shown here counts as
+   * seen (it stays on the card after the tracker marks it acknowledged).
+   */
+  function currentView(ctx, nowMs, claim) {
+    var hidden = { kind: "hidden" };
+    if (!ctx || !canShow()) return hidden;
+    var state = ctx.state;
+    if (!dispatchId(state)) return hidden;
+    if (!ctx.runSheet || ctx.runSheet !== ctx.current) return hidden;
     var api = statusApi();
     var described = api && typeof api.describeDiscoveryRunStatus === "function" ? api.describeDiscoveryRunStatus(state) : null;
-    var settled = typeof t.isSettled === "function" ? !!t.isSettled() : false;
-    var active = ACTIVE.indexOf(status) !== -1;
-    if (active) {
-      markSeen(runId || "unconfirmed");
-      if (!settled) maybeCaptureBaseline(state, live);
-    } else if (TERMINAL.indexOf(status) !== -1) {
-      // An outcome shows when this page watched the run, or when it is
-      // still unshown after a reload (the toast used to carry it).
-      if (!seenMap()[runId]) {
-        if (state.terminalAcknowledged) return { kind: "hidden" };
-        markSeen(runId);
-      }
-    }
+    var id = dispatchId(state);
     var view = deriveMoment({
       state: state,
-      live: live,
+      live: typeof ctx.rt.deriveLiveRunView === "function" ? ctx.rt.deriveLiveRunView(state, nowMs) : null,
       described: described,
-      settled: settled,
-      counts: TERMINAL.indexOf(status) !== -1 ? countsFor(state) : null,
+      settled: typeof ctx.t.isSettled === "function" ? !!ctx.t.isSettled() : false,
+      boardReady: terminalSeq[id] !== undefined && dataLoadSeq > terminalSeq[id],
     });
-    if (view.kind !== "hidden" && !view.runId) view.runId = "unconfirmed";
-    if (view.kind !== "hidden" && isDismissed(view)) return { kind: "hidden" };
+    if (view.kind === "hidden") return hidden;
+    if (TERMINAL.indexOf(ctx.status) !== -1) {
+      // An outcome shows when this page watched the run, or when it is
+      // still unshown (the toast used to carry it after a reload).
+      if (!isSeen(ctx.current, view)) {
+        if (state.terminalAcknowledged && !claim) return hidden;
+        markSeen(ctx.current, view);
+      }
+    } else {
+      markSeen(ctx.current, view);
+    }
+    if (isDismissed(ctx.current, view)) return hidden;
     return view;
   }
 
@@ -612,20 +551,33 @@
     if (text && a11y && a11y.live && typeof a11y.live.announce === "function") a11y.live.announce(text);
   }
 
+  /** Sign-out (or any loss of the signed-in dashboard) forgets the card's flags. */
+  function syncSession() {
+    var authed = bodyHas("jb-authed");
+    if (wasAuthed && !authed) {
+      removeKey("session", SEEN_KEY);
+      removeKey("session", DISMISSED_KEY);
+      announcedKey = "";
+    }
+    wasAuthed = authed;
+  }
+
   var lastView = { kind: "hidden" };
 
   var render = safe(function () {
+    syncSession();
     var host = hostEl();
     if (!host) return;
-    var view = canShow() ? currentView(Date.now()) : { kind: "hidden" };
+    var ctx = context();
+    var view = currentView(ctx, Date.now(), false);
     lastView = view;
     if (view.kind === "hidden") {
       if (host.innerHTML) host.innerHTML = "";
-      rendered = { sig: "", copy: "", runId: "", kind: "" };
+      rendered = { sig: "", copy: "", dispatch: "", kind: "" };
       syncTick(false);
       return;
     }
-    var sig = view.runId + "|" + frameSignature(view);
+    var sig = frameSignature(view);
     var copy = copyHtml(view);
     var card = host.querySelector && host.querySelector(".jb-run-moment");
     if (card && rendered.sig === sig) {
@@ -635,13 +587,13 @@
         rendered.copy = copy;
       }
     } else {
-      var enter = rendered.runId !== view.runId || rendered.kind !== view.kind;
+      var enter = rendered.dispatch !== view.dispatch || rendered.kind !== view.kind;
       host.innerHTML = html(view, { enter: enter });
-      rendered = { sig: sig, copy: copy, runId: view.runId, kind: view.kind };
+      rendered = { sig: sig, copy: copy, dispatch: view.dispatch, kind: view.kind };
     }
-    var key = view.runId + ":" + (view.kind === "running" ? "running" : view.kind === "watching" ? "watching" : "outcome");
-    if (announced.key !== key) {
-      announced.key = key;
+    var key = ctx.current + "|" + announcementKey(view);
+    if (announcedKey !== key) {
+      announcedKey = key;
       announce(announcement(view));
     }
     syncTick(view.kind === "running");
@@ -657,17 +609,15 @@
     var btn = target && typeof target.closest === "function" ? target.closest("[data-run-moment-action]") : null;
     if (!btn) return;
     var action = btn.getAttribute("data-run-moment-action");
-    var view = lastView;
     var api = statusApi();
     if (action === "dismiss") {
-      setDismissed(view);
+      if (lastView.kind !== "hidden") setDismissed(sheetId(), lastView);
       render();
       return;
     }
-    if (action === "see_them") {
-      seeThem(view);
-      setDismissed(view);
-      render();
+    if (action === "open_pipeline") {
+      // The result stays: it is dismissed only with its close button.
+      openPipeline();
       return;
     }
     if (action === "open_runs") {
@@ -684,27 +634,29 @@
     }
   });
 
-  /** For discovery-status-handoff.js: the card carries the run's message. */
+  /**
+   * For discovery-status-handoff.js, before it toasts the tracker's state:
+   *   - true when this card shows that state now (same message, same fix
+   *     action), so the toast would only repeat it;
+   *   - true when the run belongs to a different Sheet than the one open,
+   *     so nothing about it is said on this Sheet;
+   *   - false otherwise (dismissed, signed out, no card): the toast speaks.
+   */
   function ownsRunStatus() {
     try {
+      syncSession();
       if (!canShow()) return false;
-      // Saying yes is a promise to show this run, even if its outcome is
-      // marked shown before the card's next render.
-      var rt = tracker();
-      var state = rt ? rt.discoveryRunTracker.getState() || {} : {};
-      var status = String(state.status || "");
-      if (ACTIVE.indexOf(status) !== -1 || TERMINAL.indexOf(status) !== -1) {
-        markSeen(String(state.runId || "") || "unconfirmed");
-      }
-      return true;
+      var ctx = context();
+      if (!ctx || !dispatchId(ctx.state)) return false;
+      if (ctx.runSheet && ctx.runSheet !== ctx.current) return true;
+      return currentView(ctx, Date.now(), true).kind !== "hidden";
     } catch (_) { return false; }
   }
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
     doc.addEventListener("jobbored:job-discovery-run-updated", render);
-    doc.addEventListener("jb:data:loaded", function () { dataLoaded = true; render(); });
-    doc.addEventListener("jb:pipeline:rendered", function () { if (lastView.kind === "result" || lastView.kind === "running") render(); });
+    doc.addEventListener("jb:data:loaded", function () { dataLoadSeq += 1; render(); });
     var host = hostEl();
     if (host && typeof host.addEventListener === "function") host.addEventListener("click", onAction);
     if (typeof root.MutationObserver === "function" && doc.body) {
@@ -717,17 +669,15 @@
 
   root.JobBoredRunMoment = {
     ready: true,
-    normalizeLink: normalizeLink,
-    rowKey: rowKey,
-    baselineFrom: baselineFrom,
-    newRowsSince: newRowsSince,
-    deriveCounts: deriveCounts,
-    resultFacts: resultFacts,
+    dispatchId: dispatchId,
+    runSheetId: runSheetId,
     progressFromLiveView: progressFromLiveView,
     deriveMoment: deriveMoment,
     announcement: announcement,
+    announcementKey: announcementKey,
+    dismissKey: dismissKey,
     html: html,
-    seeThem: seeThem,
+    openPipeline: openPipeline,
     prefersReducedMotion: prefersReducedMotion,
     ownsRunStatus: ownsRunStatus,
     render: render,

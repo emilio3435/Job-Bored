@@ -1,12 +1,12 @@
 /* Find jobs run moment (jb-run-moment.js).
  *
- * Pins: the live-progress mapping uses only what the worker reported; the
- * result counts come from the run (appended / updated / skippedDuplicates)
- * and from the new rows themselves, and salary/remote appear only when the
- * new rows match the run's appended count; zero, partial, failed and
- * cancelled runs reuse the status wording; "See them" lands on the first
- * new card; reduced motion gets no animation and no smooth scroll; and the
- * status toasts stay quiet while the card carries the message.
+ * Pins: live progress uses only what the worker reported; result counts
+ * come only from the run's own write report; a run shows only on its own
+ * Sheet and only while signed in; dismissals are per dispatch and state;
+ * a write failure keeps its saved count and recovery action; Open Pipeline
+ * appears once the board has reloaded and moves focus without a smooth
+ * scroll under reduced motion; and the status toasts stay quiet only
+ * while the card shows that state.
  */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -17,8 +17,8 @@ import vm from "node:vm";
 
 const plain = (v) => JSON.parse(JSON.stringify(v));
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const momentJs = readFileSync(join(repoRoot, "jb-run-moment.js"), "utf8");
-const trackerJs = readFileSync(join(repoRoot, "discovery-run-tracker.js"), "utf8");
+const momentJs = readFileSync(process.env.RUN_MOMENT_SRC || join(repoRoot, "jb-run-moment.js"), "utf8");
+const trackerJs = readFileSync(process.env.RUN_TRACKER_SRC || join(repoRoot, "discovery-run-tracker.js"), "utf8");
 const handoffJs = readFileSync(join(repoRoot, "discovery-status-handoff.js"), "utf8");
 const momentCss = readFileSync(join(repoRoot, "css/jb-run-moment.css"), "utf8");
 const indexHtml = readFileSync(join(repoRoot, "index.html"), "utf8");
@@ -33,22 +33,8 @@ function memStorage() {
   };
 }
 
-/** The module's pure API, with no document (start() stays inert). */
-function loadMomentPure(extra = {}) {
-  const win = { console, setTimeout, clearTimeout, ...extra };
-  new Function("window", momentJs)(win);
-  return win.JobBoredRunMoment;
-}
-
 function loadTracker() {
-  const ctx = {
-    window: {},
-    document: undefined,
-    localStorage: memStorage(),
-    setTimeout,
-    clearTimeout,
-    AbortController,
-  };
+  const ctx = { window: {}, document: undefined, localStorage: memStorage(), setTimeout, clearTimeout, AbortController };
   vm.createContext(ctx);
   vm.runInContext(trackerJs, ctx, { filename: "discovery-run-tracker.js" });
   return ctx.window.JobBoredDiscovery.runTracker;
@@ -65,9 +51,7 @@ function loadHandoff(trackerState, opts = {}) {
     click() { this.clicked = (this.clicked || 0) + 1; },
   });
   const window = { location: { search: "", pathname: "/", hash: "" }, ...(opts.window || {}) };
-  const document = {
-    getElementById: (id) => (els[id] = els[id] || el()),
-  };
+  const document = { getElementById: (id) => (els[id] = els[id] || el()) };
   const ctx = { window, document, console, setTimeout, clearTimeout, URL, URLSearchParams };
   vm.createContext(ctx);
   vm.runInContext(handoffJs, ctx, { filename: "discovery-status-handoff.js" });
@@ -90,20 +74,295 @@ function loadHandoff(trackerState, opts = {}) {
   return { status, toasts, window };
 }
 
-const M = loadMomentPure();
 const RT = loadTracker();
 const describeStatus = loadHandoff({ status: "idle" }).status.describeDiscoveryRunStatus;
-
 const NOW = Date.parse("2026-12-11T15:00:00.000Z");
 const STARTED = "2026-12-11T14:57:46.000Z"; // 2m 14s before NOW
 
-function job(title, company, extra = {}) {
-  return { title, company, link: `https://jobs.example.test/${encodeURIComponent(title + "-" + company)}`, status: "New", salary: null, workMode: "", ...extra };
+/** The module's pure API, with no document (start() stays inert). */
+function loadPure(extra = {}) {
+  const win = { console, setTimeout, clearTimeout, ...extra };
+  new Function("window", momentJs)(win);
+  return win.JobBoredRunMoment;
 }
+const M = loadPure();
+
+/**
+ * The module mounted on a small fake page: a host, body classes, the open
+ * Sheet, a tracker whose state the test sets, and a recording live region.
+ * `shared` lets two "tabs" share localStorage (a mirrored tab).
+ */
+function mount({ sheet = "sheet-A", state = { status: "idle" }, shared = memStorage(), session = memStorage() } = {}) {
+  const listeners = {};
+  const classes = new Set(["jb-v2", "jb-authed"]);
+  const announced = [];
+  const runsBtn = { clicks: 0, click() { this.clicks += 1; } };
+  const host = {
+    html: "",
+    get innerHTML() { return this.html; },
+    set innerHTML(v) { this.html = String(v); },
+    querySelector: () => null,
+    addEventListener: (t, fn) => { host.click = fn; },
+  };
+  const env = { sheet, state, settled: false, acked: false };
+  const tracker = {
+    getState: () => ({ ...env.state }),
+    isSettled: () => env.settled,
+  };
+  const document = {
+    readyState: "complete",
+    body: { classList: { contains: (c) => classes.has(c) } },
+    activeElement: null,
+    addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+    querySelector: (sel) => (/run-moment/.test(sel) ? host : null),
+    getElementById: (id) => (id === "runsBtn" ? runsBtn : null),
+  };
+  const win = {
+    console,
+    document,
+    localStorage: shared,
+    sessionStorage: session,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    JobBored: { getSheetId: () => env.sheet },
+    JobBoredA11y: { live: { announce: (t) => announced.push(t) } },
+    JobBoredDiscovery: {
+      runTracker: { discoveryRunTracker: tracker, deriveLiveRunView: (s, n) => RT.deriveLiveRunView(s, n || NOW) },
+      status: { describeDiscoveryRunStatus: describeStatus, retryDiscoveryStatusConnection() { env.retried = true; } },
+    },
+  };
+  new Function("window", momentJs)(win);
+  const api = win.JobBoredRunMoment;
+  return {
+    api,
+    env,
+    host,
+    classes,
+    announced,
+    runsBtn,
+    set(state) { env.state = state; api.render(); },
+    fire(type) { (listeners[type] || []).forEach((fn) => fn({ type })); },
+    clickAction(action) {
+      host.click({ target: { closest: () => ({ getAttribute: () => action }) } });
+    },
+    text() {
+      return host.html
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&#39;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&")
+        .replace(/\s+/g, " ")
+        .trim();
+    },
+  };
+}
+
+const FAILED_A = { status: "failed", runId: "run_a", sheetId: "sheet-A", errorMessage: "Sheet A private fixture detail" };
 
 /* ------------------------------------------------------------------ */
 
-describe("run moment: progress-state mapping", () => {
+describe("B1 — a run shows only on its own Sheet, while signed in", () => {
+  it("a Sheet A failure renders, announces and claims nothing on Sheet B (and the toast stays quiet there)", () => {
+    const page = mount({ sheet: "sheet-A", state: FAILED_A });
+    assert.match(page.text(), /Sheet A private fixture detail/);
+    assert.equal(page.announced.length, 1);
+
+    page.env.sheet = "sheet-B";
+    page.api.render();
+    assert.equal(page.host.html, "");
+    assert.equal(page.announced.length, 1, "nothing announced on Sheet B");
+    assert.equal(page.api.ownsRunStatus(), true, "another Sheet's run is not toasted here either");
+  });
+
+  it("a reload on Sheet B with the same tab storage stays silent", () => {
+    const shared = memStorage();
+    const session = memStorage();
+    mount({ sheet: "sheet-A", state: FAILED_A, shared, session });
+    const reloaded = mount({ sheet: "sheet-B", state: { ...FAILED_A, terminalAcknowledged: true }, shared, session });
+    assert.equal(reloaded.host.html, "");
+    assert.deepEqual(reloaded.announced, []);
+  });
+
+  it("a run the worker hasn't named a Sheet for belongs to the Sheet that saw it start (mirrored tab)", () => {
+    const shared = memStorage();
+    const pending = { status: "pending", runId: "run_m", statusPath: "/runs/run_m", initiatedAt: STARTED };
+    const tabA = mount({ sheet: "sheet-A", state: pending, shared });
+    assert.match(tabA.text(), /Searching for new roles|Starting/);
+    const tabB = mount({ sheet: "sheet-B", state: pending, shared });
+    assert.equal(tabB.host.html, "");
+    assert.deepEqual(tabB.announced, []);
+  });
+
+  it("a run with no known Sheet is never shown, and its toast is not claimed", () => {
+    const page = mount({ sheet: "sheet-A", state: { status: "failed", runId: "run_old", errorMessage: "old" } });
+    assert.equal(page.host.html, "");
+    assert.equal(page.api.ownsRunStatus(), false);
+  });
+
+  it("sign-out hides the card and forgets it; signing back in does not replay a shown outcome", () => {
+    const session = memStorage();
+    const page = mount({ sheet: "sheet-A", state: FAILED_A, session });
+    assert.notEqual(page.host.html, "");
+    page.env.state = { ...FAILED_A, terminalAcknowledged: true };
+    page.classes.delete("jb-authed");
+    page.api.render();
+    assert.equal(page.host.html, "");
+    assert.equal(session.map.size, 0, "seen and dismissed flags are cleared on sign-out");
+    page.classes.add("jb-authed");
+    page.api.render();
+    assert.equal(page.host.html, "");
+    assert.equal(page.announced.length, 1);
+  });
+});
+
+describe("B2 — no breakdown or target the run can't prove", () => {
+  it("a result shows the run's counts only, with Open Pipeline and no card target", () => {
+    const state = { status: "completed", runId: "r", sheetId: "sheet-A", writeResultReported: true, leadsWritten: 3, leadsUpdated: 1 };
+    const view = M.deriveMoment({ state, described: describeStatus(state), boardReady: true });
+    assert.equal(view.title, "3 new roles");
+    assert.deepEqual(plain(view.facts), ["1 role updated"]);
+    assert.deepEqual(plain(view.actions), ["open_pipeline"]);
+    const html = M.html(view);
+    assert.doesNotMatch(html, /salary|remote|See them|firstKey/i);
+    assert.match(html, />Open Pipeline</);
+  });
+});
+
+describe("B3 — Open Pipeline waits for the board, and never consumes the result", () => {
+  it("appears only after the board reloads following completion, and pressing it keeps the card", () => {
+    const page = mount({ state: { status: "running", runId: "r3", sheetId: "sheet-A", startedAt: STARTED } });
+    page.set({ status: "completed", runId: "r3", sheetId: "sheet-A", writeResultReported: true, leadsWritten: 2 });
+    assert.match(page.text(), /2 new roles/);
+    assert.doesNotMatch(page.host.html, /open_pipeline/, "completion arrives before the rows");
+    page.fire("jb:data:loaded");
+    assert.match(page.host.html, /data-run-moment-action="open_pipeline"/);
+    page.clickAction("open_pipeline");
+    assert.match(page.text(), /2 new roles/, "the result stays after navigation");
+  });
+
+  it("a board load from before the run ended does not count", () => {
+    const page = mount({ state: { status: "running", runId: "r4", sheetId: "sheet-A" } });
+    page.fire("jb:data:loaded");
+    page.set({ status: "completed", runId: "r4", sheetId: "sheet-A", writeResultReported: true, leadsWritten: 1 });
+    assert.doesNotMatch(page.host.html, /open_pipeline/);
+  });
+});
+
+describe("B4 — dismissals are per dispatch and state; toasts speak when the card doesn't", () => {
+  it("dismissing progress does not hide a later Retry status, and the toast is claimed only while shown", () => {
+    const run = { status: "running", runId: "r5", sheetId: "sheet-A", statusPath: "/runs/r5", startedAt: STARTED };
+    const page = mount({ state: run });
+    page.clickAction("dismiss");
+    assert.equal(page.host.html, "");
+    assert.equal(page.api.ownsRunStatus(), false, "dismissed progress: the toast speaks");
+
+    page.env.settled = true;
+    page.set({ ...run, status: "polling_error", pollErrorCount: 3 });
+    assert.match(page.host.html, /data-run-moment-action="retry_status"/);
+    assert.equal(page.api.ownsRunStatus(), true);
+
+    page.clickAction("dismiss");
+    assert.equal(page.host.html, "");
+    assert.equal(page.api.ownsRunStatus(), false);
+  });
+
+  it("a second unconfirmed dispatch does not inherit the first one's dismissal", () => {
+    const first = { status: "pending", runId: "", sheetId: "", statusUnavailable: true, dispatchUnconfirmed: true, requestedAt: "2026-12-11T14:00:00.000Z" };
+    const page = mount({ state: first });
+    page.env.settled = true;
+    page.api.render();
+    assert.notEqual(page.host.html, "");
+    page.clickAction("dismiss");
+    assert.equal(page.host.html, "");
+    page.set({ ...first, requestedAt: "2026-12-11T14:05:00.000Z" });
+    assert.notEqual(page.host.html, "");
+  });
+});
+
+describe("B5 — a write failure keeps what was saved, and a retry is announced", () => {
+  it("write_failed with appended rows says how many were saved and keeps Open runs; the retry result is announced", () => {
+    const wf = {
+      status: "write_failed",
+      runId: "r6",
+      sheetId: "sheet-A",
+      writeResultReported: true,
+      leadsWritten: 1,
+      errorMessage: "Discovery found leads, but couldn't write them to Google Sheets. Retry this run's write after fixing the connection.",
+    };
+    const page = mount({ state: wf });
+    assert.match(page.text(), /1 new role saved/);
+    assert.match(page.text(), /couldn't write them/);
+    assert.match(page.host.html, /data-run-moment-action="open_runs"/);
+    assert.equal(page.announced.length, 1);
+
+    page.set({ ...wf, status: "completed", errorMessage: "", leadsWritten: 3 });
+    assert.match(page.text(), /3 new roles/);
+    assert.equal(page.announced.length, 2);
+    assert.match(page.announced[1], /^3 new roles\./);
+  });
+
+  it("write_failed with nothing appended still says the roles weren't saved", () => {
+    const state = { status: "write_failed", runId: "r7", writeResultReported: true, leadsWritten: 0, errorMessage: "" };
+    const view = M.deriveMoment({ state, described: describeStatus(state) });
+    assert.equal(view.title, "Roles found, but not saved");
+    assert.deepEqual(plain(view.actions), ["open_runs"]);
+  });
+});
+
+describe("B6 — no blended duplicate count", () => {
+  it("the tracker no longer keeps skippedDuplicates, and no card mentions duplicates", () => {
+    const t = new RT.DiscoveryRunTracker("k-dup");
+    t.beginTracking({ runId: "run_dup", statusPath: "/runs/run_dup" });
+    t.updateFromStatusResponse({ runId: "run_dup", status: "completed", terminal: true, request: { sheetId: "sheet-A" }, writeResult: { appended: 0, updated: 0, skippedDuplicates: 7 } });
+    const s = t.getState();
+    assert.equal("leadsSkippedDuplicates" in s, false);
+    assert.equal(s.sheetId, "sheet-A");
+    const view = M.deriveMoment({ state: s, described: describeStatus(s) });
+    assert.doesNotMatch(JSON.stringify(view), /duplicate/i);
+  });
+});
+
+describe("#7 — missing measurements stay unknown", () => {
+  it("a lane with a total but no done shows its state, not 0 of N, and draws no bar", () => {
+    const state = {
+      status: "running",
+      runId: "r8",
+      startedAt: STARTED,
+      progressObservedAt: new Date(NOW - 500).toISOString(),
+      progress: { phase: "scout", sequence: 2, sources: [{ id: "serpapi_google_jobs", state: "running", total: 5 }] },
+    };
+    const p = plain(M.progressFromLiveView(RT.deriveLiveRunView(state, NOW)));
+    assert.deepEqual(p.lanes, [{ label: "Google Jobs", text: "Running", state: "running" }]);
+    assert.equal(p.bar, null);
+  });
+
+  it("a completed run without a write report is not called a zero", () => {
+    const t = new RT.DiscoveryRunTracker("k-nowrite");
+    t.beginTracking({ runId: "r9", statusPath: "/runs/r9" });
+    t.updateFromStatusResponse({ runId: "r9", status: "completed", terminal: true });
+    const s = t.getState();
+    assert.equal(s.writeResultReported, false);
+    const view = M.deriveMoment({ state: s, described: describeStatus(s) });
+    assert.equal(view.kind, "finished");
+    assert.equal(view.title, "Discovery finished");
+    assert.doesNotMatch(M.announcement(view), /No new roles/);
+  });
+
+  it("a confirmed zero (empty, or appended: 0 reported) is the calm empty card", () => {
+    for (const state of [
+      { status: "empty", runId: "z1" },
+      { status: "completed", runId: "z2", writeResultReported: true, leadsWritten: 0 },
+    ]) {
+      const view = M.deriveMoment({ state, described: describeStatus(state) });
+      assert.equal(view.kind, "empty");
+      assert.equal(M.announcement(view), "No new roles today. Your searches are up to date.");
+    }
+  });
+
   it("maps a live worker view to its headline, lanes, bar and counters only", () => {
     const state = {
       status: "running",
@@ -119,288 +378,108 @@ describe("run moment: progress-state mapping", () => {
         sources: [{ id: "serpapi_google_jobs", state: "running", done: 3, total: 5 }],
       },
     };
-    const live = RT.deriveLiveRunView(state, NOW);
-    const p = plain(M.progressFromLiveView(live));
-    assert.equal(p.live, true);
-    assert.equal(p.title, "Running search query 3 of 5");
-    assert.deepEqual(p.lanes, [{ label: "Google Jobs", text: "3 of 5", state: "running" }]);
-    assert.deepEqual(p.bar, { done: 3, total: 5 });
-    assert.deepEqual(p.facts, ["214 listings found", "42 checked"]);
-    assert.equal(p.elapsed, "2m 14s");
-
-    const view = M.deriveMoment({ state, live, described: describeStatus(state), settled: false });
-    assert.equal(view.kind, "running");
-    assert.equal(view.mood, "curious");
+    const view = M.deriveMoment({ state, live: RT.deriveLiveRunView(state, NOW), described: describeStatus(state) });
+    assert.equal(view.title, "Running search query 3 of 5");
+    assert.deepEqual(plain(view.lanes), [{ label: "Google Jobs", text: "3 of 5", state: "running" }]);
+    assert.deepEqual(plain(view.bar), { done: 3, total: 5 });
+    assert.deepEqual(plain(view.facts), ["214 listings found", "42 checked"]);
     assert.deepEqual(plain(view.meta), ["Running for 2m 14s", "Updated just now"]);
-    assert.deepEqual(plain(view.actions), ["open_runs"]);
   });
 
-  it("a worker with no progress object gets the honest indeterminate line and no numbers", () => {
+  it("a worker with no progress object gets the indeterminate line and no numbers", () => {
     const state = { status: "running", runId: "run_legacy", startedAt: STARTED };
-    const live = RT.deriveLiveRunView(state, NOW);
-    const view = M.deriveMoment({ state, live, described: describeStatus(state), settled: false });
-    assert.equal(view.kind, "running");
+    const view = M.deriveMoment({ state, live: RT.deriveLiveRunView(state, NOW), described: describeStatus(state) });
     assert.equal(view.title, "Searching for new roles");
-    assert.deepEqual(plain(view.lanes), []);
     assert.deepEqual(plain(view.facts), []);
     assert.equal(view.bar, null);
-    assert.deepEqual(plain(view.meta), [
-      "Running for 2m 14s",
-      "This discovery setup doesn't send step-by-step progress.",
-    ]);
-    assert.doesNotMatch(M.html(view), /<progress/);
-  });
-
-  it("a lane without a total draws no bar, and an absent counter is never shown as 0", () => {
-    const p = plain(M.progressFromLiveView({
-      mode: "live",
-      headline: "Looking for jobs",
-      lanes: [{ label: "Web search", state: "running", text: "Running" }],
-      counters: [{ key: "listingsSeen", label: "Listings found", value: 1 }],
-      health: { key: "working", text: "Updated 3s ago" },
-      elapsedText: "8s",
-    }));
-    assert.equal(p.bar, null);
-    assert.deepEqual(p.facts, ["1 listing found"]);
-  });
-
-  it("a run the browser stopped hearing about is 'watching', with the existing fix action", () => {
-    const state = { status: "polling_error", runId: "run_lost", statusPath: "/runs/run_lost", pollErrorCount: 3, startedAt: STARTED };
-    const view = M.deriveMoment({ state, live: RT.deriveLiveRunView(state, NOW), described: describeStatus(state), settled: true });
-    assert.equal(view.kind, "watching");
-    assert.equal(view.title, "We stopped getting updates");
-    assert.match(view.body, /may still be running/);
-    assert.deepEqual(plain(view.actions), ["retry_status"]);
+    assert.deepEqual(plain(view.meta), ["Running for 2m 14s", "This discovery setup doesn't send step-by-step progress."]);
   });
 });
 
-describe("run moment: count derivation", () => {
-  const before = [job("Designer", "Acme"), job("Engineer", "Beta", { status: "Applied" })];
-  const added = [
-    job("Product Designer", "Cobalt", { salary: "$140k", workMode: "remote" }),
-    job("UX Lead", "Dune", { salary: "", workMode: "hybrid" }),
-    job("Design Engineer", "Ember", { salary: "$150k-$170k", workMode: "Remote" }),
-  ];
-  const after = before.concat(added);
+describe("#9 — Open Pipeline moves focus and honours reduced motion", () => {
+  function navEnv({ reduced, flowing }) {
+    const calls = [];
+    const doc = { activeElement: null };
+    const region = {
+      scrollIntoView: (o) => calls.push(["scroll", o]),
+      focus: (o) => { calls.push(["focus", o]); doc.activeElement = region; },
+      contains: (el) => el === region,
+    };
+    doc.querySelector = (sel) => (/region="pipeline"/.test(sel) ? region : null);
+    doc.readyState = "complete";
+    const win = {
+      console,
+      document: doc,
+      matchMedia: (q) => ({ matches: reduced && /reduce/.test(q) }),
+      ...(flowing
+        ? { JobBoredFlowing: { views: { show: (id, o) => { calls.push(["show", id, o]); region.focus({ preventScroll: true }); } } } }
+        : {}),
+    };
+    new Function("window", momentJs)(win);
+    return { M: win.JobBoredRunMoment, calls };
+  }
 
-  it("new rows are the first-stage rows missing from the baseline, in board order", () => {
-    const rows = M.newRowsSince(after, M.baselineFrom(before));
-    assert.deepEqual(rows.map((r) => r.index), [2, 3, 4]);
+  it("with the view API: shows the Pipeline with focus, and starts no scroll", () => {
+    const env = navEnv({ reduced: false, flowing: true });
+    assert.equal(env.M.openPipeline(), true);
+    assert.deepEqual(plain(env.calls), [["show", "pipeline", { focus: true }], ["focus", { preventScroll: true }]]);
   });
 
-  it("row keys ignore case, a fragment and a trailing slash; rows without a link use title + company", () => {
-    assert.equal(M.rowKey({ link: "HTTPS://Jobs.Example.test/a/#apply" }), M.rowKey({ link: "https://jobs.example.test/a" }));
-    assert.equal(M.rowKey({ title: "Designer ", company: "ACME" }), "t:designer|acme");
-  });
-
-  it("counts salary and remote from the new rows when they match the appended count", () => {
-    const state = { status: "completed", leadsWritten: 3, leadsUpdated: 0, leadsSkippedDuplicates: 2 };
-    const c = plain(M.deriveCounts(state, M.newRowsSince(after, M.baselineFrom(before)), true, 2, 5));
-    assert.deepEqual(c, {
-      written: 3,
-      updated: 0,
-      duplicates: 2,
-      salary: 2,
-      remote: 2,
-      identified: true,
-      firstKey: 2,
-      milestone: null,
-    });
-    assert.deepEqual(plain(M.resultFacts(c)), ["2 show salary", "2 remote", "2 skipped as duplicates"]);
-  });
-
-  it("omits salary and remote when the rows it can name don't match the worker's count", () => {
-    const state = { status: "completed", leadsWritten: 4 };
-    const c = M.deriveCounts(state, M.newRowsSince(after, M.baselineFrom(before)), true, 2, 5);
-    assert.equal(c.identified, false);
-    assert.equal(c.salary, null);
-    assert.equal(c.remote, null);
-    assert.equal(c.firstKey, null);
-    assert.equal(c.duplicates, null, "absent skippedDuplicates is no data, not zero");
-  });
-
-  it("without a baseline it keeps only the run's own counts", () => {
-    const c = M.deriveCounts({ leadsWritten: 3, leadsSkippedDuplicates: 0 }, [], false, null, 5);
-    assert.equal(c.identified, false);
-    assert.deepEqual(plain(M.resultFacts(c)), []);
-  });
-
-  it("a good run reads as a result card with See them on the first new card", () => {
-    const state = { status: "completed", runId: "run_ok", leadsWritten: 3, leadsSkippedDuplicates: 2 };
-    const counts = M.deriveCounts(state, M.newRowsSince(after, M.baselineFrom(before)), true, 2, 5);
-    const view = M.deriveMoment({ state, described: describeStatus(state), counts });
-    assert.equal(view.kind, "result");
-    assert.equal(view.title, "3 new roles");
-    assert.equal(view.mood, "stoked");
-    assert.equal(view.firstKey, 2);
-    assert.deepEqual(plain(view.actions), ["see_them"]);
-    assert.equal(M.announcement(view), "3 new roles. 2 show salary, 2 remote, 2 skipped as duplicates.");
-  });
-
-  it("one new role is singular, and crossing a Pipeline size gives the proud bean", () => {
-    const state = { status: "completed", runId: "run_one", leadsWritten: 1 };
-    const jobs = Array.from({ length: 49 }, (_, i) => job("Role " + i, "Co " + i, { status: "Applied" }));
-    const next = jobs.concat([job("Brand Designer", "Fjord")]);
-    const counts = M.deriveCounts(state, M.newRowsSince(next, M.baselineFrom(jobs)), true, 49, 50);
-    const view = M.deriveMoment({ state, described: describeStatus(state), counts });
-    assert.equal(view.title, "1 new role");
-    assert.equal(view.mood, "proud");
-    assert.equal(view.body, "Your Pipeline just passed 50 roles.");
-  });
-
-  it("zero new roles is a kind, calm message with duplicates still counted", () => {
-    for (const status of ["completed", "empty"]) {
-      const state = { status, runId: "run_zero", leadsWritten: 0, leadsSkippedDuplicates: 3 };
-      const view = M.deriveMoment({ state, described: describeStatus(state), counts: M.deriveCounts(state, [], true, 5, 5) });
-      assert.equal(view.kind, "empty");
-      assert.equal(view.title, "No new roles today");
-      assert.equal(view.body, "Your searches are up to date.");
-      assert.equal(view.mood, "sleepy");
-      assert.deepEqual(plain(view.facts), ["3 skipped as duplicates"]);
-      assert.deepEqual(plain(view.actions), []);
-    }
-  });
-
-  it("a failed run reuses the existing message and its Open runs fix path, without a bean", () => {
-    const state = { status: "failed", runId: "run_bad", errorMessage: "Worker exploded mid-run" };
-    const d = describeStatus(state);
-    const view = M.deriveMoment({ state, described: d });
-    assert.equal(view.kind, "failed");
-    assert.equal(view.tone, "error");
-    assert.equal(view.title, "Discovery didn't finish");
-    assert.equal(view.body, "Worker exploded mid-run. Open Runs to see why.");
-    assert.deepEqual(plain(view.actions), ["open_runs"]);
-    assert.equal(view.mood, "");
-    assert.doesNotMatch(M.html(view), /<jb-bean/);
-  });
-
-  it("a write failure and an expired search key keep their existing messages and actions", () => {
-    const wf = { status: "write_failed", runId: "run_wf", errorMessage: "Discovery found leads, but couldn't write them to Google Sheets. Retry this run's write after fixing the connection." };
-    const wfView = M.deriveMoment({ state: wf, described: describeStatus(wf) });
-    assert.equal(wfView.title, "Roles found, but not saved");
-    assert.match(wfView.body, /couldn't write them/);
-    assert.deepEqual(plain(wfView.actions), ["open_runs"]);
-
-    const key = { status: "failed", runId: "run_key", errorMessage: "Gemini API key expired" };
-    const keyView = M.deriveMoment({ state: key, described: describeStatus(key) });
-    assert.equal(keyView.title, "Your search key needs a refresh");
-    assert.match(keyView.body, /Settings → AI Providers/);
-    assert.deepEqual(plain(keyView.actions), ["open_settings"]);
-  });
-
-  it("a partial run with roles shows the result plus the existing warning", () => {
-    const state = { status: "partial", runId: "run_part", leadsWritten: 2, errorMessage: "Greenhouse timed out" };
-    const view = M.deriveMoment({ state, described: describeStatus(state), counts: M.deriveCounts(state, [], false, null, null) });
-    assert.equal(view.kind, "result");
-    assert.equal(view.tone, "warning");
-    assert.match(view.note, /some sources didn't answer\. Greenhouse timed out\. Open Runs to see which\./i);
-    assert.deepEqual(plain(view.actions), ["see_them", "open_runs"]);
-  });
-
-  it("a cancelled run says so and nothing more", () => {
-    const state = { status: "failed", runId: "run_c", errorMessage: "Cancelled by user." };
-    const view = M.deriveMoment({ state, described: describeStatus(state) });
-    assert.equal(view.kind, "cancelled");
-    assert.equal(view.title, "Discovery run cancelled");
-    assert.deepEqual(plain(view.actions), []);
-  });
-
-  it("the tracker keeps writeResult.skippedDuplicates, and leaves it null when absent", () => {
-    const t = new RT.DiscoveryRunTracker("k-dup");
-    t.beginTracking({ runId: "run_dup", statusPath: "/runs/run_dup" });
-    assert.equal(t.getState().leadsSkippedDuplicates, null);
-    t.updateFromStatusResponse({ runId: "run_dup", status: "completed", terminal: true, writeResult: { appended: 4, updated: 1, skippedDuplicates: 7 } });
-    const s = t.getState();
-    assert.equal(s.leadsWritten, 4);
-    assert.equal(s.leadsUpdated, 1);
-    assert.equal(s.leadsSkippedDuplicates, 7);
+  it("without it, reduced motion jumps (auto) and focuses; otherwise it scrolls smoothly", () => {
+    const still = navEnv({ reduced: true, flowing: false });
+    assert.equal(still.M.openPipeline(), true);
+    assert.deepEqual(plain(still.calls), [["scroll", { behavior: "auto", block: "start" }], ["focus", { preventScroll: true }]]);
+    const moving = navEnv({ reduced: false, flowing: false });
+    moving.M.openPipeline();
+    assert.deepEqual(plain(moving.calls[0]), ["scroll", { behavior: "smooth", block: "start" }]);
   });
 });
 
-describe("run moment: markup", () => {
+describe("failures reuse the status wording", () => {
+  it("failed, expired key, partial and cancelled keep their existing messages and fix actions", () => {
+    const failed = { status: "failed", runId: "f", errorMessage: "Worker exploded mid-run" };
+    const fv = M.deriveMoment({ state: failed, described: describeStatus(failed) });
+    assert.equal(fv.title, "Discovery didn't finish");
+    assert.equal(fv.body, "Worker exploded mid-run. Open Runs to see why.");
+    assert.deepEqual(plain(fv.actions), ["open_runs"]);
+    assert.doesNotMatch(M.html(fv), /<jb-bean/);
+
+    const key = { status: "failed", runId: "k", errorMessage: "Gemini API key expired" };
+    const kv = M.deriveMoment({ state: key, described: describeStatus(key) });
+    assert.equal(kv.title, "Your search key needs a refresh");
+    assert.deepEqual(plain(kv.actions), ["open_settings"]);
+
+    const partial = { status: "partial", runId: "p", writeResultReported: true, leadsWritten: 2, errorMessage: "Greenhouse timed out" };
+    const pv = M.deriveMoment({ state: partial, described: describeStatus(partial), boardReady: true });
+    assert.equal(pv.tone, "warning");
+    assert.match(pv.note, /Greenhouse timed out\. Open Runs to see which\./);
+    assert.deepEqual(plain(pv.actions), ["open_pipeline", "open_runs"]);
+
+    const cancelled = { status: "failed", runId: "c", errorMessage: "Cancelled by user." };
+    assert.equal(M.deriveMoment({ state: cancelled, described: describeStatus(cancelled) }).title, "Discovery run cancelled");
+  });
+
   it("escapes every string and keeps the card out of the live region", () => {
-    const view = M.deriveMoment({
-      state: { status: "failed", runId: "x", errorMessage: '<img src=x onerror="1">' },
-      described: describeStatus({ status: "failed", errorMessage: '<img src=x onerror="1">' }),
-    });
-    const html = M.html(view);
+    const state = { status: "failed", runId: "x", errorMessage: '<img src=x onerror="1">' };
+    const html = M.html(M.deriveMoment({ state, described: describeStatus(state) }));
     assert.doesNotMatch(html, /<img/);
-    assert.match(html, /&lt;img/);
     assert.doesNotMatch(html, /aria-live/);
-    assert.match(html, /class="jb-run-moment"/);
-    assert.match(html, /aria-label="Dismiss"/);
-  });
-
-  it("buttons name their action in the product's words", () => {
-    const view = { kind: "result", runId: "r", tone: "ok", mood: "stoked", title: "2 new roles", facts: [], actions: ["see_them", "open_runs"] };
-    const html = M.html(view);
-    assert.match(html, />See them</);
-    assert.match(html, />Open runs</);
-    assert.match(html, /jb-btn--primary[^>]*data-run-moment-action="see_them"/);
   });
 
   it("index.html mounts the host outside every region, links the stylesheet and loads the script", () => {
     const hostAt = indexHtml.indexOf('data-jb-host="run-moment"');
-    assert.ok(hostAt > 0);
-    assert.ok(hostAt < indexHtml.indexOf("region:today:start"));
+    assert.ok(hostAt > 0 && hostAt < indexHtml.indexOf("region:today:start"));
     assert.match(indexHtml, /<link rel="stylesheet" href="css\/jb-run-moment\.css" \/>/);
     assert.match(indexHtml, /<script src="jb-run-moment\.js" defer><\/script>/);
   });
 });
 
-describe("run moment: See them", () => {
-  function seeEnv({ reduced, landed = true }) {
-    const calls = [];
-    const timers = [];
-    const card = { scrollIntoView: (o) => calls.push(["card.scroll", o]) };
-    const board = { scrollIntoView: (o) => calls.push(["board.scroll", o]) };
-    const win = {
-      console,
-      setTimeout: (fn) => { timers.push(fn); return timers.length; },
-      clearTimeout() {},
-      matchMedia: (q) => ({ matches: reduced && /reduce/.test(q) }),
-      JobBoredFlowing: { views: { show: (id, o) => calls.push(["show", id, o]) } },
-      JobBoredPipeline: { focusJob: (k) => { calls.push(["focusJob", k]); return landed; } },
-      document: {
-        readyState: "complete",
-        querySelector: (sel) => (/pipe-sticker/.test(sel) ? card : /region="pipeline"/.test(sel) ? board : null),
-      },
-    };
-    new Function("window", momentJs)(win);
-    return { M: win.JobBoredRunMoment, calls, flush: () => { while (timers.length) timers.shift()(); } };
-  }
-
-  it("shows the Pipeline and focuses the first new card", () => {
-    const env = seeEnv({ reduced: false });
-    assert.equal(env.M.seeThem({ firstKey: 7 }), "card");
-    env.flush();
-    assert.deepEqual(plain(env.calls), [["show", "pipeline", { focus: false }], ["focusJob", "7"]]);
-  });
-
-  it("under reduced motion, puts the card in view at once", () => {
-    const env = seeEnv({ reduced: true });
-    env.M.seeThem({ firstKey: 0 });
-    env.flush();
-    assert.deepEqual(plain(env.calls.at(-1)), ["card.scroll", { behavior: "auto", block: "center" }]);
-  });
-
-  it("without a named card, scrolls to the board", () => {
-    const env = seeEnv({ reduced: false });
-    assert.equal(env.M.seeThem({ firstKey: null }), "board");
-    assert.deepEqual(plain(env.calls.at(-1)), ["board.scroll", { behavior: "smooth", block: "start" }]);
-    const still = seeEnv({ reduced: true });
-    still.M.seeThem({});
-    assert.deepEqual(plain(still.calls.at(-1)), ["board.scroll", { behavior: "auto", block: "start" }]);
-  });
-});
-
-describe("run moment: reduced motion", () => {
+describe("reduced motion and tokens in the stylesheet", () => {
   it("every animation sits behind prefers-reduced-motion: no-preference, and nothing loops", () => {
     const blocks = momentCss.split(/@media \(prefers-reduced-motion: no-preference\)/);
     const outside = blocks[0] + blocks.slice(1).map((b) => b.slice(b.indexOf("\n}\n") + 3)).join("");
     assert.doesNotMatch(outside.replace(/@keyframes[\s\S]*?\n}\n/g, ""), /animation\s*:/);
     assert.doesNotMatch(momentCss, /infinite/);
-    assert.match(momentCss, /@media \(prefers-reduced-motion: no-preference\)[\s\S]*data-enter/);
   });
 
   it("uses tokens only: no colour literals", () => {
@@ -408,29 +487,24 @@ describe("run moment: reduced motion", () => {
   });
 });
 
-describe("run moment: one message at a time", () => {
-  it("status toasts stay quiet while the run moment card is on the page", () => {
+describe("status toasts", () => {
+  it("stay quiet while the run moment card claims the state", () => {
     const state = { status: "completed", runId: "r1", leadsWritten: 3 };
-    const owner = { ownsRunStatus: () => true };
-    const env = loadHandoff(state, { window: { JobBoredRunMoment: owner } });
+    const env = loadHandoff(state, { window: { JobBoredRunMoment: { ownsRunStatus: () => true } } });
     env.status.renderDiscoveryRunStatus();
     assert.equal(env.toasts.length, 0);
     assert.equal(env.status.surfaceStoredTerminalRunOutcomeOnce({ ...state }), true);
     assert.equal(env.toasts.length, 0);
   });
 
-  it("without the card, the toasts and their actions are unchanged", () => {
-    const state = { status: "completed", runId: "r1", leadsWritten: 3 };
-    const env = loadHandoff(state);
+  it("are unchanged without the card", () => {
+    const env = loadHandoff({ status: "completed", runId: "r1", leadsWritten: 3 });
     env.status.renderDiscoveryRunStatus();
-    assert.equal(env.toasts.length, 1);
     assert.equal(env.toasts[0].msg, "Found 3 new roles.");
     assert.equal(env.toasts[0].action.label, "View");
-    const failed = { status: "failed", runId: "r2", errorMessage: "Boom" };
-    const env2 = loadHandoff(failed);
+    const env2 = loadHandoff({ status: "failed", runId: "r2", errorMessage: "Boom" });
     env2.status.renderDiscoveryRunStatus();
     assert.equal(env2.toasts[0].msg, "Discovery didn't finish. Boom. Open Runs to see why.");
     assert.equal(env2.toasts[0].action.label, "Open runs");
-    assert.equal(env2.toasts[0].tone, "error");
   });
 });

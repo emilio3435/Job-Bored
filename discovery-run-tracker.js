@@ -647,11 +647,11 @@
           leadsUpdated: Number.isFinite(parsed.leadsUpdated)
             ? parsed.leadsUpdated
             : 0,
-          // Run moment: writeResult.skippedDuplicates, null when the worker
-          // did not report it (absent means "no data", never zero).
-          leadsSkippedDuplicates: Number.isFinite(parsed.leadsSkippedDuplicates)
-            ? parsed.leadsSkippedDuplicates
-            : null,
+          // Run moment: whether writeResult.appended was reported at all
+          // (absent means "no count", never zero), and the worker's
+          // request.sheetId, so a run is only ever shown on its own Sheet.
+          writeResultReported: !!parsed.writeResultReported,
+          sheetId: typeof parsed.sheetId === "string" ? parsed.sheetId : "",
           statusUnavailable: !!parsed.statusUnavailable,
           statusEndpointTerminal: !!parsed.statusEndpointTerminal,
           terminalAcknowledged: !!parsed.terminalAcknowledged,
@@ -763,7 +763,8 @@
         companiesSeen: 0,
         leadsWritten: 0,
         leadsUpdated: 0,
-        leadsSkippedDuplicates: null,
+        writeResultReported: false,
+        sheetId: "",
         statusUnavailable: false,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -827,7 +828,8 @@
         companiesSeen: 0,
         leadsWritten: 0,
         leadsUpdated: 0,
-        leadsSkippedDuplicates: null,
+        writeResultReported: false,
+        sheetId: "",
         statusUnavailable: !!statusUnavailable,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -957,8 +959,11 @@
       if (Number.isFinite(writeResult.updated)) {
         this._state.leadsUpdated = writeResult.updated;
       }
-      if (Number.isFinite(writeResult.skippedDuplicates)) {
-        this._state.leadsSkippedDuplicates = writeResult.skippedDuplicates;
+      if (Number.isFinite(writeResult.appended)) {
+        this._state.writeResultReported = true;
+      }
+      if (typeof request.sheetId === "string" && request.sheetId.trim()) {
+        this._state.sheetId = request.sheetId.trim();
       }
       this._absorbProgress(statusData.progress);
       if (isTerminal) {

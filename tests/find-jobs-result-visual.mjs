@@ -10,8 +10,7 @@
  * tracker, the same calls a status poll makes. Nothing touches
  * :8080/:8644/:3847 or a real Sheet.
  *
- * Screenshots land in evidence/find-jobs-result/ (git-ignored by policy:
- * not committed) at 1440 and 375, Paper and Night shift.
+ * Screenshots land in evidence/find-jobs-result/ (not committed) at 1440 and 375, Paper and Night shift.
  */
 /* global document, window, getComputedStyle -- evaluated in the browser page */
 import assert from "node:assert/strict";
@@ -26,6 +25,8 @@ import {
 } from "./e2e-fixtures/hermetic-harness.mjs";
 
 const EVIDENCE = join(REPO_ROOT, "evidence", "find-jobs-result");
+const SHEET_A = "fixture-sheet-a";
+const SHEET_B = "fixture-sheet-b";
 const CARD = '[data-jb-host="run-moment"] .jb-run-moment';
 
 function row(title, company, extra = {}) {
@@ -97,17 +98,24 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
   await page.emulateMedia({ reducedMotion });
   await page.addInitScript((theme) => {
     try {
+      // A fresh tab once; a reload keeps the tab storage (run state, flags).
+      if (!sessionStorage.getItem("__rmFixtureBooted")) {
+        localStorage.removeItem("command_center_discovery_run_state");
+        localStorage.removeItem("jb-run-moment:owners");
+        sessionStorage.clear();
+        sessionStorage.setItem("__rmFixtureBooted", "1");
+      }
       localStorage.setItem("jb-theme", theme === "night" ? "night" : "paper");
-      localStorage.removeItem("command_center_discovery_run_state");
-      localStorage.removeItem("jb-run-moment:baseline");
-      sessionStorage.clear();
     } catch (_) {
       /* storage unavailable */
     }
   }, theme);
   await page.goto(`${app.baseUrl}/?greenfield=1`, { waitUntil: "load" });
   await page.waitForFunction(() => !!(window.JobBoredApp && window.JobBoredApp.core && window.JobBoredApp.core.setPipelineData && window.JobBoredRunMoment));
-  await page.evaluate((rows) => {
+  await page.evaluate(({ rows, sheet }) => {
+    // The fixture's open Sheet (fictional). switchSheet() changes it.
+    window.__fixtureSheet = sheet;
+    window.JobBored.getSheetId = () => window.__fixtureSheet;
     const core = window.JobBoredApp.core;
     core.setPipelineData(rows);
     const render = window.JobBoredApp.pipelineRender;
@@ -117,7 +125,7 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
     document.body.classList.add("jb-authed");
     window.JobBoredFlowing.views.show("pipeline", { focus: false });
     window.JobBoredPipeline.scheduleRender();
-  }, BOARD);
+  }, { rows: BOARD, sheet: SHEET_A });
   await page.locator('[data-region="pipeline"] .pipe-sticker').first().waitFor({ timeout: 15_000 });
   return { page, fence };
 }
@@ -125,7 +133,7 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
 /** Start a run and report live progress, as a poll would. */
 async function startRun(page, runId, { progress = PROGRESS } = {}) {
   await page.evaluate(
-    ({ runId, progress }) => {
+    ({ runId, progress, sheet }) => {
       const t = window.JobBoredDiscovery.runTracker.discoveryRunTracker;
       t.beginTracking({ runId, statusPath: `/runs/${runId}` });
       t.updateFromStatusResponse({
@@ -133,33 +141,43 @@ async function startRun(page, runId, { progress = PROGRESS } = {}) {
         status: "running",
         terminal: false,
         message: "",
+        request: { sheetId: sheet },
         startedAt: new Date(Date.now() - 134_000).toISOString(),
         ...(progress ? { progress } : {}),
       });
       window.JobBoredDiscovery.status.renderDiscoveryRunStatus();
     },
-    { runId, progress },
+    { runId, progress, sheet: SHEET_A },
   );
   await page.locator(`${CARD}[data-kind="running"]`).waitFor();
 }
 
-/** End the run, reload the board the way the poller does, then settle. */
-async function finishRun(page, runId, body, rows) {
+/**
+ * End the run in the real order: the tracker reports the terminal state
+ * first, then the board reload lands (jb:data:loaded), then the outcome
+ * is rendered and acknowledged.
+ */
+async function endRun(page, runId, body) {
   await page.evaluate(
-    ({ runId, body, rows }) => {
-      const core = window.JobBoredApp.core;
-      if (rows) {
-        core.setPipelineData(rows);
-        window.JobBoredApp.pipelineRender.renderPipeline();
-        window.JobBoredPipeline.scheduleRender();
-      }
+    ({ runId, body, sheet }) => {
       const t = window.JobBoredDiscovery.runTracker.discoveryRunTracker;
-      t.updateFromStatusResponse({ runId, terminal: true, message: "", ...body });
-      window.JobBoredDiscovery.status.renderDiscoveryRunStatus();
-      t.acknowledgeTerminalOutcome();
+      t.updateFromStatusResponse({ runId, terminal: true, message: "", request: { sheetId: sheet }, ...body });
     },
-    { runId, body, rows },
+    { runId, body, sheet: SHEET_A },
   );
+}
+
+async function loadBoard(page, rows) {
+  await page.evaluate((rows) => {
+    if (rows) {
+      window.JobBoredApp.core.setPipelineData(rows);
+      window.JobBoredApp.pipelineRender.renderPipeline();
+      window.JobBoredPipeline.scheduleRender();
+    }
+    document.dispatchEvent(new CustomEvent("jb:data:loaded", { detail: {} }));
+    window.JobBoredDiscovery.status.renderDiscoveryRunStatus();
+    window.JobBoredDiscovery.runTracker.discoveryRunTracker.acknowledgeTerminalOutcome();
+  }, rows);
 }
 
 async function capture(page, name) {
@@ -167,7 +185,7 @@ async function capture(page, name) {
   await page.screenshot({ path: join(EVIDENCE, `${name}.png`) });
 }
 
-async function noToasts(page) {
+async function toastCount(page) {
   return page.evaluate(() => (document.getElementById("toastContainer") || { childElementCount: 0 }).childElementCount);
 }
 
@@ -180,7 +198,7 @@ describe("Find jobs run moment in the app", () => {
     for (const width of [1440, 375]) {
       const tag = `${width}${theme === "night" ? "-night" : ""}`;
 
-      it(`running → done with results, See them lands on a new card (${tag})`, async () => {
+      it(`running → done with results; Open Pipeline only after the board reloads (${tag})`, async () => {
         const { page, fence } = await boot({ width, theme });
         await startRun(page, "run_demo_results");
         const card = page.locator(CARD);
@@ -189,35 +207,34 @@ describe("Find jobs run moment in the app", () => {
         assert.match(text, /3 of 5/);
         assert.match(text, /214 listings found/);
         assert.match(text, /Running for 2m 1\ds/);
-        assert.equal(await noToasts(page), 0, "the card carries the message; no toast repeats it");
+        assert.equal(await toastCount(page), 0, "the card carries the message; no toast repeats it");
         assert.ok((await overflowX(page)) <= 1);
         await capture(page, `running-${tag}`);
 
-        await finishRun(
-          page,
-          "run_demo_results",
-          { status: "completed", writeResult: { appended: 4, updated: 1, skippedDuplicates: 3 } },
-          BOARD.concat(NEW_ROLES),
-        );
+        await endRun(page, "run_demo_results", { status: "completed", writeResult: { appended: 4, updated: 1, skippedDuplicates: 3 } });
         await page.locator(`${CARD}[data-kind="result"]`).waitFor();
+        assert.equal(await card.locator('[data-run-moment-action="open_pipeline"]').count(), 0, "no button before the rows land");
+
+        await loadBoard(page, BOARD.concat(NEW_ROLES));
+        const open = card.locator('[data-run-moment-action="open_pipeline"]');
+        await open.waitFor();
         const done = await card.innerText();
         assert.match(done, /4 new roles/);
-        assert.match(done, /3 show salary/);
-        assert.match(done, /2 remote/);
         assert.match(done, /1 role updated/);
-        assert.match(done, /3 skipped as duplicates/);
-        assert.equal(await noToasts(page), 0);
+        assert.doesNotMatch(done, /salary|remote|duplicate/i);
+        assert.equal(await toastCount(page), 0);
         assert.ok((await overflowX(page)) <= 1);
         await capture(page, `done-results-${tag}`);
 
         if (theme === "paper") {
-          await card.locator('[data-run-moment-action="see_them"]').click();
-          await page.waitForFunction(() => !document.querySelector('[data-jb-host="run-moment"] .jb-run-moment'));
-          const selected = await page.evaluate(() => {
-            const el = document.querySelector('.pipe-sticker[data-selected="true"]');
-            return el ? el.innerText : "";
+          await open.focus();
+          await page.keyboard.press("Enter");
+          const focus = await page.evaluate(() => {
+            const a = document.activeElement;
+            return a ? a.getAttribute("data-region") || a.closest("[data-region]")?.getAttribute("data-region") || a.tagName : "";
           });
-          assert.match(selected, /Principal Product Designer/);
+          assert.equal(focus, "pipeline", "focus moves to the Pipeline");
+          assert.equal(await card.count(), 1, "the result stays until dismissed");
         }
         assert.deepEqual(fence.unexpectedExternal || [], []);
         await page.close();
@@ -226,12 +243,13 @@ describe("Find jobs run moment in the app", () => {
       it(`zero new roles (${tag})`, async () => {
         const { page } = await boot({ width, theme });
         await startRun(page, "run_demo_zero");
-        await finishRun(page, "run_demo_zero", { status: "empty", writeResult: { appended: 0, updated: 0, skippedDuplicates: 6 } }, null);
+        await endRun(page, "run_demo_zero", { status: "empty", writeResult: { appended: 0, updated: 0, skippedDuplicates: 6 } });
+        await loadBoard(page, null);
         await page.locator(`${CARD}[data-kind="empty"]`).waitFor();
         const text = await page.locator(CARD).innerText();
         assert.match(text, /No new roles today/);
         assert.match(text, /Your searches are up to date\./);
-        assert.match(text, /6 skipped as duplicates/);
+        assert.doesNotMatch(text, /duplicate/i);
         await capture(page, `zero-${tag}`);
         await page.close();
       });
@@ -240,25 +258,47 @@ describe("Find jobs run moment in the app", () => {
         const { page } = await boot({ width, theme });
         await startRun(page, "run_demo_failed", { progress: null });
         if (theme === "paper") await capture(page, `running-indeterminate-${tag}`);
-        await finishRun(
-          page,
-          "run_demo_failed",
-          { status: "failed", error: "Every job board timed out before answering" },
-          null,
-        );
+        await endRun(page, "run_demo_failed", { status: "failed", error: "Every job board timed out before answering" });
+        await loadBoard(page, null);
         await page.locator(`${CARD}[data-kind="failed"]`).waitFor();
         const text = await page.locator(CARD).innerText();
         assert.match(text, /Discovery didn't finish/);
         assert.match(text, /Every job board timed out before answering\. Open Runs to see why\./);
         assert.match(text, /Open runs/);
-        assert.equal(await noToasts(page), 0);
+        assert.equal(await toastCount(page), 0);
         await capture(page, `failure-${tag}`);
         await page.close();
       });
     }
   }
 
-  it("the result entrance animates only without reduced motion", async () => {
+  it("a Sheet A outcome shows nothing on Sheet B, before and after a reload", async () => {
+    const { page } = await boot({ width: 1440 });
+    await startRun(page, "run_sheet_a");
+    await endRun(page, "run_sheet_a", { status: "failed", error: "Sheet A private fixture detail" });
+    await loadBoard(page, null);
+    await page.locator(`${CARD}[data-kind="failed"]`).waitFor();
+    await page.evaluate((b) => { window.__fixtureSheet = b; window.JobBoredRunMoment.render(); }, SHEET_B);
+    assert.equal(await page.locator(CARD).count(), 0);
+    await page.evaluate(() => window.JobBoredDiscovery.status.renderDiscoveryRunStatus());
+    assert.equal(await toastCount(page), 0, "no toast about Sheet A on Sheet B");
+    await page.reload({ waitUntil: "load" });
+    await page.waitForFunction(() => !!window.JobBoredRunMoment);
+    await page.evaluate((b) => {
+      window.__fixtureSheet = b;
+      window.JobBored.getSheetId = () => window.__fixtureSheet;
+      document.body.classList.add("jb-v2", "jb-authed");
+      window.JobBoredRunMoment.render();
+      window.JobBoredDiscovery.status.renderDiscoveryRunStatus();
+    }, SHEET_B);
+    assert.equal(await page.locator(CARD).count(), 0);
+    assert.doesNotMatch(await page.locator("body").innerText(), /Sheet A private fixture detail/, "no card, toast or announcement on Sheet B");
+    await page.evaluate((a) => { window.__fixtureSheet = a; window.JobBoredRunMoment.render(); }, SHEET_A);
+    assert.equal(await page.locator(CARD).count(), 1, "the reload kept the run: back on Sheet A it shows");
+    await page.close();
+  });
+
+  it("the entrance animates only without reduced motion", async () => {
     const { page } = await boot({ width: 1440, reducedMotion: "no-preference" });
     await startRun(page, "run_motion");
     const moving = await page.evaluate(() => getComputedStyle(document.querySelector('[data-jb-host="run-moment"] .jb-run-moment')).animationName);
