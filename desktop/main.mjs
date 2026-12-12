@@ -554,7 +554,11 @@ function createGoogleBridge(home) {
       createGoogleAuth({
         readClient: () => readClientFile(clientFile),
         store: createSessionStore({ safeStorage, file: join(dir, "google-session.json"), log }),
-        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
+        // Keep the caller's abort (a cancelled sign-in, Sol B3) alongside the time limit.
+        fetch: (url, init) => {
+          const limit = AbortSignal.timeout(20_000);
+          return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+        },
         openBrowser: (url) => openExternal(url),
         log,
         onSignedIn: () => showWindow(),
