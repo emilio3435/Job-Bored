@@ -44,8 +44,48 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
 }
 
 /**
+ * C4: the PDF browser's network wall. Printing needs no network (the HTML is
+ * set with page.setContent and its fonts are inlined), so the browser is cut
+ * off from everything but this computer, by two locks in its own network
+ * stack, each of which stops a request on its own:
+ *
+ *   1. Name resolution: every name and every literal address, IPv4 or IPv6,
+ *      resolves to "not found", except the loopback ones. No DNS query is sent
+ *      (the rule answers before the resolver, so neither the system resolver
+ *      nor DNS over HTTPS is asked), and no socket is opened to an outside
+ *      address, whatever asked for it: the page, network time, sign-in,
+ *      Safe Browsing, the component updater, variations, a future feature.
+ *   2. Proxy: every request but a loopback one goes to a proxy at
+ *      127.0.0.1:0, where nothing can listen, and fails there. It replaces
+ *      any proxy from the environment (HTTP_PROXY and the rest, which Chrome
+ *      reads on Linux) or from the system settings (macOS, Windows), so a
+ *      local proxy that forwards cannot carry the browser's requests out.
+ *      `<-loopback>` drops Chrome's built-in direct list, which would also let
+ *      link-local addresses (a cloud metadata server) go around the proxy.
+ *
+ * WebRTC's UDP does not use the proxy and, to a literal address, not the
+ * resolver either: `--webrtc-ip-handling-policy=disable_non_proxied_udp`
+ * makes it use the proxy only, so it gathers no route out. That one rests on
+ * the flag alone; no product page runs WebRTC.
+ *
+ * Chrome's own background features are still attempted under the wall and
+ * fail (tests/pdf-browser-offline.test.mjs reads them from the browser's net
+ * log); `--disable-background-networking` and the rest only make them fewer.
+ */
+export const PDF_BROWSER_WALL = Object.freeze([
+  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1 , EXCLUDE [::1]",
+  "--proxy-server=http://127.0.0.1:0",
+  "--proxy-bypass-list=<-loopback>;localhost;127.0.0.1;[::1]",
+  "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+]);
+
+/** Fewer attempts for the wall to stop; none of these is what keeps a request in. */
+const PDF_BROWSER_QUIET = Object.freeze(["--disable-background-networking", "--disable-domain-reliability", "--no-pings"]);
+
+/**
  * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
- * (the Alpine image has no Playwright browser build).
+ * (the Alpine image has no Playwright browser build). Every browser the
+ * product starts (configured, Playwright's, installed) gets the wall above.
  */
 export function launchOptions() {
   const executablePath = String(process.env.JOBBORED_CHROMIUM_PATH || "").trim();
@@ -54,7 +94,8 @@ export function launchOptions() {
     ...(executablePath ? { executablePath } : {}),
     ...(process.env.JOBBORED_CHROMIUM_SANDBOX === "1" ? { chromiumSandbox: true } : {}),
     args: [
-      "--disable-background-networking",
+      ...PDF_BROWSER_WALL,
+      ...PDF_BROWSER_QUIET,
       ...(process.env.JOBBORED_CHROMIUM_SINGLE_PROCESS === "1" ? ["--single-process"] : []),
     ],
   };
@@ -127,7 +168,7 @@ export function findInstalledBrowser({ exists = existsSync, ...options } = {}) {
  * @param {() => InstalledBrowser | null} [findBrowser]
  * @returns {Promise<{ browser: any, found: PdfBrowser }>}
  */
-async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
+export async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
   const options = launchOptions();
   if (options.executablePath) return { browser: await chromium.launch(options), found: { name: "Configured browser", source: "configured" } };
   try {
