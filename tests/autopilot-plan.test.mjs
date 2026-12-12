@@ -177,6 +177,9 @@ test("next step with drafting: draft, wait, check, then ready, documents ready o
   assert.deepEqual(nextStep(stored(formBlocked), on), { outcome: "documents_ready", detail: "The form needs a sign-in." });
   const auditFailed = { ...written, applying: { attemptId: ids[3], status: "blocked", handoff: { status: "blocked" }, audit: { status: "needs-evidence" }, form: { status: "verified" } } };
   assert.equal(nextStep(stored(auditFailed), on).detail, "The fact check found wording it could not back up.");
+  const reader = { code: "reader_missing", message: "This computer is missing the PDF reader the fact check uses (pdftotext, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again." };
+  const unread = { ...auditFailed, applying: { ...auditFailed.applying, audit: { status: "needs-evidence", issues: [reader] } } };
+  assert.deepEqual(nextStep(stored(unread), on), { outcome: "needs_you", detail: reader.message }, "a missing reader is named, and the role still needs you");
   const superseded = { ...written, applying: { attemptId: ids[3], status: "superseded" } };
   assert.equal(nextStep(stored(superseded), on).outcome, "needs_you", "a check stopped under it is not started again in the same run");
   for (const step of [nextStep(stored(base), on), nextStep(stored(written), on), nextStep(null, on)]) {

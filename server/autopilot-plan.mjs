@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { AGGREGATOR } from "./role-dossier.mjs";
+import { auditFailureMessage } from "./inbox-model.mjs";
 import { workflowError } from "./workflow-store.mjs";
 
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
@@ -391,7 +392,7 @@ export function nextStep(role, { runId, key, sent, drafting = { allowed: false, 
     return { outcome: "documents_ready", detail: applying.form?.detail || "JobBored could not read the application form, so check its questions yourself." };
   }
   if (applying.audit && applying.audit.status !== "verified") {
-    return { outcome: "needs_you", detail: "The fact check found wording it could not back up." };
+    return { outcome: "needs_you", detail: auditFailureMessage(applying.audit) };
   }
   return { outcome: "needs_you", detail: applying.handoff?.detail || role.jobs.form?.error || "The application needs your review." };
 }

@@ -60,6 +60,16 @@ export async function readWorkflowFile(directory, name) {
   return body;
 }
 
+/* The readers are programs installed on this computer, not part of JobBored:
+   a Mac or a CI runner without Poppler has no pdftotext. Without a reader
+   nothing was checked, so the owner is told what to install rather than that
+   the wording failed. Still never verified. */
+const READER_MISSING = {
+  pdftotext: "This computer is missing the PDF reader the fact check uses (pdftotext, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again.",
+  pdfinfo: "This computer is missing the PDF reader the fact check uses (pdfinfo, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again.",
+  python3: "This computer is missing Python 3, which the fact check uses to read Word files, so the Word files were not checked. Install Python 3, then check the documents again.",
+};
+
 /** @param {string} command @param {string[]} args @param {Buffer} bytes @param {AbortSignal} [signal] */
 function extractWith(command, args, bytes, signal) {
   return new Promise((resolve, reject) => {
@@ -73,7 +83,9 @@ function extractWith(command, args, bytes, signal) {
       if (length > MAX_TEXT_BYTES) proc.kill();
       else chunks.push(chunk);
     });
-    proc.on("error", reject);
+    proc.on("error", (/** @type {NodeJS.ErrnoException} */ error) => {
+      reject(error?.code === "ENOENT" && command in READER_MISSING ? Object.assign(new Error(`${command} is not installed`), { readerMissing: command }) : error);
+    });
     proc.stdin.on("error", () => {});
     proc.on("close", (exit) => exit === 0 && length <= MAX_TEXT_BYTES ? resolve(Buffer.concat(chunks).toString("utf8")) : reject(new Error("The selected export could not be read.")));
     proc.stdin.end(bytes);
@@ -215,8 +227,13 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     if ([...included].some((url) => !url || !approved.has(url))) issues.push({ status: "conflicts-with-source", code: "unapproved_hyperlink", message: "The export contains a hyperlink outside the approved contact and proof sources.", fileId: file.id });
     if ([...approved].some((url) => !included.has(url))) issues.push({ status: "needs-evidence", code: "missing_approved_hyperlink", message: "An expected contact link did not survive export. Rebuild the reviewed copy.", fileId: file.id });
     return { file: { id: file.id, sha256, claims: checked.claims }, issues };
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    const missing = /** @type {{ readerMissing?: keyof typeof READER_MISSING }} */ (error)?.readerMissing;
+    if (missing) {
+      issues.push({ status: "needs-evidence", code: "reader_missing", message: READER_MISSING[missing], fileId: file.id });
+      return { file: { id: file.id, sha256, claims: [] }, issues };
+    }
     issues.push({ status: "needs-evidence", code: "unreadable_export", message: "The selected file could not be read independently. Rebuild it and verify the local Word/PDF readers.", fileId: file.id });
     return { file: { id: file.id, sha256, claims: [] }, issues };
   }
