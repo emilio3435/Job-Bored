@@ -259,7 +259,7 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
   assert.deepEqual(read.writtenRows, WRITTEN, "the finished run lists the rows it wrote (r4)");
   assert.deepEqual(app.seen.appended, [{ sheetId: SHEET, rows: WRITTEN }], "the rows went to this app's API");
   assert.deepEqual(app.seen.order, ["append", "claim"], "before the prepare run was asked for");
-  assert.match(app.seen.claims[0].search, /^Nightly search found 2 new roles and added 1 to your Sheet\.$/);
+  assert.match(app.seen.claims[0].search, /^Nightly search looked at 2 roles and added 1 new one to your Sheet\.$/);
 
   // 2. Relaunch: the app and the worker restart (a new handler and store on the same folder; the worker may
   //    come back on another port). One search a night.

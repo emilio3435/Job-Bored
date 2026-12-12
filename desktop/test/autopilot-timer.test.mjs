@@ -740,7 +740,7 @@ test("weekday: search first with the contract's body and header, read every 30 s
   assert.equal(reads[1].at - reads[0].at, SEARCH_POLL_MS, "read every 30 s");
   assert.deepEqual(w.postedNights().slice(before), ["night-2026-12-14"], "then the prepare run, once");
   /* This worker lists no writtenRows (an older build), so the new roles wait for the next night (W1 B7). */
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
   assert.equal(w.state.runs.get("night-2026-12-14").search, searchSaid(w), "the API got the sentence for its run log");
   assert.equal(w.state.mints, 1, "the token is requested once");
   assertTokenOnlyInWorkerPost(w);
@@ -859,7 +859,7 @@ for (const withRunId of [true, false]) {
     assert.equal(w.state.mints, 1, "requested once, whatever the retries");
     assert.equal(w.state.search.searches, 1);
     assert.equal(w.posts().length, 1);
-    assert.match(searchSaid(w), /found 3 new roles/);
+    assert.match(searchSaid(w), /looked at 3 roles and added 2 new ones/);
     // Only the accepted request started a run with the token; the two refused asks used nothing.
     assertTokenOnlyInWorkerPost(w, 3);
     w.timer.stop();
@@ -1008,7 +1008,7 @@ test("relaunch mid-search (quit before the prepare run): the worker answers reus
   }
   assert.equal(first.state.search.searches, 1, "the worker started one search for the night");
   assert.deepEqual(second.postedNights(), ["night-2026-12-14"]);
-  assert.match(searchSaid(second), /found 3 new roles/);
+  assert.match(searchSaid(second), /looked at 3 roles and added 2 new ones/);
   second.timer.stop();
 });
 
@@ -1035,7 +1035,7 @@ test("autopilot-w1-train-B7: after a done search the written rows go to the API 
   const claim = w.posts()[0];
   assert.ok(append && claim && w.state.requests.indexOf(append) < w.state.requests.indexOf(claim), "appended before the prepare run is asked for");
   assert.equal(JSON.parse(claim.init.body).sheetId, SHEET_ID, "the claim is pinned to the searched Sheet");
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
   assertTokenOnlyInWorkerPost(w);
   w.timer.stop();
 });
@@ -1048,7 +1048,7 @@ test("autopilot-w1-train-B7: a search that wrote rows but did not list them says
   await settle();
   assert.equal(w.state.appended.length, 0, "nothing to hand over");
   assert.equal(w.posts().length, 1, "the prepare run starts as before");
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
   w.timer.stop();
 });
 
@@ -1124,7 +1124,7 @@ test("r4.1: a done search that wrote rows says it finished; the same rows are ha
   await settle();
   assert.equal(w.state.appended.length, 1);
   assert.equal(w.state.appended[0].rows.length, 1);
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
   assert.ok(w.logs.some((line) => /handed 1 row from the finished search to tonight's prepare run/.test(line)), w.logs.join("\n"));
   w.timer.stop();
 });
@@ -1206,3 +1206,24 @@ test("r4.1: a search that failed before its POST answered but wrote rows reads a
     `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.`);
   w.timer.stop();
 });
+
+/* WAVE7 item 5: the worker's `found` counts every role it looked at, including ones already in the Sheet, so
+   the run log never calls them "new". Only `written` (the rows it added) are new. */
+for (const [label, counts, said] of [
+  ["all already in the Sheet", { found: 5, written: 0 }, "Nightly search looked at 5 roles and added no new ones to your Sheet."],
+  ["one looked at, one added", { found: 1, written: 1 }, "Nightly search looked at 1 role and added 1 new one to your Sheet."],
+  ["nothing at all", { found: 0, written: 0 }, "Nightly search looked at no roles and added nothing to your Sheet."],
+]) {
+  test(`WAVE7 item 5: a done search with ${label} says what it looked at and what it added`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "done", ...counts, message: "Done.", writtenRows: [] };
+    w.timer.start();
+    await settle();
+    await w.advance(2 * SEARCH_POLL_MS);
+    await settle();
+    // A worker that added rows without listing them also says when they will be prepared (W1 B7).
+    assert.ok(searchSaid(w).startsWith(said), searchSaid(w));
+    assert.doesNotMatch(searchSaid(w), /found \d+ new role/, "never 'found N new roles'");
+    w.timer.stop();
+  });
+}
