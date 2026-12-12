@@ -32,6 +32,16 @@ const outboxKeys = (h) => h.localStorage.entries().map(([k]) => k).filter((k) =>
 const storedRoleText = (h) => h.stored().filter(([, v]) => roleTextIn(v).length).map(([k]) => k);
 const transitions = (h) => h.net.posted.filter((p) => p.type === "transition");
 
+/** Waits for Google's answer to settle the account (owner-records fires jb:owner:changed when it does), then lets its followers run. */
+async function ownerNamed(h) {
+  const owner = h.window.JobBoredOwner;
+  if (!owner.known()) {
+    await new Promise((resolve) => h.document.addEventListener(owner.EVENT, resolve, { once: true }));
+  }
+  assert.equal(owner.known(), true, "Google's answer named the account");
+  await h.settle();
+}
+
 function stageMove(h, link, fromStage, toStage) {
   return h.adapter().move({ jobKey: indexOf(h, link), fromStage, toStage, source: "test" });
 }
@@ -275,12 +285,16 @@ describe("WAVE8 item 1 · nothing owned is drawn or posted before the account is
     const a = signOutWall();
     a.net.userinfo = "no-sub";
     await queueMoveAsA(a);
+    // The SHA-256 is computed off the page's thread; a move queued before it lands is adopted when it does
+    // (autopilot-w1-owner-hash.test.mjs holds the digest for each order).
+    await ownerNamed(a);
     const raw = a.localStorage.entries().find(([k]) => k.startsWith(OUTBOX))[1];
     assert.doesNotMatch(raw, /owner-a@example\.com/i, "the address is not stored");
     assert.match(JSON.parse(raw).owner, /^a:e[0-9a-f]{64}$/);
     const again = signOutWall({ from: a });
     again.net.helper = "up";
     await again.signIn("tok-a");
+    await ownerNamed(again);
     await again.tickPoll();
     assert.equal(transitions(again).length, 1, "the same address is the same owner on a new page");
   });
