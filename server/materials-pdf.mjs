@@ -64,9 +64,12 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
  *      link-local addresses (a cloud metadata server) go around the proxy.
  *
  * WebRTC's UDP does not use the proxy and, to a literal address, not the
- * resolver either: `--webrtc-ip-handling-policy=disable_non_proxied_udp`
- * makes it use the proxy only, so it gathers no route out. That one rests on
- * the flag alone; no product page runs WebRTC.
+ * resolver either. The IP handling policy disable_non_proxied_udp makes it
+ * use the proxy only, so it gathers no route out. Chrome reads it as
+ * `--webrtc-ip-handling-policy`, Playwright's headless shell only as
+ * `--force-webrtc-ip-handling-policy` (measured: without that one the shell
+ * sent STUN datagrams to a literal address), so both are passed. WebRTC
+ * rests on this flag alone; no product page runs WebRTC.
  *
  * Chrome's own background features are still attempted under the wall and
  * fail (tests/pdf-browser-offline.test.mjs reads them from the browser's net
@@ -77,6 +80,7 @@ export const PDF_BROWSER_WALL = Object.freeze([
   "--proxy-server=http://127.0.0.1:0",
   "--proxy-bypass-list=<-loopback>;localhost;127.0.0.1;[::1]",
   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ]);
 
 /** Fewer attempts for the wall to stop; none of these is what keeps a request in. */
