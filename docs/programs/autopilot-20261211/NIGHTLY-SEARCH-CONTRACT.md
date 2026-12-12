@@ -178,3 +178,22 @@ and an accepted worker receives the Google access token.
   route's identity, in chunks of at most 200.
 - Same evidence branch: strict contract test, search-to-prepare, the r4.1 failed-run case and an `uncertainRows` case through the real
   worker all pass; no token in any log line or stored record.
+
+## r6 as built by the worker (`e2555efd`, 2026-12-12): its Sol round-2 fixes
+
+All additive, and only on the token-gated nightly `GET /runs/:id`:
+
+- `errorCode: "google_signin_expired"`, set next to the sign-in message whenever Google refused the token.
+- `writeUnconfirmed: true` with `unconfirmedRowCount` (at most 200): present only when true; informational; `state` does not change.
+  A confirming read failed, so some rows may be in the Sheet without being listed.
+- `POST /runs` replay answers the same `state` as the GET.
+- No provider error text is kept anywhere; messages are structured summaries.
+- A lost append that the confirming read finds present ends the write successfully (`uncertainRows [X]`), not `write_failed`.
+- `written` keeps the acknowledged count across retries, above the 200 cap.
+
+### Caller follow-ups (this program)
+
+- The timer keys its "sign in again" sentence on `errorCode === "google_signin_expired"` (and keeps its existing reading of a failed
+  run without the code, for older workers).
+- On `writeUnconfirmed` the timer still hands over `writtenRows` and `uncertainRows`, does not retry and does not fail the night; the
+  run log adds one plain sentence with the count. It never copies the worker's message text into the owner's run log.
