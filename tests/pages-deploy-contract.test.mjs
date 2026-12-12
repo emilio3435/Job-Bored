@@ -476,10 +476,16 @@ describe("ASSET-1: deployed HTML cannot reference stale browser JavaScript", () 
       );
 
       const problems = verifySiteAssets(root);
+      // STEP B: a local rel="icon" is now stamped and verified like a
+      // stylesheet, so an unstamped one is reported too (no longer ignored).
       assert.equal(
         problems.length,
-        2,
-        `only the two unclassifiable local script/style references may be reported: ${problems.join("\n")}`,
+        3,
+        `the two unclassifiable local script/style references and the unstamped icon are reported: ${problems.join("\n")}`,
+      );
+      assert.ok(
+        problems.some((problem) => /favicon\.svg: reference carries no content digest/.test(problem)),
+        `an unstamped local icon must fail loud: ${problems.join("\n")}`,
       );
       assert.ok(
         problems.some((problem) => /a\.js/.test(problem)),

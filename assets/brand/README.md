@@ -9,7 +9,8 @@ This folder is the source of truth for the JobBored mark. Every file is a vector
 | `lockup-horizontal-light.svg` / `-dark.svg` | Bean beside wordmark, for bars and headers |
 | `favicon.svg`, `favicon-32.png` | Browser tab: the face tile |
 | `favicon-16.svg`, `favicon-16.png` | Browser tab at 16 px: the two-dot tile |
-| `app-tile.svg` → `apple-touch-icon.png` (180), `icon-512.png` | Home screen and web manifest |
+| `app-tile.svg` → `apple-touch-icon.png` (180), `icon-192.png`, `icon-512.png` | Home screen and web manifest |
+| `app-tile-maskable.svg` → `icon-maskable-512.png` | Web manifest maskable icon (face inside the safe circle) |
 | `site.webmanifest` | Web app manifest |
 | `og-image.svg` → `og-image.png` (1200x630) | Link previews |
 

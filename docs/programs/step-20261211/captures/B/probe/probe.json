@@ -1,0 +1,305 @@
+{
+  "manifest": [
+    {
+      "path": "/",
+      "url": "/assets/brand/site.webmanifest",
+      "response": null,
+      "errors": [],
+      "name": "JobBored",
+      "display": "standalone",
+      "icons": [
+        "favicon.svg any any",
+        "apple-touch-icon.png 180x180 any",
+        "icon-192.png 192x192 any",
+        "icon-512.png 512x512 any",
+        "icon-maskable-512.png 512x512 maskable"
+      ],
+      "manifestConsoleErrors": []
+    },
+    {
+      "path": "/privacy.html",
+      "url": "/assets/brand/site.webmanifest",
+      "response": null,
+      "errors": [],
+      "name": "JobBored",
+      "display": "standalone",
+      "icons": [
+        "favicon.svg any any",
+        "apple-touch-icon.png 180x180 any",
+        "icon-192.png 192x192 any",
+        "icon-512.png 512x512 any",
+        "icon-maskable-512.png 512x512 maskable"
+      ],
+      "manifestConsoleErrors": []
+    },
+    {
+      "path": "/terms.html",
+      "url": "/assets/brand/site.webmanifest",
+      "response": null,
+      "errors": [],
+      "name": "JobBored",
+      "display": "standalone",
+      "icons": [
+        "favicon.svg any any",
+        "apple-touch-icon.png 180x180 any",
+        "icon-192.png 192x192 any",
+        "icon-512.png 512x512 any",
+        "icon-maskable-512.png 512x512 maskable"
+      ],
+      "manifestConsoleErrors": []
+    }
+  ],
+  "firstPaint": [
+    {
+      "width": 1440,
+      "os": "dark",
+      "stored": null,
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "system"
+      },
+      "shot": "first-paint-dark-none-1440.png"
+    },
+    {
+      "width": 1440,
+      "os": "dark",
+      "stored": "paper",
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "paper"
+      },
+      "shot": "first-paint-dark-paper-1440.png"
+    },
+    {
+      "width": 1440,
+      "os": "dark",
+      "stored": "night",
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "night"
+      },
+      "shot": "first-paint-dark-night-1440.png"
+    },
+    {
+      "width": 1440,
+      "os": "light",
+      "stored": null,
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "system"
+      },
+      "shot": "first-paint-light-none-1440.png"
+    },
+    {
+      "width": 1440,
+      "os": "light",
+      "stored": "paper",
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "paper"
+      },
+      "shot": "first-paint-light-paper-1440.png"
+    },
+    {
+      "width": 1440,
+      "os": "light",
+      "stored": "night",
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "night"
+      },
+      "shot": "first-paint-light-night-1440.png"
+    },
+    {
+      "width": 390,
+      "os": "dark",
+      "stored": null,
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "system"
+      },
+      "shot": "first-paint-dark-none-390.png"
+    },
+    {
+      "width": 390,
+      "os": "dark",
+      "stored": "paper",
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "paper"
+      },
+      "shot": "first-paint-dark-paper-390.png"
+    },
+    {
+      "width": 390,
+      "os": "dark",
+      "stored": "night",
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "night"
+      },
+      "shot": "first-paint-dark-night-390.png"
+    },
+    {
+      "width": 390,
+      "os": "light",
+      "stored": null,
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "system"
+      },
+      "shot": "first-paint-light-none-390.png"
+    },
+    {
+      "width": 390,
+      "os": "light",
+      "stored": "paper",
+      "firstFrame": {
+        "theme": "paper",
+        "paper": "#FFFDF6"
+      },
+      "settled": {
+        "theme": "paper",
+        "choice": "paper"
+      },
+      "shot": "first-paint-light-paper-390.png"
+    },
+    {
+      "width": 390,
+      "os": "light",
+      "stored": "night",
+      "firstFrame": {
+        "theme": "night",
+        "paper": "#0E2A38"
+      },
+      "settled": {
+        "theme": "night",
+        "choice": "night"
+      },
+      "shot": "first-paint-light-night-390.png"
+    }
+  ],
+  "install": [
+    {
+      "width": 1440,
+      "theme": "paper",
+      "before": false,
+      "shown": {
+        "inAppearance": true,
+        "label": "Install JobBored",
+        "button": "Install app",
+        "buttonHeight": 32,
+        "overflowX": false,
+        "defaultPrevented": true
+      },
+      "afterClick": {
+        "prompted": 1,
+        "row": false
+      },
+      "reoffered": true,
+      "afterInstalled": false,
+      "shot": "install-row-paper-1440.png"
+    },
+    {
+      "width": 1440,
+      "theme": "night",
+      "before": false,
+      "shown": {
+        "inAppearance": true,
+        "label": "Install JobBored",
+        "button": "Install app",
+        "buttonHeight": 32,
+        "overflowX": false,
+        "defaultPrevented": true
+      },
+      "afterClick": {
+        "prompted": 1,
+        "row": false
+      },
+      "reoffered": true,
+      "afterInstalled": false,
+      "shot": "install-row-night-1440.png"
+    },
+    {
+      "width": 390,
+      "theme": "paper",
+      "before": false,
+      "shown": {
+        "inAppearance": true,
+        "label": "Install JobBored",
+        "button": "Install app",
+        "buttonHeight": 32,
+        "overflowX": false,
+        "defaultPrevented": true
+      },
+      "afterClick": {
+        "prompted": 1,
+        "row": false
+      },
+      "reoffered": true,
+      "afterInstalled": false,
+      "shot": "install-row-paper-390.png"
+    },
+    {
+      "width": 390,
+      "theme": "night",
+      "before": false,
+      "shown": {
+        "inAppearance": true,
+        "label": "Install JobBored",
+        "button": "Install app",
+        "buttonHeight": 32,
+        "overflowX": false,
+        "defaultPrevented": true
+      },
+      "afterClick": {
+        "prompted": 1,
+        "row": false
+      },
+      "reoffered": true,
+      "afterInstalled": false,
+      "shot": "install-row-night-390.png"
+    }
+  ],
+  "browser": "159.0.8154.6"
+}
