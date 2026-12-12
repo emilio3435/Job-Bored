@@ -8,11 +8,14 @@
    worker preflights, and the prepare run's research and drafting (no model). Nothing leaves loopback: any
    other host the worker asks for fails the test.
 
-   Ports: this lane's private band, API 20410-20414, worker 20415-20419, launch-proof worker 20420-20424. A busy
-   port is waited on, never taken. r5 (worker ba6f0602): the nightly handler passes the run's identity in process
+   Ports: this lane's private band 20510-20529: API 20510-20513, worker 20514-20518, launch-proof workers
+   20519-20523, the supervisor's never-bound dashboard and API 20524-20525 (the worker contract test takes
+   20526-20529 through JOBBORED_TEST_WORKER_PORTS). A busy port is waited on, never taken. r5 (worker ba6f0602): the nightly handler passes the run's identity in process
    (trustedRun), GET /runs/:id gives rows only to the app (loopback + app token, which the timer sends), rows from
    an append whose answer was lost come back as uncertainRows, and /health answers the app's launch challenge under
-   the worker's own label. */
+   the worker's own label. r6 (worker e2555efd): a refused sign-in carries errorCode google_signin_expired, a
+   confirming read that fails after a lost append carries writeUnconfirmed with its count, and a replayed POST
+   answers the same state as the GET; the timer (feat/autopilot-w1-worker-r6) words each in its own sentence. */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -25,7 +28,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { createAutopilotStore } from "../server/autopilot-store.mjs";
-import { createAutopilotTimer } from "../desktop/autopilot-timer.mjs";
+import { SIGN_IN_EXPIRED, TOKEN_HEADER, createAutopilotTimer } from "../desktop/autopilot-timer.mjs";
 import { createSupervisor } from "../desktop/supervisor.mjs";
 import { LAUNCH_CHALLENGE_HEADER, LAUNCH_PROOF_LABEL, LAUNCH_PROOF_LABEL_WORKER, expectedLaunchProof, launchProofMatches, newLaunchChallenge } from "../desktop/launch-proof.mjs";
 import * as runtimeEnv from "../scripts/lib/runtime-env.mjs";
@@ -126,7 +129,7 @@ function fakeOutsideWorld(t, sheet) {
  * @param {import("node:test").TestContext} t @param {any} sheet @param {Array<{ title: string, url: string }>} postings @param {string[]} logs
  * @param {{ sheetFetch?: typeof fetch, writerRetries?: number, appToken?: string, ports?: [number, number] }} [options]
  */
-async function startWorker(t, sheet, postings, logs, { sheetFetch = sheet.fetchImpl, writerRetries = 0, appToken = APP_TOKEN, ports = [20415, 20419] } = {}) {
+async function startWorker(t, sheet, postings, logs, { sheetFetch = sheet.fetchImpl, writerRetries = 0, appToken = APP_TOKEN, ports = [20514, 20518] } = {}) {
   const [{ createWorkerRequestListener }, { createNightlyRunHandler }, webhook, { runDiscovery }, config, store, { createPipelineWriter }, { createRunCancelRegistry }] =
     await Promise.all([
       load("src/webhook/worker-router.ts"), load("src/webhook/handle-nightly-run.ts"), load("src/webhook/handle-discovery-webhook.ts"),
@@ -232,7 +235,7 @@ async function startWorker(t, sheet, postings, logs, { sheetFetch = sheet.fetchI
 /** This app's API (server/), in this process, on a temp workflow folder. @param {import("node:test").TestContext} t @param {string[]} logs */
 async function startApi(t, logs) {
   const directory = mkdtempSync(join(tmpdir(), "jobbored-nightly-proof-api-"));
-  const port = await pickPort(20410, 20414);
+  const port = await pickPort(20510, 20513);
   const app = express();
   app.use(express.json());
   const service = /** @type {any} */ (await registerWorkflowApi(app, {
@@ -271,14 +274,16 @@ const pageRow = (/** @type {{ title: string, url: string }} */ posting) => ({
 function macTimer(apiPort, workerPort, now, logs) {
   /** @type {any[]} */
   const workerReads = [];
+  /** The worker's answers to the timer's POST /runs. @type {any[]} */
+  const workerPosts = [];
   /** @type {number[]} */
   const mints = [];
   const fetchImpl = async (/** @type {string} */ url, /** @type {any} */ init) => {
     const res = await fetch(url, init);
     const u = new URL(url);
-    if (Number(u.port) === workerPort && /^\/runs\/./.test(u.pathname)) {
+    if (Number(u.port) === workerPort && (/^\/runs\/./.test(u.pathname) || u.pathname === "/runs")) {
       const text = await res.text();
-      workerReads.push(text ? JSON.parse(text) : null);
+      (u.pathname === "/runs" ? workerPosts : workerReads).push(text ? JSON.parse(text) : null);
       return new Response(text, { status: res.status });
     }
     return res;
@@ -295,7 +300,7 @@ function macTimer(apiPort, workerPort, now, logs) {
     token: APP_TOKEN,
     log: (line) => logs.push(line),
   });
-  return { timer, workerReads, mints };
+  return { timer, workerReads, workerPosts, mints };
 }
 
 /** @param {string[][]} rows */
@@ -504,7 +509,7 @@ async function superviseWorker(workerPort, token, relay) {
   const sup = createSupervisor({
     appRoot: ROOT, home, execPath: process.execPath, desktopVersion: "0.1.0", desktopBuild: BUILD,
     autopilotToken: token, launchKey: "proof-launch-key-0123456789abcdefghij",
-    ports: { dashboard: 20425, api: 20426, worker: workerPort }, runtimeEnv, baseEnv: { PATH: "/usr/bin:/bin" },
+    ports: { dashboard: 20524, api: 20525, worker: workerPort }, runtimeEnv, baseEnv: { PATH: "/usr/bin:/bin" },
     spawn: /** @type {any} */ (() => Object.assign(new EventEmitter(), { pid: 0, exitCode: null, signalCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() })),
     fetch: fetchImpl, lsof: async () => [],
     killChild: (/** @type {any} */ child) => { child.exitCode = 0; setImmediate(() => child.emit("exit", 0, null)); },
@@ -522,7 +527,7 @@ test("nightly proof launch proof: the real worker's /health answers the supervis
   const sheet = createFakeSheets({ Pipeline: [HEADER] });
 
   /* A worker holding this launch's token: the supervisor's probe sends a fresh challenge and attaches it as own. */
-  const ours = await startWorker(t, sheet, [], [], { appToken: APP_TOKEN, ports: [20420, 20422] });
+  const ours = await startWorker(t, sheet, [], [], { appToken: APP_TOKEN, ports: [20519, 20521] });
   const accepted = await superviseWorker(ours.port, APP_TOKEN);
   assert.equal(accepted.worker.state, "attached", JSON.stringify(accepted.worker));
   assert.equal(accepted.worker.own, true, "the real worker proved this launch's token: the nightly search may use it");
@@ -538,7 +543,7 @@ test("nightly proof launch proof: the real worker's /health answers the supervis
   assert.equal(malformed.launchProof, undefined);
 
   /* A worker holding another launch's token answers, but its proof is rejected: attached, not own. */
-  const theirs = await startWorker(t, sheet, [], [], { appToken: "tok_an_earlier_launch_0123456789abcdefghij", ports: [20423, 20424] });
+  const theirs = await startWorker(t, sheet, [], [], { appToken: "tok_an_earlier_launch_0123456789abcdefghij", ports: [20522, 20523] });
   const rejected = await superviseWorker(theirs.port, APP_TOKEN);
   assert.equal(rejected.worker.state, "attached");
   assert.equal(rejected.worker.own, false, "another token: no Google token goes to it");
@@ -553,4 +558,213 @@ test("nightly proof launch proof: the real worker's /health answers the supervis
   const control = await superviseWorker(ours.port, APP_TOKEN, (challenge, body) => ({ ...body, launchProof: expectedLaunchProof(APP_TOKEN, challenge, LAUNCH_PROOF_LABEL_WORKER) }));
   assert.equal(control.worker.own, true);
   t.diagnostic(`worker ports ${ours.port} (this launch's token), ${theirs.port} (an earlier launch's); challenges sent: ${[...accepted.probes, ...rejected.probes, ...relayed.probes].length}; newLaunchChallenge sample length ${newLaunchChallenge().length}`);
+});
+
+// ---- r6 (worker e2555efd, timer feat/autopilot-w1-worker-r6) ---------------------------------------------------------
+
+/** Text a fake Google error body carries: no log line, stored record or served run may repeat it (r6). */
+const PROVIDER_TEXT = "PROVIDER-ERROR-TEXT-r6-k3q9";
+
+/** The timer's sentence about the night's search, as tonight's prepare run logged it (event "search"). @param {any} detail */
+const runLogSearch = (detail) => String((detail?.events ?? []).find((/** @type {any} */ event) => event.code === "search")?.message ?? "");
+
+/** The app's own POST /runs for a night, as the timer sends it (no Origin, the app token). @param {number} port @param {string} night */
+async function postNight(port, night) {
+  const res = await fetch(`http://127.0.0.1:${port}/runs`, {
+    method: "POST",
+    headers: { "content-type": "application/json", [TOKEN_HEADER]: APP_TOKEN },
+    body: JSON.stringify({ trigger: "nightly", night, sheetId: SHEET, maxLeads: 30, googleAccessToken: GOOGLE }),
+  });
+  return { status: res.status, body: /** @type {any} */ (await res.json()) };
+}
+
+/** The app's GET /runs/:id, and the same read without the app token. @param {number} port @param {string} runId */
+async function readRun(port, runId) {
+  const url = `http://127.0.0.1:${port}/runs/${encodeURIComponent(runId)}`;
+  const app = await (await fetch(url, { headers: { [TOKEN_HEADER]: APP_TOKEN } })).text();
+  const plain = await (await fetch(url)).text();
+  return { app: JSON.parse(app), served: `${app}\n${plain}` };
+}
+
+/**
+ * (4) No Google access token, app token, webhook secret or provider error text in any log line, stored record or
+ * served run this test produced. @param {import("node:test").TestContext} t
+ * @param {{ logs: string[][], dirs: string[], served: string[], extra?: string[] }} where
+ */
+function assertNothingLeaked(t, { logs, dirs, served, extra = [] }) {
+  const lines = logs.flat();
+  const records = dirs.map(allText).join("\n");
+  const answers = served.join("\n");
+  for (const secret of [GOOGLE, APP_TOKEN, SECRET, PROVIDER_TEXT, ...extra]) {
+    for (const line of lines) assert.ok(!line.includes(secret), `no ${secret.slice(0, 12)}… in a log line: ${line}`);
+    assert.ok(!records.includes(secret), `no ${secret.slice(0, 12)}… in a stored record`);
+    assert.ok(!answers.includes(secret), `no ${secret.slice(0, 12)}… in a served run`);
+  }
+  t.diagnostic(`scanned ${lines.length} log lines, ${records.length} record bytes, ${answers.length} served bytes for 4 secrets: none found`);
+}
+
+test("nightly proof r6 writeUnconfirmed: the confirming read fails after a lost append; the answer says so with the count, the night goes on, the run log says so, and the prepare run starts", async (t) => {
+  const { HEADER, createFakeSheets, pipelineRow } = await load("tests/sheets/fake-sheets.ts");
+  const sheet = createFakeSheets({ Pipeline: [HEADER, pipelineRow({ title: ROLE_OLD.title, company: COMPANY, link: ROLE_OLD.url })] });
+  /* Google applies the Pipeline append and the answer is lost; every Pipeline read after that answers 503 with a
+     provider body, so the writer cannot confirm what landed. */
+  let dropped = 0;
+  let refusedReads = 0;
+  const lossy = /** @type {typeof fetch} */ (async (input, init) => {
+    const url = decodeURIComponent(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    const method = String(init?.method || "GET").toUpperCase();
+    if (dropped && method === "GET" && url.includes("Pipeline")) {
+      refusedReads += 1;
+      return new Response(JSON.stringify({ error: { code: 503, message: `${PROVIDER_TEXT} The service is currently unavailable.`, status: "UNAVAILABLE" } }),
+        { status: 503, headers: { "content-type": "application/json" } });
+    }
+    const response = await sheet.fetchImpl(input, init);
+    if (!dropped && url.includes(":append") && url.includes("Pipeline!")) {
+      dropped += 1;
+      throw new TypeError("fetch failed (socket hang up)");
+    }
+    return response;
+  });
+  const world = fakeOutsideWorld(t, sheet);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, sheet, [ROLE_OLD, ROLE_X], workerLogs, { sheetFetch: lossy });
+  const api = await startApi(t, apiLogs);
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+
+  /* Friday 03:00 local: the night of 2026-12-18. */
+  const app = macTimer(api.port, worker.port, () => new Date(2026, 11, 18, 3, 0), appLogs);
+  await app.timer.checkNow("proof r6 unconfirmed");
+
+  const ended = app.workerReads.at(-1);
+  assert.equal(dropped, 1, "one append answer was lost");
+  assert.ok(refusedReads >= 1, "the confirming read failed");
+  assert.ok(ended && (ended.state === "done" || ended.state === "failed"), `the search ended: ${JSON.stringify(ended)}\n${workerLogs.join("\n")}`);
+  assert.equal(ended.writeUnconfirmed, true, `the answer says some saves are unconfirmed: ${JSON.stringify(ended)}`);
+  assert.equal(ended.unconfirmedRowCount, 1, "with the count");
+  assert.equal(ended.errorCode, undefined, "not a sign-in failure");
+  assert.ok(linksOf(sheet.tabs.get("Pipeline")).includes(ROLE_X.url), "X is in the Sheet (the lost append was applied)");
+  assert.deepEqual(ended.writtenRows, [], "the worker cannot list X as written");
+  assert.equal(ended.uncertainRows, undefined, "nor as found by a re-read (the re-read failed)");
+  assert.equal(app.workerPosts.length, 1, "the timer asked for the search once: no retry");
+  assert.equal(app.mints.length, 1);
+
+  const detail = api.service.autopilot.detail("night-2026-12-18");
+  assert.ok(detail, "the prepare run started");
+  assert.notEqual(detail.run?.state, "failed", `the night is not failed: ${JSON.stringify(detail.run)}`);
+  const said = runLogSearch(detail);
+  /* The real worker ends this run failed (its write failed) with no code; the timer says so in its own words and
+     never repeats the worker's write error (feat/autopilot-w1-worker-r6, proof finding). */
+  assert.equal(said, "Nightly search did not finish. 1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  assert.equal(said.split("without confirmation").length, 2, "one sentence about it");
+  assert.equal(typeof ended.message, "string", "the worker did send a message");
+  assert.ok(ended.message && !said.includes(ended.message), "the worker's message is not in the run log");
+  assert.ok(appLogs.some((line) => line.endsWith(said)), appLogs.join("\n"));
+  assert.deepEqual(world.strangers, []);
+
+  const { served } = await readRun(worker.port, ended.runId);
+  assertNothingLeaked(t, { logs: [workerLogs, appLogs, apiLogs], dirs: [worker.home, api.directory], served: [served, said] });
+  t.diagnostic(`worker run ${ended.runId}: state ${ended.state}, written ${ended.written}, writeUnconfirmed ${ended.writeUnconfirmed}, unconfirmedRowCount ${ended.unconfirmedRowCount}; refused Pipeline reads ${refusedReads}`);
+  t.diagnostic(`run log: ${said}`);
+});
+
+test("nightly proof r6 sign-in: Google refuses the token (401); the answer carries google_signin_expired, the run log says to sign in again, and a replayed POST answers failed like the GET", async (t) => {
+  /* Google refuses every call with this token: revoked before the night. */
+  const refusing = /** @type {typeof fetch} */ (async () => new Response(
+    JSON.stringify({ error: { code: 401, message: `${PROVIDER_TEXT} Request had invalid authentication credentials.`, status: "UNAUTHENTICATED" } }),
+    { status: 401, headers: { "content-type": "application/json" } },
+  ));
+  const google = { fetchImpl: refusing };
+  const world = fakeOutsideWorld(t, google);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, google, [ROLE_X], workerLogs, { sheetFetch: refusing });
+  const api = await startApi(t, apiLogs);
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+
+  /* Wednesday 03:00 local: the night of 2026-12-16. */
+  const app = macTimer(api.port, worker.port, () => new Date(2026, 11, 16, 3, 0), appLogs);
+  await app.timer.checkNow("proof r6 sign-in");
+
+  const failed = app.workerReads.at(-1);
+  assert.equal(failed?.state, "failed", `the search ended failed: ${JSON.stringify(failed)}\n${workerLogs.join("\n")}`);
+  assert.equal(failed.errorCode, "google_signin_expired", "the stable sign-in code");
+  const detail = api.service.autopilot.detail("night-2026-12-16");
+  assert.ok(detail, "the failed search did not block tonight's prepare run");
+  assert.equal(runLogSearch(detail), SIGN_IN_EXPIRED, "the timer's own sign-in sentence");
+  assert.equal(SIGN_IN_EXPIRED, "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  assert.ok(appLogs.some((line) => line.endsWith(`night-2026-12-16 ${SIGN_IN_EXPIRED}`)), appLogs.join("\n"));
+  assert.deepEqual(world.strangers, []);
+
+  /* r6 #3: a replay answers the same state as the GET. */
+  const replay = await postNight(worker.port, "2026-12-16");
+  const { app: read, served } = await readRun(worker.port, failed.runId);
+  assert.equal(replay.status, 200);
+  assert.equal(replay.body.reused, true);
+  assert.equal(replay.body.runId, failed.runId);
+  assert.equal(replay.body.state, "failed");
+  assert.equal(replay.body.state, read.state, "the replay answers the GET's state");
+  assertNothingLeaked(t, { logs: [workerLogs, appLogs, apiLogs], dirs: [worker.home, api.directory], served: [served, JSON.stringify(replay.body), runLogSearch(detail)] });
+  t.diagnostic(`worker run ${failed.runId}: state ${failed.state}, errorCode ${failed.errorCode}, written ${failed.written}; replay ${JSON.stringify(replay.body)}`);
+});
+
+test("nightly proof r6 replay: a replayed POST for a finished night answers done like the GET, and a relaunched timer reads it once and prepares at once", async (t) => {
+  const { HEADER, createFakeSheets, pipelineRow } = await load("tests/sheets/fake-sheets.ts");
+  const sheet = createFakeSheets({ Pipeline: [HEADER, pipelineRow({ title: ROLE_OLD.title, company: COMPANY, link: ROLE_OLD.url })] });
+  const world = fakeOutsideWorld(t, sheet);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, sheet, [ROLE_OLD, ROLE_X], workerLogs);
+  const api = await startApi(t, apiLogs);
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+
+  /* Monday 03:00 local: the night of 2026-12-21. */
+  const first = macTimer(api.port, worker.port, () => new Date(2026, 11, 21, 3, 0), appLogs);
+  await first.timer.checkNow("proof r6 replay");
+  const done = first.workerReads.at(-1);
+  assert.equal(done?.state, "done", `the search finished: ${JSON.stringify(done)}\n${workerLogs.join("\n")}`);
+  const searches = worker.searched.length;
+
+  const replay = await postNight(worker.port, "2026-12-21");
+  const { app: read, served } = await readRun(worker.port, done.runId);
+  assert.equal(replay.status, 200);
+  assert.deepEqual({ runId: replay.body.runId, reused: replay.body.reused, state: replay.body.state }, { runId: done.runId, reused: true, state: "done" });
+  assert.equal(replay.body.state, read.state, "the replay answers the GET's state");
+
+  /* A relaunched app whose API never claimed the night (a fresh workflow folder): the worker answers the timer's
+     POST with the replay, the timer reads the run once (it is done) and the prepare run starts at once. */
+  /** @type {string[]} */
+  const apiLogs2 = [];
+  const api2 = await startApi(t, apiLogs2);
+  assert.equal((await api2.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api2.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+  const second = macTimer(api2.port, worker.port, () => new Date(2026, 11, 21, 3, 20), appLogs);
+  const started = Date.now();
+  await second.timer.checkNow("proof r6 relaunch");
+  assert.deepEqual(second.workerPosts.map((answer) => [answer.reused, answer.state]), [[true, "done"]], "the timer's POST was answered by the replay");
+  assert.equal(second.workerReads.length, 1, "read once: no wait for a run that is already done");
+  assert.ok(Date.now() - started < 5_000, "settled without waiting");
+  assert.equal(worker.searched.length, searches, "nothing searched again");
+  const detail = api2.service.autopilot.detail("night-2026-12-21");
+  assert.ok(detail, "the relaunched app's prepare run started");
+  assert.ok(api2.stored().some((/** @type {any} */ row) => row.url === ROLE_X.url), "the rows the night wrote reached the relaunched API");
+  assert.match(runLogSearch(detail), /Nightly search looked at \d+ roles? and added 1 new one to your Sheet\./);
+  assert.deepEqual(world.strangers, []);
+  assertNothingLeaked(t, { logs: [workerLogs, appLogs, apiLogs, apiLogs2], dirs: [worker.home, api.directory, api2.directory], served: [served, JSON.stringify(replay.body)] });
+  t.diagnostic(`worker run ${done.runId}: replay ${JSON.stringify(replay.body)}; relaunched timer reads ${second.workerReads.length}`);
 });
