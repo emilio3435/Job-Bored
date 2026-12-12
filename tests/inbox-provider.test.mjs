@@ -221,7 +221,8 @@ function harness({ helper = "up", serverItems = null, controls = false } = {}) {
     await writer.hydrateWorkflowRoleIds(jobs, fixture.sheetId);
     const roleOf = (link) => window.JBRoleWorkflow.roleIdFor({ link });
     net.items = serverItems ? serverItems(roleOf) : [serverItem(roleOf(NORTHWIND))];
-    document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    // The loader names the Sheet it read (sheets-read-load.js recordLoadSuccess).
+    document.dispatchEvent(new CustomEvent("jb:data:loaded", { detail: { sheetId: fixture.sheetId } }));
     await window.JobBoredInbox.refresh();
     return jobs;
   }
@@ -933,7 +934,7 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     const gets = h.net.inboxGets;
     const runReads = h.net.runReads || 0;
     for (const name of ["jb:inbox:changed", "jb:workflow:changed", "jb:data:loaded", "jb:write:succeeded"]) {
-      h.document.dispatchEvent(new CustomEvent(name, { detail: {} }));
+      h.document.dispatchEvent(new CustomEvent(name, { detail: { sheetId: h.fixture.sheetId } }));
     }
     h.net.holdInbox = null;
     release();

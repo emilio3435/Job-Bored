@@ -280,7 +280,7 @@ describe("W3-S1 (review F9): dossier reads reach the app's own API, not a URL a 
     assert.equal(win.JBRoleWorkflow.enabled(), true);
     // WAVE8 item 3: the roles are read for a Sheet this session has read, as the page's loader announces.
     win.JBRoleWorkflow.start();
-    for (const fn of listeners["jb:data:loaded"] || []) fn({});
+    for (const fn of listeners["jb:data:loaded"] || []) fn({ detail: { sheetId: "sheet-1" } });
     await win.JBRoleWorkflow.refresh(null);
     assert.deepEqual(hits.owned, ["/api/workflow/roles?sheetId=sheet-1"]);
     assert.deepEqual(hits.decoy, [], "the other copy's API never saw a dossier read");

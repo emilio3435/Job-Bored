@@ -25,6 +25,10 @@
     return session + ":" + (records && typeof records.ticket === "function" ? records.ticket() : 0) + ":" + sid;
   }
 
+  function sameSheet(read, sid) {
+    return typeof read === "string" && read.trim() !== "" && read.trim() === String(sid || "").trim();
+  }
+
   function sheetRead(sid) {
     if (!sid) return false;
     // The local preview Sheet is synthetic and belongs to no Google account.
@@ -568,10 +572,12 @@
     root.addEventListener("storage", (event) => {
       if (event.key && event.key.startsWith(OUTBOX)) tick();
     });
-    root.document.addEventListener("jb:data:loaded", () => {
-      // A load announced while signed out is no read of this session's (sheetId() is "" then).
+    root.document.addEventListener("jb:data:loaded", (event) => {
+      // Mark the Sheet the load read, and only while it is still the one configured: Settings
+      // switches the Sheet before the page reloads, and a read of the old Sheet can land in
+      // between. A load announced while signed out is no read of this session's (sheetId() is "").
       const sid = sheetId();
-      if (sid) readSheets.add(readKey(sid));
+      if (sid && sameSheet(event && event.detail && event.detail.sheetId, sid)) readSheets.add(readKey(sid));
       tick();
     });
     // The signed-in account was learned: its own queued actions, kept across a reload, are posted now.

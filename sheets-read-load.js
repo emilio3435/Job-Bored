@@ -34,7 +34,7 @@
        lastFailure   { status, kind } of the last failed read, or null
      Events (window AND document; lane C gates its empty copy on them):
        jb:data:loading      { generation }                      (HOLES B2)
-       jb:data:loaded       { generation, rowCount, rows, count, first, lastSyncedAt }
+       jb:data:loaded       { generation, sheetId, rowCount, rows, count, first, lastSyncedAt }
        jb:data:failed       { generation, status, message }     (HOLES B2)
        jb:data:load-failed  { status, kind, lastSyncedAt, hasLastGood }  (legacy)
      ------------------------------------------------------------------ */
@@ -379,7 +379,7 @@
     });
   }
 
-  function recordLoadSuccess(pipelineData, generation) {
+  function recordLoadSuccess(pipelineData, generation, sheetId) {
     const first = !loadState.dataLoaded;
     loadState.dataLoaded = true;
     loadState.lastSyncedAt = Date.now();
@@ -401,6 +401,11 @@
     if (openGeneration === generation) openGeneration = null;
     emitDataEvent("jb:data:loaded", {
       generation,
+      // The Sheet this load read. Settings switches the configured Sheet
+      // before the page reloads, so a read of the old Sheet can land after
+      // it: the helper's per-Sheet reads key on this, not on the Sheet
+      // configured now (WAVE8 item 3).
+      sheetId,
       rowCount: count,
       rows: pipelineData,
       count,
@@ -968,7 +973,7 @@
     const settle = () => {
       if (inFlightLoad === entry) inFlightLoad = null;
     };
-    entry.promise = runLoad(entry.generation).then(
+    entry.promise = runLoad(entry.generation, sheetId).then(
       (ok) => {
         settle();
         if (entry.generation !== loadGeneration) {
@@ -1003,9 +1008,11 @@
     closeOpenGeneration(401, "signed_out", "Signed out of Google");
   }
 
-  async function runLoad(generation) {
+  async function runLoad(generation, sheetId) {
     const h = host();
     const fixture = window.JBRoleWorkflowFixture?.enabled();
+    // The preview reads its own synthetic Sheet (fetchSheetCSV), not the configured one.
+    const readSheetId = fixture ? String(window.JBRoleWorkflowFixture.sheetId || "") : sheetId;
     const superseded = () => generation !== loadGeneration;
     lastReadFailure = null;
     startupLog("sheets-read:load:start", {
@@ -1130,7 +1137,7 @@
         h.revealDashboardShell();
         if (!fixture) h.runPostAccessBootstrapOnce();
       }
-      recordLoadSuccess(pipelineData, generation);
+      recordLoadSuccess(pipelineData, generation, readSheetId);
       startupLog("sheets-read:load:complete", {
         jobCount: pipelineData.length,
         dashboardHydrated: true,

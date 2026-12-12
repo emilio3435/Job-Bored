@@ -48,7 +48,7 @@ describe("autopilot-w1-train-B5 residual A · no workflow read or event while si
 
     await h.tickPoll();
     await h.tickPoll();
-    await h.fire("jb:data:loaded");
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
     await h.fire("visibilitychange");
     await h.fireWindow("online");
     await h.fireWindow("storage", { key: "jobBored:workflowAction:v1:other-tab" });
@@ -512,7 +512,7 @@ describe("autopilot-w1-train-B5 · WAVE7 item 3: signed out with everything load
     h.signOut();
     await h.settle();
     // A load announced while signed out (a late Sheet answer of the ended session) opens nothing.
-    await h.fire("jb:data:loaded");
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
     const before = { inbox: h.net.inboxGets, runs: h.net.runReads, started: h.net.posted.length };
     await h.signIn("tok-b");
     await h.inbox().refresh();

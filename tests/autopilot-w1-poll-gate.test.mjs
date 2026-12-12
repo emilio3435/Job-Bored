@@ -19,16 +19,24 @@ function helperHoldsA(h) {
   h.net.roles = [{ roleId: h.roleOf(MARKET), title: "Market Operations Manager", company: "Harbor Array", url: MARKET, stage: "Researching", jobs: {} }];
 }
 
-async function everyRefresh(h) {
+async function everyRefresh(h, sid = SHEET_ID) {
   await h.tickPoll();
-  await h.fire("jb:workflow:changed", { sheetId: SHEET_ID });
+  await h.fire("jb:workflow:changed", { sheetId: sid });
   await h.fire("visibilitychange");
   await h.fireWindow("online");
   await h.fireWindow("storage", { key: "jobBored:workflowAction:v1:x" });
   await h.workflow().refresh(0);
-  await h.workflow().sync(SHEET_ID);
+  await h.workflow().sync(sid);
+  await h.runTimers();
   await h.tickPoll();
 }
+
+/** The helper reads (roles, prepared applications, run logs) sent for Sheet `sid`. */
+function helperReadsFor(h, sid) {
+  return h.net.helperReads.filter((line) => line.includes("sheetId=" + encodeURIComponent(sid)));
+}
+
+const NOT_READ = "sheet-y-not-read";
 
 describe("WAVE8 item 3 · the role-workflow poll reads /roles only for a Sheet this session has read", () => {
   it("reviewer: account B, who cannot read the configured Sheet, never reads its roles from the helper", async () => {
@@ -77,7 +85,7 @@ describe("WAVE8 item 3 · the role-workflow poll reads /roles only for a Sheet t
     await h.signIn("tok-a");
     h.signOut();
     await h.settle();
-    await h.fire("jb:data:loaded");
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
     await h.signIn("tok-b");
     const reads = h.net.roleReads;
     await everyRefresh(h);
@@ -105,9 +113,56 @@ describe("WAVE8 item 3 · the role-workflow poll reads /roles only for a Sheet t
     const reads = h.net.roleReads;
     await h.tickPoll();
     await h.workflow().sync("sheet-not-read-yet");
+    await everyRefresh(h, "sheet-not-read-yet");
     assert.equal(h.net.roleReads, reads, "no GET /roles?sheetId=sheet-not-read-yet");
+    assert.deepEqual(helperReadsFor(h, "sheet-not-read-yet"), [], "and no prepared applications or run log for it either");
     h.switchSheet(SHEET_ID);
     await h.tickPoll();
     assert.ok(h.net.roleReads > reads, "back on the Sheet it read, the poll reads again");
+  });
+
+  it("adversary X3a: Settings points the page at Sheet Y while a refresh of Sheet X is on its way; X's late answer opens nothing for Y", async () => {
+    const h = signOutWall({ realLoader: true });
+    helperHoldsA(h);
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.ok(h.net.roleReads > 0, "A's roles for the Sheet A read, as before");
+    // A refresh of Sheet X (Refresh, auto-refresh or the online event) is on its way.
+    const slow = gate();
+    h.net.holdSheets = slow.promise;
+    h.net.holdSheetsMatch = /values\/Pipeline!A:ZZ/;
+    const load = h.ctx.JobBoredApp.sheetsRead.loadAllData();
+    await h.settle();
+    // settings-modal.js sets the new Sheet at once and reloads the page 400 ms later.
+    h.switchSheet(NOT_READ);
+    h.net.holdSheets = null;
+    h.net.holdSheetsMatch = null;
+    slow.open();
+    await load;
+    await h.settle();
+    const loaded = h.events.filter((e) => e.type === "jb:data:loaded").at(-1);
+    assert.equal(loaded.detail.sheetId, SHEET_ID, "the loader names the Sheet it read, not the one configured now");
+    await everyRefresh(h, NOT_READ);
+    assert.deepEqual(helperReadsFor(h, NOT_READ), [], "nothing of Sheet Y is read from the helper into A's session");
+  });
+
+  it("adversary X3b: announcements that name another Sheet, or none, open nothing for the Sheet configured now", async () => {
+    const h = signOutWall();
+    helperHoldsA(h);
+    await h.signIn("tok-a");
+    h.switchSheet(NOT_READ);
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
+    await h.fire("jb:data:loaded");
+    await everyRefresh(h, NOT_READ);
+    assert.deepEqual(helperReadsFor(h, NOT_READ), []);
+    // The page's own load of Sheet Y is what opens it (Google answers 404 here: nothing opens).
+    await h.ctx.JobBoredApp.core.host.loadAllData();
+    await everyRefresh(h, NOT_READ);
+    assert.deepEqual(helperReadsFor(h, NOT_READ), [], "a failed read of Y opens nothing");
+    h.switchSheet(SHEET_ID);
+    const before = h.net.roleReads;
+    await everyRefresh(h);
+    assert.ok(h.net.roleReads > before, "back on the Sheet A read in this session, the poll reads again");
   });
 });

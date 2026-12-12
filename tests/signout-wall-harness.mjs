@@ -186,6 +186,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
   const net = from ? from.net : {
     helper: "up",
     roleReads: 0, inboxGets: 0, runReads: 0,
+    /** Every helper read, as "METHOD /path?query", in the order it was sent. */
+    helperReads: [],
     posted: [], decisions: [], candidates: [], sheetWrites: [], sheetReads: 0,
     hold: {},          // path -> gate promise: the helper's answer waits on it
     refuse: {},        // path -> HTTP status
@@ -216,6 +218,7 @@ export function signOutWall({ controls = true, from = null, reload = false, real
     if (path === "/roles" && method === "GET") net.roleReads += 1;
     if (path === "/inbox" && method === "GET") net.inboxGets += 1;
     if (path.startsWith("/autopilot/runs") && method === "GET") net.runReads += 1;
+    if (method === "GET") net.helperReads.push(method + " " + path + url.search);
     if (path === "/actions" && method === "POST") net.posted.push(body);
     if (net.hold[key]) await net.hold[key];
     if (net.refuse[key]) return json(net.refuse[key], { error: "Refused." });
@@ -381,7 +384,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
       await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, sheet);
       if (ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
       jobs = loaded;
-      document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+      // The loader names the Sheet it read (sheets-read-load.js recordLoadSuccess).
+      document.dispatchEvent(new CustomEvent("jb:data:loaded", { detail: { sheetId: sheet } }));
       return true;
     },
   };
