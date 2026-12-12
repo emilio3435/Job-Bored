@@ -65,24 +65,26 @@
     if (!run) return "No run yet.";
     if (run.status === "running") return "Working now: " + (run.message || "preparing your best new roles.");
     var at = when(run.finishedAt || run.startedAt);
+    var line = "Last run" + (at ? " " + at : "") + ": " + run.found + (run.found === 1 ? " role chosen." : " roles chosen.");
+    /* The helper's own sentence already counts what happened to them. */
+    if (run.message) return line + " " + run.message;
     var counts = [];
-    counts.push(run.found + (run.found === 1 ? " role chosen" : " roles chosen"));
     if (run.researched) counts.push(run.researched + " researched");
     if (run.drafted) counts.push(run.drafted + " with documents");
-    var line = "Last run" + (at ? " " + at : "") + ": " + counts.join(", ") + ".";
-    if ((run.status === "failed" || run.status === "partial") && run.message) line += " " + run.message;
-    return line;
+    return line + (counts.length ? " " + counts.join(", ") + "." : "");
   }
 
-  function incidentText(incident) {
+  /* HTML: every Sheet value is escaped, and a written value never breaks
+     across lines (a date split at its hyphen reads as two values). */
+  function incidentHtml(incident) {
     var meant = [incident.intended && incident.intended.company, incident.intended && incident.intended.title]
       .filter(Boolean).join(", ") || "a role";
     var landed = incident.landed || {};
     var who = [landed.company, landed.title].filter(Boolean).join(", ");
     var cells = (incident.cells || []).map(function (c) {
-      return (COLUMN_NAMES[c.column] || "column " + c.column) + " set to “" + c.wrote + "”";
+      return esc(COLUMN_NAMES[c.column] || "column " + c.column) + ' set to <span class="jb-inbox-controls__value">“' + esc(c.wrote) + "”</span>";
     }).join(", ");
-    return "A save meant for " + meant + " landed on row " + landed.row + (who ? " (" + who + ")" : "") +
+    return "A save meant for " + esc(meant) + " landed on row " + esc(landed.row) + (who ? " (" + esc(who) + ")" : "") +
       ": " + cells + ". " +
       (incident.canPutBack
         ? "Put back restores what this page last saw there."
@@ -101,7 +103,7 @@
       var busy = view.busy === "incident:" + incident.id;
       var url = sheetUrl(incident.sheetId);
       return '<li class="jb-banner jb-inbox-controls__incident" data-tone="err" data-inbox-incident="' + esc(incident.id) + '">' +
-        '<p class="jb-banner__body">' + esc(incidentText(incident)) + "</p>" +
+        '<p class="jb-banner__body">' + incidentHtml(incident) + "</p>" +
         '<div class="jb-banner__acts">' +
         (incident.canPutBack
           ? '<button type="button" class="jb-btn jb-btn--secondary jb-btn--sm" data-inbox-incident-put-back="' + esc(incident.id) + '"' +

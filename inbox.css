@@ -121,6 +121,10 @@
   gap: var(--jb-space-2);
 }
 
+.jb-inbox-controls__value {
+  white-space: nowrap;
+}
+
 /* .jb-banner sets a row; a long message wraps above its buttons on a
    narrow screen instead of squeezing them. */
 @media (max-width: 600px) {

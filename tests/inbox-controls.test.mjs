@@ -50,7 +50,7 @@ function fakeSlot() {
       return tag ? element(tag) : null;
     },
     fire(type, target) { for (const fn of listeners[type] || []) fn({ target }); },
-    text() { return this.innerHTML.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); },
+    text() { return this.innerHTML.replace(/<\/?span\b[^>]*>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(); },
   };
   return slot;
 }
@@ -111,7 +111,7 @@ describe("W1-PROV · inbox-controls.js run controls", () => {
     assert.equal(nightly.getAttribute("role"), "switch");
     assert.equal(nightly.checked, false, "off until the owner turns it on (S-1)");
     assert.match(h.slot.text(), /Prepare now/);
-    assert.match(h.slot.text(), /2 roles chosen, 2 researched\./);
+    assert.match(h.slot.text(), /Last run [A-Z][a-z]{2} \d+, \d+:\d\d [AP]M: 2 roles chosen\. 2 researched\./);
     assert.match(h.slot.text(), /never submits anything and never changes your Sheet/);
     assert.doesNotMatch(markup, /data-morning-item|data-inbox-item|data-inbox-action/, "cards are W2's");
     // One solid primary per group (REPAINT-CONTRACT): the controls add none.
