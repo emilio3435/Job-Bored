@@ -419,9 +419,10 @@ function anotherLiveRunId(runId) {
   return stored && stored !== own ? stored : "";
 }
 
-function answerRunActive(runTrigger, liveRunId) {
+function answerRunActive(runTrigger, liveRunId, showToast) {
+  const show = typeof showToast === "function" ? showToast : (...args) => h("showToast", ...args);
   if (runTrigger === "manual") {
-    h("showToast",
+    show(
       "A discovery run is already going — follow it in the Discovery drawer or Runs.",
       "info",
     );
@@ -480,8 +481,59 @@ function dispatchRunOwner(viewer, payload) {
   return sheetId ? { sheetId, account: viewer.account } : null;
 }
 
+/** Run privacy: the sign-in that clicked (discovery-run-tracker.js). */
+function captureDispatchSession() {
+  const rt = window.JobBoredDiscovery.runTracker;
+  return rt && typeof rt.captureRunSession === "function" ? rt.captureRunSession() : null;
+}
+
+function isDispatchSessionCurrent(session) {
+  const rt = window.JobBoredDiscovery.runTracker;
+  if (!session || !rt || typeof rt.isRunSessionCurrent !== "function") return true;
+  return rt.isRunSessionCurrent(session);
+}
+
+/**
+ * Authorization: the payload's credential must come from the sign-in that
+ * clicked. A payload built across a sign-out or another sign-in carries a
+ * superseded mark (discovery-readiness.js stampPayloadRunSession).
+ */
+function payloadMatchesDispatchSession(payload, session) {
+  const stamp = payload && payload.__jbRunSession;
+  if (!stamp) return true;
+  if (stamp.superseded) return false;
+  const rt = window.JobBoredDiscovery.runTracker;
+  if (!session || !rt || typeof rt.isSameRunSession !== "function") return true;
+  return rt.isSameRunSession(stamp, session);
+}
+
+/**
+ * Run privacy: the dispatch's answer speaks only to the viewer who clicked,
+ * on the Sheet they clicked from. Its toasts are run toasts: a viewer change
+ * takes them down (discovery-status-handoff.js onRunViewerChanged).
+ */
+function dispatchFeedback(dispatchViewer, dispatchSession) {
+  const stillTheClicker = () => {
+    if (!isDispatchSessionCurrent(dispatchSession)) return false;
+    const now = captureDispatchViewer();
+    if (!dispatchViewer || !now) return !dispatchViewer && !now;
+    return now.sheetId === dispatchViewer.sheetId && now.account === dispatchViewer.account;
+  };
+  const showToast = (message, ...rest) => {
+    if (!stillTheClicker()) return () => {};
+    const dismiss = h("showToast", message, ...rest);
+    if (statusApi && typeof statusApi.trackRunToast === "function") {
+      statusApi.trackRunToast(dismiss, message);
+    }
+    return dismiss;
+  };
+  return { stillTheClicker, showToast };
+}
+
 async function dispatchDiscoveryRun(runOptions, runTrigger) {
   const dispatchViewer = captureDispatchViewer();
+  const dispatchSession = captureDispatchSession();
+  const feedback = dispatchFeedback(dispatchViewer, dispatchSession);
   if (h("isLocalDashboardOrigin")) {
     await ensureLocalDiscoveryAutoSetupForRun();
     await h("warnDiscoverySourceReadinessBeforeRun");
@@ -507,6 +559,15 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
         trigger: runTrigger,
         hunt: runOptions.hunt,
       }));
+    // Authorization: payload, credential and owner belong to one sign-in.
+    // A sign-out or another sign-in while the payload was built abandons
+    // this unsent dispatch; nothing is said to whoever is signed in now.
+    if (
+      !isDispatchSessionCurrent(dispatchSession) ||
+      !payloadMatchesDispatchSession(builtPayload, dispatchSession)
+    ) {
+      return { ok: false, reason: "session_changed" };
+    }
     const runOwner = dispatchRunOwner(dispatchViewer, builtPayload);
     const redelivery = getPendingRedeliveryIdentity(runOwner);
     const payload =
@@ -534,14 +595,19 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
       sheetId: h("getSHEET_ID") || "",
       timeoutMs: DISCOVERY_RUN_DISPATCH_TIMEOUT_MS,
     });
-    if (result.reason === "run_active") return answerRunActive(runTrigger, ""); // HOLES HUNT-FE: worker 409 (§4)
+    if (result.reason === "run_active") return answerRunActive(runTrigger, "", feedback.showToast); // HOLES HUNT-FE: worker 409 (§4)
     if (result.ok) {
       const engineState = h("getDiscoveryEngineStateFromVerificationResult", result);
       if (engineState) {
         await h("recordDiscoveryEngineState", hook, engineState, "run_discovery");
       }
       await h("refreshDiscoveryReadinessSnapshot", { force: true, rerender: false });
-      h("showDiscoveryVerificationToast", result, { context: "run_discovery" });
+      if (feedback.stillTheClicker()) {
+        h("showDiscoveryVerificationToast", result, {
+          context: "run_discovery",
+          showToast: feedback.showToast,
+        });
+      }
       // D8: a stub received the request, but it cannot search — no run started.
       if (result.kind === "stub_only") {
         return { ok: false, reason: "stub_only", kind: "stub_only" };
@@ -550,7 +616,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
       // Extract run tracking metadata from accepted_async responses and start polling
       if (result.kind === "accepted_async" && result.runId) {
         const liveRunId = anotherLiveRunId(result.runId);
-        if (liveRunId) return answerRunActive(runTrigger, liveRunId);
+        if (liveRunId) return answerRunActive(runTrigger, liveRunId, feedback.showToast);
         const webhookUrl = String(hook || "").trim();
         const statusPath = statusApi.resolveAcceptedRunStatusPath(result, webhookUrl);
         discoveryRunTracker.beginTracking({
@@ -582,7 +648,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
     }
     if (result.kind === "network_error" && result.timedOut) {
       const liveRunId = anotherLiveRunId("");
-      if (liveRunId) return answerRunActive(runTrigger, liveRunId);
+      if (liveRunId) return answerRunActive(runTrigger, liveRunId, feedback.showToast);
       // D16: no answer within the dispatch timeout is not "can't reach" — the
       // worker may have the run. Keep its identity for the next attempt.
       if (typeof discoveryRunTracker.markDispatchUnconfirmed === "function") {
@@ -607,20 +673,27 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
       // semantics and does not report full-connected success.
       result.kind = "stub_only";
       result.engineState = "stub_only";
+      if (feedback.stillTheClicker()) {
+        h("showDiscoveryVerificationToast", result, {
+          context: "run_discovery",
+          endpointUrl: hook,
+          showToast: feedback.showToast,
+        });
+      }
+      return { ok: false, reason: "stub_only", kind: "stub_only" };
+    }
+    // Run privacy: a refusal for Sheet A (or account A) is not said on B.
+    if (feedback.stillTheClicker()) {
       h("showDiscoveryVerificationToast", result, {
         context: "run_discovery",
         endpointUrl: hook,
+        showToast: feedback.showToast,
       });
-      return { ok: false, reason: "stub_only", kind: "stub_only" };
     }
-    h("showDiscoveryVerificationToast", result, {
-      context: "run_discovery",
-      endpointUrl: hook,
-    });
     return { ok: false, reason: result.kind || "http" };
   } catch (err) {
     console.error("[JobBored] Discovery webhook:", err);
-    h("showToast", String(err && err.message ? err.message : err), "error", true);
+    feedback.showToast(String(err && err.message ? err.message : err), "error", true);
     return { ok: false, reason: "error" };
   }
 }

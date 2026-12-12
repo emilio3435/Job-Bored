@@ -410,7 +410,8 @@
     if (!region) return false;
     if (doc.activeElement !== region) {
       if (!flowing && typeof region.scrollIntoView === "function") {
-        region.scrollIntoView({ behavior: prefersReducedMotion() ? "auto" : "smooth", block: "start" });
+        // "instant", not "auto": auto follows html { scroll-behavior: smooth }.
+        region.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "start" });
       }
       if (typeof region.focus === "function") {
         try { region.focus({ preventScroll: true }); } catch (_) { region.focus(); }

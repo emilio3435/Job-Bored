@@ -34,6 +34,24 @@
 
 let accessToken = null;
 let userEmail = null;
+/**
+ * Run privacy: one number per sign-in. It moves on every new sign-in and
+ * sign-out (never on a silent refresh of the same sign-in), so a Google
+ * userinfo answer, a payload's credential or a dispatch started under an
+ * older sign-in can tell it no longer belongs to the account on screen.
+ */
+let authSessionGeneration = 0;
+
+/**
+ * A new sign-in, or none: who is signed in is unknown until Google's
+ * userinfo answers for this sign-in (fetchUserEmail).
+ */
+function beginAuthSessionGeneration() {
+  authSessionGeneration += 1;
+  userEmail = null;
+  userPictureUrl = null;
+  userGivenName = null;
+}
 
 /** Profile photo URL from Google userinfo (optional). */
 let userPictureUrl = null;
@@ -326,9 +344,7 @@ function clearSessionAuthState() {
   // here when that sign-in ended its refresh, and the new token is wanted.
   writeOffSilentRequests();
   accessToken = null;
-  userEmail = null;
-  userPictureUrl = null;
-  userGivenName = null;
+  beginAuthSessionGeneration();
   grantedOauthScopes = "";
   tokenExpiresAt = null;
   if (oauthPendingOp?.kind !== "interactive") oauthPendingOp = null;
@@ -591,6 +607,8 @@ function refreshAccessTokenSilently() {
 function restoreOAuthSession() {
   const runtimeSession = loadPersistedRuntimeOAuthSession();
   if (runtimeSession) {
+    // This tab's own sign-in, saved with the identity verified for it.
+    beginAuthSessionGeneration();
     accessToken = runtimeSession.accessToken;
     tokenExpiresAt = runtimeSession.expiresAt;
     userEmail = runtimeSession.userEmail || null;
@@ -850,6 +868,7 @@ function applyOAuthClientChange(clientId) {
     // Drop any cached session bound to a different client id.
     clearPersistedOAuthSession();
     accessToken = null;
+    beginAuthSessionGeneration();
     tokenExpiresAt = 0;
     grantedOauthScopes = "";
     const onError = (err) => {
@@ -1036,6 +1055,10 @@ function handleTokenResponse(tokenResponse, asked) {
     return;
   }
 
+  // Run privacy: anything but a silent refresh of this sign-in may be a
+  // different account. Its identity stays unknown (and run details stay
+  // closed) until userinfo answers for this sign-in.
+  if (pending?.kind !== "silent-refresh") beginAuthSessionGeneration();
   accessToken = tokenResponse.access_token;
   grantedOauthScopes = normalizeOauthScopes(
     tokenResponse.scope || GOOGLE_SIGNIN_SCOPES,
@@ -1110,39 +1133,44 @@ function readGivenName(data) {
 
 async function fetchUserEmail() {
   if (!accessToken) return;
+  // Run privacy: this answer is about the sign-in that asked. One that comes
+  // back after a sign-out or another sign-in is dropped, so a slow answer
+  // for account A can never name account B's session.
+  const generation = authSessionGeneration;
+  const stillThisSignIn = () => generation === authSessionGeneration && !!accessToken;
+  const applyUserInfo = (data) => {
+    userEmail = data.email || null;
+    userPictureUrl =
+      typeof data.picture === "string" && data.picture.trim()
+        ? data.picture.trim()
+        : null;
+    userGivenName = readGivenName(data);
+    updateAuthUI();
+    updatePersistedUserEmail();
+  };
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
   try {
     let resp = await fetch(userInfoUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
+    if (!stillThisSignIn()) return;
     if (resp.ok) {
       const data = await resp.json();
-      userEmail = data.email || null;
-      userPictureUrl =
-        typeof data.picture === "string" && data.picture.trim()
-          ? data.picture.trim()
-          : null;
-      userGivenName = readGivenName(data);
-      updateAuthUI();
-      updatePersistedUserEmail();
+      if (!stillThisSignIn()) return;
+      applyUserInfo(data);
       return;
     }
     if (resp.status === 401) {
       const ok = await refreshAccessTokenSilently();
-      if (!ok || !accessToken) return;
+      if (!ok || !stillThisSignIn()) return;
       resp = await fetch(userInfoUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
+      if (!stillThisSignIn()) return;
       if (resp.ok) {
         const data = await resp.json();
-        userEmail = data.email || null;
-        userPictureUrl =
-          typeof data.picture === "string" && data.picture.trim()
-            ? data.picture.trim()
-            : null;
-        userGivenName = readGivenName(data);
-        updateAuthUI();
-        updatePersistedUserEmail();
+        if (!stillThisSignIn()) return;
+        applyUserInfo(data);
       }
     }
   } catch (err) {
@@ -1885,6 +1913,7 @@ function isSignedIn() {
     setAccessToken: (v) => { accessToken = v; },
     getUserEmail: () => userEmail,
     setUserEmail: (v) => { userEmail = v; },
+    getAuthSessionGeneration: () => authSessionGeneration,
     getUserPictureUrl: () => userPictureUrl,
     setUserPictureUrl: (v) => { userPictureUrl = v; },
     getUserGivenName: () => userGivenName,

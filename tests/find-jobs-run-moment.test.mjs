@@ -470,10 +470,10 @@ describe("#9 — Open Pipeline moves focus and honours reduced motion", () => {
     assert.equal(env.doc.documentElement.style.scrollBehavior, "", "the page's own setting comes back");
   });
 
-  it("without it, reduced motion jumps (auto) and focuses; otherwise it scrolls smoothly", () => {
+  it("without it, reduced motion jumps (instant, which a smooth page stylesheet can't override) and focuses; otherwise it scrolls smoothly", () => {
     const still = navEnv({ reduced: true, flowing: false });
     assert.equal(still.M.openPipeline(), true);
-    assert.deepEqual(plain(still.calls), [["scroll", { behavior: "auto", block: "start" }], ["focus", { preventScroll: true }]]);
+    assert.deepEqual(plain(still.calls), [["scroll", { behavior: "instant", block: "start" }], ["focus", { preventScroll: true }]]);
     const moving = navEnv({ reduced: false, flowing: false });
     moving.M.openPipeline();
     assert.deepEqual(plain(moving.calls[0]), ["scroll", { behavior: "smooth", block: "start" }]);

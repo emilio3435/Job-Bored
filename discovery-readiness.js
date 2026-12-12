@@ -701,6 +701,10 @@ async function buildDiscoveryWebhookPayload(sheetIdOverride, options) {
       ? options
       : {};
   const trigger = String(payloadOptions.trigger || "manual").trim() || "manual";
+  // Run privacy: the sign-in this payload is built under. Its credential is
+  // read after the profile loads; a sign-out or another sign-in meanwhile
+  // marks the payload superseded so it is never sent (dispatchDiscoveryRun).
+  const buildSession = captureBuildRunSession();
   const resolvedSheetId =
     h("parseGoogleSheetId")(String(sheetIdOverride || "")) || h("getSHEET_ID")() || "";
   let discoveryProfile = {};
@@ -735,6 +739,9 @@ async function buildDiscoveryWebhookPayload(sheetIdOverride, options) {
   // empty (keeps the contract scanner happy and the wire format unchanged).
   const dashboardGoogleAccessToken =
     await getFreshDiscoveryRequestGoogleAccessToken();
+  const payloadSession = buildSessionStillCurrent(buildSession)
+    ? buildSession
+    : { superseded: true };
   const requestedAt = new Date().toISOString();
 
   // ====== [discovery-autodetect lane: contract sanitization] ======
@@ -781,10 +788,10 @@ async function buildDiscoveryWebhookPayload(sheetIdOverride, options) {
       mergedUserProfile,
       hunt: payloadOptions.hunt,
     });
-    return built;
+    return stampPayloadRunSession(built, payloadSession);
   }
 
-  return {
+  return stampPayloadRunSession({
     event: "command-center.discovery",
     schemaVersion: 1,
     sheetId: resolvedSheetId,
@@ -794,7 +801,41 @@ async function buildDiscoveryWebhookPayload(sheetIdOverride, options) {
     discoveryProfile,
     mergedUserProfile,
     googleAccessToken: dashboardGoogleAccessToken || undefined,
-  };
+  }, payloadSession);
+}
+
+function runSessionTracker() {
+  const rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
+  return rt && typeof rt.captureRunSession === "function" ? rt : null;
+}
+
+function captureBuildRunSession() {
+  const rt = runSessionTracker();
+  return rt ? rt.captureRunSession() : null;
+}
+
+function buildSessionStillCurrent(session) {
+  const rt = runSessionTracker();
+  if (!rt || !session || typeof rt.isRunSessionCurrent !== "function") return true;
+  return rt.isRunSessionCurrent(session);
+}
+
+/**
+ * The sign-in the payload's credential belongs to, kept off the wire
+ * (non-enumerable, so JSON.stringify never sends it).
+ */
+function stampPayloadRunSession(payload, session) {
+  if (!payload || typeof payload !== "object" || !session) return payload;
+  try {
+    Object.defineProperty(payload, "__jbRunSession", {
+      value: session,
+      enumerable: false,
+      configurable: true,
+    });
+  } catch (_) {
+    /* frozen payload: the dispatch still re-checks the sign-in itself */
+  }
+  return payload;
 }
 
 /**
@@ -928,7 +969,11 @@ function showDiscoveryVerificationToast(result, options = {}) {
     }
   }
 
-  h("showToast")(
+  // A run's dispatch passes its own toast: shown only to the viewer who
+  // clicked, and taken down with the run's other toasts on a viewer change.
+  const show =
+    typeof options.showToast === "function" ? options.showToast : h("showToast");
+  show(
     `${result.message || fallback}${detail}`.trim(),
     type,
     persistent,

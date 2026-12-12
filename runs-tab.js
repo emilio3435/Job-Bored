@@ -1592,6 +1592,9 @@
       details: {},
       detailState: {},
       runByKey: {},
+      // Run privacy: bumped on every viewer change; an answer fetched under
+      // an older viewer is dropped, never painted.
+      viewerEpoch: 0,
     };
     var showMoreBtn = document.getElementById("runsShowMoreBtn");
 
@@ -1646,7 +1649,9 @@
       state.detailState[key] = "loading";
       state.details[key] = renderDetailStateHtml("loading", run);
       paintDetail(key);
+      var epoch = state.viewerEpoch;
       state.history.detail(run).then(function (res) {
+        if (epoch !== state.viewerEpoch) return;
         state.detailState[key] = res && res.ok ? "ok" : "error";
         state.details[key] = res && res.ok
           ? renderRunDetailHtml(res.detail, run, { idBase: "runs-story-" + slug(key) })
@@ -1812,9 +1817,12 @@
         setStatus(statusEl, "info", "Refreshing…");
       }
 
+      var epoch = state.viewerEpoch;
       try {
         if (!state.history) state.history = createHistorySession();
         var view = await state.history.load();
+        // Run privacy: fetched for a viewer who is no longer here.
+        if (epoch !== state.viewerEpoch) return;
         var result = view.ok
           ? { ok: true, runs: view.all, reason: view.all.length ? "" : view.sheetReason || "empty" }
           : { ok: false, reason: view.reason };
@@ -1886,7 +1894,8 @@
         state.loading = false;
         rerender();
       } finally {
-        state.loading = false;
+        // A superseded load leaves the new viewer's load in charge of it.
+        if (epoch === state.viewerEpoch) state.loading = false;
       }
     }
 
@@ -1968,8 +1977,10 @@
       showMoreBtn.addEventListener("click", function () {
         if (!state.history) return;
         showMoreBtn.disabled = true;
+        var epoch = state.viewerEpoch;
         state.history.loadMore().then(function (view) {
           showMoreBtn.disabled = false;
+          if (epoch !== state.viewerEpoch) return;
           applyHistoryView(view);
           rerender();
         });
@@ -2197,10 +2208,27 @@
 
     // Run privacy: a Sheet switch, sign-out or account change re-reads the
     // live row through the same gate, so another owner's run drops at once.
+    // Everything this panel loaded belonged to the viewer before the change:
+    // rows, open details and any history request still out are dropped
+    // (viewerEpoch), and an open panel loads again for the new viewer.
     document.addEventListener("jobbored:run-viewer-changed", function () {
+      state.viewerEpoch += 1;
+      state.rawRuns = [];
+      state.runByKey = {};
+      state.expanded = {};
+      state.details = {};
+      state.detailState = {};
+      state.hasMore = false;
+      state.visible = HISTORY_PAGE_SIZE;
+      state.note = "";
+      state.ghostRun = null;
+      state.hasLoadedOnce = false;
+      state.loading = false;
+      state.history = createHistorySession();
       state.liveJobRun = readStoredJobDiscoveryRun();
       syncLiveTick();
-      if (state.isOpen) rerender();
+      if (tbody) renderRunsTable(tbody, [], { ghost: null, liveJobRun: null });
+      if (state.isOpen) loadRuns();
     });
   }
 

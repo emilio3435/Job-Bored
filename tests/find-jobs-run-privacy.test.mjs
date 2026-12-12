@@ -57,6 +57,9 @@ function openPage({
   sheet = "sheet-A",
   email = OWNER,
   host = true,
+  files = FILES,
+  fetch: fetchImpl,
+  globals = {},
 } = {}) {
   const document = createDocument();
   const mount = createElement("div");
@@ -76,7 +79,7 @@ function openPage({
     clock,
     document,
     autoOwner: false,
-    files: FILES,
+    files,
     viewer: { sheetId: sheet, email },
     globals: {
       JobBoredA11y: {
@@ -87,8 +90,9 @@ function openPage({
           },
         },
       },
+      ...globals,
     },
-    fetch: async () => jsonResponse(200, worker.body),
+    fetch: fetchImpl || (async () => jsonResponse(200, worker.body)),
     statusHost: {
       isSignedIn: () => !!(tab && tab.viewer.token),
       showToast: (message, tone, sticky, action) => {
@@ -505,6 +509,295 @@ describe("the viewer-change signal is wired at its sources", () => {
     const raw = page.tab.storage.getItem(RUN_KEY);
     assert.doesNotMatch(raw, /example\.test/);
     assert.match(page.state().ownerAccount, /^acct-[0-9a-f]{16}$/);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Sol round 3: dispatch feedback, every run toast, the automatic write
+   retry and a dispatch pending across a sign-in all stay with the viewer
+   and sign-in that started them. */
+
+const REFUSAL = "A-only dispatch failure fixture";
+const REFUSED = {
+  ok: false,
+  kind: "rejected",
+  engineState: "none",
+  httpStatus: 403,
+  message: "Run refused.",
+  detail: REFUSAL,
+};
+
+/**
+ * A page whose dispatch answers go through the real formatter
+ * (discovery-readiness.js showDiscoveryVerificationToast) onto the page's
+ * toasts, as app.js wires it.
+ */
+function openDispatchPage(opts, verify) {
+  const page = openPage({ ...opts, files: [...FILES, "discovery-readiness.js"] });
+  wireDispatch(page, verify);
+  const { tab } = page;
+  const readiness = tab.discovery.readiness;
+  readiness.host = {
+    showToast: (...args) => tab.status.host.showToast(...args),
+    isLocalDashboardOrigin: () => false,
+  };
+  Object.assign(tab.orchestration.host, {
+    showToast: (...args) => tab.status.host.showToast(...args),
+    showDiscoveryVerificationToast: (r, o) => readiness.showDiscoveryVerificationToast(r, o),
+  });
+  return page;
+}
+
+describe("round 3 #2 — dispatch feedback stays with the viewer who clicked", () => {
+  it("a Sheet A refusal answered after an A→B switch is not said on B", async () => {
+    let refuse;
+    const page = openDispatchPage({ sheet: "sheet-A", host: false }, () => new Promise((r) => (refuse = () => r(REFUSED))));
+    const dispatched = page.tab.orchestration.triggerDiscoveryRun({ trigger: "manual" });
+    await flush();
+    page.switchSheet("sheet-B");
+    const since = page.mark();
+    refuse();
+    await dispatched;
+    await flush();
+    assert.doesNotMatch(page.said(since), new RegExp(REFUSAL), "B hears nothing of A's dispatch");
+  });
+
+  it("an account switch on the same Sheet hides the refusal too", async () => {
+    let refuse;
+    const page = openDispatchPage({ sheet: "shared-sheet", host: false }, () => new Promise((r) => (refuse = () => r(REFUSED))));
+    const dispatched = page.tab.orchestration.triggerDiscoveryRun({ trigger: "manual" });
+    await flush();
+    page.signOut();
+    page.signIn(OTHER);
+    const since = page.mark();
+    refuse();
+    await dispatched;
+    await flush();
+    assert.doesNotMatch(page.said(since), new RegExp(REFUSAL));
+  });
+
+  it("a refusal shown on A comes down at once when the viewer changes; the owner still sees it on A", async () => {
+    const page = openDispatchPage({ sheet: "sheet-A", host: false }, async () => REFUSED);
+    await page.tab.orchestration.triggerDiscoveryRun({ trigger: "manual" });
+    assert.ok(
+      page.openToasts().some((m) => m === `Run refused. ${REFUSAL}`),
+      "the owner gets the same refusal toast as before",
+    );
+    page.switchSheet("sheet-B");
+    assert.deepEqual(page.openToasts().filter((m) => m.includes(REFUSAL)), []);
+  });
+});
+
+describe("round 3 #3 — a viewer change revokes every run toast", () => {
+  it("A's open failure toast comes down even after another tab replaced the tracked run with a B run", async () => {
+    const storage = createStorage();
+    const hub = createBroadcastHub();
+    const clock = createClock();
+    const onA = openPage({ storage, hub, clock, sheet: "sheet-A", host: false });
+    onA.start("run_a");
+    await onA.finish("run_a");
+    assert.ok(onA.openToasts().some((m) => m.includes(SECRET)), "A got its failure toast");
+
+    // A second tab, same account, starts a run on Sheet B.
+    const onB = openPage({ storage, hub, clock, sheet: "sheet-B", host: false });
+    onB.start("run_b");
+    await flush();
+    assert.equal(onA.state().runId, "run_b", "the first tab now follows the B run");
+
+    onA.switchSheet("sheet-B");
+    assert.deepEqual(onA.openToasts().filter((m) => m.includes(SECRET)), [], "A's toast is revoked on B");
+  });
+});
+
+/** Worker answers by route: the run's status, and a recorded retry-write. */
+function retryWorker(owner) {
+  const posts = [];
+  const status = {
+    body: null,
+  };
+  const fetchImpl = async (url, init) => {
+    const u = String(url);
+    if (/\/retry-write/.test(u)) {
+      posts.push({ url: u, body: init && init.body ? JSON.parse(init.body) : null });
+      return jsonResponse(200, { ok: true, run: runStatusBody("run_m", { status: "completed", terminal: true }) });
+    }
+    return jsonResponse(200, status.body);
+  };
+  return { posts, status, fetchImpl, owner };
+}
+
+const EXPIRED_WRITE = (runId) =>
+  runStatusBody(runId, {
+    status: "write_failed",
+    terminal: true,
+    error: "Discovery found roles, but the Google sign-in from the dashboard expired before they were saved.",
+  });
+
+describe("round 3 #5 — the automatic write retry uses only the owner's own sign-in", () => {
+  function pageWithRefresh(opts, worker, refresh) {
+    return openPage({
+      ...opts,
+      host: false,
+      fetch: worker.fetchImpl,
+      globals: {
+        JobBoredDiscovery: { readiness: { getFreshDiscoveryRequestGoogleAccessToken: refresh } },
+      },
+    });
+  }
+
+  it("a run mirrored from another account's tab is never retried with this tab's credential", async () => {
+    const stampA = openPage({ sheet: "shared-sheet", host: false }).owner();
+    const worker = retryWorker();
+    let refreshed = 0;
+    const onB = pageWithRefresh({ sheet: "shared-sheet", email: OTHER }, worker, async () => {
+      refreshed += 1;
+      return "tok-B";
+    });
+    onB.start("run_m", stampA); // B follows A's run while A's tab is hidden
+    worker.status.body = EXPIRED_WRITE("run_m");
+    await onB.tab.clock.advance(2000);
+    await flush();
+    assert.equal(onB.state().status, "write_failed");
+    assert.equal(refreshed, 0, "B's sign-in is not even refreshed for A's run");
+    assert.deepEqual(worker.posts, [], "no retry-write goes out with B's token");
+  });
+
+  it("the owner's viewer changing while the sign-in refreshes stops the retry before it posts", async () => {
+    const worker = retryWorker();
+    let release;
+    const page = pageWithRefresh({ sheet: "sheet-A" }, worker, () => new Promise((r) => (release = () => r("tok-A"))));
+    page.start("run_m");
+    worker.status.body = EXPIRED_WRITE("run_m");
+    await page.tab.clock.advance(2000);
+    await flush();
+    assert.equal(typeof release, "function", "the owner's tab refreshes its sign-in");
+    page.switchSheet("sheet-B");
+    release();
+    await flush();
+    assert.deepEqual(worker.posts, [], "the refreshed token is not sent after the switch");
+  });
+
+  it("parity: the owner's own run is still retried once with a fresh sign-in", async () => {
+    const worker = retryWorker();
+    const page = pageWithRefresh({ sheet: "sheet-A" }, worker, async () => "tok-A");
+    page.start("run_m");
+    worker.status.body = EXPIRED_WRITE("run_m");
+    await page.tab.clock.advance(2000);
+    await flush();
+    assert.equal(worker.posts.length, 1);
+    assert.equal(worker.posts[0].body.googleAccessToken, "tok-A");
+    assert.equal(page.state().status, "completed");
+  });
+});
+
+describe("round 3 #6 — a dispatch is bound to the sign-in that clicked", () => {
+  it("sign-out and another sign-in while the payload builds: the dispatch is abandoned unsent", async () => {
+    const page = openPage({ sheet: "shared-sheet", host: false });
+    const sent = [];
+    wireDispatch(page, async (_hook, payload) => {
+      sent.push(payload);
+      return ACCEPTED("run_x");
+    });
+    let profileLoaded;
+    const realBuild = page.tab.orchestration.host.buildDiscoveryWebhookPayload;
+    page.tab.orchestration.host.buildDiscoveryWebhookPayload = async (...args) => {
+      await new Promise((r) => (profileLoaded = r)); // the profile is slow to load
+      return realBuild(...args);
+    };
+    const since = page.mark();
+    const dispatched = page.tab.orchestration.triggerDiscoveryRun({ trigger: "manual" });
+    await flush();
+    page.signOut();
+    page.signIn(OTHER);
+    page.tab.viewer.token = "tok-B";
+    profileLoaded();
+    const result = await dispatched;
+    assert.equal(result.ok, false);
+    assert.deepEqual(sent, [], "nothing went out with B's credential");
+    assert.equal(page.state().runId, "", "no run is stamped as A's");
+    assert.equal(page.state().ownerAccount || "", "");
+    assertPrivate(page, since, "after the abandoned dispatch");
+  });
+
+  it("the real payload builder marks a credential read after another sign-in as superseded", async () => {
+    const page = openPage({ sheet: "shared-sheet", host: false, files: [...FILES, "discovery-readiness.js"] });
+    const { tab } = page;
+    let profileLoaded;
+    tab.ctx.CommandCenterUserContent = {
+      getDiscoveryProfile: () => new Promise((r) => (profileLoaded = () => r({ targetRoles: "Staff Engineer" }))),
+    };
+    tab.discovery.drawer = { getDiscoveryRunProfileState: () => ({ baseProfile: null }) };
+    tab.discovery.readiness.host = {
+      parseGoogleSheetId: (s) => s,
+      getSHEET_ID: () => tab.viewer.sheetId,
+      getAccessToken: () => tab.viewer.token,
+      getTokenExpiresAt: () => tab.ctx.Date.now() + 3600 * 1000,
+      generateDiscoveryVariationKey: () => "vk-real",
+    };
+    const sent = [];
+    wireDispatch(page, async (_hook, payload) => {
+      sent.push(payload);
+      return ACCEPTED("run_y");
+    });
+    tab.orchestration.host.buildDiscoveryWebhookPayload = (...args) =>
+      tab.discovery.readiness.buildDiscoveryWebhookPayload(...args);
+
+    // The owner's own build is unchanged and sends its own token.
+    page.tab.viewer.token = "tok-A";
+    const own = tab.orchestration.triggerDiscoveryRun({ trigger: "manual" });
+    await flush();
+    profileLoaded();
+    assert.equal((await own).ok, true);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].googleAccessToken, "tok-A");
+    assert.equal(JSON.stringify(sent[0]).includes("__jbRunSession"), false, "the binding never goes on the wire");
+
+    tab.tracker.clear();
+    const built = tab.discovery.readiness.buildDiscoveryWebhookPayload("shared-sheet", { trigger: "manual" });
+    await flush();
+    page.signOut();
+    page.signIn(OTHER);
+    page.tab.viewer.token = "tok-B";
+    profileLoaded();
+    const payload = await built;
+    assert.equal(payload.__jbRunSession && payload.__jbRunSession.superseded, true);
+  });
+});
+
+describe("round 3 #10/#11 — reduced motion and a late cancel", () => {
+  it("#10: the legacy View action jumps instantly under reduced motion", () => {
+    for (const reduced of [true, false]) {
+      const page = openPage({
+        sheet: "sheet-A",
+        host: false,
+        globals: { matchMedia: () => ({ matches: reduced }) },
+      });
+      const calls = [];
+      const board = { scrollIntoView: (o) => calls.push(o) };
+      const prev = page.tab.document.querySelector;
+      page.tab.document.querySelector = (sel) => (/pipeline/.test(String(sel)) ? board : prev(sel));
+      page.tab.status.viewFoundRoles();
+      assert.deepEqual({ ...calls[0] }, { behavior: reduced ? "instant" : "smooth", block: "start" });
+    }
+  });
+
+  it("#11: a cancel answered after an A→B switch leaves A's outcome unacknowledged", async () => {
+    const page = openPage({
+      sheet: "sheet-A",
+      host: false,
+      fetch: async (url) =>
+        /\/cancel/.test(String(url))
+          ? jsonResponse(200, { ok: true, cancelled: true, run: runStatusBody("run_c", { status: "failed", terminal: true, error: SECRET }) })
+          : jsonResponse(200, runStatusBody("run_c")),
+    });
+    page.start("run_c");
+    const cancelling = page.tab.status.cancelDiscoveryRun("run_c");
+    page.switchSheet("sheet-B");
+    await cancelling;
+    await flush();
+    assert.equal(page.state().terminalAcknowledged, false, "B did not consume A's outcome");
+    page.switchSheet("sheet-A");
+    assert.equal(page.state().terminalAcknowledged, true, "delivered to A on return");
   });
 });
 

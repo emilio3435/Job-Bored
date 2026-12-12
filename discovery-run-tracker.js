@@ -611,12 +611,50 @@
     } catch (_) {
       sheet = "";
     }
+    // The sign-in this viewer belongs to (auth-session.js): it changes on
+    // every new sign-in and sign-out, never on a silent token refresh.
+    let session = "";
+    try {
+      if (auth && typeof auth.getAuthSessionGeneration === "function") {
+        const g = auth.getAuthSessionGeneration();
+        session = g == null ? "" : String(g);
+      }
+    } catch (_) {
+      session = "";
+    }
     const signedIn = !!token;
     return {
       signedIn,
       sheetId: signedIn ? cleanId(sheet) : "",
       account: signedIn ? runAccountKey(email) : "",
+      session: signedIn ? session : "",
     };
+  }
+
+  /**
+   * The sign-in a dispatch is bound to: read when the click happens, and
+   * compared again before its payload's credential and its request go out.
+   */
+  function captureRunSession() {
+    const v = readRunViewer();
+    return { signedIn: v.signedIn, account: v.account, session: v.session };
+  }
+
+  /**
+   * Same sign-in: signed in (or out) alike, the same auth session, and the
+   * same account once both sides know it. An account verified later in the
+   * same sign-in is still that sign-in.
+   */
+  function isSameRunSession(a, b) {
+    if (!a || !b) return false;
+    if (!!a.signedIn !== !!b.signedIn) return false;
+    if (String(a.session || "") !== String(b.session || "")) return false;
+    if (a.account && b.account && a.account !== b.account) return false;
+    return true;
+  }
+
+  function isRunSessionCurrent(captured) {
+    return isSameRunSession(captured, captureRunSession());
   }
 
   function normalizeRunOwner(owner) {
@@ -689,7 +727,7 @@
    */
   function noteRunViewerChanged() {
     const v = readRunViewer();
-    const key = [v.signedIn ? "1" : "0", v.sheetId, v.account].join("|");
+    const key = [v.signedIn ? "1" : "0", v.sheetId, v.account, v.session].join("|");
     if (key === lastViewerKey) return false;
     lastViewerKey = key;
     clearRunAnnouncements();
@@ -1437,6 +1475,9 @@
     runAccountKey,
     readRunViewer,
     captureRunOwner,
+    captureRunSession,
+    isSameRunSession,
+    isRunSessionCurrent,
     canPresentRun,
     noteRunViewerChanged,
     noteRunAnnouncement,

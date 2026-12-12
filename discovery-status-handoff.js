@@ -50,6 +50,15 @@
     return true;
   }
 
+  /**
+   * A toast about a run shown by another module (the dispatch's response
+   * feedback): it comes down with the run's own toasts on a viewer change.
+   */
+  function trackRunToast(dismiss, message) {
+    noteRunAnnouncement(message);
+    if (typeof dismiss === "function") runToastDismissers.add(dismiss);
+  }
+
   function dropRunToasts() {
     for (const dismiss of runToastDismissers) {
       try {
@@ -828,15 +837,35 @@ async function retryRunWrite(runId, googleAccessToken) {
  */
 const EXPIRED_SIGN_IN_WRITE = /sign-in from the dashboard expired/i;
 
+/**
+ * Authorization: this tab's credential may retry only its own viewer's run —
+ * the run the tracker still holds, still write_failed, and owned by the
+ * account and Sheet on screen. A run mirrored from another tab, or one whose
+ * viewer changed while the sign-in refreshed, is left for its owner.
+ */
+function mayRetryWriteWithThisSignIn(runId) {
+  const now = runTracker().getState();
+  return (
+    !!runId &&
+    String(now.runId || "") === runId &&
+    now.status === "write_failed" &&
+    canPresentRun(now)
+  );
+}
+
 async function retryWriteAfterExpiredSignIn(state) {
   if (!state || state.status !== "write_failed") return false;
   if (!EXPIRED_SIGN_IN_WRITE.test(`${state.errorMessage || ""} ${state.message || ""}`)) {
     return false;
   }
+  const runId = String(state.runId || "");
+  if (!mayRetryWriteWithThisSignIn(runId)) return false;
   const readiness = window.JobBoredDiscovery && window.JobBoredDiscovery.readiness;
   if (!readiness || typeof readiness.getFreshDiscoveryRequestGoogleAccessToken !== "function") {
     return false;
   }
+  const rt = window.JobBoredDiscovery.runTracker;
+  const session = rt && typeof rt.captureRunSession === "function" ? rt.captureRunSession() : null;
   let token = "";
   try {
     token = await readiness.getFreshDiscoveryRequestGoogleAccessToken({ force: true });
@@ -844,7 +873,12 @@ async function retryWriteAfterExpiredSignIn(state) {
     return false;
   }
   if (!token) return false;
-  const res = await retryRunWrite(state.runId, token);
+  // Again before the token leaves: the refresh may have outlived the viewer.
+  if (!mayRetryWriteWithThisSignIn(runId)) return false;
+  if (session && typeof rt.isRunSessionCurrent === "function" && !rt.isRunSessionCurrent(session)) {
+    return false;
+  }
+  const res = await retryRunWrite(runId, token);
   if (!res.ok || !res.run) return false;
   runTracker().updateFromStatusResponse(res.run);
   return true;
@@ -876,7 +910,12 @@ async function cancelDiscoveryRun(runId) {
       tracker.updateFromStatusResponse(run);
       await refreshPipelineAfterDiscoveryRun(tracker.getState());
       renderDiscoveryRunStatus();
-      if (typeof tracker.acknowledgeTerminalOutcome === "function") {
+      // Run privacy: acknowledged only once its owner was shown it; a late
+      // answer on another viewer leaves it for them (onRunViewerChanged).
+      if (
+        canPresentRun(tracker.getState()) &&
+        typeof tracker.acknowledgeTerminalOutcome === "function"
+      ) {
         tracker.acknowledgeTerminalOutcome();
       }
     }
@@ -1913,7 +1952,20 @@ function viewFoundRoles() {
   }
   const board = document.querySelector('[data-region="pipeline"]');
   if (board && typeof board.scrollIntoView === "function") {
-    board.scrollIntoView({ behavior: "smooth", block: "start" });
+    // Reduced motion jumps: "instant" overrides html { scroll-behavior:
+    // smooth }, which "auto" would follow.
+    board.scrollIntoView({ behavior: prefersReducedMotion() ? "instant" : "smooth", block: "start" });
+  }
+}
+
+function prefersReducedMotion() {
+  try {
+    return !!(
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  } catch (_) {
+    return false;
   }
 }
 
@@ -2150,10 +2202,12 @@ var postAccessBootstrapPromise = Promise.resolve();
  * acknowledged), or its live state back on the button without a toast.
  */
 function onRunViewerChanged() {
+  // Every run toast belonged to the viewer before this change, whichever run
+  // the tracker holds now (another tab may have replaced it), so all of them
+  // come down before anything is said to the new viewer.
+  dropRunToasts();
   const state = runTracker().getState();
-  if (!canPresentRun(state)) {
-    dropRunToasts();
-  } else if (TERMINAL_RUN_STATUSES.includes(state.status) && !state.terminalAcknowledged) {
+  if (canPresentRun(state) && TERMINAL_RUN_STATUSES.includes(state.status) && !state.terminalAcknowledged) {
     // The sign-in or Sheet switch that got here reloads the board itself.
     surfaceStoredTerminalRunOutcomeOnce(state, { refresh: false });
   }
@@ -2235,6 +2289,7 @@ function resetPostAccessBootstrap() {
     resetPostAccessBootstrap: resetPostAccessBootstrap,
     canPresentRun: canPresentRun,
     onRunViewerChanged: onRunViewerChanged,
+    trackRunToast: trackRunToast,
   });
 
   // D13: share the run with other tabs, and pause polling while hidden.
