@@ -14,6 +14,9 @@ import {
 
 export { DISPOSABLE_AUTH, PIPELINE_HEADERS };
 
+/** Where the dashboard keeps browser-saved config (config-overrides.js). */
+export const CONFIG_OVERRIDES_KEY = "command_center_config_overrides";
+
 /** A local calendar day, offset from today, as the Sheet writes dates. */
 export function localIso(offsetDays, now = new Date()) {
   const d = new Date(now.getTime());
@@ -103,6 +106,16 @@ export const SHEET_TABS = Object.freeze({
  */
 export async function bootSignedIn(page, dashboardUrl) {
   await stageSignedInDisposableAuth(page, DISPOSABLE_AUTH);
+  // The shared helper also saves the live API address (3847) as a browser
+  // override, which would beat the address the app serves. The check names
+  // no API address: the app must find its own (conflict C-11), and any
+  // request to 3847 fails RC-7. Init scripts run in order, so this runs
+  // after the helper's on every load.
+  await page.addInitScript((key) => {
+    const saved = JSON.parse(globalThis.localStorage.getItem(key) || "{}");
+    delete saved.jobPostingScrapeUrl;
+    globalThis.localStorage.setItem(key, JSON.stringify(saved));
+  }, CONFIG_OVERRIDES_KEY);
   await page.goto(dashboardUrl, { waitUntil: "load" });
   await page.evaluate(async () => {
     await globalThis.CommandCenterUserContent.completeInfraSetup();

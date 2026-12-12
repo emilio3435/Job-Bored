@@ -4,8 +4,8 @@
  *
  *   dashboard GET/HEAD          continue (config.js is never replaced)
  *   dashboard other methods     503 stub, recorded in hostWritesStubbed
- *   loopback :3847 / :8644      re-pointed to the check API / worker
- *   loopback :8080              aborted, recorded in livePortHits (a failure)
+ *   loopback :8644              re-pointed to the check worker
+ *   loopback :8080 / :3847      aborted, recorded in livePortHits (a failure)
  *   check API / worker          continue
  *   sheets.googleapis.com       sample rows; any write recorded in sheetWrites
  *   Google sign-in, fonts       stubs
@@ -77,6 +77,23 @@ function gsiStub() {
 }
 
 /**
+ * What the fence does with a loopback request that is not for the check
+ * dashboard. The app's page follows its own API port (W3-S1), so a request
+ * to 3847 is the page reaching the owner's live API: a failure, never a
+ * re-point (conflict C-11). The worker's 8644 is still hard-coded in page
+ * scripts the app does not own, so it alone is moved to the check worker.
+ * @param {number} port
+ * @param {{ dashboard: number, api: number, worker: number }} ports
+ * @returns {"repoint-worker" | "live-port" | "continue" | "outside"}
+ */
+export function loopbackRule(port, ports) {
+  if (port === LIVE_PORTS.worker) return "repoint-worker";
+  if (port === LIVE_PORTS.dashboard || port === LIVE_PORTS.api) return "live-port";
+  if (port === ports.api || port === ports.worker) return "continue";
+  return "outside";
+}
+
+/**
  * @param {import("@playwright/test").Page} page
  * @param {{ dashboard: number, api: number, worker: number }} ports
  * @param {{ breakName?: string }} [options]
@@ -92,7 +109,6 @@ export async function installReleaseFence(page, ports, options = {}) {
     externalWritesBlocked: /** @type {string[]} */ ([]),
     configReplaced: false,
   };
-  const target = { [LIVE_PORTS.api]: ports.api, [LIVE_PORTS.worker]: ports.worker };
 
   await page.route("**/*", async (route) => {
     const request = route.request();
@@ -123,20 +139,19 @@ export async function installReleaseFence(page, ports, options = {}) {
           body: JSON.stringify({ ok: false, releaseCheck: true }),
         });
       }
-      if (port === LIVE_PORTS.api || port === LIVE_PORTS.worker) {
-        // The page hard-codes the default API and worker ports; on this Mac
-        // those are the owner's live servers. Send them to the check stack.
+      const rule = loopbackRule(port, ports);
+      if (rule === "repoint-worker") {
         const moved = new URL(url.href);
         moved.hostname = "127.0.0.1";
-        moved.port = String(target[port]);
+        moved.port = String(ports.worker);
         records.repointed += 1;
         return route.continue({ url: moved.href });
       }
-      if (port === LIVE_PORTS.dashboard) {
+      if (rule === "live-port") {
         records.livePortHits.push(label);
         return route.abort("blockedbyclient");
       }
-      if (port === ports.api || port === ports.worker) return route.continue();
+      if (rule === "continue") return route.continue();
     }
 
     const host = url.hostname;

@@ -2751,6 +2751,29 @@
     });
   }
 
+  /* index.html loads this file (deferred) before config.js, so at init()
+     COMMAND_CENTER_CONFIG is usually still undefined and pipelineBaseUrl()
+     would fall back to the default 127.0.0.1:3847. In the Mac app on another
+     port that is the wrong server. Hold the first read until the config is
+     there or the deferred scripts have all run (DOMContentLoaded, or load if
+     that has already passed); later refreshes are unchanged. */
+  function refreshMaterialsIndexOnceConfigured() {
+    var started = false;
+    function start() {
+      if (started) return;
+      started = true;
+      refreshMaterialsIndex();
+    }
+    if (root.COMMAND_CENTER_CONFIG || document.readyState === "complete") {
+      start();
+      return;
+    }
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+    if (typeof root.addEventListener === "function") {
+      root.addEventListener("load", start, { once: true });
+    }
+  }
+
   /* B6: jb-v2-boot-contract.js remounts on EVERY body class flip. A board
      that is already mounted has nothing to do then; data changes arrive
      through scheduleRender. */
@@ -2787,7 +2810,7 @@
     document.addEventListener("jb:materials:changed", function () {
       refreshMaterialsIndex({ force: true });
     });
-    refreshMaterialsIndex();
+    refreshMaterialsIndexOnceConfigured();
     if (!shouldRun()) {
       // Wait for flag to flip.
       var bodyMo = new MutationObserver(function () {

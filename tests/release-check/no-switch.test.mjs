@@ -86,7 +86,7 @@ test("roleWorkflowFixture is never set", () => {
   }
 });
 
-test("JOBBORED_WORKFLOW is set only in the driver's api-unmounted canary branch", () => {
+test("JOBBORED_WORKFLOW is set only in the driver's api-unmounted canary wrapper", () => {
   for (const file of files()) {
     const text = readFileSync(file, "utf8");
     const lines = hits(text, WORKFLOW_SET);
@@ -95,7 +95,12 @@ test("JOBBORED_WORKFLOW is set only in the driver's api-unmounted canary branch"
       continue;
     }
     assert.equal(lines.length, 1, "the driver sets JOBBORED_WORKFLOW in exactly one place");
-    assert.match(text.split("\n")[lines[0] - 1], /breakName === "api-unmounted"/);
+    // C-9: that one place is inside sourceRuntimeEnv, after its api-unmounted guard.
+    const all = text.split("\n");
+    const start = all.findIndex((l) => l.startsWith("export function sourceRuntimeEnv("));
+    const guard = all.findIndex((l, i) => i > start && /if \(breakName !== "api-unmounted"\) return runtimeEnv;/.test(l));
+    const end = all.findIndex((l, i) => i > start && l === "}");
+    assert.ok(start >= 0 && start < guard && guard < lines[0] - 1 && lines[0] - 1 < end, "JOBBORED_WORKFLOW is set only in sourceRuntimeEnv's api-unmounted branch");
   }
 });
 
