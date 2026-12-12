@@ -88,7 +88,7 @@
     return "A save meant for " + esc(meant) + " landed on row " + esc(landed.row) + (who ? " (" + esc(who) + ")" : "") +
       ": " + cells + ". " +
       (incident.canPutBack
-        ? "Put back restores what this page last saw there."
+        ? "Put back restores what that row held before the save."
         : "JobBored does not know the earlier values, so check that row in your Sheet.");
   }
 
@@ -307,7 +307,8 @@
     render();
     var res = await sw.putBackWriteIncident(id);
     view.busy = "";
-    setNote(res && res.ok ? "Put back. That row holds what it held before." : (res && res.message) || "That did not save. Nothing changed.",
+    /* A cell changed again after the bad save keeps its newer value; the answer names both. */
+    setNote(res && res.ok ? (res.kept ? res.message : "Put back. That row holds what it held before.") : (res && res.message) || "That did not save. Nothing changed.",
       res && res.ok ? "info" : "warn");
     render();
   }

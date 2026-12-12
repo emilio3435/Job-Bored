@@ -194,7 +194,7 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.deepEqual(env.sw.listWriteIncidents(), [], "the incident is settled");
   });
 
-  it("the other role changed since the page loaded: not restored, the incident names company, title, columns and values", async () => {
+  it("the other role changed since the page loaded: not restored, the incident names company, title, columns and values; Put back uses the row's own earlier values", async () => {
     const { fake, env, ref } = setup();
     // Beta's Notes changed in the Sheet after the page loaded, so the
     // page's copy of Beta is stale.
@@ -208,13 +208,47 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.equal(incident.landed.title, "Beta Engineer");
     assert.equal(incident.intended.company, "Acme");
     assert.deepEqual(incident.cells.map((c) => [c.column, c.wrote]), [["R", "2026-12-11"]]);
-    assert.equal(incident.canPutBack, false, "no Put back from a stale copy");
+    /* W1 B3: Put back never writes the page's stale copy; it writes the row's own values from the save's
+       check, read just before the write, so it can be offered here. */
+    assert.equal(incident.canPutBack, true);
+    assert.deepEqual(incident.before, { R: "" });
     const toast = env.toasts.find((x) => /landed on row 2/.test(x.message));
     assert.match(toast.message, /Last contact set to “2026-12-11”/);
-    assert.match(toast.message, /Open the Sheet/);
-    const refused = await env.sw.putBackWriteIncident(incident.id);
-    assert.equal(refused.ok, false);
-    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "2026-12-11");
+    assert.match(toast.message, /Put back restores what that row held before the save/);
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+    assert.equal(rowByLink(fake, B)[COL.notes], "Recruiter called", "the newer note is untouched");
+  });
+
+  it("autopilot-w1-train-B3: Put back restores the row's values from before the save, not the page's older copy", async () => {
+    const { fake, env, ref } = setup();
+    // Beta's follow-up moved to 2026-12-21 in the Sheet after the page loaded (the page still shows 2026-12-03).
+    fake.rows("Pipeline")[2][COL.followUpDate] = "2026-12-21";
+    shiftUnderTheSave(fake);
+    const result = await env.sw.commitRow(ref(A), { set: { R: "2026-12-11", P: "2026-12-18" } });
+    assert.equal(result.code, "wrong_row");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.canPutBack, true, "the row's values before the save are known exactly");
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.followUpDate], "2026-12-21", "the newer Sheet value comes back, not 2026-12-03");
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+  });
+
+  it("autopilot-w1-train-B3: Put back leaves a cell someone changed after the bad save, and names both values", async () => {
+    const { fake, env, ref } = setup();
+    shiftUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { R: "2026-12-11", P: "2026-12-18" } });
+    const [incident] = env.sw.listWriteIncidents();
+    fake.rows("Pipeline")[1][COL.followUpDate] = "2026-12-24"; // Beta, now on row 2: its follow-up edited again
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "", "the cell still holding the bad value is restored");
+    assert.equal(rowByLink(fake, B)[COL.followUpDate], "2026-12-24", "the newer value is kept");
+    assert.match(back.message, /Follow-up Date/);
+    assert.match(back.message, /2026-12-24/);
+    assert.match(back.message, /2026-12-18/);
   });
 
   it("Put back refuses when the landed row changed again since the incident", async () => {

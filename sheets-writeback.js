@@ -393,17 +393,32 @@ function incidentMessage(incident) {
     .map((c) => `${COLUMN_NAMES[c.column] || "column " + c.column} set to “${c.wrote}”`)
     .join(", ");
   const next = incident.canPutBack
-    ? "Nothing was undone; Put back restores what this page last saw there."
+    ? "Nothing was undone; Put back restores what that row held before the save."
     : "Nothing was undone. Open the Sheet to check that row.";
   return `Your Sheet changed while saving. The change meant for ${meant} landed on ` +
     `${describeLanded(incident.landed)}: ${cells}. ${next}`;
 }
 
+/** The one row of the tab as the check read it (before the write) that holds
+ *  the role `landedCells` shows, else null: two copies, or none, and the
+ *  earlier values are not known (W1 B3). */
+function priorCellsFor(landedCells, rowsBefore) {
+  if (!rowsBefore || !landedCells || !landedCells.length) return null;
+  const key = rowIdentityKey(landedCells);
+  const hits = [];
+  for (let r = 1; r < rowsBefore.length; r++) {
+    if (rowIdentityKey(rowsBefore[r]) === key) hits.push(rowsBefore[r] || []);
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
+
 /** A save landed on another role's row: keep a lasting record, tell the
- *  owner, and leave any repair to his tap. */
-function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRow) {
+ *  owner, and leave any repair to his tap. `rowsBefore` is the tab as the
+ *  save's own check read it, just before the write. */
+function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRow, rowsBefore) {
   const cells = landedCells || [];
   const other = cells.length ? loadedJobFor(cells) : null;
+  const prior = priorCellsFor(cells, rowsBefore);
   const columns = Object.keys(entry.set);
   const incident = {
     id: "wi-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
@@ -427,15 +442,13 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRo
     })),
     status: "open",
   };
-  /* "Put back" is offered only when the page's copy of that role is
-     provably current: every tracked cell the save did not touch still
-     equals what the page loaded. Otherwise the earlier values are not
-     known, and the owner is sent to the Sheet instead of a guess. */
-  const untouchedCurrent = !!other && TRACKED_COLUMNS
-    .filter((column) => columns.indexOf(column) === -1)
-    .every((column) => cellText(cells[columnIndexOf(column)]) === cellText(lastSeenValue(other, column)));
-  incident.pageCopyCurrent = untouchedCurrent;
-  incident.canPutBack = untouchedCurrent && incident.cells.every((c) => c.lastSeen !== null);
+  /* W1 B3: "Put back" restores the row's exact values from the save's own
+     check, read just before the write, and only when that row is uniquely
+     bound to the role it landed on. The page's loaded copy can be older
+     than the Sheet, so it is never what Put back writes; without the exact
+     earlier values the owner is sent to the Sheet instead of a guess. */
+  incident.before = prior ? Object.fromEntries(columns.map((column) => [column, cellText(prior[columnIndexOf(column)])])) : null;
+  incident.canPutBack = !!incident.before;
   saveWriteIncidents(readWriteIncidents().concat(incident));
   console.error("[JobBored] Sheet save landed on another role", incident);
   host().showToast(
@@ -627,7 +640,7 @@ async function commitRows(entries, opts) {
        landed. */
     const elsewhere = landedElsewhere(entries[0], rowsBefore, rowsAfter);
     if (elsewhere.length === 1) {
-      const incident = recordWriteIncident(entries[0], elsewhere[0].cells, sid, valueInputOption, elsewhere[0].row);
+      const incident = recordWriteIncident(entries[0], elsewhere[0].cells, sid, valueInputOption, elsewhere[0].row, rowsBefore);
       return { ok: false, code: "wrong_row", message: incidentMessage(incident), incident, incidents: [incident] };
     }
     if (elsewhere.length > 1) {
@@ -638,7 +651,7 @@ async function commitRows(entries, opts) {
   if (wrong.length) {
     // 5. Never retried and never undone by itself (W1-6): say exactly what
     //    landed where, and offer "Put back" as the owner's tap.
-    const incidents = wrong.map((i) => recordWriteIncident(entries[i], landed[i], sid, valueInputOption));
+    const incidents = wrong.map((i) => recordWriteIncident(entries[i], landed[i], sid, valueInputOption, undefined, rowsBefore));
     return {
       ok: false,
       code: "wrong_row",
@@ -804,14 +817,16 @@ function dismissWriteIncident(id) {
   return !!settleWriteIncident(id, "dismissed");
 }
 
-/** The owner's "Put back": write the values the page last saw onto the role
- *  the save landed on, only if that row still holds what was written. */
+/** The owner's "Put back": write the values the row held before the save
+ *  onto the role the save landed on. A cell is restored only while it still
+ *  holds what the save wrote; a cell changed since then keeps the newer value,
+ *  and the answer names both (W1 B3). */
 async function putBackWriteIncident(id) {
   const incident = readWriteIncidents().find((item) => item.id === id);
   if (!incident || incident.status !== "open") {
     return { ok: false, code: "gone", message: "That problem was already handled." };
   }
-  if (!incident.canPutBack) {
+  if (!incident.canPutBack || !incident.before) {
     return { ok: false, code: "unknown_values", message: "JobBored does not know the earlier values. Open the Sheet to fix the row." };
   }
   if (incident.sheetId !== sheetId()) {
@@ -824,11 +839,25 @@ async function putBackWriteIncident(id) {
     host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
     return { ok: false, code: "missing", message };
   }
+  const now = await checkRow(ref, {});
+  if (!now.ok) return now;
   const set = {};
   const expect = {};
+  const kept = [];
   for (const c of incident.cells) {
-    set[c.column] = c.lastSeen;
-    expect[c.column] = c.wrote;
+    const current = cellText(now.cells[columnIndexOf(c.column)]);
+    if (current === c.wrote) {
+      set[c.column] = incident.before[c.column];
+      expect[c.column] = c.wrote;
+    } else {
+      kept.push(`${COLUMN_NAMES[c.column] || "column " + c.column} “${current}” (the save had written “${c.wrote}”)`);
+    }
+  }
+  const keptText = kept.length ? ` Kept the newer ${kept.join(", ")}.` : "";
+  if (!Object.keys(set).length) {
+    const message = `Nothing was put back: ${describeLanded(incident.landed)} changed again since the save.${keptText}`;
+    host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
+    return { ok: false, code: "changed", message };
   }
   const result = await commitRows([{ target: ref, set, expect }], {
     sid: ref.sid,
@@ -839,8 +868,9 @@ async function putBackWriteIncident(id) {
   applySavedCells(ref, set, result.results[0].cells);
   settleWriteIncident(id, "put-back");
   host().renderPipeline();
-  host().showToast(`Put back ${describeLanded(incident.landed)}.`);
-  return { ok: true };
+  const message = `Put back ${describeLanded(incident.landed)}.${keptText}`;
+  host().showToast(message);
+  return { ok: true, message, kept: kept.length };
 }
 
 /* After a guarded write lands, _rawNotes is the cell as the Sheet now holds
@@ -1310,7 +1340,7 @@ async function settleWrongRowBatch(wf, entry, ctx, ref, set, landed) {
     console.error("[JobBored] could not remove the markers of a misplaced save", err);
   }
   ctx.target.found = ctx.found;
-  return recordWriteIncident({ target: ctx.target, set }, landed, ref.sid, "USER_ENTERED");
+  return recordWriteIncident({ target: ctx.target, set }, landed, ref.sid, "USER_ENTERED", undefined, ctx.rowsBefore);
 }
 
 async function removeWorkflowReceipt(sid, actionId) {
@@ -1341,7 +1371,8 @@ async function workflowTarget(ref, wf) {
   const target = targetForJob(job);
   if (!target) return null;
   const sid = target.sid;
-  const [found] = await resolveTargets([target], sid);
+  const resolved = await resolveTargets([target], sid);
+  const found = resolved[0];
   if (found.status !== "found") return null;
   let roleId = wf.roleIdFor(job);
   let needsRoleId = false;
@@ -1357,7 +1388,7 @@ async function workflowTarget(ref, wf) {
     if (!/^manual:[a-zA-Z0-9-]+$/.test(roleId)) return null;
     needsRoleId = !ids.length;
   }
-  return { job, target, found, roleId, needsRoleId };
+  return { job, target, found, roleId, needsRoleId, rowsBefore: resolved.rows };
 }
 
 function saveRoleId(ctx, ref) {
