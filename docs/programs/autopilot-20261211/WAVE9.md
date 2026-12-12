@@ -38,3 +38,17 @@ or Sheet gate from waves 5 to 8 is weakened; their tests stay unchanged and gree
 Merge the three into train 4 (trains 1 to 3 merge as usual). On the top run: the floor; every Playwright suite CI runs (read
 `.github/workflows/ci.yml` and `desktop-mac.yml`, run each job's commands, all shards); the release check, canary and packaged check.
 Push. CI on PR #188 then re-runs.
+
+## C4 (added after the second CI run): the PDF browser stays offline, branch `feat/autopilot-ci-fix-pdf-offline`
+
+The new sample test (C2) ran fully on the CI unit runner and found something real: while JobBored printed the sample PDFs, the installed
+Google Chrome sent its own background requests (network time at `clients2.google.com`, `www.gstatic.com`, `www.google.com`,
+`accounts.google.com`). The refusing proxy recorded and refused about fifty. None carries a document, but the app says nothing leaves
+this computer, and the release check reports "0 outside sends". On a Mac, Chrome ignores the proxy environment variables, so neither the
+release check nor this test can see the same requests there: the Mac result was blind, not clean.
+
+Order: the browser JobBored starts to print a PDF must not be able to reach anything but this computer, whichever browser it is
+(configured path, Playwright's build, installed Chrome, Chromium, Edge or Brave), on macOS and Linux. Build a wall, not a list of quiet
+flags: the proof must show attempts failing closed, not just none being observed. Prove it with evidence that does not depend on a proxy
+the browser may ignore (Chrome's own network log is one such source). The sample test keeps its "no subprocess sent a request outside"
+assertion unchanged. Printing a PDF, the hosted images' PDF check and the fact check keep working.
