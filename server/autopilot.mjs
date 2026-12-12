@@ -193,6 +193,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         unschedule();
         return;
       }
+      /* A stop (or a close) can land during any await below; after it is confirmed nothing more may be queued. */
+      const live = () => !closed && activeId === run.runId && store.run(run.runId)?.state === "running";
       /* Working time is counted in ticks, so time the Mac spends asleep does not use it up. */
       const budget = Math.ceil((run.limits.activeMinutes * 60_000) / tickMs);
       store.transaction(() => store.useTick(run.runId));
@@ -203,7 +205,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       let drafting = draftingByRun.get(run.runId);
       if (!drafting) {
         drafting = await decideDrafting(run.sheetId, run.limits);
-        if (closed || activeId !== run.runId) return;
+        if (!live()) return;
         draftingByRun.set(run.runId, drafting);
       }
       const done = new Set(store.outcomes(run.runId).map((entry) => entry.roleId));
@@ -212,7 +214,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       let draftsUsed = run.selection.filter((row) => ownDraft(service.get(run.sheetId, row.roleId))).length;
       let inProgress = 0;
       for (const row of run.selection) {
-        if (closed) return;
+        if (!live()) return;
         if (done.has(row.roleId)) continue;
         const key = roleKey(run.sheetId, row.roleId);
         const snapshot = { title: row.title, company: row.company, url: row.url, stage: row.stage, location: row.location, source: row.source };
@@ -233,6 +235,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
             } catch (error) {
               /* The dossier changed between reading it and drafting: read it again and try once more. */
               if (/** @type {{code?:string}} */ (error)?.code !== "workflow_dossier_changed" || act.step !== "draft") throw error;
+              if (!live()) return;
               const fresh = service.get(run.sheetId, row.roleId);
               if (fresh?.dossier?.status !== "ready") throw error;
               answer = await send({
@@ -241,10 +244,12 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
               });
             }
             if (act.type === "prepare") sent.add(`${run.runId}:${key}`);
+            if (!live()) return;
             if (act.type === "draft" && !ownDraft(role)) draftsUsed += 1;
             role = answer.duplicate ? service.get(run.sheetId, row.roleId) : answer.role;
             step = plan(role, sent.has(`${run.runId}:${key}`));
           } catch (error) {
+            if (!live()) return;
             const known = /** @type {{code?:string,message?:string,workflowError?:boolean}} */ (error);
             if (known?.code === "workflow_stage_changed") {
               step = { outcome: "left_alone", detail: "It left New and Researching, so it was left alone." };
@@ -262,7 +267,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         done.add(row.roleId);
         note(run.runId, row.roleId, step.outcome, describe(row, step.outcome, step.detail, role), step.outcome === "failed" ? "warn" : "info");
       }
-      if (run.selection.every((row) => done.has(row.roleId))) finish(run, "finished");
+      if (live() && run.selection.every((row) => done.has(row.roleId))) finish(run, "finished");
     } finally {
       ticking = false;
     }
