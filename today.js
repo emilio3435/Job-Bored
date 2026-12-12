@@ -90,10 +90,19 @@
     "stale": "Gone quiet",
   };
 
-  /* Writes Today started, keyed by jobKey. Each entry lists the write kinds
-     still in flight and the row fields to set when each one lands, so the
-     local row matches the Sheet and the item leaves its band (TR-12). */
-  var pending = Object.create(null);
+  /* Writes Today started. Each entry is one tap: the key its writes were
+     sent with (what jb:write:* answers carry), the job ref of the role it
+     was for, and the write kinds still in flight with the row fields to set
+     when each lands, so the local row matches the Sheet and the item leaves
+     its band (TR-12). The role, not the index, is what is saving: rows can
+     reorder between the tap and the answer (Sol B3). */
+  var pending = [];
+
+  /* The needs items of the last render and the job ref of each drawn row,
+     so a tap acts on the role its button was drawn for (Sol B3). */
+  var drawnItems = null;
+  var drawnRefs = Object.create(null);
+  var drawnJobs = Object.create(null);
 
   /* jb:data:* (lane F). "unknown" until the first signal: then the surface
      behaves exactly as it did before the contract existed. */
@@ -172,7 +181,7 @@
         acts.push(actionButton(item, a, a.id === "mark-answered" ? "secondary" : "ghost"));
       }
     }
-    var isPending = !!pending[String(item.jobKey)];
+    var isPending = isRowPending(String(item.jobKey));
     return el("article", {
       class: "brief-card today-item today-item--" + item.reason,
       role: "listitem",
@@ -379,6 +388,7 @@
     }
 
     var model = needsModel(api);
+    captureRefs(model.items);
     region.innerHTML = "";
 
     /* The date is the morning region's h1 now; this section is named by
@@ -486,31 +496,105 @@
     return out;
   }
 
-  function markPending(jobKey, writes) {
-    var key = String(jobKey);
-    var entry = pending[key] || { kinds: Object.create(null) };
+  function writer() {
+    var sw = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    return sw && typeof sw.jobRefAt === "function" && typeof sw.indexOfJobRef === "function" ? sw : null;
+  }
+
+  function loadedRows() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getPipelineJobs === "function" && api.getPipelineJobs()) || []; } catch (_) { return []; }
+  }
+
+  function captureRefs(items) {
+    drawnItems = items;
+    var sw = writer();
+    var rows = loadedRows();
+    var refs = Object.create(null);
+    var jobs = Object.create(null);
+    for (var i = 0; i < items.length; i++) {
+      var k = String(items[i].jobKey);
+      jobs[k] = rows[Number(k)] || null;
+      if (!sw) continue;
+      try { refs[k] = sw.jobRefAt(Number(k)) || null; } catch (_) { refs[k] = null; }
+    }
+    drawnRefs = refs;
+    drawnJobs = jobs;
+  }
+
+  /** Where a ref's role sits now, or null when it is gone. */
+  function indexOfRef(ref) {
+    var sw = writer();
+    if (!ref || !sw) return null;
+    var at = -1;
+    try { at = sw.indexOfJobRef(ref); } catch (_) { at = -1; }
+    return Number.isInteger(at) && at >= 0 ? String(at) : null;
+  }
+
+  /** The role a button drawn at `key` acts on: { key, ref } where it sits
+   *  now, or null when the drawn role no longer resolves to one row.
+   *  Without a writer there is no ref and the drawn key stands. */
+  function targetOf(key) {
+    var k = String(key);
+    var ref = drawnRefs[k] || null;
+    if (ref) {
+      var live = indexOfRef(ref);
+      return live == null ? null : { key: live, ref: ref };
+    }
+    /* No ref (no writer, or a row the Sheet has not numbered yet): the very
+       row object drawn, wherever it sits now. */
+    var job = drawnJobs[k];
+    if (!job) return { key: k, ref: null };
+    var at = loadedRows().indexOf(job);
+    return at < 0 ? null : { key: String(at), ref: null };
+  }
+
+  function rowIndexOf(entry) {
+    if (entry.ref) return indexOfRef(entry.ref);
+    if (!entry.job) return entry.key;
+    var at = loadedRows().indexOf(entry.job);
+    return at < 0 ? null : String(at);
+  }
+
+  function isRowPending(key) {
+    for (var i = 0; i < pending.length; i++) if (rowIndexOf(pending[i]) === key) return true;
+    return false;
+  }
+
+  function markPending(target, writes) {
+    var entry = { key: target.key, ref: target.ref, job: loadedRows()[Number(target.key)] || null, kinds: Object.create(null) };
     for (var i = 0; i < writes.length; i++) {
       var d = writes[i].detail;
       if (writes[i].event !== "jb:role:writeback" || !d || !KIND_TO_FIELD[d.field]) continue;
       entry.kinds[d.field] = fieldValue(d.field, d.value);
     }
-    pending[key] = entry;
+    pending.push(entry);
   }
 
-  function runWrites(jobKey, writes) {
-    markPending(jobKey, writes);
+  /* The drawn action, pointed at the role where it sits now and carrying
+     its ref (flowing-writes.js prefers detail.jobRef over the index). */
+  function aimed(write, target) {
+    var detail = withStringKey(write.detail || {});
+    if (detail.jobKey != null) detail.jobKey = target.key;
+    if (target.ref) detail.jobRef = target.ref;
+    return { event: write.event, detail: detail };
+  }
+
+  function runWrites(target, writes) {
+    var out = writes.map(function (w) { return aimed(w, target); });
+    markPending(target, out);
     scheduleRender();
-    for (var i = 0; i < writes.length; i++) {
-      dispatchIntent(writes[i].event, withStringKey(writes[i].detail));
+    for (var i = 0; i < out.length; i++) {
+      dispatchIntent(out[i].event, out[i].detail);
     }
   }
 
-  function runAction(item, action) {
+  function runAction(item, action, target) {
     if (action.event === "jb:role:writeback") {
-      runWrites(item.jobKey, [{ event: action.event, detail: action.detail }].concat(action.also || []));
+      runWrites(target, [{ event: action.event, detail: action.detail }].concat(action.also || []));
       return;
     }
-    var detail = withStringKey(action.detail);
+    var detail = aimed(action, target).detail;
     var writer = root.JobBoredApp?.sheetsWrite;
     if (action.event === "jb:role:open" && detail.jobRef && writer?.indexOfJobRef) {
       var key = writer.indexOfJobRef(detail.jobRef);
@@ -554,13 +638,19 @@
     }, 0);
   }
 
-  /* Searches the full needs list: a row past "Show more" is still actionable. */
+  /* The item a button was drawn for, from the last render's model: built
+     again at click time it would read the index again, and a reorder since
+     the draw would hand the tap to the role now sitting there (Sol B3).
+     Searches the full needs list: a row past "Show more" is still actionable. */
   function findItem(key) {
-    var api = data();
-    if (!api) return null;
-    var model = needsModel(api);
-    for (var i = 0; i < model.items.length; i++) {
-      if (String(model.items[i].jobKey) === String(key)) return model.items[i];
+    var items = drawnItems;
+    if (!items) {
+      var api = data();
+      if (!api) return null;
+      items = needsModel(api).items;
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (String(items[i].jobKey) === String(key)) return items[i];
     }
     return null;
   }
@@ -583,7 +673,12 @@
 
   function snoozeTo(key, isoDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ""))) return;
-    runWrites(key, [{ event: "jb:role:writeback", detail: { jobKey: key, field: "followupAt", value: isoDate } }]);
+    var target = targetOf(key);
+    if (!target || isRowPending(target.key)) {
+      scheduleRender();
+      return;
+    }
+    runWrites(target, [{ event: "jb:role:writeback", detail: { jobKey: target.key, field: "followupAt", value: isoDate } }]);
   }
 
   function runEmptyAction(id) {
@@ -630,7 +725,6 @@
       if (!btn) return;
       e.preventDefault();
       var key = btn.getAttribute("data-today-key");
-      if (pending[String(key)]) return; // one write at a time per row
       var id = btn.getAttribute("data-today-action");
       if (id === "snooze") {
         var panelId = btn.getAttribute("aria-controls");
@@ -651,7 +745,14 @@
         downloadIcs(item, action);
         return;
       }
-      runAction(item, action);
+      var target = targetOf(key);
+      if (!target) {
+        /* The drawn role left the Pipeline: refuse, and repaint without it. */
+        scheduleRender();
+        return;
+      }
+      if (isRowPending(target.key)) return; // one write at a time per role
+      runAction(item, action, target);
     });
     region.addEventListener("change", function (e) {
       var t = e.target;
@@ -662,28 +763,43 @@
     });
   }
 
-  /* A write Today started landed: set the local row to what the Sheet now
-     holds, so the item re-ranks without waiting for the next full load. */
+  /* An answer names the key its write was sent with; the oldest tap that
+     sent that kind under that key is the one answered. */
+  function entryFor(d) {
+    var key = d.jobKey == null ? null : String(d.jobKey);
+    if (key == null) return null;
+    for (var i = 0; i < pending.length; i++) {
+      var entry = pending[i];
+      if (entry.key === key && (d.kind == null || Object.prototype.hasOwnProperty.call(entry.kinds, d.kind))) return entry;
+    }
+    return null;
+  }
+
+  function dropEntry(entry) {
+    pending = pending.filter(function (p) { return p !== entry; });
+  }
+
+  /* A write Today started landed: set the role's local row to what the
+     Sheet now holds, found through its ref wherever it sits now, so the
+     item re-ranks without waiting for the next full load. */
   function onWriteSucceeded(e) {
     var d = (e && e.detail) || {};
-    var key = d.jobKey == null ? null : String(d.jobKey);
-    var entry = key != null ? pending[key] : null;
+    var entry = entryFor(d);
     if (entry && Object.prototype.hasOwnProperty.call(entry.kinds, d.kind)) {
       var value = entry.kinds[d.kind];
       delete entry.kinds[d.kind];
-      var api = root.JobBored;
-      var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      var row = jobs && jobs[Number(key)];
+      var at = rowIndexOf(entry);
+      var row = at != null ? loadedRows()[Number(at)] : null;
       if (row && value != null) row[KIND_TO_FIELD[d.kind]] = value;
-      if (!Object.keys(entry.kinds).length) delete pending[key];
+      if (!Object.keys(entry.kinds).length) dropEntry(entry);
     }
     scheduleRender();
   }
 
   function onWriteFailed(e) {
     var d = (e && e.detail) || {};
-    var key = d.jobKey == null ? null : String(d.jobKey);
-    if (key != null && pending[key]) delete pending[key];
+    var entry = entryFor(d);
+    if (entry) dropEntry(entry);
     scheduleRender();
   }
 

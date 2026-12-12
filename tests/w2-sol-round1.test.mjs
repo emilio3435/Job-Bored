@@ -217,7 +217,207 @@ describe("Sol autopilot-w2-train-B1 · sign-out leaves no role text behind", () 
     inbox.answer(0, { ok: true, message: "Skipped Wayfinder Lead at Quillon Labs." });
     await settle(t);
     assert.deepEqual(leaks(t), []);
-    assert.equal(t.q("[data-morning-card][data-morning-item]"), null, "no inbox card is drawn for a row that is gone");
+    assert.equal(t.q("[data-morning-card][data-morning-item]") === null, true, "no inbox card is drawn for a row that is gone");
     assert.deepEqual(t.announced.slice(before), [], "a late answer from the ended session is not announced");
+  });
+});
+
+/* ------------------------------ B2 ------------------------------ */
+
+/* Two roles of one kind, so a reorder puts each where the other was. */
+function twoApplied(w) {
+  return [
+    { status: "Applied", title: "Alpha Analyst", company: "Acme", link: "https://x.test/a", appliedDate: dayAgo(w, 9), followUpDate: dayAgo(w, 2) },
+    { status: "Applied", title: "Beta Builder", company: "Bolt", link: "https://x.test/b", appliedDate: dayAgo(w, 9), followUpDate: dayAgo(w, 1) },
+  ];
+}
+
+function twoFresh(w) {
+  return [
+    { status: "New", title: "Alpha Analyst", company: "Acme", link: "https://x.test/a", fitScore: 9, dateFoundRaw: dayAgo(w, 0) },
+    { status: "New", title: "Beta Builder", company: "Bolt", link: "https://x.test/b", fitScore: 8, dateFoundRaw: dayAgo(w, 0) },
+  ];
+}
+
+describe("Sol autopilot-w2-train-B2 · a stale Open acts on the role that was drawn", () => {
+  function followUpFor(link, id, title, company) {
+    return inboxItem({ id, kind: "follow-up", roleId: `posting:${link}`, title, company, summary: "Follow up today.", approveLabel: "Done", verbs: ["approve", "skip"], editTab: undefined });
+  }
+
+  for (const writer of [true, false]) {
+    it(`should open A after [A, B] became [B, A] before the repaint (${writer ? "job ref" : "role id, no writer"})`, () => {
+      const inbox = createInboxProvider({ items: [followUpFor("https://x.test/a", "fa", "Alpha Analyst", "Acme")] });
+      const t = mountPage({ rows: twoApplied, inbox, writer });
+      const open = t.q('[data-morning-action="open"][data-morning-item="fa"]');
+      assert.equal(open.closest("[data-morning-card]").getAttribute("data-morning-role"), "0");
+      const [a, b] = t.box.rows;
+      t.reorder([b, a]);
+      open.click();
+      assert.deepEqual(t.opened, ["1"], "the dossier opens A where it sits now, not B at A's old index");
+    });
+  }
+
+  it("should refuse Open, and say why, when the drawn role is no longer in the Pipeline", () => {
+    const inbox = createInboxProvider({ items: [followUpFor("https://x.test/a", "fa", "Alpha Analyst", "Acme")] });
+    const t = mountPage({ rows: twoApplied, inbox, writer: true });
+    const open = t.q('[data-morning-action="open"][data-morning-item="fa"]');
+    t.reorder([t.box.rows[1]]);
+    open.click();
+    t.flush();
+    assert.deepEqual(t.opened, []);
+    assert.match(t.q('[data-morning-item="fa"] [data-morning-status]').textContent, /not in your Pipeline right now/);
+  });
+
+  for (const writer of [true, false]) it(`should send the Brief's Open dossier and Draft cover letter to A after the reorder (${writer ? "job ref" : "row object, no writer"})`, () => {
+    const t = mountPage({ rows: twoFresh, writer });
+    const actions = [];
+    t.document.addEventListener("jb:role:action", (e) => actions.push(plain(e.detail)));
+    const card = t.q('[data-region="dawn"] [data-lead-key="0"]');
+    assert.match(card.textContent, /Alpha Analyst/);
+    const [a, b] = t.box.rows;
+    t.reorder([b, a]);
+    card.querySelector('[data-lead-action="open-dossier"]').click();
+    card.querySelector('[data-lead-action="draft-cover"]').click();
+    assert.deepEqual(t.opened, ["1", "1"]);
+    assert.deepEqual(actions, [{ action: "resume-cover", jobKey: "1" }]);
+  });
+
+  it("should open nothing from the Brief when the drawn role has left the Pipeline", () => {
+    const t = mountPage({ rows: twoFresh, writer: true });
+    const card = t.q('[data-region="dawn"] [data-lead-key="0"]');
+    t.reorder([t.box.rows[1]]);
+    card.querySelector('[data-lead-action="open-dossier"]').click();
+    assert.deepEqual(t.opened, []);
+  });
+});
+
+/* ------------------------------ B3 ------------------------------ */
+
+describe("Sol autopilot-w2-train-B3 · Snooze and Done carry the drawn role", () => {
+  function writes(t) {
+    const out = [];
+    t.document.addEventListener("jb:role:writeback", (e) => out.push({ jobKey: e.detail.jobKey, field: e.detail.field, value: e.detail.value, job: e.detail.jobRef ? e.detail.jobRef.job : null }));
+    return out;
+  }
+
+  for (const writer of [true, false]) it(`should snooze A, not B, when the rows reorder between the draw and the click (${writer ? "job ref" : "row object, no writer"})`, () => {
+    const t = mountPage({ rows: twoApplied, writer });
+    const sent = writes(t);
+    const preset = t.q('[data-region="today"] [data-today-snooze="2"][data-today-key="0"]');
+    assert.ok(preset, "A's snooze preset is drawn");
+    const [a, b] = t.box.rows;
+    t.reorder([b, a]);
+    preset.click();
+    assert.deepEqual(sent.map((s) => [s.jobKey, s.field]), [["1", "followupAt"]]);
+    if (writer) assert.ok(sent[0].job === a, "the write carries A's job ref");
+  });
+
+  it("should land the snooze on A, and leave B's date alone, when the rows reorder during the save", () => {
+    const t = mountPage({ rows: twoApplied, writer: true });
+    const sent = writes(t);
+    const [a, b] = t.box.rows;
+    const bDate = b.followUpDate;
+    t.q('[data-region="today"] [data-today-snooze="2"][data-today-key="0"]').click();
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].jobKey, "0");
+    t.reorder([b, a]);
+    emit(t, "jb:pipeline:rendered");
+    assert.equal(t.q('[data-region="today"] article[data-today-key="0"]').getAttribute("aria-busy") === null, true, "B, now first, is not marked saving");
+    assert.equal(t.q('[data-region="today"] article[data-today-key="1"]').getAttribute("aria-busy"), "true", "A is still saving");
+    emit(t, "jb:write:succeeded", { jobKey: "0", kind: "followupAt" });
+    assert.equal(b.followUpDate, bDate, "B's follow-up date is unchanged");
+    assert.equal(a.followUpDate, sent[0].value, "A took the snoozed date");
+    assert.equal(t.q('[data-region="today"] [aria-busy="true"]') === null, true, "nothing is left saving");
+  });
+
+  it("should mark A done, not B, when the rows reorder between the draw and the click", () => {
+    const t = mountPage({ rows: twoApplied, writer: true });
+    const sent = writes(t);
+    const done = t.q('[data-region="today"] [data-today-action="done"][data-today-key="0"]');
+    assert.ok(done, "A's Done is drawn");
+    const [a, b] = t.box.rows;
+    t.reorder([b, a]);
+    done.click();
+    assert.ok(sent.length >= 1);
+    assert.deepEqual([...new Set(sent.map((s) => s.jobKey))], ["1"]);
+    assert.ok(sent.every((s) => s.job === a));
+  });
+
+  it("should refuse a snooze whose drawn role has left the Pipeline", () => {
+    const t = mountPage({ rows: twoApplied, writer: true });
+    const sent = writes(t);
+    const preset = t.q('[data-region="today"] [data-today-snooze="2"][data-today-key="0"]');
+    t.reorder([t.box.rows[1]]);
+    preset.click();
+    assert.deepEqual(sent, []);
+  });
+});
+
+/* ------------------------------ B4 ------------------------------ */
+
+describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder frees the right card", () => {
+  /* The real transition adapter, fed by the same bus flowing-writes.js
+     listens on, over a planner the test answers. */
+  function withAdapter(t) {
+    const answers = [];
+    t.w.JobBoredPipelineTransitions = {
+      applyTransition: () => new Promise((resolve) => answers.push(resolve)),
+    };
+    vm.runInNewContext(read("pipeline-transition-adapter.js"), t.w, { filename: "pipeline-transition-adapter.js" });
+    const adapter = t.w.JobBoredPipelineTransitionAdapter;
+    adapter.host = {
+      getRow: () => null,
+      patchApi: null,
+      applyLocal: (key, patches) => {
+        const row = t.box.rows[Number(key)];
+        for (const p of patches) if (p.column === "M") row.status = p.value;
+      },
+    };
+    const events = [];
+    t.document.addEventListener("jb:write:succeeded", (e) => events.push(plain({ jobKey: e.detail.jobKey, originalJobKey: e.detail.originalJobKey })));
+    t.document.addEventListener("jb:pipeline:move", (e) => {
+      const d = e.detail;
+      adapter.move({ jobKey: d.jobKey, jobRef: d.jobRef, fromStage: d.fromStage, toStage: d.toStage, source: d.source, handOff: false });
+    });
+    return { answers, events };
+  }
+
+  it("should leave B actionable after A's Start researching settles at a new index", async () => {
+    const t = mountPage({ rows: twoFresh, writer: true });
+    const { answers, events } = withAdapter(t);
+    const [a, b] = t.box.rows;
+    t.q('[data-region="dawn"] [data-lead-key="0"] [data-lead-action="start-research"]').click();
+    t.flush();
+    assert.equal(t.q('[data-region="dawn"] [data-lead-key="0"]').getAttribute("aria-busy"), "true", "A is saving");
+    t.reorder([b, a]);
+    emit(t, "jb:pipeline:rendered");
+    await settle(t);
+    assert.equal(answers.length, 1);
+    answers[0]({ ok: true, fromStage: "new", toStage: "researching", patches: [{ column: "M", value: "Researching" }] });
+    await settle(t);
+    emit(t, "jb:pipeline:rendered");
+    assert.deepEqual(events, [{ jobKey: 1, originalJobKey: "0" }], "the adapter reports A at its new index");
+    assert.equal(a.status, "Researching", "the adapter moved A");
+    assert.equal(b.status, "New", "B is untouched");
+    const bCard = t.q('[data-region="dawn"] [data-lead-key="0"]');
+    assert.match(bCard.textContent, /Beta Builder/);
+    assert.equal(bCard.getAttribute("aria-busy"), null, "B is not left saving");
+    assert.equal(bCard.querySelectorAll("button[disabled]").length, 0, "B's buttons work");
+    assert.equal(t.q('[data-region="dawn"] [aria-busy="true"]') === null, true, "no card is left saving");
+  });
+
+  it("should free A's card and say so when the move fails after a reorder", async () => {
+    const t = mountPage({ rows: twoFresh, writer: true });
+    const [a, b] = t.box.rows;
+    t.q('[data-region="dawn"] [data-lead-key="0"] [data-lead-action="pass"]').click();
+    t.flush();
+    t.reorder([b, a]);
+    emit(t, "jb:write:failed", { jobKey: 1, originalJobKey: "0", kind: "pipeline:move" });
+    emit(t, "jb:pipeline:rendered");
+    assert.equal(t.q('[data-region="dawn"] [aria-busy="true"]') === null, true);
+    const aCard = t.q('[data-region="dawn"] [data-lead-key="1"]');
+    assert.match(aCard.textContent, /Alpha Analyst/);
+    assert.match(aCard.textContent, /That did not save\. Nothing changed\./);
+    assert.doesNotMatch(t.q('[data-region="dawn"] [data-lead-key="0"]').textContent, /did not save/);
   });
 });

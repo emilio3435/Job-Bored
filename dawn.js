@@ -73,7 +73,7 @@
    *  a direct write. Mark expired stays the icon-only affordance. */
   function leadCardActionsHtml(lead) {
     var key = escapeHtml(lead.key || "");
-    var busy = leadPending[String(lead.key)] || null;
+    var busy = leadPending[leadIdOf(lead.key)] || null;
     function move(action, label, cls) {
       var saving = busy && busy.action === action;
       return '  <button type="button" class="' + cls + '" data-lead-action="' + action + '" data-key="' + key + '"' +
@@ -118,11 +118,11 @@
       ? '<div class="brief-lead__sticker" aria-hidden="true"><span class="brief-lead__sticker-num">' + fit + '</span><span class="brief-lead__sticker-suffix">/10</span></div>'
       : '';
     var leadKey = escapeHtml(lead.key || "");
-    var err = leadErrors[String(lead.key)];
+    var err = leadErrors[leadIdOf(lead.key)];
     return [
       '<article class="brief-card brief-lead" data-lead-key="', leadKey, '"',
       ' data-morning-card data-morning-owner="fresh" data-morning-role="', leadKey, '"',
-      leadPending[String(lead.key)] ? ' aria-busy="true"' : '', '>',
+      leadPending[leadIdOf(lead.key)] ? ' aria-busy="true"' : '', '>',
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
@@ -203,11 +203,15 @@
   var FRESH_TITLE = 'Apply while it\u2019s fresh';
   var WEEK_TITLE = 'Your goals this week';
 
-  /* Pass and Start researching, keyed by lead key: { action, status } while
-     the stage move is in flight; the card is busy and offers nothing else. */
+  /* Pass and Start researching, keyed by the role (refId of its job ref),
+     never by its index: { action, sentKey, ref } while the stage move is in
+     flight; that role's card is busy and offers nothing else. Rows can
+     reorder before the move settles, and an index would then mark another
+     role busy for good (Sol B4). The last failure, same key. */
   var leadPending = Object.create(null);
   var leadErrors = Object.create(null);
   var leadRefs = Object.create(null);    // lead key -> job ref captured at render
+  function leadIdOf(key) { return refId(leadRefs[String(key)], key); }
   var leadStages = Object.create(null);  // lead key -> stage when drawn
   var LEAD_MOVES = {
     "start-research": { toStage: "researching", status: "Researching" },
@@ -383,12 +387,23 @@
     return leadRefs[k] || rowRefs[k] || null;
   }
 
+  function loadedRows() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getPipelineJobs === "function" && api.getPipelineJobs()) || []; } catch (_) { return []; }
+  }
+
   /** Where the role drawn at `key` sits now (Sol B2): its captured ref
    *  resolved against the rows loaded now, null when it no longer resolves
    *  to one row. Without a writer there is no ref, and the key stands. */
   function liveKey(key) {
     var ref = drawnRef(key);
-    return ref ? keyOfRef(ref, null) : String(key);
+    if (ref) return keyOfRef(ref, String(key));
+    /* No ref (no writer, or a row the Sheet has not numbered yet): the very
+       row object drawn, wherever it sits now. */
+    var job = drawnJobs[String(key)];
+    if (!job) return String(key);
+    var at = loadedRows().indexOf(job);
+    return at < 0 ? null : String(at);
   }
 
   /* Row identity that survives a refresh: pipeline position is not one
@@ -537,6 +552,7 @@
      (pipeline-transition-adapter.js); Undo replays that transition's own
      rollback, and only while the role is still Passed. */
   var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var drawnJobs = Object.create(null); // rendered lead / let-go key -> row object
   var letGoEntries = [];              // { id, ref, company, status, planned, error }
   var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
   var waitErrors = Object.create(null);
@@ -546,6 +562,12 @@
   }
 
   function captureRowRefs(vm) {
+    var rows = loadedRows();
+    var jobs = Object.create(null);
+    (((vm && vm.letGo && vm.letGo.items) || []).concat((vm && vm.leads) || [])).forEach(function (it) {
+      jobs[String(it.key)] = rows[Number(it.key)] || null;
+    });
+    drawnJobs = jobs;
     var next = Object.create(null);
     var items = (vm && vm.letGo && vm.letGo.items) || [];
     items.forEach(function (it) {
@@ -558,7 +580,7 @@
     var stages = Object.create(null);
     ((vm && vm.leads) || []).forEach(function (lead) {
       var k = String(lead.key);
-      refs[k] = leadRefs[k] && leadPending[k] ? leadRefs[k] : refAt(lead.key);
+      refs[k] = refAt(lead.key);
       stages[k] = lead.stage;
     });
     leadRefs = refs;
@@ -837,6 +859,7 @@
     sessionSeen = null;
     saveArmed = false;
     rowRefs = Object.create(null);
+    drawnJobs = Object.create(null);
     leadRefs = Object.create(null);
     leadStages = Object.create(null);
     leadPending = Object.create(null);
@@ -959,40 +982,58 @@
    *  the write to another row. */
   function moveLead(action, key) {
     var k = String(key);
-    if (leadPending[k]) return;
+    var ref = leadRefs[k] || null;
+    var id = refId(ref, k);
+    if (leadPending[id]) return;
+    /* Sent where the drawn role sits now; its ref rides along. */
+    var sent = liveKey(k);
+    if (sent == null) {
+      scheduleRender();
+      return;
+    }
     var move = LEAD_MOVES[action];
-    leadPending[k] = { action: action, status: move.status };
-    delete leadErrors[k];
+    leadPending[id] = { action: action, sentKey: sent, ref: ref };
+    delete leadErrors[id];
     scheduleRender();
-    var detail = { jobKey: k, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
-    if (leadRefs[k]) detail.jobRef = leadRefs[k];
+    var detail = { jobKey: sent, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
+    if (ref) detail.jobRef = ref;
     try {
       document.dispatchEvent(new CustomEvent("jb:pipeline:move", { detail: detail, bubbles: true, cancelable: true }));
     } catch (_) {
-      delete leadPending[k];
-      leadErrors[k] = "That did not save. Nothing changed.";
+      delete leadPending[id];
+      leadErrors[id] = "That did not save. Nothing changed.";
       scheduleRender();
     }
   }
 
-  /* The move landed: set the local row to what the Sheet now holds so the
-     role leaves the fresh section without waiting for the next full load. */
+  /** The pending move a jb:write:* answer is about. The transition adapter
+   *  reports the role where it sits when the move lands (jobKey) and the key
+   *  it was sent with (originalJobKey); other writers report the sent key. */
+  function pendingMoveFor(d) {
+    var sent = String(d.originalJobKey != null ? d.originalJobKey : d.jobKey);
+    var now = String(d.jobKey);
+    var ids = Object.keys(leadPending).filter(function (id) { return leadPending[id].sentKey === sent; });
+    if (ids.length > 1) {
+      /* Two moves sent under one key (the rows moved between them): the
+         one whose role sits at the answered index now. */
+      var here = ids.filter(function (id) {
+        var ref = leadPending[id].ref;
+        return !!ref && keyOfRef(ref, null) === now;
+      });
+      if (here.length) ids = here;
+    }
+    return ids.length ? ids[0] : null;
+  }
+
+  /* The move settled. The transition adapter has already set the role's
+     local row (wherever it sits now); this page only frees its card. */
   function onLeadMoveSettled(ok, e) {
     var d = (e && e.detail) || {};
     if (d.kind !== "pipeline:move" || d.jobKey == null) return;
-    var k = String(d.jobKey);
-    var entry = leadPending[k];
-    if (!entry) return;
-    delete leadPending[k];
-    if (ok) {
-      var api = root.JobBored;
-      var rows = null;
-      try { rows = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null; } catch (_) { rows = null; }
-      var row = rows && rows[Number(k)];
-      if (row) row.status = entry.status;
-    } else {
-      leadErrors[k] = "That did not save. Nothing changed.";
-    }
+    var id = pendingMoveFor(d);
+    if (id == null) return;
+    delete leadPending[id];
+    if (!ok) leadErrors[id] = "That did not save. Nothing changed.";
     scheduleRender();
   }
   document.addEventListener("jb:write:succeeded", function (e) { onLeadMoveSettled(true, e); });
