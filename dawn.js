@@ -747,8 +747,32 @@
     return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
   }
 
+  /* C-4: cold applications the inbox holds are drawn in Ready, not here.
+     Point there instead of saying nothing is cold above a cold role. */
+  function inboxLetGos() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.inboxCounts !== "function") return 0;
+    try {
+      var n = morning.inboxCounts()["let-go"];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function readyPointerHtml(n) {
+    var morning = root.JobBoredMorning;
+    var text = morning && typeof morning.pointerText === "function"
+      ? morning.pointerText("let-go", n)
+      : n + " in Ready for your approval";
+    return '<p class="brief-letgo__pointer" data-morning-pointer="let-go">' +
+      '<button type="button" class="brief-letgo__jump jb-btn jb-btn--ghost jb-btn--sm" data-morning-jump="ready">' +
+      escapeHtml(text) + '</button></p>';
+  }
+
   function letGoHtml(letGo) {
     var all = (letGo && letGo.items) || [];
+    var inInbox = inboxLetGos();
     var hidden = Object.create(null);
     letGoEntries.forEach(function (e) { hidden[e.id] = true; });
     var items = all.filter(function (it) {
@@ -757,11 +781,14 @@
     });
     var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
     var body;
-    if (!items.length && !letGoEntries.length) {
+    if (!items.length && !letGoEntries.length && inInbox) {
+      body = readyPointerHtml(inInbox);
+    } else if (!items.length && !letGoEntries.length) {
       body = '<p class="brief-letgo__empty">Nothing to let go. No application has sat ' +
         escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + '+ days without a reply, a contact or a follow-up date.</p>';
     } else {
-      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
+      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("") +
+        (inInbox ? readyPointerHtml(inInbox) : "");
     }
     var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
     return [
@@ -1077,7 +1104,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more", "data-morning-jump"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;

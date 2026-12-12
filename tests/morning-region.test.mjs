@@ -437,8 +437,10 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const jump = t.morning.querySelector('.morning-head [data-morning-jump="ready"]');
     assert.equal(jump.textContent, "1 ready for approval");
     assert.match(card.textContent, /Approve moves this role to Researching\. Nothing is sent\./);
-    t.q('[data-morning-action="open"][data-morning-item="item-1"]').click();
-    assert.deepEqual(t.opened, ["2"]);
+    /* W2-S5: the item lists edit, so the card offers Edit (through act(),
+       tests/morning-inbox.test.mjs) instead of a plain Open. */
+    assert.ok(t.q('[data-morning-action="edit"][data-morning-item="item-1"]'));
+    assert.equal(t.q('[data-morning-action="open"][data-morning-item="item-1"]'), null);
   });
 
   it("should refuse to open an item that matches no loaded row, and say why", () => {
@@ -447,7 +449,7 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const t = mountPage({ rows: seededRows(env.window), inbox: provider(state), roleIdFor });
     const card = t.q('[data-morning-item="gone"][data-morning-card]');
     assert.equal(card.getAttribute("data-morning-role"), "");
-    assert.equal(card.querySelector('[data-morning-action="open"]').disabled, true);
+    assert.equal(card.querySelector('[data-morning-action="edit"]').disabled, true);
     assert.match(card.textContent, /This role is not in your Pipeline right now\./);
     assert.deepEqual({ ...t.w.JobBoredMorning.readyKeys() }, {}, "an unmatched item owns no row");
   });
