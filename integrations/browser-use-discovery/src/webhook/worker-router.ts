@@ -95,9 +95,11 @@ export const WORKER_POST_ROUTES: Readonly<
 const RUN_CANCEL_PATH = /^\/runs\/([^/]+)\/cancel$/;
 const RUN_RETRY_WRITE_PATH = /^\/runs\/([^/]+)\/retry-write$/;
 
-function publicRunStatus(status: DiscoveryRunStatusPayload | null): Omit<DiscoveryRunStatusPayload, "selectedLeads"> | null {
+function publicRunStatus(
+  status: DiscoveryRunStatusPayload | null,
+): Omit<DiscoveryRunStatusPayload, "selectedLeads" | "appendedRows"> | null {
   if (!status) return null;
-  const { selectedLeads: _privateLeads, ...publicStatus } = status;
+  const { selectedLeads: _privateLeads, appendedRows: _privateRows, ...publicStatus } = status;
   return publicStatus;
 }
 
@@ -752,7 +754,7 @@ async function handleRunRetryWrite(
   }
   retryingWrites.add(runId);
   try {
-    const writeResult = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
+    const { appendedRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
     const warnings = current.warnings.filter((entry) => !entry.startsWith("Sheet write failed during"));
     warnings.push(...writeResult.warnings);
     const status = warnings.length ? "partial" : "completed";
@@ -767,6 +769,8 @@ async function handleRunRetryWrite(
       selectedLeads: undefined,
       warnings,
       writeResult,
+      // Nightly search r4: the rows the retried write appended.
+      appendedRows: appendedRows?.length ? appendedRows : undefined,
       ...(current.lifecycle ? { lifecycle: { ...current.lifecycle, state: status, completedAt: updatedAt } } : {}),
       ...(current.runStats?.funnel ? { runStats: {
         ...current.runStats,

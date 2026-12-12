@@ -28,6 +28,7 @@ import {
 import {
   DISCOVERY_WEBHOOK_EVENT,
   DISCOVERY_WEBHOOK_SCHEMA_VERSION,
+  PIPELINE_APPENDED_ROWS_CAP,
   type DiscoveryRunStatusPayload,
   type StoredWorkerConfig,
 } from "../contracts.ts";
@@ -280,6 +281,24 @@ export function runStatusContractFields(status: DiscoveryRunStatusPayload): Reco
     fields.kind = "nightly";
     fields.night = night;
     if (isGoogleAccessRejected(status)) fields.message = GOOGLE_SIGN_IN_EXPIRED_MESSAGE;
+    // r4: a finished nightly run reports the rows its write appended, as
+    // sent to the Sheet and in append order. A failed run reports none.
+    if (fields.state === "done") {
+      fields.writtenRows = (status.appendedRows || [])
+        .slice(0, PIPELINE_APPENDED_ROWS_CAP)
+        .map((row) => ({
+          title: row.title,
+          company: row.company,
+          link: row.link,
+          location: row.location,
+          source: row.source,
+          salary: row.salary,
+          fitScore: typeof row.fitScore === "number" && Number.isFinite(row.fitScore) ? row.fitScore : null,
+          status: row.status,
+          dateFound: row.dateFound,
+          summary: row.summary,
+        }));
+    }
   }
   return fields;
 }

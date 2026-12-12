@@ -1,8 +1,10 @@
 import type { WorkerRuntimeConfig } from "../config.ts";
 import {
   DEFAULT_BLACKLIST_SHEET_NAME,
+  PIPELINE_APPENDED_ROWS_CAP,
   PIPELINE_HEADER_ROW,
   type NormalizedLead,
+  type PipelineAppendedRow,
   type PipelineSkippedLink,
   type PipelineWriteResult,
 } from "../contracts.ts";
@@ -196,6 +198,24 @@ function rememberExistingIdentity(
   if (identity.semanticKey && !existingBySemantic.has(identity.semanticKey)) {
     existingBySemantic.set(identity.semanticKey, existing);
   }
+}
+
+/** Nightly search r4: an appended row as the run reports it (cell values as sent). */
+function toAppendedRow(row: string[], summary: string): PipelineAppendedRow {
+  const fit = row[PIPELINE_COL.fitScore] || "";
+  const fitScore = fit ? Number(fit) : NaN;
+  return {
+    title: row[PIPELINE_COL.title] || "",
+    company: row[PIPELINE_COL.company] || "",
+    link: row[PIPELINE_COL.link] || "",
+    location: row[PIPELINE_COL.location] || "",
+    source: row[PIPELINE_COL.source] || "",
+    salary: row[PIPELINE_COL.salary] || "",
+    fitScore: Number.isFinite(fitScore) ? fitScore : null,
+    status: row[PIPELINE_COL.status] || "",
+    dateFound: row[PIPELINE_COL.dateFound] || "",
+    summary,
+  };
 }
 
 function clampScore(score: number | null): string {
@@ -863,6 +883,7 @@ export function createPipelineWriter(
     }));
     let updatedLinks: string[] = [];
     let appendedLinks: string[] = [];
+    let appendedRows: PipelineAppendedRow[] = [];
     let skippedDuplicates = deduped.skippedDuplicates;
     const warnings: string[] = existingDuplicateCount
       ? [
@@ -1136,6 +1157,11 @@ export function createPipelineWriter(
         if (response.ok) {
           appended = appends.length;
           appendedLinks = appends.map((row) => row[PIPELINE_COL.link]);
+          // The AD cell holds the summary text (the leading apostrophe is
+          // only the literal-text marker) when AD was part of this append.
+          appendedRows = appends
+            .slice(0, PIPELINE_APPENDED_ROWS_CAP)
+            .map((row) => toAppendedRow(row, summaryOn ? summaryByLink.get(row[PIPELINE_COL.link]) || "" : ""));
           break;
         }
         const body = (await response.text().catch(() => "")).slice(0, 2048);
@@ -1175,6 +1201,7 @@ export function createPipelineWriter(
       warnings,
       writtenLinks: [...updatedLinks, ...appendedLinks],
       skippedLinks,
+      ...(appendedRows.length ? { appendedRows } : {}),
     };
     if (updateError) {
       throw new SheetWriteError({

@@ -20,6 +20,8 @@ import type {
   StoredWorkerConfig,
 } from "../../src/contracts.ts";
 import { createPipelineWriter } from "../../src/sheets/pipeline-writer.ts";
+import { PIPELINE_COL } from "../../src/sheets/sheets-client.ts";
+import { HEADER, createFakeSheets, lead as fakeLead, pipelineRow } from "../sheets/fake-sheets.ts";
 import { createDiscoveryRunStatusStore } from "../../src/state/run-status-store.ts";
 import {
   createDiscoveryRunAdmission,
@@ -105,6 +107,8 @@ async function boot(options: {
   appToken?: () => string;
   stored?: Partial<StoredWorkerConfig>;
   asyncAckByDefault?: boolean;
+  /** Builds the per-request Sheets writer (default: a stub that writes nothing). */
+  writerFor?: (config: Record<string, unknown>) => { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
 } = {}): Promise<Rig> {
   const stateDir = options.stateDir || mkdtempSync(join(tmpdir(), "nightly-runs-"));
   const logs: string[] = [];
@@ -168,6 +172,7 @@ async function boot(options: {
       runDependencies: runDependencies as never,
       createPipelineWriterForRequest: (config) => {
         writerConfigs.push(config as unknown as Record<string, unknown>);
+        if (options.writerFor) return options.writerFor(config as unknown as Record<string, unknown>);
         return { write: async () => ({ sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [] }) };
       },
       async runDiscovery(request, trigger, deps) {
@@ -756,5 +761,210 @@ test("nightly: without a nightly handler POST /runs keeps its 405", async () => 
     assert.equal(response.status, 405);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+// ---------------------------------------------------------------- r4: writtenRows
+
+/** A run whose search hands `leads` to the real request-scoped Pipeline writer over a fake Sheet. */
+async function bootWithRealWriter(leads: NormalizedLead[], existingRows: string[][] = []) {
+  const sheet = createFakeSheets({ Pipeline: [HEADER, ...existingRows] });
+  const rig = await boot({
+    writerFor: (config) =>
+      createPipelineWriter(config as never, {
+        fetchImpl: sheet.fetchImpl,
+        requestScopedGoogleAccessToken: true,
+        retries: 0,
+        retryBaseMs: 1,
+        now: () => new Date("2026-12-14T07:30:00.000Z"),
+      }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      const writeResult = await writer.write(ctx.request.sheetId, leads);
+      return successResult(ctx, writeResult, leads.length);
+    },
+  });
+  return { rig, sheet };
+}
+
+function sheetLead(n: number, extra: Record<string, unknown> = {}): NormalizedLead {
+  return fakeLead({
+    title: `Engineer ${n}`, company: `Co ${n}`, location: n % 2 ? "Remote" : "Austin, TX",
+    url: `https://boards.greenhouse.io/co${n}/jobs/${n}`, compensationText: n === 2 ? "$150,000–$180,000" : "",
+    fitScore: n === 3 ? null : 6 + (n % 4), ...extra,
+  });
+}
+
+function toRow(n: number) {
+  return {
+    title: `Engineer ${n}`, company: "Acme", link: `https://example.com/jobs/${n}`, location: "Remote",
+    source: "Greenhouse", salary: "", fitScore: 7, status: "New", dateFound: "2026-12-14", summary: "",
+  };
+}
+
+test("r4: a nightly run that appended N rows returns exactly those N rows, in append order, as written", async () => {
+  // Lead 2 is already in the Sheet: deduped, so it must not be reported.
+  const existing = pipelineRow({ title: "Engineer 2", company: "Co 2", link: "https://boards.greenhouse.io/co2/jobs/2" });
+  const leads = [sheetLead(1, { summary: "Own the billing API." }), sheetLead(2), sheetLead(3), sheetLead(4)];
+  const { rig, sheet } = await bootWithRealWriter(leads, [existing]);
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.body.state, "done");
+    const writtenRows = got.body.writtenRows as Array<Record<string, unknown>>;
+    assert.equal(got.body.written, 3);
+    assert.equal(writtenRows.length, 3, "only the rows the writer appended");
+    const appendedSheetRows = sheet.tabs.get("Pipeline")!.slice(2);
+    assert.equal(appendedSheetRows.length, 3);
+    writtenRows.forEach((row, i) => {
+      const cells = appendedSheetRows[i];
+      assert.deepEqual(Object.keys(row), [
+        "title", "company", "link", "location", "source", "salary", "fitScore", "status", "dateFound", "summary",
+      ]);
+      assert.equal(row.title, cells[PIPELINE_COL.title]);
+      assert.equal(row.company, cells[PIPELINE_COL.company]);
+      assert.equal(row.link, cells[PIPELINE_COL.link]);
+      assert.equal(row.location, cells[PIPELINE_COL.location]);
+      assert.equal(row.source, cells[PIPELINE_COL.source]);
+      assert.equal(row.salary, cells[PIPELINE_COL.salary]);
+      assert.equal(row.status, cells[PIPELINE_COL.status]);
+      assert.equal(row.dateFound, cells[PIPELINE_COL.dateFound]);
+      assert.equal(row.fitScore, cells[PIPELINE_COL.fitScore] ? Number(cells[PIPELINE_COL.fitScore]) : null);
+      for (const key of ["title", "company", "link", "location", "source", "salary", "status", "dateFound", "summary"]) {
+        assert.equal(typeof row[key], "string", key);
+      }
+    });
+    assert.deepEqual(writtenRows.map((row) => row.title), ["Engineer 1", "Engineer 3", "Engineer 4"]);
+    assert.equal(writtenRows[0].summary, "Own the billing API.", "AD text as stored (no literal-text apostrophe)");
+    assert.equal(writtenRows[1].summary, "");
+    assert.equal(writtenRows[1].fitScore, null, "no fit score is null");
+    assert.equal(writtenRows[0].fitScore, 7);
+    assert.equal(writtenRows[0].status, "New");
+    assert.equal(writtenRows[0].source, "Greenhouse");
+    // The rows are private to the record: no public writeResult copy, and the
+    // list payload does not grow.
+    assert.equal((got.body.writeResult as Record<string, unknown>).appendedRows, undefined);
+    assert.equal(got.body.appendedRows, undefined);
+    const list = await rig.send("/runs");
+    assert.equal(JSON.stringify(list.body).includes("Own the billing API."), false);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("r4: a failed nightly run returns no writtenRows", async () => {
+  const rig = await boot({
+    // Rows landed, then the write failed: the run is failed, so none are reported.
+    script: async (ctx) => successResult(ctx, {
+      appended: 2,
+      appendedRows: [toRow(1), toRow(2)],
+      writeError: { phase: "update", message: "Sheet write failed during update phase: HTTP 500", httpStatus: 500 },
+    } as never),
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.writtenRows, undefined);
+  } finally {
+    await rig.close();
+  }
+  const thrown = await boot({ script: async () => { throw new Error("search failed"); } });
+  try {
+    const started = await thrown.post(nightlyBody());
+    await thrown.waitForTerminal(String(started.body.runId));
+    const got = await thrown.send(`/runs/${started.body.runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.writtenRows, undefined);
+  } finally {
+    await thrown.close();
+  }
+});
+
+test("r4: writtenRows holds at most 200 rows, the first 200 appended", async () => {
+  const leads = Array.from({ length: 205 }, (_, i) => sheetLead(i + 1));
+  const { rig, sheet } = await bootWithRealWriter(leads);
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.body.written, 205);
+    assert.equal(sheet.tabs.get("Pipeline")!.length, 206);
+    const writtenRows = got.body.writtenRows as Array<Record<string, unknown>>;
+    assert.equal(writtenRows.length, 200);
+    assert.equal(writtenRows[0].title, "Engineer 1");
+    assert.equal(writtenRows[199].title, "Engineer 200");
+    for (const name of readdirSync(rig.stateDir).filter((file) => file.endsWith(".json"))) {
+      const record = JSON.parse(readFileSync(join(rig.stateDir, name), "utf8"));
+      assert.ok((record.status.appendedRows || []).length <= 200, "the run record keeps a capped copy");
+    }
+  } finally {
+    await rig.close();
+  }
+});
+
+test("r4: writtenRows carries no token, contact or other private field; a manual run never gets it", async () => {
+  const leads = [sheetLead(1, { contact: "recruiter@example.com", notes: "private note" }), sheetLead(2)];
+  const { rig } = await bootWithRealWriter(leads);
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    const text = JSON.stringify(got.body);
+    for (const secret of [GOOGLE_TOKEN, APP_TOKEN, "recruiter@example.com", "private note", "discovery says fit", "tp from discovery"]) {
+      assert.equal(text.includes(secret), false, secret);
+    }
+    assert.equal((got.body.writtenRows as unknown[]).length, 2);
+    for (const name of readdirSync(rig.stateDir).filter((file) => file.endsWith(".json"))) {
+      assert.equal(readFileSync(join(rig.stateDir, name), "utf8").includes(GOOGLE_TOKEN), false);
+    }
+
+    const manual = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: {
+        event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "manual-r4",
+        requestedAt: new Date().toISOString(), discoveryProfile: { targetRoles: "Engineer" },
+        googleAccessToken: "manual-token",
+      },
+    });
+    await rig.waitForTerminal(String(manual.body.runId));
+    const manualGot = await rig.send(`/runs/${manual.body.runId}`);
+    assert.equal(manualGot.body.written, 0, "the fake Sheet already holds these links");
+    assert.equal(manualGot.body.writtenRows, undefined, "the dashboard's GET payload does not grow");
+    assert.equal(manualGot.body.appendedRows, undefined);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("r4: a manual run's completed_sync outcome and its replay omit the private rows", async () => {
+  const rig = await boot({
+    asyncAckByDefault: false,
+    script: async (ctx) => successResult(ctx, { appended: 1, appendedRows: [toRow(1)] } as never),
+  });
+  const body = {
+    event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "manual-sync",
+    requestedAt: "2026-12-14T08:00:00.000Z", idempotencyKey: "sync-1",
+    discoveryProfile: { targetRoles: "Engineer" }, googleAccessToken: "manual-token",
+  };
+  try {
+    const manual = await rig.send("/webhook", { method: "POST", headers: { "x-discovery-secret": SECRET }, body });
+    assert.equal(manual.status, 200);
+    assert.equal(manual.body.kind, "completed_sync");
+    const outcome = manual.body.outcome as Record<string, unknown>;
+    assert.equal(outcome.appendedRows, undefined);
+    assert.equal((outcome.writeResult as Record<string, unknown>).appendedRows, undefined);
+    const replay = await rig.send("/webhook", { method: "POST", headers: { "x-discovery-secret": SECRET }, body });
+    assert.equal(replay.body.kind, "completed_sync");
+    assert.equal((replay.body.outcome as Record<string, unknown>).appendedRows, undefined);
+  } finally {
+    await rig.close();
   }
 });

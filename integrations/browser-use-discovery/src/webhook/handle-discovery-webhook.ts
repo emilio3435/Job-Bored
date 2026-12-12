@@ -358,7 +358,7 @@ export async function handleDiscoveryWebhook(
     if (derivedRunId && runId === derivedRunId) {
       const existing = dependencies.runStatusStore?.get(runId);
       if (existing) {
-        const { selectedLeads: _selectedLeads, ...publicStatus } = existing;
+        const { selectedLeads: _selectedLeads, appendedRows: _appendedRows, ...publicStatus } = existing;
         dependencies.log?.("discovery.request.duplicate_delivery_ignored", {
           runId,
           mode: runMode,
@@ -467,7 +467,7 @@ export async function handleDiscoveryWebhook(
         runId,
         message: completedStatus.message,
         statusPath,
-        outcome: completedStatus,
+        outcome: (({ appendedRows: _appendedRows, ...publicStatus }) => publicStatus)(completedStatus),
       } satisfies DiscoveryWebhookAck);
     } catch (error) {
       const failedStatus = buildFailedRunStatus(
