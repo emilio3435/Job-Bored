@@ -10,10 +10,14 @@ directories:
   output: dist
   buildResources: build
 
-# The Electron app itself: main process modules only.
+# The Electron app itself: main process modules, the window's preload
+# (CommonJS: a sandboxed preload cannot be an ES module) and the static
+# "Starting JobBored…" page.
 files:
   - package.json
   - "*.mjs"
+  - "*.cjs"
+  - starting.html
   - "!test/**"
   - "!scripts/**"
   - "!app-bundle/**"
@@ -53,9 +57,6 @@ mac:
   gatekeeperAssess: false
   entitlements: entitlements.mac.plist
   entitlementsInherit: entitlements.mac.plist
-  # Menu-bar only: no Dock icon.
-  extendInfo:
-    LSUIElement: true
   # app-bundle is identical JS in both slices; no Mach-O inside to lipo.
   x64ArchFiles: "Contents/Resources/app-bundle/**"
 

@@ -1,10 +1,11 @@
 /**
- * JobBored for Mac: a menu-bar app that runs JobBored's three servers from
- * its own read-only bundle and opens the dashboard at http://localhost:8080/.
- *
- * No windows. The tray shows each server's state; jobbored:// links (from
- * the hosted page's Open JobBored button) go through protocol.mjs and reach
- * nothing but shell.openExternal with a constant URL.
+ * JobBored for Mac: runs JobBored's three servers from its own read-only
+ * bundle and shows the dashboard at http://localhost:8080/ in its own window
+ * (W3-S2). It is in the Dock like any Mac app: closing the window hides it
+ * (overnight work keeps running), the Dock icon brings it back, Quit stops
+ * the servers. The tray is status only. jobbored:// links (from the hosted
+ * page's Open JobBored button) go through protocol.mjs and only ever load a
+ * constant URL into the window.
  *
  * It opens only its own servers (W3-S1): each echoes this build's
  * fingerprint, and any other JobBored or app on a port is named in a dialog
@@ -14,21 +15,27 @@
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
  */
 
-import { app, dialog, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from "electron";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildMenuTemplate } from "./app-menu.mjs";
 import {
+  WINDOW_PROBE,
   childBaseEnv,
   evaluateSmoke,
+  evaluateWindow,
   isSmokeMode,
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
 import { QUIT, blockingProblem, conflictDialog, pingIsOurs } from "./conflict-flow.mjs";
 import { readBuildFingerprint } from "./identity.mjs";
+import { registerIpc } from "./ipc.mjs";
+import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch-policy.mjs";
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
@@ -36,10 +43,21 @@ import { createHoldGate, holdFailures, resolveSmokeHold, smokeHoldChildEnv, smok
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
+import { createExternalOpener, createMainWindow, lockContents } from "./window.mjs";
+import { restoreBounds } from "./window-state.mjs";
 
 const DESKTOP_DIR = dirname(fileURLToPath(import.meta.url));
+const PRELOAD = join(DESKTOP_DIR, "preload.cjs");
+const STARTING_PAGE = join(DESKTOP_DIR, "starting.html");
 const smoke = isSmokeMode(process.env);
 const launchGate = createLaunchGate();
+/** The origin the window may show: the live dashboard, or the smoke run's. */
+let appOrigin = new URL(DASHBOARD_URL).origin;
+
+/* A smoke run must leave nothing in the owner's Library: Chromium writes
+   its profile under userData, which has to move before 'ready'. */
+const smokeUserData = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-userdata-")) : null;
+if (smokeUserData) app.setPath("userData", smokeUserData);
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -51,8 +69,13 @@ let updater = null;
 let tray = null;
 /** @type {ReturnType<typeof createLogSink> | null} */
 let logs = null;
+/** @type {BrowserWindow | null} */
+let mainWindow = null;
 /** @type {string | null} */
 let pendingTarget = null;
+/* Someone asked for the window (Dock click, second launch) before startup
+   created it: startup shows it even after a quiet login start. */
+let showRequested = false;
 let quitting = false;
 let ready = false;
 /* True once startup has opened (or deliberately not opened) its one target.
@@ -60,6 +83,8 @@ let ready = false;
    launch never opens two tabs. */
 let startupSettled = false;
 let lockLost = false;
+/** Per launch, in memory only: the API child requires it on the nightly claim. */
+const autopilotToken = randomBytes(32).toString("base64url");
 
 const log = (/** @type {string} */ line) => logs?.event(line);
 
@@ -81,7 +106,8 @@ function handleDeepLink(raw) {
     pendingTarget = parsed.target;
     return;
   }
-  void openTarget(parsed.target);
+  showWindow();
+  void openTarget(parsed.target).catch((err) => log(`open failed: ${err.message}`));
 }
 
 app.on("open-url", (event, url) => {
@@ -97,24 +123,121 @@ if (!smoke) {
     app.on("second-instance", (_event, argv) => {
       const link = argv.find((arg) => typeof arg === "string" && arg.startsWith("jobbored:"));
       if (link) handleDeepLink(link);
-      else openDashboardOnRequest();
+      else showWindow();
     });
-    /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG) with
-       'activate', not a second instance. It also fires for the launch itself,
-       which startup already handles, so it only acts once startup settled. */
-    app.on("activate", () => {
-      if (startupSettled) void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
-    });
+    /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG, a
+       Dock click) with 'activate', not a second instance. */
+    app.on("activate", () => showWindow());
   }
 }
 
-/** The person asked for JobBored (a second launch): open it, or have startup open it. */
-function openDashboardOnRequest() {
-  if (!startupSettled) {
-    pendingTarget = pendingTarget || DASHBOARD_URL;
+/**
+ * The owner asked for JobBored: show and focus the window, recreate it if
+ * it was destroyed, or have startup show it.
+ */
+function showWindow() {
+  const decision = showDecision({ startupSettled, hasWindow: Boolean(mainWindow && !mainWindow.isDestroyed()) });
+  if (decision === "queue") {
+    showRequested = true;
     return;
   }
-  void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
+  if (decision === "create") {
+    openMainWindow({ show: true });
+    void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
+    return;
+  }
+  const win = /** @type {BrowserWindow} */ (mainWindow);
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+}
+
+/** Opens a link in the system browser; the one place that does (rate-limited). */
+const openExternal = createExternalOpener(shell, appOrigin, log);
+
+/** Help menu and the sign-in interim: the dashboard in the owner's browser. */
+function openInBrowser() {
+  openExternal(DASHBOARD_URL);
+}
+
+/** What the bridge tells the page about this app (preload.cjs). */
+function bridgeInfo(/** @type {string} */ build) {
+  return {
+    appOrigin,
+    version: app.getVersion(),
+    build,
+    platform: "mac",
+    googleClientId: null,
+    // Sign-in in the window is W3-S3; until then the page sends it to the browser.
+    capabilities: { googleSignIn: false, handoff: false },
+  };
+}
+
+/** @param {string} stateFile */
+function savedBounds(stateFile) {
+  try {
+    return restoreBounds(readState(stateFile).windowBounds, screen.getAllDisplays().map((d) => d.workArea));
+  } catch {
+    return null;
+  }
+}
+
+/** @type {string} */
+let appStateFile = "";
+/** @type {ReturnType<typeof setTimeout> | null} */
+let boundsTimer = null;
+
+function saveBounds() {
+  if (!mainWindow || mainWindow.isDestroyed() || !appStateFile) return;
+  if (mainWindow.isFullScreen() || mainWindow.isMinimized()) return;
+  writeState(appStateFile, { ...readState(appStateFile), windowBounds: mainWindow.getBounds() });
+}
+
+/**
+ * Creates the one window, showing "Starting JobBored…" until the servers
+ * prove they are this build's.
+ * @param {{ show: boolean }} options
+ */
+function openMainWindow({ show }) {
+  /** @type {BrowserWindow} */
+  const win = createMainWindow({
+    BrowserWindow,
+    appOrigin,
+    bounds: appStateFile ? savedBounds(appStateFile) : null,
+    smoke: false,
+    isPackaged: app.isPackaged,
+    info: bridgeInfo(supervisor?.desktopBuild ?? ""),
+    preloadPath: PRELOAD,
+    openExternal,
+    log,
+  });
+  mainWindow = win;
+  if (show) win.once("ready-to-show", () => win.show());
+  win.on("close", (event) => {
+    saveBounds();
+    if (closeDecision({ quitting }) === "hide") {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  for (const name of /** @type {const} */ (["resize", "move"])) {
+    win.on(/** @type {any} */ (name), () => {
+      if (boundsTimer) clearTimeout(boundsTimer);
+      boundsTimer = setTimeout(saveBounds, 1_000);
+    });
+  }
+  win.on("closed", () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+  void win.loadFile(STARTING_PAGE).catch((err) => log(`starting page failed: ${err.message}`));
+  return win;
+}
+
+/** Back to "Starting JobBored…" while something blocks the app's own servers. */
+function showStarting() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.webContents.getURL().startsWith("file:")) return;
+  void mainWindow.loadFile(STARTING_PAGE).catch((err) => log(`starting page failed: ${err.message}`));
 }
 
 // ---- helpers ---------------------------------------------------------------
@@ -207,14 +330,18 @@ async function dashboardIsOurs() {
   }
 }
 
-/** @param {string} target a constant from protocol.mjs */
+/**
+ * Loads a constant target into the window. Every load goes through here:
+ * the monitor runs every 15 s and another copy could have taken the port
+ * since, so the fingerprint is checked right before each loadURL.
+ * @param {string} target a constant from protocol.mjs
+ */
 async function openTarget(target) {
   if (supervisorReady) await supervisorReady;
   if (!(await resolveBlockers())) return;
-  /* The monitor runs every 15 s; another copy could have taken the port
-     since. Check the fingerprint right before showing anything. */
   if (!(await dashboardIsOurs())) {
     log("dashboard did not answer with this build's fingerprint; checking again");
+    showStarting();
     await supervisor?.checkNow();
     if (!(await resolveBlockers())) return;
     if (!(await dashboardIsOurs())) {
@@ -222,7 +349,8 @@ async function openTarget(target) {
       return;
     }
   }
-  await shell.openExternal(target);
+  if (!mainWindow || mainWindow.isDestroyed()) openMainWindow({ show: false });
+  await /** @type {BrowserWindow} */ (mainWindow).loadURL(target);
 }
 
 const STATE_TEXT = /** @type {Record<string, string>} */ ({
@@ -240,7 +368,12 @@ const STATE_TEXT = /** @type {Record<string, string>} */ ({
 function onSupervisorChange() {
   refreshTray();
   if (!startupSettled || quitting || conflictWarning || !supervisor) return;
-  if (blockingProblem(supervisor.snapshot())) void resolveBlockers();
+  if (!blockingProblem(supervisor.snapshot())) return;
+  // The window must not keep showing a page from a server that is not ours.
+  showStarting();
+  void resolveBlockers().then((ok) => {
+    if (ok) return openTarget(DASHBOARD_URL);
+  }).catch((err) => log(`conflict flow failed: ${err.message}`));
 }
 
 function refreshTray() {
@@ -265,7 +398,7 @@ function refreshTray() {
           click: () => updater?.check(),
         };
   const menu = Menu.buildFromTemplate([
-    { label: "Open JobBored", click: () => void openTarget(DASHBOARD_URL) },
+    { label: "Show JobBored", click: () => showWindow() },
     { type: "separator" },
     ...statusItems,
     { label: "Restart services", click: () => void supervisor?.restart() },
@@ -275,7 +408,10 @@ function refreshTray() {
       label: "Start at login",
       type: "checkbox",
       checked: app.getLoginItemSettings().openAtLogin,
-      click: (item) => app.setLoginItemSettings({ openAtLogin: item.checked }),
+      click: (item) => {
+        app.setLoginItemSettings({ openAtLogin: item.checked });
+        refreshAppMenu();
+      },
     },
     updateItem,
     { type: "separator" },
@@ -284,6 +420,36 @@ function refreshTray() {
   tray.setContextMenu(menu);
   const bad = SERVICE_NAMES.some((n) => snap[n].state === "conflict" || snap[n].state === "failed");
   tray.setToolTip(bad ? "JobBored — needs attention" : "JobBored");
+  refreshAppMenu();
+}
+
+function refreshAppMenu() {
+  const update = updater?.state;
+  const template = buildMenuTemplate({
+    isPackaged: app.isPackaged,
+    openAtLogin: app.getLoginItemSettings().openAtLogin,
+    update:
+      update?.state === "ready"
+        ? { label: `Restart to Update${update.version ? ` (${update.version})` : ""}`, enabled: true, ready: true }
+        : {
+            label: updateMenuLabel(update),
+            enabled: Boolean(updater?.enabled) && update?.state !== "checking" && update?.state !== "downloading",
+            ready: false,
+          },
+    actions: {
+      checkForUpdates: () => updater?.check(),
+      installUpdate: () => void installUpdate(),
+      setOpenAtLogin: (on) => {
+        app.setLoginItemSettings({ openAtLogin: on });
+        refreshTray();
+      },
+      reload: () => void openTarget(DASHBOARD_URL).catch((err) => log(`reload failed: ${err.message}`)),
+      showLogs: () => void shell.openPath(logs?.path("desktop.log") ?? ""),
+      openInBrowser,
+      restartServices: () => void supervisor?.restart(),
+    },
+  });
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 async function installUpdate() {
@@ -357,12 +523,12 @@ async function runApp() {
   appHome = home;
   logs = createLogSink(join(home, ".jobbored", "logs"));
   log(`JobBored ${app.getVersion()} starting (${app.isPackaged ? "packaged" : "unpackaged"})`);
-  app.dock?.hide();
 
   if (app.isPackaged) app.setAsDefaultProtocolClient("jobbored");
   else log("unpackaged run: not registering jobbored:// (the packaged app's Info.plist does)");
 
   const stateFile = join(home, ".jobbored", "desktop", "app-state.json");
+  appStateFile = stateFile;
   if (!(await firstRunOffers(home, stateFile))) return;
 
   const appRoot = resolveAppRoot({
@@ -392,6 +558,8 @@ async function runApp() {
     execPath: process.execPath,
     desktopVersion: app.getVersion(),
     desktopBuild,
+    desktopWindow: true,
+    autopilotToken,
     ports: DEFAULT_PORTS,
     runtimeEnv: await loadRuntimeEnv(appRoot),
     baseEnv: childBaseEnv(process.env, tmp),
@@ -399,6 +567,15 @@ async function runApp() {
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
   });
+  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(desktopBuild), openInBrowser, log });
+
+  /* A login-item start (or a relaunch that asked to stay hidden) keeps the
+     window hidden with the Dock icon present (S-11); everything else shows
+     "Starting JobBored…" at once. */
+  const relaunchHidden = readState(stateFile).relaunchHidden === true;
+  if (relaunchHidden) writeState(stateFile, { ...readState(stateFile), relaunchHidden: false });
+  const quietStart = openedAtLogin() || relaunchHidden;
+  openMainWindow({ show: !quietStart });
   refreshTray();
 
   if (!app.isPackaged) {
@@ -412,16 +589,16 @@ async function runApp() {
   supervisorReady = supervisor.start().catch((err) => log(`supervisor start failed: ${err.message}`));
   ready = true;
   await supervisorReady;
-  /* Startup opens exactly one target: a deep link or second launch that
-     arrived meanwhile, else the dashboard. A menu-bar app has no window, so
-     opening it used to look like nothing happened; a login-item start stays
-     quiet in the menu bar. */
-  const target = pendingTarget || (openedAtLogin() ? null : DASHBOARD_URL);
+  /* Startup loads exactly one target: a deep link that arrived meanwhile,
+     else the dashboard. A quiet start loads it too, hidden, so a later Dock
+     click shows a ready page. A blocker is named either way: JobBored
+     cannot do its work. */
+  const plan = startupPlan({ pendingTarget, showRequested, openedAtLogin: quietStart, relaunchHidden: false });
   pendingTarget = null;
+  showRequested = false;
   startupSettled = true;
-  if (target) await openTarget(target).catch((err) => log(`open failed: ${err.message}`));
-  // A quiet login start still names a blocker: JobBored cannot do its work.
-  else await resolveBlockers().catch((err) => log(`conflict flow failed: ${err.message}`));
+  if (plan.show) showWindow();
+  await openTarget(plan.target).catch((err) => log(`open failed: ${err.message}`));
 }
 
 /** True when macOS started the app as a login item (Electron 44: macOS only). */
@@ -447,8 +624,55 @@ function isPortFree(port) {
 /** Set only in hold mode; before-quit routes a quit through it (W4-S1). @type {ReturnType<typeof createHoldGate> | null} */
 let smokeHoldGate = null;
 
+/**
+ * The real app window, hidden, on the smoke dashboard: same preferences,
+ * locks and bridge as a normal run, in an in-memory profile. Never shown.
+ * @param {{ dashboard: number }} ports
+ * @param {string} build
+ */
+async function smokeWindowCheck(ports, build) {
+  /** @type {import("./app-config.mjs").WindowCheck} */
+  const check = { loaded: false, origin: null, title: null, view: null, bridge: "undefined", roleWorkflowEnabled: null };
+  const win = createMainWindow({
+    BrowserWindow,
+    appOrigin,
+    bounds: null,
+    smoke: true,
+    isPackaged: app.isPackaged,
+    info: bridgeInfo(build),
+    preloadPath: PRELOAD,
+    // A smoke run opens nothing on the owner's screen.
+    openExternal: () => log("smoke: an external link was not opened"),
+    log,
+  });
+  mainWindow = win;
+  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(build), openInBrowser: () => {}, log });
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  try {
+    await Promise.race([
+      win.loadURL(`http://localhost:${ports.dashboard}/`),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("the dashboard did not finish loading within 30 s")), 30_000);
+      }),
+    ]);
+    check.loaded = true;
+    // The view attribute is set by the page's own scripts after load.
+    for (let i = 0; i < 25; i += 1) {
+      Object.assign(check, await win.webContents.executeJavaScript(WINDOW_PROBE, true));
+      if (check.view) break;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  } catch (err) {
+    log(`smoke window: ${/** @type {Error} */ (err).message}`);
+  } finally {
+    clearTimeout(timer);
+  }
+  return check;
+}
+
 async function runSmoke() {
-  app.dock?.hide();
+  if (dockDecision({ smoke: true }) === "hide") app.dock?.hide();
   const started = Date.now();
   /** @type {Record<string, unknown>} */
   const result = { ok: false, packaged: app.isPackaged, version: app.getVersion() };
@@ -459,6 +683,7 @@ async function runSmoke() {
   try {
     const ports = resolveSmokePorts(process.env);
     result.ports = ports;
+    appOrigin = `http://localhost:${ports.dashboard}`;
     const hold = resolveSmokeHold(process.env);
     if (hold.hold) smokeHoldGate = createHoldGate({ seconds: hold.seconds, stdin: process.stdin, proc: process });
     for (const port of Object.values(ports)) {
@@ -478,6 +703,8 @@ async function runSmoke() {
       home,
       execPath: process.execPath,
       desktopVersion: app.getVersion(),
+      desktopWindow: true,
+      autopilotToken,
       ports,
       runtimeEnv: await loadRuntimeEnv(appRoot),
       baseEnv: hold.hold ? { ...childBaseEnv(process.env, tmp), ...smokeHoldChildEnv(ports) } : childBaseEnv(process.env, tmp),
@@ -507,6 +734,10 @@ async function runSmoke() {
     result.indexStatus = index?.status ?? 0;
     await index?.body?.cancel();
     if (result.indexStatus !== 200) verdict.failures.push(`GET / answered ${result.indexStatus}`);
+    if (ping && ping.desktopWindow !== true) verdict.failures.push("ping does not say the app shows its own window (desktopWindow)");
+    const windowCheck = snap.dashboard.state === "running" ? await smokeWindowCheck(ports, supervisor.desktopBuild) : null;
+    result.window = windowCheck ?? { loaded: false };
+    verdict.failures.push(...evaluateWindow(/** @type {any} */ (result.window), appOrigin));
     verdict.ok = verdict.failures.length === 0;
     result.services = Object.fromEntries(SERVICE_NAMES.map((n) => [n, { state: snap[n].state, pid: snap[n].pid, detail: snap[n].detail }]));
     result.ping = ping;
@@ -524,6 +755,7 @@ async function runSmoke() {
             ports,
             pids: supervisor.ownedPids(),
             holdSeconds: hold.seconds,
+            window: result.window,
             ...(hold.artifactsDir ? { artifactsDir: hold.artifactsDir } : {}),
             ...(hold.cdpPort ? { cdpPort: hold.cdpPort } : {}),
           }),
@@ -537,25 +769,35 @@ async function runSmoke() {
       }
     }
     result.failures = verdict.failures;
+    mainWindow?.destroy();
+    mainWindow = null;
     await supervisor.stop();
     const freed = await Promise.all(Object.values(ports).map(isPortFree));
     result.portsFreed = freed.every(Boolean);
     result.ok = verdict.ok && result.portsFreed;
   } catch (err) {
     result.error = /** @type {Error} */ (err).message;
+    mainWindow?.destroy();
     await supervisor?.stop().catch(() => {});
   }
   result.seconds = Math.round((Date.now() - started) / 100) / 10;
   if (!result.ok) result.logs = tails;
   process.stdout.write(`JOBBORED_DESKTOP_SMOKE_RESULT ${JSON.stringify(result)}\n`);
   rmSync(home, { recursive: true, force: true });
+  if (smokeUserData) rmSync(smokeUserData, { recursive: true, force: true });
   app.exit(result.ok ? 0 : 1);
 }
 
 // ---- lifecycle -------------------------------------------------------------------
 
-app.on("window-all-closed", () => {
-  // A menu-bar app keeps running with no windows.
+/* JobBored keeps running with its window closed: it has overnight work,
+   and the Dock icon brings the window back (launch-policy.mjs). */
+app.on("window-all-closed", () => {});
+
+/* Every webContents, including any created later, gets the same locks: no
+   child windows, no <webview>, no navigation off the app origin. */
+app.on("web-contents-created", (_event, contents) => {
+  lockContents(contents, { appOrigin, openExternal: smoke ? () => {} : openExternal, log });
 });
 
 app.on("before-quit", (event) => {
