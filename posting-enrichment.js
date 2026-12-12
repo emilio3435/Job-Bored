@@ -32,6 +32,17 @@
   }
 
 // ---- Enrichment cache ----
+/* A reload or navigation cancels this page's requests, and a cancelled
+   scrape reads as "no page text", which falls through to the next lane (a
+   Gemini page read, then the model call). page-leaving.js answers whether the
+   page is staying: a leaving page does not call a model on its way out. */
+function pageStillHere() {
+  const leaving = window.JobBoredPageLeaving;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
+}
+
 const ENRICHMENT_CACHE_KEY = "jb_enrichment_v1";
 const ENRICHMENT_CACHE_MAX = 300;
 const ENRICHMENT_CACHE_DESC_LIMIT = 8000; // chars kept for raw description
@@ -486,6 +497,10 @@ async function fetchJobPostingEnrichment(dataIndex) {
       company: job.company,
     });
     if (scraped) sourceLabel = "cheerio";
+    else if (!(await pageStillHere())) {
+      delete job._enrichmentLoading;
+      return;
+    }
 
     // Lane B: Gemini URL Context — the optional Google-tool lane.
     // When Gemini is selected and configured, Google's infrastructure
@@ -507,6 +522,10 @@ async function fetchJobPostingEnrichment(dataIndex) {
           window.dispatchEvent(new CustomEvent("jb:role:enriched", { detail: _detail }));
           document.dispatchEvent(new CustomEvent("jb:role:enriched", { detail: _detail }));
         } catch (_) {}
+        return;
+      }
+      if (!scraped && !(await pageStillHere())) {
+        delete job._enrichmentLoading;
         return;
       }
     }

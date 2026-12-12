@@ -703,18 +703,13 @@
   // A page that is going away (a reload, a navigation) cancels its own
   // fetches, so a worker health check cut short by leaving reads as "not
   // running", and the page would ask this computer to start a worker on its
-  // way out. Measured in Chromium: pagehide has already fired when the
-  // cancelled fetch rejects, and the request a leaving page sends still
-  // reaches the dashboard. pageshow clears the mark when the page comes back
-  // from the back/forward cache.
-  var pageLeaving = false;
-  if (typeof window.addEventListener === "function") {
-    window.addEventListener("pagehide", function () {
-      pageLeaving = true;
-    });
-    window.addEventListener("pageshow", function () {
-      pageLeaving = false;
-    });
+  // way out. page-leaving.js (loaded first) answers whether the page is
+  // staying; it waits out every pagehide listener, whatever their order.
+  function pageStillHere() {
+    var leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
   }
 
   function leavingResult() {
@@ -726,17 +721,7 @@
   }
 
   async function requestLocalWorkerStart(profileEndpoint) {
-    if (pageLeaving) return leavingResult();
-    // Chromium runs pagehide listeners on the window in the order they were
-    // added (capture does not change it), and a cancelled fetch's rejection
-    // runs between two listeners. If another script's listener was added
-    // first, this code would run before the mark above is set. Waiting one
-    // task lets every pagehide listener finish; on a page that is leaving the
-    // timer fires after the mark is set, or never.
-    await new Promise(function (resolve) {
-      window.setTimeout(resolve, 0);
-    });
-    if (pageLeaving) return leavingResult();
+    if (!(await pageStillHere())) return leavingResult();
     var origin =
       window && window.location && window.location.origin
         ? window.location.origin

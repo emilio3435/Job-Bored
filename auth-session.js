@@ -1551,8 +1551,19 @@ async function fetchUserEmail() {
     console.warn("[JobBored] Could not fetch user email:", err.message);
   } finally {
     // Google did not say who is signed in: no record kept by an earlier session is this one's.
-    if (!answered) await settleOwner(null, asked);
+    // A reload or navigation cancels this request too, and a cancelled one
+    // has not been answered either; page-leaving.js tells the two apart, so
+    // a leaving page keeps the records the next load will settle.
+    if (!answered && (await pageStillHere())) await settleOwner(null, asked);
   }
+}
+
+/** page-leaving.js: resolves false when this page is going away. */
+function pageStillHere() {
+  const leaving = typeof window !== "undefined" ? window.JobBoredPageLeaving : null;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
 }
 
 /**

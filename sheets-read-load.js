@@ -14,6 +14,17 @@
     return window.JobBoredApp.core.host;
   }
 
+  /* A reload or navigation cancels this page's reads, and a cancelled read
+     fails like an offline one. Before a failure leads to the next read (the
+     public JSONP/CSV fallback on docs.google.com), ask page-leaving.js
+     whether the page is staying: a leaving page sends nothing more. */
+  function pageStillHere() {
+    const leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
   function startupLog(label, detail, level = "info") {
     const logger = window.JobBoredStartupLog;
     if (logger && typeof logger.mark === "function") {
@@ -768,6 +779,10 @@
         // branches route to the sign-in gate instead.
         return null;
       }
+      // The signed-in read failed. A page that is leaving cancelled it: it
+      // must not ask Google for the owner's Sheet without the session on
+      // its way out (CI run 49019775793, docs.google.com from a reload).
+      if (!(await pageStillHere())) return null;
     }
 
     if (!sheetId) {
@@ -802,6 +817,7 @@
       return rows;
     } catch (err) {
       console.error(`[JobBored] JSONP failed for ${sheetName}:`, err.message);
+      if (!(await pageStillHere())) return null;
     }
 
     const csvUrls = [
@@ -821,6 +837,7 @@
         usedPublicSheetFallback = true;
         return parseCSV(text);
       } catch (e) {
+        if (!(await pageStillHere())) return null;
         continue;
       }
     }

@@ -65,6 +65,17 @@
 
   /* E4: API calls go through the one hosted-auth transport, which attaches
      the configured token only to the JobBored API's own origin. */
+  /* A reload or navigation cancels this page's reads; a cancelled receipt
+     check reads as "not found", and the outbox would go on to the next
+     queued action. page-leaving.js answers whether the page is staying: a
+     leaving page delivers nothing more. */
+  function pageStillHere() {
+    const leaving = root.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
   function apiFetch(url, init) {
     const auth = root.JobBoredHostedApiAuth;
     if (auth && typeof auth.apiFetch === "function") return auth.apiFetch(url, init);
@@ -314,7 +325,12 @@
       if (entry.status === "verifying") {
         let found = false;
         // The action rides along so the receipt's row can be checked (F14).
-        try { found = await writer.hasWorkflowReceipt(sid, item.actionId, item); } catch (_) {}
+        try {
+          found = await writer.hasWorkflowReceipt(sid, item.actionId, item);
+        } catch (_) {
+          // A failed check moves on to the next queued action: never from a page that is leaving.
+          if (!(await pageStillHere())) return;
+        }
         if (!found) {
           behind.add(item.roleId);
           continue;

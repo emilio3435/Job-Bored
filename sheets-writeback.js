@@ -1990,6 +1990,18 @@ async function putBack(range, value, target) {
   );
 }
 
+/* A reload or navigation cancels this page's writes, and a cancelled
+   Blacklist write fails like any other: the dismiss and restore below then
+   write W back to the Sheet. page-leaving.js answers whether the page is
+   staying; a leaving page sends no rollback on its way out (the row is left
+   as a closed tab mid-write would leave it). */
+function pageStillHere() {
+  const leaving = window.JobBoredPageLeaving;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
+}
+
 async function persistDismiss(target, at, prevW) {
   const w = { range: `Pipeline!W${target.row}`, value: at };
   // The guard checks this same target and keeps the row it read, so a
@@ -2008,6 +2020,7 @@ async function persistDismiss(target, at, prevW) {
     return true;
   } catch (err) {
     console.error("[JobBored] dismiss: Blacklist write failed; putting W back", err);
+    if (!(await pageStillHere())) return false;
     await putBack(w.range, String(sheetW || ""), target);
     return false;
   }
@@ -2087,6 +2100,7 @@ async function persistRestore(targets, also) {
     return true;
   } catch (err) {
     console.error("[JobBored] restore: Blacklist delete failed; putting W back", err);
+    if (!(await pageStillHere())) return false;
     for (let i = 0; i < list.length; i++) await putBack(ws[i].range, prevWs[i], list[i]);
     return false;
   }

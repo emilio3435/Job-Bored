@@ -146,7 +146,7 @@ function controlsSlot() {
  * new tab or an app relaunch (fresh sessionStorage), or a reload of the
  * same tab (`reload: true`, which keeps sessionStorage and its token).
  */
-export function signOutWall({ controls = true, from = null, reload = false, realLoader = false } = {}) {
+export function signOutWall({ controls = true, from = null, reload = false, realLoader = false, before = [], prelude = null } = {}) {
   const google = from ? from.google : makeGoogleSheets();
   const localStorage = from ? from.localStorage : memoryStorage();
   const sessionStorage = from && reload ? from.sessionStorage : memoryStorage();
@@ -407,7 +407,10 @@ export function signOutWall({ controls = true, from = null, reload = false, real
   const scripts = realLoader
     ? PAGE_SCRIPTS.flatMap((name) => (name === "auth-session.js" ? ["sheets-read-load.js", name] : [name]))
     : PAGE_SCRIPTS;
-  for (const name of scripts) vm.runInContext(source(name), ctx, { filename: name });
+  /* `prelude` runs first (say, another script's pagehide listener); `before` names page scripts
+     index.html loads ahead of these (page-leaving.js). */
+  if (typeof prelude === "function") prelude(ctx);
+  for (const name of [...before, ...scripts]) vm.runInContext(source(name), ctx, { filename: name });
   if (realLoader) {
     host.loadAllData = () => ctx.JobBoredApp.sheetsRead.loadAllData();
     // The real loader asks the page for the cells it parsed into rows.
@@ -429,6 +432,7 @@ export function signOutWall({ controls = true, from = null, reload = false, real
 
   return {
     ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf, gates,
+    windowListeners,
     jobs: () => jobs,
     writer: () => ctx.JobBoredApp.sheetsWrite,
     workflow: () => ctx.JBRoleWorkflow,

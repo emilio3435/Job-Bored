@@ -880,6 +880,14 @@ function openIngestManualModal({ url, message, title, company, location, direct,
 
 /* Worker-side failures where the posting itself is fine but the ingest worker
    could not be reached or did not answer. */
+/** page-leaving.js: resolves false when this page is going away. */
+function pageStillHere() {
+  const leaving = window.JobBoredPageLeaving;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
+}
+
 function isIngestTransportFailure(err) {
   if (!err) return false;
   if (err.discoveryVerificationResult) return true;
@@ -1423,6 +1431,10 @@ async function submitIngestFromManualModal() {
         "Worker rejected the manual entry. Check the fields and try again.",
     );
   } catch (err) {
+    // A reload or navigation cancels the ingest POST too, and the request may
+    // have reached the worker; a leaving page does not append the row to the
+    // Sheet itself on its way out (page-leaving.js).
+    if ((err && err.pageLeaving) || !(await pageStillHere())) return;
     if (
       err &&
       err.message !== "signed_out" &&

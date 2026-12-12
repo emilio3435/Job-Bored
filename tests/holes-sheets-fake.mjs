@@ -515,10 +515,16 @@ export function loadReader(options = {}) {
     showToast() {},
     ...(options.host || {}),
   };
+  const windowListeners = {};
   const windowTarget = {
     JobBoredApp: { core: { host }, auth: { getUserEmail: () => "user@example.com" } },
     navigator: { onLine: true },
-    addEventListener() {},
+    /* Kept in the order added, as the page's own event loop does
+       (page-leaving.test.mjs dispatches pagehide through them). */
+    listeners: windowListeners,
+    addEventListener(type, fn) { (windowListeners[type] || (windowListeners[type] = [])).push(fn); },
+    setTimeout,
+    clearTimeout,
     dispatchEvent(ev) {
       events.push({ target: "window", type: ev.type, detail: ev.detail });
       return true;
@@ -538,9 +544,10 @@ export function loadReader(options = {}) {
     Date,
     fetch: (url, init) => options.fetch(String(url), init),
   });
-  vm.runInContext(readFileSync(join(repoRoot, "sheets-read-load.js"), "utf8"), context, {
-    filename: "sheets-read-load.js",
-  });
+  // Page scripts index.html loads before the reader (options.before).
+  for (const file of [...(options.before || []), "sheets-read-load.js"]) {
+    vm.runInContext(readFileSync(join(repoRoot, file), "utf8"), context, { filename: file });
+  }
   return { sr: windowTarget.JobBoredApp.sheetsRead, host, state, calls, events, doc, win: windowTarget };
 }
 

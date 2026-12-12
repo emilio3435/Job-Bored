@@ -257,6 +257,10 @@
     <!-- W1 approvals inbox: layout of the run controls W1 draws into the
          morning page's Ready section (inbox-controls.js). -->
     <link rel="stylesheet" href="inbox.css" />
+    <!-- C6: is this page going away? First of the page scripts, so its
+         pagehide listener is added first and every script below can ask it
+         before acting on a failed request (page-leaving.js). -->
+    <script src="page-leaving.js" defer></script>
     <!-- HOLES · SCORE: the letter-grade button and the score modal -->
     <link rel="stylesheet" href="css/materials-score.css" />
     <script src="materials-score.js" defer></script>
