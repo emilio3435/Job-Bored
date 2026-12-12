@@ -387,6 +387,14 @@ function droppedActionsLine(count, when) {
  */
 function endSessionPrivateState() {
   let dropped = 0;
+  // WAVE8 item 2: a Sheet read on its way holds this session's token, however
+  // the session ends (Sign out, expiry, a 401); its late answer must neither
+  // paint while signed out nor join the next account's load.
+  try {
+    window.JobBoredApp?.sheetsRead?.endSession?.();
+  } catch (e) {
+    /* best effort: the loader may not be on this page */
+  }
   // Wipe in-memory and on-DOM pipeline data so the ended session can't be
   // seen or acted on. A sign-in as someone without access to the Sheet would
   // otherwise keep them: a failed load keeps the last good board.
@@ -1624,13 +1632,6 @@ function endSessionLocally(message) {
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
-  // A Sheet read on its way holds this session's token; its answer must not
-  // fill the board of whoever signs in next.
-  try {
-    window.JobBoredApp?.sheetsRead?.endSession?.();
-  } catch (e) {
-    /* best effort: the loader may not be on this page */
-  }
   try {
     host().renderPipeline();
   } catch (e) {

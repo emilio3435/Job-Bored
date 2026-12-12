@@ -54,6 +54,9 @@
      answer instead). */
   let loadGeneration = 0;
   let inFlightLoad = null; // { generation, sheetId, promise }
+  /* True while a read that found the token dead ends the session itself:
+     that read has no rows to paint and finishes with the sign-in gate. */
+  let endingOwnRead = false;
   // The generation that emitted jb:data:loading and has no outcome yet.
   let openGeneration = null;
   let lastLoadResult = false;
@@ -696,7 +699,12 @@
       // reads race here at boot — only the first one clears and toasts.
       lastReadFailure = { status: 401, kind: "session" };
       if (h.getAccessToken()) {
-        h.clearSessionAuthState();
+        endingOwnRead = true;
+        try {
+          h.clearSessionAuthState();
+        } finally {
+          endingOwnRead = false;
+        }
         h.showToast("Your Google session ended — sign in again", "error", true, {
           label: "Sign in",
           onClick: () => h.showSheetAccessGate("signin"),
@@ -979,14 +987,18 @@
     return entry.promise;
   }
 
-  /** Sign-out (auth-session.js endSessionLocally): a load on its way read
-   *  with the ended session's token, and must never paint or announce its
-   *  rows. A sign-in for the same Sheet used to join it, so account A's late
-   *  answer filled account B's board (W1 B5). The next sign-in starts its own. */
+  /** A session's end (auth-session.js endSessionPrivateState: Sign out,
+   *  expiry, a 401): a load on its way read with the ended session's token,
+   *  and must never paint or announce its rows. A sign-in for the same Sheet
+   *  used to join it, so account A's late answer filled account B's board
+   *  (W1 B5, WAVE8 item 2). The next sign-in starts its own. */
   function endSession() {
-    loadGeneration += 1;
     inFlightLoad = null;
     lastLoadResult = false;
+    // The read that found the token dead ends the session from inside the
+    // load: it has no rows, and its own failure path shows the sign-in gate.
+    if (endingOwnRead) return;
+    loadGeneration += 1;
     clearLoadBusy();
     closeOpenGeneration(401, "signed_out", "Signed out of Google");
   }

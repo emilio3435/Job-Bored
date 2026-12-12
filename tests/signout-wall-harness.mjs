@@ -124,6 +124,7 @@ function element(id) {
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     setAttribute() {}, removeAttribute() {}, getAttribute: () => null, addEventListener() {}, contains: () => false,
     querySelector: () => null, querySelectorAll: () => [],
+    appendChild() {}, insertBefore() {}, remove() {}, replaceChildren() {}, firstChild: null,
   };
 }
 
@@ -145,7 +146,7 @@ function controlsSlot() {
  * new tab or an app relaunch (fresh sessionStorage), or a reload of the
  * same tab (`reload: true`, which keeps sessionStorage and its token).
  */
-export function signOutWall({ controls = true, from = null, reload = false } = {}) {
+export function signOutWall({ controls = true, from = null, reload = false, realLoader = false } = {}) {
   const google = from ? from.google : makeGoogleSheets();
   const localStorage = from ? from.localStorage : memoryStorage();
   const sessionStorage = from && reload ? from.sessionStorage : memoryStorage();
@@ -155,7 +156,9 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
   const intervals = [];
   const slot = controls ? controlsSlot() : null;
   const windowListeners = {};
-  const elements = new Map(["signInBtn", "authUser"].map((id) => [id, element(id)]));
+  // The real loader draws its error state and sync bar into these; they hold no role text here.
+  const loaderIds = realLoader ? ["errorState", "jobCards", "errorStateHint", "errorOpenDirect", "errorViewSheet"] : [];
+  const elements = new Map(["signInBtn", "authUser", ...loaderIds].map((id) => [id, element(id)]));
 
   const document = new EventTarget();
   document.hidden = false;
@@ -164,6 +167,11 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
   document.activeElement = null;
   document.body = element("body");
   document.getElementById = (id) => elements.get(id) || null;
+  // The real loader's public-Sheet fallback adds a script tag; it never loads here.
+  document.createElement = (tag) => element(tag);
+  document.head = { appendChild(el) { if (typeof el.onerror === "function") el.onerror(); } };
+  const gates = [];   // the access gate modes the page showed (sign-in, loading, error)
+  let accessResolved = false;
   document.querySelectorAll = (sel) => (slot && sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
   const dispatch = document.dispatchEvent.bind(document);
   document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return dispatch(event); };
@@ -185,8 +193,9 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
     lastRun: null,
     runEvents: [],
     roles: [],
-    /** Google's Sheets answers wait on this while set. */
+    /** Google's Sheets answers wait on this while set (only reads whose URL matches holdSheetsMatch, when set). */
     holdSheets: null,
+    holdSheetsMatch: null,
     holdSheetWrites: null,
     /** Tokens Google no longer takes: the Sheets API answers 401 (the session ended at Google). */
     expired: new Set(),
@@ -243,7 +252,7 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
       if (net.holdSheetWrites) await net.holdSheetWrites;
     } else {
       net.sheetReads += 1;
-      if (net.holdSheets) await net.holdSheets;
+      if (net.holdSheets && (!net.holdSheetsMatch || net.holdSheetsMatch.test(decodeURIComponent(url.href)))) await net.holdSheets;
     }
     if (net.expired.has(token)) return json(401, { error: { message: "Request had invalid authentication credentials." } });
     /* Account B has no access to account A's Sheet; no token is no access. */
@@ -326,10 +335,19 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
     setPipelineRawRows(value) { rawRows = value; },
     setPipelineData(value) { jobs = value; },
     setDashboardDataHydrated() {},
-    setInitialSheetAccessResolved() {},
+    setInitialSheetAccessResolved(value) { accessResolved = !!value; },
+    getInitialSheetAccessResolved: () => accessResolved,
+    // What the real loader (sheets-read-load.js) asks of the page besides.
+    setDataLoadFailed() {},
+    applyEnrichmentCache() {},
+    renderBrief() {},
+    updateLastRefresh() {},
+    maybeAutoOpenExpiredReviewModal() {},
+    runPostAccessBootstrapOnce() {},
+    getLastSheetAccessError: () => "",
     setPendingSetupStarterSheetCreate() {},
     getPendingSetupStarterSheetCreate: () => false,
-    showSheetAccessGate() {},
+    showSheetAccessGate(mode) { gates.push(mode); },
     maybeSyncSettingsModalModeAfterAuth() {},
     renderAppsScriptDeployUi() {},
     recordSheetAccessError() {},
@@ -375,7 +393,17 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
   ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => SHEET_ID, getAccessToken: () => host.getAccessToken() };
 
   vm.createContext(ctx);
-  for (const name of PAGE_SCRIPTS) vm.runInContext(source(name), ctx, { filename: name });
+  /* `realLoader`: the page's own sheets-read-load.js reads the Sheet, as index.html loads it (after
+     sheets-writeback.js, before auth-session.js); without it the stand-in loadAllData above does. */
+  const scripts = realLoader
+    ? PAGE_SCRIPTS.flatMap((name) => (name === "auth-session.js" ? ["sheets-read-load.js", name] : [name]))
+    : PAGE_SCRIPTS;
+  for (const name of scripts) vm.runInContext(source(name), ctx, { filename: name });
+  if (realLoader) {
+    host.loadAllData = () => ctx.JobBoredApp.sheetsRead.loadAllData();
+    // The real loader asks the page for the cells it parsed into rows.
+    host.getPipelineRawRows = () => rawRows;
+  }
   if (slot) vm.runInContext(source("inbox-controls.js"), ctx, { filename: "inbox-controls.js" });
   // app.js, after registering its bridge hosts: the workflow outbox and its poll start.
   ctx.JBRoleWorkflow.start();
@@ -391,7 +419,7 @@ export function signOutWall({ controls = true, from = null, reload = false } = {
   }
 
   return {
-    ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf,
+    ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf, gates,
     jobs: () => jobs,
     writer: () => ctx.JobBoredApp.sheetsWrite,
     workflow: () => ctx.JBRoleWorkflow,
