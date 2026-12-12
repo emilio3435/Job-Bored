@@ -14,9 +14,12 @@
    draws nothing.
 
    Nothing here sends anything to an employer or to anyone else. Every
-   item says so with `sends: false`. Decision D-1 is open, so an
+   item says so with `sends: false`. Decision D-1 (WAVE3.md section 3) is
+   the one switch below, APPROVE_RECORDS_PERMISSIONS. While it is false an
    application's button reads "Review" and opens Application prep: it
-   records no permission and never opens the employer's page (S-4).
+   records no permission. When true, "Approve" records the permissions the
+   checked form needs, under a fixed action id so a repeated tap is a
+   duplicate. Neither value ever opens the employer's page (S-4).
 
    One lock owner (Sol F10): the Sheet writes this file starts
    (the stage move through JobBoredPipelineTransitionAdapter, the
@@ -30,6 +33,11 @@
 (function (root) {
   "use strict";
 
+  /* Decision D-1, unanswered in this program's pane, so the safe default
+     ships. Core logic, not a UI flag: flipping it is the one-line change
+     the owner's confirmed answer needs. */
+  var APPROVE_RECORDS_PERMISSIONS = false;
+
   var EVENT = "jb:inbox:changed";
   var SKIP_PREFIX = "jobBored:inbox:skip:v1:";
   var NEXT_FOLLOW_UP_DAYS = 7;
@@ -40,6 +48,8 @@
   var HELPER_DOWN = "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.";
   var HELPER_OFF = "Prepared applications show in the JobBored app on this Mac. Follow-ups and let-go still work here.";
   var NOTHING_SENT = "Nothing is sent to the employer.";
+  var APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
+  var APPROVAL_PREFIX = "inbox-approve-";
 
   var state = { status: "loading", applications: "unavailable", items: [] };
   var signature = "";
@@ -217,13 +227,17 @@
       if (job && sw && typeof sw.jobRefAt === "function") {
         try { ref = sw.jobRefAt(index) || null; } catch (_) { ref = null; }
       }
-      var roleId = "";
-      if (job && wf && wf.enabled() && typeof wf.roleIdFor === "function") {
-        try { roleId = wf.roleIdFor(job) || ""; } catch (_) { roleId = ""; }
+      /* The posting id is the same with or without the local helper. The
+         morning page matches an item to its row by it, so a person item
+         must carry it even when the helper is off. */
+      var postingId = "";
+      if (job && wf && typeof wf.roleIdFor === "function") {
+        try { postingId = wf.roleIdFor(job) || ""; } catch (_) { postingId = ""; }
       }
+      var roleId = wf && wf.enabled() ? postingId : "";
       var identity = ref && ref.key ? ref.key : "";
       if (identity) identityCount[identity] = (identityCount[identity] || 0) + 1;
-      return { job: job, index: index, ref: ref, roleId: roleId, identity: identity };
+      return { job: job, index: index, ref: ref, roleId: roleId, postingId: postingId, identity: identity };
     });
     rows.forEach(function (row) {
       if (row.roleId && !byRole.has(row.roleId)) byRole.set(row.roleId, row);
@@ -335,8 +349,16 @@
       item.editTab = "drafts";
       item.approveEffect = "Moves this role to Researching in your Sheet if it is still New and marks these documents as the ones you will use. You fill in the employer's form yourself. " + NOTHING_SENT;
       mark.useDocuments = true;
+    } else if (s.readiness === "application" && oneTapApproval(s)) {
+      item.summary = "Résumé, cover letter and the application form are checked.";
+      item.verbs = ["approve", "edit", "skip"];
+      item.approveLabel = "Approve";
+      item.editTab = "drafts";
+      item.approveEffect = APPROVE_EFFECT + " It also moves this role to Researching in your Sheet if it is still New. " + NOTHING_SENT;
+      mark.approve = { version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String) };
     } else if (s.readiness === "application") {
-      /* D-1 is unanswered: Review opens Application prep and records no permission. */
+      /* D-1 off, or the form has open questions: Review opens Application
+         prep and records no permission. */
       item.summary = "Résumé, cover letter and the application form are checked.";
       item.verbs = ["approve", "edit", "skip"];
       item.approveLabel = "Review";
@@ -355,9 +377,18 @@
     return item;
   }
 
+  /** One tap may record the permissions only with D-1 on, a current
+   *  handoff, and no question left for the owner (W1 3.8). */
+  function oneTapApproval(s) {
+    var h = s && s.handoff;
+    return APPROVE_RECORDS_PERMISSIONS === true && !!h && h.status === "ready-for-review" &&
+      typeof h.version === "string" && h.version !== "" && Array.isArray(h.requiredGrants) &&
+      !(Array.isArray(h.ownerDecisions) && h.ownerDecisions.length);
+  }
+
   function followUpItem(row, sid, verdict, nowMs, skips) {
     var id = "follow-up:" + row.identity;
-    var item = base(id, "follow-up", row, sid, row.roleId || row.identity);
+    var item = base(id, "follow-up", row, sid, row.postingId || row.identity);
     var next = shortDay(addDays(nowMs, NEXT_FOLLOW_UP_DAYS));
     item.summary = text(verdict.headline, "Follow up");
     if (verdict.detail) item.detail = String(verdict.detail);
@@ -375,7 +406,7 @@
 
   function letGoItem(row, sid, nowMs, skips) {
     var id = "let-go:" + row.identity;
-    var item = base(id, "let-go", row, sid, row.roleId || row.identity);
+    var item = base(id, "let-go", row, sid, row.postingId || row.identity);
     var applied = Date.parse(String(row.job.appliedDate || ""));
     var days = isFinite(applied) ? Math.max(0, Math.round((nowMs - applied) / 86400000)) : null;
     item.summary = days == null ? "No reply since you applied." : "Applied " + days + " days ago. No reply.";
@@ -440,6 +471,9 @@
       /* A row listed twice cannot be told apart by any save, so it stays in
          its Sheet-only section, which already says so. */
       if (!row.job || !row.ref || !row.identity || row.duplicate || claimed.has(row.index)) return;
+      /* With the workflow script loaded the morning page matches items to
+         rows by posting id; a row without one would be drawn twice. */
+      if (workflow() && !row.postingId) return;
       var found;
       try { found = peopleKind(row.job, nowMs); } catch (_) { found = null; }
       if (!found) return;
@@ -721,6 +755,7 @@
       return live ? { ok: true, index: live.index } : fail("This role is not in your Pipeline right now. Refresh, then try again.");
     })() : await moveToResearching(item);
     if (!moveResult.ok) return moveResult;
+    if (verb === "approve" && mark.approve) return recordApproval(item, mark.approve, moveResult.index);
     if (verb === "approve" && mark.useDocuments) {
       var version = mark.server && mark.server.packet && mark.server.packet.version;
       if (!version) return fail("These documents are no longer current. Refresh, then try again.");
@@ -735,6 +770,54 @@
     void refresh();
     if (!opened) return { ok: true, message: "Moved to Researching. Open it from Pipeline to review it. Nothing was sent." };
     return { ok: true, message: tab === "application" ? "Opened Application prep. Nothing was sent." : "Opened the role. Nothing was sent." };
+  }
+
+  /* The fixed id makes a repeated tap, or the same tap after a reload, a
+     duplicate the outbox and the helper both refuse to count twice. */
+  async function approvalActionId(sid, roleId, version) {
+    var input = [sid, roleId, version].join("\n");
+    var subtle = root.crypto && root.crypto.subtle;
+    if (subtle && typeof subtle.digest === "function" && typeof root.TextEncoder === "function") {
+      try {
+        var bytes = new Uint8Array(await subtle.digest("SHA-256", new root.TextEncoder().encode(input)));
+        var hex = "";
+        for (var i = 0; i < 16; i++) hex += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+        return APPROVAL_PREFIX + hex;
+      } catch (_) {}
+    }
+    /* No Web Crypto (an old or test page): four FNV-1a passes, still fixed. */
+    var out = "";
+    for (var seed = 0; seed < 4; seed++) {
+      var h = (0x811c9dc5 ^ seed) >>> 0;
+      for (var j = 0; j < input.length; j++) {
+        h ^= input.charCodeAt(j);
+        h = Math.imul(h, 0x01000193) >>> 0;
+      }
+      out += ("0000000" + h.toString(16)).slice(-8);
+    }
+    return APPROVAL_PREFIX + out;
+  }
+
+  var REQUEST_REASONS = {
+    workflow_disabled: HELPER_OFF,
+    missing_role: "This role is not in your Pipeline right now. Refresh, then try again.",
+    write_uncertain: "The last save for this role is not confirmed yet. Refresh, then try again.",
+    outbox_unavailable: "This browser could not hold the approval. Nothing was recorded.",
+  };
+
+  /** D-1 on: the role is at Researching; record the form's permissions once. */
+  async function recordApproval(item, approve, index) {
+    var wf = workflow();
+    if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
+    var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version);
+    var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
+    if (!result || !result.ok) {
+      return fail(REQUEST_REASONS[result && result.code] || "The approval was not recorded. Open the role to see why.");
+    }
+    var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
+    settled.set(item.id + ":approve", answer);
+    void refresh();
+    return answer;
   }
 
   function skipPerson(item, skip) {

@@ -55,13 +55,13 @@ function fakeSlot() {
   return slot;
 }
 
-function harness({ available = true, incidents = [], lastRun = null } = {}) {
+function harness({ available = true, incidents = [], lastRun = null, settings = null } = {}) {
   const slot = fakeSlot();
   const document = new EventTarget();
   document.readyState = "complete";
   document.activeElement = null;
   document.querySelectorAll = (sel) => (sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
-  const calls = { prepare: 0, nightly: [], putBack: [], dismiss: [] };
+  const calls = { prepare: 0, nightly: [], putBack: [], dismiss: [], settings: 0 };
   let open = incidents.slice();
   const window = {
     document, setTimeout: (fn) => fn(), clearTimeout() {},
@@ -75,7 +75,7 @@ function harness({ available = true, incidents = [], lastRun = null } = {}) {
         unavailableReason: () => "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.",
         prepareNow: async () => { calls.prepare += 1; return { ok: true, message: "Working on 2 roles." }; },
         getRunLog: async () => ({ ok: true, run: { id: "r1" }, events: [{ at: "2026-12-11T08:00:00.000Z", message: "Chose 2 of 9 new roles (fit 7 or higher)." }] }),
-        getSettings: async () => ({ ok: true, settings: { nightly: false } }),
+        getSettings: async () => { calls.settings += 1; return settings || { ok: true, settings: { nightly: false } }; },
         setNightly: async (on) => { calls.nightly.push(on); return { ok: true, settings: { nightly: on } }; },
       },
     },
@@ -202,5 +202,17 @@ describe("W1-PROV · inbox.css", () => {
     assert.doesNotMatch(code, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/i);
     const selectors = code.match(/^[^{}@]+(?=\{)/gm).join(",").split(",").map((s) => s.trim()).filter(Boolean);
     for (const sel of selectors) assert.match(sel, /^\.jb-inbox-controls/, `${sel} is a jb-inbox-controls rule`);
+  });
+});
+
+describe("W1-INT · a refused settings read is not retried in a loop", () => {
+  it("asks once, then waits, however often the slot is drawn again", async () => {
+    const h = harness({ settings: { ok: false, reason: "The local helper answered HTTP 404." } });
+    for (let i = 0; i < 10; i++) {
+      h.document.dispatchEvent(new Event("jb:inbox:changed"));
+      await h.settle();
+    }
+    assert.equal(h.calls.settings, 1, "one request, not one per render");
+    assert.ok(h.slot.find("data-inbox-nightly"), "the switch is still drawn");
   });
 });
