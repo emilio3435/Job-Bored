@@ -49,6 +49,10 @@
   /* W1's run controls live in this node; it is moved, never rebuilt, so
      what inbox-controls.js drew survives every re-render. */
   var controlsSlot = null;
+  /* Per item id: the job ref of the row its card was drawn for (Sol B2).
+     A click resolves the role through it, so a reorder before the repaint
+     cannot hand the tap to whatever row now sits at the drawn index. */
+  var drawnRefs = Object.create(null);
   /* Bumped when the session ends: an answer from before then belongs to a
      signed-out session and is dropped, never drawn or announced. */
   var session = 0;
@@ -125,6 +129,12 @@
      Sheet change, and it is read on demand (not kept current by a listener),
      so the order listeners run in on jb:inbox:changed cannot give a stale read. */
   var matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
+
+  function writer() {
+    var app = root.JobBoredApp;
+    var sw = app && app.sheetsWrite;
+    return sw && typeof sw.jobRefAt === "function" && typeof sw.indexOfJobRef === "function" ? sw : null;
+  }
 
   function inboxMatches(state) {
     var d = data();
@@ -469,6 +479,7 @@
     var model = buildModel();
     lastModel = model;
     pruneActs(model.ready);
+    captureRefs(model.ready);
     if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
     region.innerHTML = "";
     region.setAttribute("data-morning-page-state", model.pageState);
@@ -487,7 +498,13 @@
      the line goes with it. An Undo moves to the section's own line then. */
   function pruneActs(ready) {
     var listed = Object.create(null);
-    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) { listed[String(c.item.id)] = true; });
+    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) {
+      var id = String(c.item.id);
+      listed[id] = true;
+      /* A refused Open said the role had gone; once it resolves again the
+         refusal is old news. */
+      if (c.key != null && acts[id] && acts[id].verb === "open") delete acts[id];
+    });
     Object.keys(acts).forEach(function (id) {
       if (listed[id]) return;
       var tap = acts[id];
@@ -498,6 +515,43 @@
       delete acts[id];
     });
     if (lastUndo && listed[lastUndo.id] && acts[lastUndo.id]) lastUndo = null;
+  }
+
+  function captureRefs(ready) {
+    var sw = writer();
+    var next = Object.create(null);
+    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) {
+      if (c.key == null || !sw) return;
+      var ref = null;
+      try { ref = sw.jobRefAt(Number(c.key)) || null; } catch (_) { ref = null; }
+      if (ref) next[String(c.item.id)] = ref;
+    });
+    drawnRefs = next;
+  }
+
+  /** Where the role a card was drawn for sits now, or null when it no
+   *  longer resolves to exactly one row. Through the ref captured at draw
+   *  time when there is a writer; else the item's own identity, matched
+   *  again against the rows loaded now. */
+  function liveKeyOf(card) {
+    var id = String(card.item.id);
+    var sw = writer();
+    var ref = drawnRefs[id];
+    if (sw && ref) {
+      var at = -1;
+      try { at = sw.indexOfJobRef(ref); } catch (_) { at = -1; }
+      return Number.isInteger(at) && at >= 0 ? String(at) : null;
+    }
+    var d = data();
+    if (!d) return null;
+    var wf = root.JBRoleWorkflow;
+    var again = d.matchItems([card.item], {
+      rows: pipelineRows() || [],
+      sheetId: sheetId(),
+      indexOfJobRef: sw ? sw.indexOfJobRef : null,
+      roleIdFor: wf && typeof wf.roleIdFor === "function" ? wf.roleIdFor : null,
+    })[0];
+    return again && again.key != null && !again.listedTwice ? again.key : null;
   }
 
   function dispatch(name, detail) {
@@ -670,11 +724,18 @@
         e.preventDefault();
         retryInbox();
       } else if (verb === "open") {
-        var key = act.getAttribute("data-morning-role");
-        if (key) {
+        var card = id != null ? findCard(id) : null;
+        if (card && act.getAttribute("data-morning-role")) {
           e.preventDefault();
-          var card = id != null ? findCard(id) : null;
-          openItem(key, card && card.item.editTab ? card.item.editTab : null);
+          var key = liveKeyOf(card);
+          if (key == null) {
+            /* The drawn role moved out from under the button: refuse rather
+               than open whichever role sits at its old place. */
+            acts[id] = { phase: "failed", verb: "open", line: "This role is not in your Pipeline right now.", undo: null };
+            render();
+            return;
+          }
+          openItem(key, card.item.editTab || null);
         }
       } else if (verb === "undo" && id != null) {
         e.preventDefault();
@@ -766,6 +827,7 @@
   function clearPrivateState() {
     session += 1;
     acts = Object.create(null);
+    drawnRefs = Object.create(null);
     lastUndo = null;
     lastModel = null;
     showAllReady = false;

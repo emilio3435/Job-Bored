@@ -376,6 +376,21 @@
     dispatchLeadAction("open-dossier", key);
   }
 
+  /** The ref captured when the card holding `key` was drawn (a lead or a
+   *  let-go row), or null when the page has no writer to take one. */
+  function drawnRef(key) {
+    var k = String(key);
+    return leadRefs[k] || rowRefs[k] || null;
+  }
+
+  /** Where the role drawn at `key` sits now (Sol B2): its captured ref
+   *  resolved against the rows loaded now, null when it no longer resolves
+   *  to one row. Without a writer there is no ref, and the key stands. */
+  function liveKey(key) {
+    var ref = drawnRef(key);
+    return ref ? keyOfRef(ref, null) : String(key);
+  }
+
   /* Row identity that survives a refresh: pipeline position is not one
      (rows move when the Sheet changes), so writes that settle later find
      their row again through sheets-writeback's job refs. */
@@ -886,6 +901,15 @@
 
   function dispatchLeadAction(action, key) {
     if (!key) return;
+    if (!LEAD_MOVES[action]) {
+      /* Open, the cover letter and Mark expired act on the drawn role, never
+         on whatever row a reorder since the draw put at its index. */
+      key = liveKey(key);
+      if (key == null) {
+        scheduleRender();
+        return;
+      }
+    }
     var flowing = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
     if (action === "open-dossier") {
       if (flowing && typeof flowing.set === "function") flowing.set(key);
