@@ -1,0 +1,274 @@
+[
+  {
+    "k": "paper-1440 move ok / one dated entry",
+    "v": {
+      "ok": true,
+      "code": " | ",
+      "entries": 1,
+      "day": "2026-12-11",
+      "to": "applied"
+    }
+  },
+  {
+    "k": "paper-1440 event contract",
+    "v": {
+      "sheetId": true,
+      "roleKey": true,
+      "from": "researching",
+      "to": "applied",
+      "moveId": true
+    }
+  },
+  {
+    "k": "paper-1440 after reload",
+    "v": 1
+  },
+  {
+    "k": "paper-1440 record labels",
+    "v": [
+      "2026-12-06 Found GREENHOUSE · DISCOVERY",
+      "2026-12-11 Moved to Applied",
+      "2026-12-13 Follow-up due",
+      "— Applied NOT YET"
+    ]
+  },
+  {
+    "k": "paper-1440 second Sheet sees none",
+    "v": 0
+  },
+  {
+    "k": "paper-1440 undo removes",
+    "v": {
+      "moveOk": true,
+      "before": 2,
+      "after": 1
+    }
+  },
+  {
+    "k": "paper-1440 recap figures (log begun today)",
+    "v": [
+      "5found",
+      "1applied"
+    ]
+  },
+  {
+    "k": "paper-1440 recap figures",
+    "v": [
+      "5 found",
+      "1 applied",
+      "1 moved to a screen or interview"
+    ]
+  },
+  {
+    "k": "paper-1440 signed out",
+    "v": {
+      "forRole": 0,
+      "recap": 0,
+      "milestone": 0
+    }
+  },
+  {
+    "k": "paper-390 move ok / one dated entry",
+    "v": {
+      "ok": true,
+      "code": " | ",
+      "entries": 1,
+      "day": "2026-12-11",
+      "to": "applied"
+    }
+  },
+  {
+    "k": "paper-390 event contract",
+    "v": {
+      "sheetId": true,
+      "roleKey": true,
+      "from": "researching",
+      "to": "applied",
+      "moveId": true
+    }
+  },
+  {
+    "k": "paper-390 after reload",
+    "v": 1
+  },
+  {
+    "k": "paper-390 record labels",
+    "v": [
+      "2026-12-06 Found GREENHOUSE · DISCOVERY",
+      "2026-12-11 Moved to Applied",
+      "2026-12-13 Follow-up due",
+      "— Applied NOT YET"
+    ]
+  },
+  {
+    "k": "paper-390 second Sheet sees none",
+    "v": 0
+  },
+  {
+    "k": "paper-390 undo removes",
+    "v": {
+      "moveOk": true,
+      "before": 2,
+      "after": 1
+    }
+  },
+  {
+    "k": "paper-390 recap figures (log begun today)",
+    "v": [
+      "5found",
+      "1applied"
+    ]
+  },
+  {
+    "k": "paper-390 recap figures",
+    "v": [
+      "5 found",
+      "1 applied",
+      "1 moved to a screen or interview"
+    ]
+  },
+  {
+    "k": "paper-390 signed out",
+    "v": {
+      "forRole": 0,
+      "recap": 0,
+      "milestone": 0
+    }
+  },
+  {
+    "k": "night-1440 move ok / one dated entry",
+    "v": {
+      "ok": true,
+      "code": " | ",
+      "entries": 1,
+      "day": "2026-12-11",
+      "to": "applied"
+    }
+  },
+  {
+    "k": "night-1440 event contract",
+    "v": {
+      "sheetId": true,
+      "roleKey": true,
+      "from": "researching",
+      "to": "applied",
+      "moveId": true
+    }
+  },
+  {
+    "k": "night-1440 after reload",
+    "v": 1
+  },
+  {
+    "k": "night-1440 record labels",
+    "v": [
+      "2026-12-06 Found GREENHOUSE · DISCOVERY",
+      "2026-12-11 Moved to Applied",
+      "2026-12-13 Follow-up due",
+      "— Applied NOT YET"
+    ]
+  },
+  {
+    "k": "night-1440 second Sheet sees none",
+    "v": 0
+  },
+  {
+    "k": "night-1440 undo removes",
+    "v": {
+      "moveOk": true,
+      "before": 2,
+      "after": 1
+    }
+  },
+  {
+    "k": "night-1440 recap figures (log begun today)",
+    "v": [
+      "5found",
+      "1applied"
+    ]
+  },
+  {
+    "k": "night-1440 recap figures",
+    "v": [
+      "5 found",
+      "1 applied",
+      "1 moved to a screen or interview"
+    ]
+  },
+  {
+    "k": "night-1440 signed out",
+    "v": {
+      "forRole": 0,
+      "recap": 0,
+      "milestone": 0
+    }
+  },
+  {
+    "k": "night-390 move ok / one dated entry",
+    "v": {
+      "ok": true,
+      "code": " | ",
+      "entries": 1,
+      "day": "2026-12-11",
+      "to": "applied"
+    }
+  },
+  {
+    "k": "night-390 event contract",
+    "v": {
+      "sheetId": true,
+      "roleKey": true,
+      "from": "researching",
+      "to": "applied",
+      "moveId": true
+    }
+  },
+  {
+    "k": "night-390 after reload",
+    "v": 1
+  },
+  {
+    "k": "night-390 record labels",
+    "v": [
+      "2026-12-06 Found GREENHOUSE · DISCOVERY",
+      "2026-12-11 Moved to Applied",
+      "2026-12-13 Follow-up due",
+      "— Applied NOT YET"
+    ]
+  },
+  {
+    "k": "night-390 second Sheet sees none",
+    "v": 0
+  },
+  {
+    "k": "night-390 undo removes",
+    "v": {
+      "moveOk": true,
+      "before": 2,
+      "after": 1
+    }
+  },
+  {
+    "k": "night-390 recap figures (log begun today)",
+    "v": [
+      "5found",
+      "1applied"
+    ]
+  },
+  {
+    "k": "night-390 recap figures",
+    "v": [
+      "5 found",
+      "1 applied",
+      "1 moved to a screen or interview"
+    ]
+  },
+  {
+    "k": "night-390 signed out",
+    "v": {
+      "forRole": 0,
+      "recap": 0,
+      "milestone": 0
+    }
+  }
+]

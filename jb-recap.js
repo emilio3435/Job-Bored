@@ -12,7 +12,13 @@
 //     cells that are not dates are ignored). The window is the seven local
 //     dates ending today, inclusive, exactly the range the card prints.
 //     Without a row list, or when both figures are zero, nothing renders.
-//   - No replies or offers: the toy cannot see a reliable, dated history.
+//   - STEP A: a third figure, "moved to a screen or interview": distinct
+//     roles moved forward into phone screen or interviewing in this browser
+//     inside the same seven dates (jb-history.js movedInto). Shown only when
+//     the history covers the whole window (coversSince(local midnight of the
+//     first date)); otherwise the card stays at found and applied. Never
+//     called replies: a manual move is not a reply. Card and picture share
+//     model(stats()).
 //   - Shown only while the app is signed in (body.jb-authed, kept by
 //     app-bootstrap.js); emptied the moment that ends.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
@@ -97,9 +103,17 @@
    * own Date Found / Applied Date by local calendar date. Cells that are not
    * dates are ignored. Null without a row list.
    */
-  function weekStats(jobs, nowMs) {
+  function weekStats(jobs, nowMs, history) {
     if (!Array.isArray(jobs)) return null;
     var w = weekWindow(nowMs);
+    var moved = null;
+    try {
+      if (history && typeof history.coversSince === "function" && typeof history.movedInto === "function" &&
+          history.coversSince(w.start) === true) {
+        var keys = history.movedInto(["phone-screen", "interviewing"], w.start, w.end);
+        if (Array.isArray(keys)) moved = keys.length;
+      }
+    } catch (_) { moved = null; }
     function inWeek(v) {
       var k = localDay(v);
       return k !== null && k >= w.startKey && k <= w.todayKey;
@@ -111,7 +125,9 @@
       if (inWeek(j.dateFound)) found += 1;
       if (inWeek(j.appliedDate)) applied += 1;
     });
-    return { discRecent: found, appRecent: applied };
+    var out = { discRecent: found, appRecent: applied };
+    if (moved !== null) out.moved = moved;
+    return out;
   }
 
   function fmtDay(ms) { var d = new Date(ms); return MONTHS[d.getMonth()] + " " + d.getDate(); }
@@ -133,6 +149,7 @@
       { id: "found", value: stats.discRecent, label: "found" },
       { id: "applied", value: stats.appRecent, label: "applied" },
     ];
+    if (isCount(stats.moved)) items.push({ id: "moved", value: stats.moved, label: "moved to a screen or interview" });
     return {
       title: "Your week",
       range: fmtDay(w.start) + " to " + fmtDay(w.today),
@@ -184,8 +201,10 @@
     var c = colors || {};
     var f = fonts || {};
     var n = m.items.length;
-    var colW = 116;
-    var W = Math.max(480, 48 + n * colW + 170);
+    /* Each column is as wide as its label needs (15px body text), at least 116. */
+    var cols = m.items.map(function (it) { return Math.max(116, Math.ceil(String(it.label).length * 7.6) + 28); });
+    var total = cols.reduce(function (a, b) { return a + b; }, 0);
+    var W = Math.max(480, 48 + total + 170);
     var H = 260;
     var out = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">' +
       '<rect width="' + W + '" height="' + H + '" fill="' + xml(c.page || c.bg) + '"/>' +
@@ -193,8 +212,7 @@
       '<rect x="20" y="20" width="' + (W - 48) + '" height="' + (H - 48) + '" rx="18" fill="' + xml(c.bg) + '" stroke="' + xml(c.edge) + '" stroke-width="2"/>' +
       '<text x="48" y="76" font-family="' + xml(f.display) + '" font-size="40" font-weight="700" fill="' + xml(c.accent) + '">' + xml(m.title) + "</text>" +
       '<text x="48" y="102" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.range) + "</text>";
-    for (var i = 0; i < n; i += 1) {
-      var x = 48 + i * colW;
+    for (var i = 0, x = 48; i < n; x += cols[i], i += 1) {
       out += '<text x="' + x + '" y="172" font-family="' + xml(f.body) + '" font-size="44" font-weight="800" fill="' + xml(c.ink) + '">' + xml(m.items[i].value) + "</text>" +
         '<text x="' + x + '" y="198" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.items[i].label) + "</text>";
     }
@@ -264,7 +282,7 @@
     var api = root.JobBored;
     try {
       var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      return weekStats(jobs, Date.now());
+      return weekStats(jobs, Date.now(), root.JobBoredHistory || null);
     } catch (_) { return null; }
   }
 
