@@ -92,6 +92,8 @@ test("Sol B1: the real dashboard proves this launch's key on a challenge, never 
     baseEnv: { PATH: "/usr/bin:/bin", JOBBORED_DESKTOP_LAUNCH_KEY: "inherited-key-must-be-dropped-000000" },
   });
   assert.equal(spec.env.JOBBORED_DESKTOP_LAUNCH_KEY, key, "this launch's key, never an inherited one");
+  const wide = resolveDevServerEnv({ appRoot: REPO, home: root, execPath: process.execPath, desktop: true, ports: P, baseEnv: { PATH: "/usr/bin", COMMAND_CENTER_LISTEN_HOST: "0.0.0.0" } });
+  assert.equal(wide.env.COMMAND_CENTER_LISTEN_HOST, "127.0.0.1", "the dashboard binds the address the window loads, whatever the environment says");
   const origin = { origin: `http://localhost:${P.dashboard}` };
   try {
     await withServer(spec, P.dashboard, "/__proxy/ping", origin, async () => {
@@ -125,6 +127,8 @@ test("Sol B7: the real API's health answer is bound to the timer token it holds"
     baseEnv: { PATH: "/usr/bin:/bin" },
   });
   assert.equal(spec.env.JOBBORED_DESKTOP_LAUNCH_KEY, undefined, "the API never gets the dashboard's key");
+  const wide = resolveScraperEnv({ appRoot: REPO, home: root, execPath: process.execPath, desktop: true, ports: P, baseEnv: { PATH: "/usr/bin", LISTEN_HOST: "0.0.0.0" } });
+  assert.equal(wide.env.LISTEN_HOST, "127.0.0.1", "the API binds the address the app probes");
   try {
     await withServer(spec, P.api, "/health", {}, async () => {
       const challenge = newLaunchChallenge();

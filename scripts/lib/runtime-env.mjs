@@ -311,6 +311,8 @@ export function resolveDevServerEnv(opts) {
     BROWSER_USE_DISCOVERY_PORT: "worker",
   });
   if (o.desktop && o.launchKey) env.JOBBORED_DESKTOP_LAUNCH_KEY = o.launchKey;
+  // The app loads and probes 127.0.0.1 exactly; its dashboard binds there too (Sol B1).
+  if (o.desktop) env.COMMAND_CENTER_LISTEN_HOST = "127.0.0.1";
   return {
     cmd: o.execPath || "node",
     args: ["dev-server.mjs"],
@@ -350,6 +352,8 @@ export function resolveScraperEnv(opts) {
   if (!clean(env.GEMINI_API_KEY) && fallbackGemini) env.GEMINI_API_KEY = fallbackGemini;
   applyPorts(o, env, { PORT: "api" });
   if (o.autopilotToken) env.JOBBORED_AUTOPILOT_TOKEN = o.autopilotToken;
+  // The app probes its API on 127.0.0.1; an inherited hosted-deploy setting must not widen it.
+  if (o.desktop) env.LISTEN_HOST = "127.0.0.1";
   const dashboardPort = o.ports.dashboard;
   if (o.desktop && dashboardPort !== undefined && dashboardPort !== DEFAULT_RUNTIME_PORTS.dashboard
       && !clean(env.COMMAND_CENTER_ALLOWED_ORIGINS)) {
