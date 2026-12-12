@@ -411,6 +411,8 @@ test("RC-8 Ready for your approval", async ({ page, rc }) => {
   expect(INBOX_PASS && INBOX_PASS.ok, `[RC-8:documents] ${INBOX_PASS ? INBOX_PASS.detail : "no inbox pass"}`).toBe(true);
   // C4, source mode: the browser that printed those PDFs reached nothing outside, by its own network log
   // (pdf-netlog-hook.mjs). Chrome on macOS ignores the refusing proxy, so the proxy log alone is blind.
+  // C5: and each launch's log shows the wall in force (its dead proxy, no direct route, the resolver
+  // rule), from the hook's probe request; a quiet browser without the wall fails here too.
   if (MODE === "source") {
     const pdfNetwork = INBOX_PASS.pdfNetwork;
     expect.soft(pdfNetwork ? pdfNetwork.problems : ["no network log of the PDF browser was read"], `[RC-8:pdf-egress] ${pdfNetwork ? pdfNetwork.detail : "the driver read no PDF browser network log"}`).toEqual([]);

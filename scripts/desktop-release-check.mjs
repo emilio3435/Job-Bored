@@ -638,16 +638,19 @@ export function readPlaywrightResults(json, mode = "packaged") {
     // also covers a test marked to skip or to fail.
     const ok = (t.status === "expected" || t.status === "flaky") && last.status === "passed";
     const failed = results.find((r) => r.status !== "passed" && r.status !== "skipped");
-    // A check with soft assertions (RC-7) fails for several reasons at once;
-    // the first line of each is kept so every reason tag reaches the report.
+    // A check with soft assertions (RC-7, RC-8) fails for several reasons at
+    // once; the first line of each is kept so every reason tag reaches the
+    // report. Each reason is shortened on its own, so a long one cannot push
+    // a later reason's tag out of the detail (C5: the canary reads the tags).
     const messages = (failed?.errors?.length ? failed.errors : failed?.error ? [failed.error] : []).map((e) => String(e?.message || ""));
+    const several = messages.length > 1;
     return {
       id,
       title,
       ok,
       status: t.status === "skipped" ? "skipped" : ok ? "passed" : String(last.status || "failed"),
       retried: t.status === "flaky",
-      detail: messages.map((m) => stripAnsi(m).split("\n").filter(Boolean).slice(0, messages.length > 1 ? 1 : 3).join(" ")).join(" / ").slice(0, 900),
+      detail: messages.map((m) => stripAnsi(m).split("\n").filter(Boolean).slice(0, several ? 1 : 3).join(" ").slice(0, several ? 400 : 900)).join(" / "),
     };
   });
 }
@@ -771,7 +774,7 @@ export function renderSummary(report) {
   for (const s of report.screenshots) lines.push(`- ${s.file} (${s.bytes ? `${Math.round(s.bytes / 1024)} kB` : "missing"})`);
   const n = report.network;
   const zeros = Array.isArray(n.pdfBrowserEgress)
-    ? `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends, ${n.serverEgress.length} server-side outbound attempts and ${n.pdfBrowserEgress.length} outside connections or lookups by the PDF browser, from its own network log (each of those five must be 0).`
+    ? `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends, ${n.serverEgress.length} server-side outbound attempts and ${n.pdfBrowserEgress.length} problems in the PDF browser's own network log (an outside connection or lookup, or a launch without its wall) (each of those five must be 0).`
     : `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`;
   lines.push(
     "",

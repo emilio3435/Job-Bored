@@ -13,13 +13,26 @@
  * net-log arguments. Under the canary break "pdf-wall-off" it also removes
  * the product's wall (PDF_BROWSER_WALL), and RC-8 must catch it.
  *
+ * C5: a clean log alone proved nothing on Linux. Playwright's headless shell
+ * makes no background requests, so with the wall removed its log was as
+ * empty as with the wall, and the canary went uncaught. So after each launch
+ * the wrapper asks the new browser, in a context of its own that it closes
+ * before the product sees the browser, for one URL on this computer (a
+ * listener of the hook's own, WALL_PROBE_PATH). That request goes through the
+ * browser's network stack, which writes down the proxy settings it took,
+ * where it sent the request and what its resolver answered: the positive
+ * proof RC-8 requires of every launch (pdf-browser-netlog.mjs wallProblems).
+ * Without the wall the probe stays on this computer (Chrome never sends
+ * loopback through a proxy by default), so even the canary sends nothing out.
+ *
  * Test code only: never staged, never packaged (W4 2.3).
  */
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, renameSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { createServer } from "node:net";
 import { join } from "node:path";
 
-import { outsideAttempts, outsideProblems, readNetLog } from "../pdf-browser-netlog.mjs";
+import { outsideAttempts, outsideProblems, readNetLog, WALL_PROBE_PATH, WALL_PROXY, wallEvidence, wallProblems } from "../pdf-browser-netlog.mjs";
 
 export const PDF_NETLOG_DIR_ENV = "JOBBORED_RELEASE_CHECK_PDF_NETLOG_DIR";
 export const WALL_OFF_BREAK = "pdf-wall-off";
@@ -32,6 +45,16 @@ const WALL_FLAG = /^--(?:host-resolver-rules|proxy-server|proxy-bypass-list|webr
 
 let launches = 0;
 
+/** Where one launch's net log goes. @param {string} dir @param {number} pid @param {number} seq */
+export function netLogPath(dir, pid, seq) {
+  return join(dir, `pdf-browser-${pid}-${seq}.json`);
+}
+
+/** A launch that failed keeps its log (if any) under this name: read for outside traffic, not for the wall probe. @param {string} dir @param {number} pid @param {number} seq */
+export function failedLaunchPath(dir, pid, seq) {
+  return join(dir, `failed-launch-${pid}-${seq}.json`);
+}
+
 /**
  * The product's launch options with this launch's net log added (and, for
  * the canary break, the wall removed).
@@ -42,17 +65,74 @@ export function netLogLaunchOptions(options, { dir, wallOff, seq, pid = process.
   const args = [...(options?.args || [])].filter((arg) => !(wallOff && WALL_FLAG.test(String(arg))));
   return {
     ...options,
-    args: [...args, `--log-net-log=${join(dir, `pdf-browser-${pid}-${seq}.json`)}`, "--net-log-capture-mode=Everything"],
+    args: [...args, `--log-net-log=${netLogPath(dir, pid, seq)}`, "--net-log-capture-mode=Everything"],
   };
+}
+
+/** @type {Promise<number> | null} */
+let probeListener = null;
+
+/**
+ * The port of the hook's own listener on 127.0.0.1, where the wall probe is
+ * aimed: a port nothing else owns, that closes every connection it gets.
+ */
+export function probePort() {
+  probeListener ??= new Promise((resolve, reject) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.unref();
+      resolve(/** @type {import("node:net").AddressInfo} */ (server.address()).port);
+    });
+  });
+  return probeListener;
+}
+
+/**
+ * Ask a freshly launched browser for the probe URL, in a context of its own,
+ * closed before the product sees the browser. The answer is not used: the
+ * browser's own log records what its network stack did with the request.
+ * @param {any} browser
+ * @param {number} port
+ */
+export async function probeWall(browser, port) {
+  /** @type {any} */
+  let context = null;
+  try {
+    context = await browser.newContext();
+    const page = await context.newPage();
+    await page.goto(`http://127.0.0.1:${port}${WALL_PROBE_PATH}`, { timeout: 10_000 }).catch(() => {});
+  } catch {
+    // No probe in the log fails RC-8 (wallProblems); the product's launch goes on.
+  } finally {
+    await context?.close().catch(() => {});
+  }
 }
 
 /** @param {{ launch: Function }} chromium */
 export function wrapChromium(chromium, env = process.env) {
   const dir = String(env[PDF_NETLOG_DIR_ENV] || "");
   const wallOff = env[BREAK_ENV] === WALL_OFF_BREAK;
+  const launch = async (/** @type {any} */ options) => {
+    const seq = ++launches;
+    let browser;
+    try {
+      browser = await chromium.launch(netLogLaunchOptions(options, { dir, wallOff, seq }));
+    } catch (error) {
+      // The product falls back to another browser; this one never ran a page.
+      try {
+        renameSync(netLogPath(dir, process.pid, seq), failedLaunchPath(dir, process.pid, seq));
+      } catch {
+        // it left no log
+      }
+      throw error;
+    }
+    await probeWall(browser, await probePort());
+    return browser;
+  };
   return new Proxy(chromium, {
     get(target, prop) {
-      if (prop === "launch") return (/** @type {any} */ options) => target.launch(netLogLaunchOptions(options, { dir, wallOff, seq: ++launches }));
+      if (prop === "launch") return launch;
       const value = Reflect.get(target, prop, target);
       return typeof value === "function" ? value.bind(target) : value;
     },
@@ -95,31 +175,50 @@ export function installPdfNetLogHook(env = process.env) {
 }
 
 /**
- * What RC-8 says about the PDF browser's own network: how many launches left
- * a log, and every way one of them got out, or would have (outsideProblems).
- * A pass that printed a PDF but left no log is blind, and says so.
+ * What RC-8 says about the PDF browser's own network, launch by launch:
+ * that its log shows the wall in force (wallProblems: the dead proxy, no
+ * direct route, the resolver rule, the probe stopped), and every way it got
+ * out, or would have (outsideProblems). A pass that printed a PDF but left
+ * no log is blind, and says so. A launch that failed (the product then tries
+ * another browser) is read for outside traffic only.
  * @param {string} dir
  * @param {{ printed: boolean }} pass
  * @returns {{ logs: number, stopped: number, problems: string[], detail: string }}
  */
 export function pdfNetLogVerdict(dir, { printed }) {
-  const files = dir && existsSync(dir) ? readdirSync(dir).filter((f) => /^pdf-browser-.*\.json$/.test(f)).sort() : [];
+  const all = dir && existsSync(dir) ? readdirSync(dir).sort() : [];
+  const files = all.filter((f) => /^pdf-browser-.*\.json$/.test(f));
+  const failed = all.filter((f) => /^failed-launch-.*\.json$/.test(f));
   /** @type {string[]} */
-  const problems = [];
+  const outside = [];
+  /** @type {string[]} */
+  const wall = [];
+  /** @type {string[]} */
+  const unwalled = [];
   /** @type {Set<string>} */
   const stopped = new Set();
-  for (const file of files) {
+  for (const file of [...files, ...failed]) {
+    const launch = file.replace(/^(?:pdf-browser|failed-launch)-|\.json$/g, "");
     try {
-      const found = outsideAttempts(readNetLog(join(dir, file)));
-      for (const problem of outsideProblems(found)) if (!problems.includes(problem)) problems.push(problem);
+      const log = readNetLog(join(dir, file));
+      const found = outsideAttempts(log);
+      for (const problem of outsideProblems(found)) if (!outside.includes(problem)) outside.push(problem);
       for (const url of found.requests) stopped.add(url);
+      if (files.includes(file)) {
+        const missing = wallProblems(wallEvidence(log));
+        if (missing.length) unwalled.push(launch);
+        for (const problem of missing) wall.push(`launch ${launch}: ${problem}`);
+      }
     } catch (error) {
-      problems.push(`${file} could not be read (${/** @type {Error} */ (error).message})`);
+      outside.push(`${file} could not be read (${/** @type {Error} */ (error).message})`);
     }
   }
-  if (printed && files.length === 0) problems.push("the PDF browser left no network log, so its traffic was not seen");
+  if (printed && files.length === 0) outside.push("the PDF browser left no network log, so its traffic was not seen");
+  // A launch without its wall first: it is the reason, whatever else got out.
+  const problems = [...wall, ...outside];
+  const launches = `${files.length} PDF browser launch${files.length === 1 ? "" : "es"}`;
   const detail = problems.length
-    ? `the PDF browser reached outside: ${problems.slice(0, 6).join("; ")}${problems.length > 6 ? `; and ${problems.length - 6} more` : ""}`
-    : `${files.length} PDF browser launch${files.length === 1 ? "" : "es"}, 0 outside connections or lookups in its own network log; ${stopped.size} outside request${stopped.size === 1 ? "" : "s"} it started failed at the wall`;
+    ? `${unwalled.length ? `${unwalled.length} of ${launches} ran without the wall, by its own network log` : "the PDF browser reached outside"}: ${problems.slice(0, 6).join("; ")}${problems.length > 6 ? `; and ${problems.length - 6} more` : ""}`
+    : `${launches}, each with the wall in force by its own network log (every request sent to the dead proxy ${WALL_PROXY}, every name answered not-found); 0 outside connections or lookups; ${stopped.size} outside request${stopped.size === 1 ? "" : "s"} it started failed at the wall`;
   return { logs: files.length, stopped: stopped.size, problems, detail };
 }

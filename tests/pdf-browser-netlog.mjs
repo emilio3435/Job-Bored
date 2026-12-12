@@ -233,3 +233,120 @@ export function outsideProblems(found) {
     ...found.proxies.filter((proxy) => proxy !== WALL_PROXY).map((proxy) => `handed requests to the proxy ${proxy}`),
   ];
 }
+
+/** The path the release check's wall probe asks for (release-check/pdf-netlog-hook.mjs probeWall). */
+export const WALL_PROBE_PATH = "/jobbored-pdf-wall-probe";
+/** The wall's bypass rule: no direct route, not even for loopback (server/materials-pdf.mjs). */
+export const WALL_BYPASS = "<-loopback>";
+const NAME_NOT_RESOLVED = -105;
+
+/**
+ * Is this proxy configuration, as the net log records it (PROXY_CONFIG_CHANGED
+ * new_config), exactly the wall's: one proxy, 127.0.0.1:0, and the bypass
+ * rule that removes Chrome's built-in direct list? Anything more (a PAC
+ * file, auto-detect, the system's or the environment's settings, a
+ * per-scheme proxy, another bypass) is not the wall.
+ * @param {any} config
+ */
+export function isWallProxyConfig(config) {
+  if (!config || typeof config !== "object") return false;
+  const keys = Object.keys(config).sort();
+  if (keys.join(",") !== "bypass_list,single_proxy") return false;
+  const proxies = proxyServers([].concat(config.single_proxy).join(";"));
+  const bypass = [].concat(config.bypass_list).map((rule) => String(rule).trim()).filter(Boolean);
+  return proxies.length === 1 && proxies[0] === WALL_PROXY && bypass.length === 1 && bypass[0] === WALL_BYPASS;
+}
+
+/**
+ * Is this route, as the log records where a request was sent
+ * (PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST proxy_info "PROXY 127.0.0.1:0",
+ * HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED proxy_chain "[127.0.0.1:0]"),
+ * the wall's dead proxy and nothing else (no DIRECT fallback)?
+ * @param {unknown} route
+ */
+export function isWallRoute(route) {
+  const text = String(route ?? "");
+  if (/\bdirect\b/i.test(text)) return false;
+  const proxies = proxyServers(text);
+  return proxies.length > 0 && proxies.every((proxy) => proxy === WALL_PROXY);
+}
+
+/**
+ * What a PDF browser's own log shows of its wall (server/materials-pdf.mjs
+ * PDF_BROWSER_WALL), positively. The release check asks every launch for
+ * one loopback URL (WALL_PROBE_PATH) through its network stack, so even a
+ * browser with no background traffic of its own writes down:
+ *  - configs: the proxy settings its network stack took (PROXY_CONFIG_CHANGED);
+ *  - routes: where each request was sent (the resolved proxy list);
+ *  - ruleAnswered: the resolver rule rewrote a name to "~NOTFOUND" and
+ *    answered "not resolved" without asking anyone (under the wall that is
+ *    the dead proxy's own address, 127.0.0.1, so even a literal loopback
+ *    address does not resolve);
+ *  - probe: the probe request, and whether a socket reached its listener.
+ * @param {{ constants: any, events: any[] }} log
+ */
+export function wallEvidence(log) {
+  const names = typeNames(log.constants);
+  /** @type {any[]} */
+  const configs = [];
+  /** @type {string[]} */
+  const routes = [];
+  /** @type {Set<number>} */
+  const notFoundSources = new Set();
+  let ruleAnswered = false;
+  /** @type {{ url: string, port: string } | null} */
+  let probe = null;
+  /** @type {string[]} */
+  const loopbackConnects = [];
+  for (const event of log.events) {
+    const type = names.get(Number(event.type)) || String(event.type);
+    const params = event.params || {};
+    const sourceId = Number(event.source?.id);
+    if (type === "PROXY_CONFIG_CHANGED") {
+      configs.push(params.new_config);
+    } else if (type === "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST") {
+      routes.push(typeof params.net_error === "number" ? `error ${params.net_error}` : String(params.proxy_info ?? ""));
+    } else if (type === "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED") {
+      routes.push(String(params.proxy_chain ?? params.proxy_server ?? ""));
+    } else if (type === "HOST_RESOLVER_MANAGER_REQUEST") {
+      if (event.phase === PHASE_BEGIN && hostOf(typeof params.host === "object" ? params.host?.host || "" : params.host) === WALL_SINK) notFoundSources.add(sourceId);
+      if (event.phase === PHASE_END && notFoundSources.has(sourceId) && params.net_error === NAME_NOT_RESOLVED) ruleAnswered = true;
+    } else if (type === "URL_REQUEST_START_JOB" && typeof params.url === "string" && !probe) {
+      try {
+        const url = new URL(params.url);
+        if (url.pathname === WALL_PROBE_PATH) probe = { url: params.url, port: url.port };
+      } catch {
+        // not a URL: not the probe
+      }
+    } else if (TCP_EVENTS.has(type)) {
+      for (const address of [params.address, ...(Array.isArray(params.address_list) ? params.address_list : [])].filter(Boolean)) {
+        if (isThisComputer(hostOf(address))) loopbackConnects.push(String(address));
+      }
+    }
+  }
+  const probeArrived = !!probe && loopbackConnects.some((address) => address.replace(/^.*:/, "") === probe?.port);
+  return { configs, routes, ruleAnswered, probe, probeArrived };
+}
+
+/**
+ * The positive half of the verdict: every way a log fails to show its wall
+ * in force (empty = the wall was there and held). A launch without the wall
+ * fails here whatever the browser and whatever its background traffic.
+ * @param {ReturnType<typeof wallEvidence>} evidence
+ */
+export function wallProblems(evidence) {
+  /** @type {string[]} */
+  const problems = [];
+  if (!evidence.probe) problems.push("the wall probe is not in its log, so the wall was not shown");
+  if (!evidence.configs.length) problems.push("its log records no proxy settings");
+  for (const config of evidence.configs) {
+    if (!isWallProxyConfig(config)) problems.push(`its proxy settings were ${JSON.stringify(config)}, not the wall's dead proxy ${WALL_PROXY} with ${WALL_BYPASS}`);
+  }
+  if (!evidence.routes.length) problems.push("no request in its log was sent to the wall's dead proxy");
+  for (const route of new Set(evidence.routes)) {
+    if (!isWallRoute(route)) problems.push(`a request was sent ${route || "nowhere recorded"}, not to the wall's dead proxy ${WALL_PROXY}`);
+  }
+  if (!evidence.ruleAnswered) problems.push("its resolver did not answer every name with not-found (the wall's resolver rule was not in effect)");
+  if (evidence.probeArrived) problems.push("the wall probe reached its listener on this computer, around the wall");
+  return problems;
+}

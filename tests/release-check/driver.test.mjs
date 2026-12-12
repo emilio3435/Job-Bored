@@ -245,6 +245,20 @@ test("readPlaywrightResults: a check with several soft failures keeps every reas
   assert.doesNotMatch(rc7.detail, /diff/);
 });
 
+test("readPlaywrightResults: a long reason cannot push a later reason's tag out of the detail (C5)", () => {
+  const long = `Error: [RC-8:pdf-egress] the PDF browser ran without its wall: ${"x".repeat(2000)}`;
+  const [rc8] = readPlaywrightResults(
+    pwReport({
+      "RC-8": {
+        status: "unexpected",
+        results: [{ status: "failed", errors: [{ message: long }, { message: `Error: [RC-8:fence] the check stack tried to reach the outside: ${"y".repeat(2000)}` }, { message: "Error: [RC-8:card] no card" }] }],
+      },
+    }),
+  ).filter((c) => c.id === "RC-8");
+  for (const tag of ["[RC-8:pdf-egress]", "[RC-8:fence]", "[RC-8:card]"]) assert.ok(rc8.detail.includes(tag), `${tag} kept`);
+  assert.ok(rc8.detail.length < 1300, `each reason is shortened (${rc8.detail.length})`);
+});
+
 function goodInput(dir) {
   return {
     mode: "source",
@@ -344,9 +358,9 @@ test("package.json carries the three release-check commands", () => {
 function caughtReport(kase) {
   const checks = CHECKS.map(({ id, title }) => ({ id, title, ok: true, status: "passed", retried: false, detail: "" }));
   const steps = { stack: { ok: true }, ping: { ok: true }, workflowHealth: { ok: true }, release: { ok: true } };
-  for (const { check, tag } of kase.expect) {
+  for (const { check, tag, says } of kase.expect) {
     const c = checks.find((x) => x.id === check);
-    if (c) Object.assign(c, { ok: false, status: "failed", detail: `Error: ${tag} something` });
+    if (c) Object.assign(c, { ok: false, status: "failed", detail: `Error: ${tag} ${says || "something"}` });
     else steps[check] = { ok: false, detail: tag };
   }
   const serverEgress = (kase.egress || []).map((kind) => ({ kind }));
@@ -399,6 +413,24 @@ test("canary: a skipped or not-run check, a startup failure, a passing report or
   assert.match(judgeCase(egress, missed, CANARY_RUN).join("\n"), /no proxy attempt/);
 
   assert.deepEqual(judgeCase(switchOff, null, CANARY_RUN), ["no report.json was written"]);
+});
+
+test("canary: pdf-wall-off is caught only by the wall's absence, beside any other reason, never by a blind log (C5)", () => {
+  const wallOff = CASES.find((c) => c.name === "pdf-wall-off");
+  const caught = caughtReport(wallOff);
+  const rc8 = caught.checks.find((c) => c.id === "RC-8");
+  // Run 49003265803: RC-8 failed only with [RC-8:fence]; the break was not caught.
+  rc8.detail = "Error: [RC-8:fence] the check stack tried to reach the outside expect(received).toEqual(expected)";
+  assert.match(judgeCase(wallOff, caught, CANARY_RUN).join("\n"), /RC-8 failed for another reason/);
+  // The tag, but a blind check: not caught.
+  rc8.detail = "Error: [RC-8:pdf-egress] the PDF browser left no network log, so its traffic was not seen";
+  assert.match(judgeCase(wallOff, caught, CANARY_RUN).join("\n"), /not because it ran without the wall/);
+  // The wall's absence, with another failure beside it: caught (the driver keeps every reason).
+  rc8.detail = "Error: [RC-8:fence] the check stack tried to reach the outside / Error: [RC-8:pdf-egress] 1 of 1 PDF browser launch ran without the wall, by its own network log: launch 1-1: its proxy settings were {}";
+  assert.deepEqual(judgeCase(wallOff, caught, CANARY_RUN), []);
+  // "ran without the wall" under another tag does not count for pdf-egress.
+  rc8.detail = "Error: [RC-8:pdf-egress] the PDF browser left no network log / Error: [RC-8:card] ran without the wall";
+  assert.match(judgeCase(wallOff, caught, CANARY_RUN).join("\n"), /not because it ran without the wall/);
 });
 
 // ---- packaged mode (W4-S3) -------------------------------------------------
