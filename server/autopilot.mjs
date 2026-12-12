@@ -1,24 +1,37 @@
 import { randomUUID } from "node:crypto";
 import {
-  CANDIDATE_MAX_AGE_MS, MAX_IN_PROGRESS, RUN_ACTION_TYPES, nextStep, nightKey, roleKey, selectRoles, validNightKey,
+  CANDIDATE_MAX_AGE_MS, MAX_IN_PROGRESS, NO_EVIDENCE, NO_PDF, RUN_DRAFT_INPUT, assertRunAction,
+  nextStep, nightKey, roleKey, runActionId, selectRoles, validNightKey,
 } from "./autopilot-plan.mjs";
 import { normalizeWorkflowScope } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
+import { PDF_BROWSER_MISSING } from "./materials-pdf.mjs";
 
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
 /** @typedef {import("./autopilot-plan.mjs").Candidate} Candidate */
 /** @typedef {import("./autopilot-plan.mjs").Outcome} Outcome */
 /** @typedef {import("./autopilot-store.mjs").AutopilotStore} AutopilotStore */
 /** @typedef {import("./autopilot-store.mjs").RunRecord} RunRecord */
+/** @typedef {import("./autopilot-plan.mjs").Drafting} Drafting */
+/**
+ * The PDF browser check (server/materials-pdf.mjs probePdfBrowser): launch, close, say which browser.
+ * @typedef {() => Promise<{ ok: boolean, detail?: string, missing?: boolean, browser?: { name: string, source: string } }>} PdfProbe
+ */
 /**
  * The part of the workflow service the run may use. It has no way to write to a Sheet.
  * @typedef {{
  *   list: (sheetId: unknown) => (StoredRole | null)[],
  *   get: (sheetId: unknown, roleId: unknown) => StoredRole | null,
  *   act: (body: unknown) => Promise<{ duplicate: boolean, role: StoredRole | null }>,
+ *   evidenceVersion?: (sheetId: unknown, roleId: unknown) => Promise<string | null>,
  * }} RunService
  */
 /** @typedef {{ status: 200 | 201, body: { run: ReturnType<typeof summarize> } | { skipped: string, reason: string } }} StartAnswer */
+/** @typedef {{ state: "ok" | "unavailable" | "unchecked", browser: { name: string, source: string } | null, detail: string, at: string | null }} PdfEngine */
+
+/** Until a probe is wired in, the run writes no documents: drafting needs a PDF browser it has seen start. */
+/** @type {PdfProbe} */
+const NO_PROBE = async () => ({ ok: false, detail: "No PDF browser check is configured." });
 
 const MANUAL_RESUME_MS = 24 * 60 * 60 * 1000;
 
@@ -32,17 +45,21 @@ const label = (row) => [row.company, row.title].filter(Boolean).join(", ") || "A
 export function summarize(run, outcomes) {
   /** @param {string} name */
   const count = (name) => outcomes.filter((entry) => entry.outcome === name).length;
+  const ready = count("ready");
+  const documentsReady = count("documents_ready");
   const researched = count("researched");
   const needsYou = count("needs_you");
   const notReached = count("not_reached");
   const parts = [
+    ready ? `${ready} ready for your approval` : "", documentsReady ? `${documentsReady} with documents ready` : "",
     researched ? `${researched} researched` : "", needsYou ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "",
     notReached ? `${notReached} not reached` : "",
   ].filter(Boolean);
   return {
     id: run.runId, trigger: run.trigger, state: run.state, sheetId: run.sheetId, slotKey: run.slotKey,
     startedAt: run.startedAt, finishedAt: run.finishedAt, limits: run.limits,
-    considered: run.considered, found: run.selection.length, researched, drafted: 0, ready: 0, documentsReady: 0,
+    /* drafted: roles this run took to checked documents, whether or not the form could be read. */
+    considered: run.considered, found: run.selection.length, researched, drafted: ready + documentsReady, ready, documentsReady,
     needsYou, leftAlone: count("left_alone"), notReached, failed: count("failed"),
     message: run.state === "running" ? `Working on ${run.selection.length} role${run.selection.length === 1 ? "" : "s"}.`
       : parts.length ? `${parts.join(", ")}.` : "Nothing was prepared.",
@@ -55,10 +72,11 @@ export function summarize(run, outcomes) {
  * a paid model. Only `prepare`, `draft` and `applying` can leave it.
  * @param {{
  *   service: RunService, store: AutopilotStore, clock?: () => Date,
- *   intervalMs?: number, tickMs?: number, log?: (line: string) => void,
- * }} options `intervalMs` 0 means the caller drives `tick()`; `tickMs` is the working time one tick stands for.
+ *   intervalMs?: number, tickMs?: number, log?: (line: string) => void, probePdf?: PdfProbe,
+ * }} options `intervalMs` 0 means the caller drives `tick()`; `tickMs` is the working time one tick stands for;
+ *   `probePdf` checks the PDF browser once per run before the first draft (none: the run writes no documents).
  */
-export function createAutopilot({ service, store, clock = () => new Date(), intervalMs = 5000, tickMs = 5000, log = (line) => console.log(line) }) {
+export function createAutopilot({ service, store, clock = () => new Date(), intervalMs = 5000, tickMs = 5000, log = (line) => console.log(line), probePdf = NO_PROBE }) {
   /** @type {string|null} */
   let activeId = null;
   /** Prepare ids the workflow already accepted in this process; after a restart a duplicate answer refills it. */
@@ -67,6 +85,10 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
   let timer = null;
   let ticking = false;
   let closed = false;
+  /** Whether each run may write documents, decided once per run (and again after a restart). @type {Map<string, Drafting>} */
+  const draftingByRun = new Map();
+  /** @type {PdfEngine} */
+  let pdfEngine = { state: "unchecked", browser: null, detail: "", at: null };
 
   /** @param {string|null} runId @param {string|null} roleId @param {string} code @param {string} message @param {"info"|"warn"} [level] */
   function note(runId, roleId, code, message, level = "info") {
@@ -76,10 +98,44 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
 
   /** Every action the run sends passes here, so nothing but the allowed three can leave it. @param {Record<string, unknown> & {type:string}} body */
   async function send(body) {
-    if (!RUN_ACTION_TYPES.includes(body.type)) {
-      throw workflowError("autopilot_action_refused", `The unattended run may not send ${body.type}.`, 500);
-    }
+    assertRunAction(body.type);
     return service.act(body);
+  }
+
+  /** Launch and close the PDF browser once, and remember what was found for the health answer. */
+  async function checkPdf() {
+    /** @type {Awaited<ReturnType<PdfProbe>>} */
+    const result = await probePdf().catch(() => ({ ok: false, detail: "the browser did not launch" }));
+    pdfEngine = {
+      state: result.ok ? "ok" : "unavailable", browser: result.ok && result.browser ? result.browser : null,
+      detail: result.ok ? "" : result.missing ? PDF_BROWSER_MISSING : result.detail || "the browser did not launch",
+      at: clock().toISOString(),
+    };
+    return result;
+  }
+
+  /**
+   * "Drafting allowed" (W1 3.3): the documents cap is above 0, approved evidence exists, and the PDF browser
+   * started. When any is missing the run still researches, writes no documents, and says why.
+   * @param {string} sheetId @param {{ maxDrafts: number }} limits @returns {Promise<Drafting>}
+   */
+  async function decideDrafting(sheetId, limits) {
+    if (limits.maxDrafts <= 0) return { allowed: false, left: 0, reason: "Writing documents is set to 0 a night, so none were written." };
+    const evidence = await service.evidenceVersion?.(sheetId, "autopilot:evidence").catch(() => null);
+    if (!evidence) return { allowed: false, left: 0, reason: NO_EVIDENCE };
+    const probe = await checkPdf();
+    if (!probe.ok) return { allowed: false, left: 0, reason: probe.missing ? PDF_BROWSER_MISSING : NO_PDF };
+    return { allowed: true, left: limits.maxDrafts, reason: "" };
+  }
+
+  /** @param {RunRecord} run @param {Drafting} drafting */
+  function noteDrafting(run, drafting) {
+    if (drafting.allowed) {
+      note(run.runId, null, "drafting", `Will write documents for up to ${run.limits.maxDrafts} role${run.limits.maxDrafts === 1 ? "" : "s"}${pdfEngine.browser ? ` (PDF files with ${pdfEngine.browser.name})` : ""}.`);
+      return;
+    }
+    note(run.runId, null, "drafting_off", `${drafting.reason} Research still runs.`, "warn");
+    if (drafting.reason === NO_PDF && pdfEngine.detail) note(run.runId, null, "pdf_engine", `The PDF browser did not start (${pdfEngine.detail}).`, "warn");
   }
 
   function schedule() {
@@ -134,26 +190,50 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         finish(run, "finished");
         return;
       }
+      let drafting = draftingByRun.get(run.runId);
+      if (!drafting) {
+        drafting = await decideDrafting(run.sheetId, run.limits);
+        if (closed || activeId !== run.runId) return;
+        draftingByRun.set(run.runId, drafting);
+      }
       const done = new Set(store.outcomes(run.runId).map((entry) => entry.roleId));
+      /* The documents cap counts drafts this run started, read from the workflow, so a restart cannot reset it. */
+      const ownDraft = (/** @type {StoredRole|null} */ role) => Boolean(role?.jobs.draft?.actionId.startsWith(`ap.${run.runId}.`));
+      let draftsUsed = run.selection.filter((row) => ownDraft(service.get(run.sheetId, row.roleId))).length;
       let inProgress = 0;
       for (const row of run.selection) {
         if (closed) return;
         if (done.has(row.roleId)) continue;
         const key = roleKey(run.sheetId, row.roleId);
+        const snapshot = { title: row.title, company: row.company, url: row.url, stage: row.stage, location: row.location, source: row.source };
         let role = service.get(run.sheetId, row.roleId);
-        let step = nextStep(role, { runId: run.runId, key, sent: sent.has(`${run.runId}:${key}`) });
+        /** @param {StoredRole|null} current @param {boolean} sentPrepare */
+        const plan = (current, sentPrepare) => nextStep(current, {
+          runId: run.runId, key, sent: sentPrepare,
+          drafting: { ...drafting, left: drafting.allowed ? run.limits.maxDrafts - draftsUsed + (ownDraft(current) ? 1 : 0) : 0 },
+        });
+        let step = plan(role, sent.has(`${run.runId}:${key}`));
         if ("act" in step) {
           if (inProgress >= MAX_IN_PROGRESS) continue;
+          const act = step.act;
           try {
-            const answer = await send({
-              sheetId: run.sheetId, roleId: row.roleId, actionId: step.act.actionId, type: step.act.type,
-              role: { title: row.title, company: row.company, url: row.url, stage: row.stage, location: row.location, source: row.source },
-              input: { runId: run.runId },
-            });
-            sent.add(`${run.runId}:${key}`);
-            role = answer.role;
-            if (answer.duplicate) role = service.get(run.sheetId, row.roleId);
-            step = nextStep(role, { runId: run.runId, key, sent: true });
+            let answer;
+            try {
+              answer = await send({ sheetId: run.sheetId, roleId: row.roleId, actionId: act.actionId, type: act.type, role: snapshot, input: act.input });
+            } catch (error) {
+              /* The dossier changed between reading it and drafting: read it again and try once more. */
+              if (/** @type {{code?:string}} */ (error)?.code !== "workflow_dossier_changed" || act.step !== "draft") throw error;
+              const fresh = service.get(run.sheetId, row.roleId);
+              if (fresh?.dossier?.status !== "ready") throw error;
+              answer = await send({
+                sheetId: run.sheetId, roleId: row.roleId, actionId: runActionId(run.runId, key, "draft2"), type: "draft", role: snapshot,
+                input: { ...RUN_DRAFT_INPUT, dossierVersion: String(fresh.dossier.version ?? "") },
+              });
+            }
+            if (act.type === "prepare") sent.add(`${run.runId}:${key}`);
+            if (act.type === "draft" && !ownDraft(role)) draftsUsed += 1;
+            role = answer.duplicate ? service.get(run.sheetId, row.roleId) : answer.role;
+            step = plan(role, sent.has(`${run.runId}:${key}`));
           } catch (error) {
             const known = /** @type {{code?:string,message?:string,workflowError?:boolean}} */ (error);
             if (known?.code === "workflow_stage_changed") {
@@ -180,6 +260,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
 
   /** @param {Candidate} row @param {Outcome} outcome @param {string} detail @param {StoredRole|null} role */
   function describe(row, outcome, detail, role) {
+    if (outcome === "ready") return `${label(row)}: documents and application ready for your approval.`;
+    if (outcome === "documents_ready") return `${label(row)}: documents ready. ${detail}`;
     if (outcome === "researched") {
       const dossier = role?.dossier;
       const total = dossier?.requirements?.filter((entry) => entry.kind !== "preferred").length ?? 0;
@@ -196,11 +278,28 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
   }
 
   /**
-   * Start a run, or answer with the run that already covers this request.
+   * Start a run, or answer with the run that already covers this request. Whether the run may write
+   * documents is decided first (it reads the evidence and launches the PDF browser once), then every
+   * check is made again with no wait before the run is claimed, so two requests cannot both claim it.
    * @param {unknown} body `{ trigger: "nightly", slotKey }` or `{ trigger: "manual", sheetId }`
-   * @returns {StartAnswer}
+   * @returns {Promise<StartAnswer>}
    */
-  function start(body) {
+  async function start(body) {
+    const first = claim(body, null);
+    if (!("pending" in first)) return first;
+    const drafting = await decideDrafting(first.pending.sheetId, store.settings());
+    const answer = claim(body, drafting);
+    if ("pending" in answer) throw workflowError("autopilot_start_failed", "The run could not start. Try again.", 500);
+    return answer;
+  }
+
+  /**
+   * Everything start() decides without waiting. Without a drafting decision it stops before claiming and
+   * says which Sheet it would work on.
+   * @param {unknown} body @param {Drafting|null} drafting
+   * @returns {StartAnswer | { pending: { sheetId: string } }}
+   */
+  function claim(body, drafting) {
     const request = /** @type {Record<string, unknown>} */ (body && typeof body === "object" ? body : {});
     const trigger = request.trigger;
     if (trigger !== "nightly" && trigger !== "manual") throw workflowError("autopilot_bad_trigger", "Start a nightly or a manual run.", 400);
@@ -234,8 +333,9 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
     }
     const roles = new Map(service.list(sheetId).flatMap((role) => role ? [[role.roleId, role]] : []));
     const skipped = new Set(store.decisions(sheetId).filter((entry) => entry.decision === "skipped").map((entry) => entry.itemId.replace(/^application:/, "")));
+    if (!drafting) return { pending: { sheetId } };
     const selection = selectRoles({
-      candidates: store.candidates(sheetId), roles, skipped, settings,
+      candidates: store.candidates(sheetId), roles, skipped, settings, drafting: drafting.allowed,
       failures: (roleId, url) => store.failures(sheetId, roleId, url),
     });
     if (!selection.chosen.length) {
@@ -254,6 +354,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       note(runId, null, "failed_twice", `Left ${selection.counts.failedTwice} role${selection.counts.failedTwice === 1 ? "" : "s"} that failed twice before.`);
     }
     note(runId, null, "scope", "Works only on roles already in your Sheet. It does not search for new ones, change your Sheet, or send anything.");
+    draftingByRun.set(runId, drafting);
+    noteDrafting(/** @type {RunRecord} */ (store.run(runId)), drafting);
     activeId = runId;
     schedule();
     const run = /** @type {RunRecord} */ (store.run(runId));
@@ -318,6 +420,11 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         }),
         events: store.events(runId),
       };
+    },
+    /** What the last PDF browser check found; `probe` runs one now. @param {{ probe?: boolean }} [options] */
+    async pdfEngine({ probe = false } = {}) {
+      if (probe) await checkPdf();
+      return pdfEngine;
     },
     close() {
       closed = true;

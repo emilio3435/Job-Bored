@@ -2,7 +2,7 @@
 
 Contracts `job-bored-inbox.v1` and `job-bored-autopilot.v1`. Local API only (`server/index.mjs`, loopback), mounted from inside `registerWorkflowApi` (`server/workflow-api.mjs`), so they exist only when `JOBBORED_WORKFLOW=1` and `JOBBORED_WORKFLOW_DIR` is an absolute folder.
 
-Built in slice W1-SRV-A of program autopilot-20261211. Drafting, checks and the PDF engine probe come in W1-SRV-B; the nightly timer in W1-S5.
+Built in slices W1-SRV-A (inbox, run, research) and W1-SRV-B (drafting, checks, PDF browser lookup) of program autopilot-20261211. The nightly timer comes in W1-S5.
 
 ## Paths
 
@@ -19,7 +19,7 @@ The routes live under `/api/workflow/` rather than `/api/inbox` and `/api/autopi
 | `POST /api/workflow/autopilot/runs/:id/stop` | | `{ run }`. Nothing more is queued; work already queued finishes |
 | `GET /api/workflow/autopilot/settings` | | `{ settings, defaults, bounds }` |
 | `PUT /api/workflow/autopilot/settings` | partial settings | `{ settings }`; out-of-range or unknown keys are 400, never clamped |
-| `GET /api/workflow/autopilot/health` | | `{ ok, contract: "job-bored-autopilot.v1", nightly, evidence: "ok" \| "missing", pdfEngine: "unchecked", drafting: false, candidatesAt }` |
+| `GET /api/workflow/autopilot/health?probe=1` | `probe=1` launches and closes the PDF browser now; without it nothing is launched and the last check is reported | `{ ok, contract: "job-bored-autopilot.v1", nightly, evidence: "ok" \| "missing", pdfEngine: "ok" \| "unavailable" \| "unchecked", pdfBrowser: null \| { name, source: "configured" \| "playwright" \| "installed" }, pdfCheckedAt, pdfDetail? (only when unavailable), drafting: true, candidatesAt }` |
 
 Errors use the workflow shape `{ error, code }` (plus the API's shared envelope). Every answer sets `Cache-Control: no-store`.
 
@@ -37,15 +37,24 @@ Errors use the workflow shape `{ error, code }` (plus the API's shared envelope)
 
 ## What a run does
 
-- Works only on rows the page last sent for one Sheet. It does not search, never writes to the Sheet, makes no paid model call, and sends only `prepare` (later also `draft` and `applying`) to the workflow. Approval, receipts and stage moves stay the owner's.
-- Qualifying rows: New or Researching, not dismissed, an `http(s)` employer link that is not a job board, Fit Score at or above the threshold, not skipped by the owner, not sent back to New after work, no hold or pass decision, no owner job running, not failed in two earlier runs at the same link, not refused by research for a reason only the owner can fix, not already researched.
+- Works only on rows the page last sent for one Sheet. It does not search, never writes to the Sheet, makes no paid model call, and sends only `prepare`, `draft` and `applying` to the workflow (`assertRunAction` in `server/autopilot-plan.mjs` refuses anything else before it reaches the service). Approval, receipts and stage moves stay the owner's.
+- Qualifying rows: New or Researching, not dismissed, an `http(s)` employer link that is not a job board, Fit Score at or above the threshold, not skipped by the owner, not sent back to New after work, no hold or pass decision, no owner job running, not failed in two earlier runs at the same link, not refused by research for a reason only the owner can fix, and not already done. Done means checked documents for the current posting (a current packet with an Applying attempt whose checks finished). When this run cannot write documents (see Drafting), a ready dossier also counts as done, so the run is not filled with roles it cannot move.
 - Order: Researching first, then Fit Score, favorite, newest Date Found, role id. At most `maxRoles`, two in progress at once.
-- Action ids are `ap.<runId>.<first 16 hex of sha256(sheetId NUL roleId)>.prepare`. `runId` is the night key or `manual-<uuid>`.
+- Action ids are `ap.<runId>.<first 16 hex of sha256(sheetId NUL roleId)>.<step>`, step `prepare`, `draft`, `draft2` or `check`. `runId` is the night key or `manual-<uuid>`.
+- Steps per role, first that applies: no prepare mark (or research not ready and not this run's) → `prepare`; research running → wait; dossier not ready → `needs_you` with its reason; no packet for the current dossier → `draft` with `{ audience: "job", style: "office-v3", dossierVersion }` when drafting is allowed and the documents cap is not reached, else `researched`; draft running → wait; this run's draft failed → `needs_you` with the job's error; current packet with no open Applying attempt → `applying` (id `.check`: the read-only form check and the fact check); checks running → wait; handoff `ready-for-review` → `ready`; fact check verified but form not → `documents_ready`; anything else → `needs_you`. A draft refused with `workflow_dossier_changed`, or lost to a newer dossier, is tried once more as `.draft2`; nothing else is retried within a run.
 - Working time is counted in 5-second ticks, so sleep does not use it up.
 - Restart: a run in its own night (or a manual run under 24 hours old) resumes; an older one closes as `timed_out` ("The app closed before this finished."). Completed research is never repeated. Research the app was killed during is started again at most once more; after a second interruption it is failed with "JobBored closed twice while this was running."
 - A later run prepares a role again when its last read failed in a retryable way; after two failed runs at the same link it is left for the owner.
 
-Outcomes per role: `researched`, `needs_you`, `left_alone`, `not_reached`, `failed`. Each is also a plain-language line in the run log (`events`) and on stdout as `[autopilot] …`.
+Outcomes per role: `ready`, `documents_ready`, `researched`, `needs_you`, `left_alone`, `not_reached`, `failed`. The run summary counts `ready`, `documentsReady` and `drafted` (= ready + documents ready). Each is also a plain-language line in the run log (`events`) and on stdout as `[autopilot] …`.
+
+## Drafting
+
+Decided once per run, before the run is claimed (and again after a restart): drafting is allowed when `maxDrafts` is above 0, approved evidence exists (`evidence: "ok"`), and the PDF browser starts. Otherwise the run still researches, writes no documents, creates no draft job, and logs why: "JobBored has no approved résumé facts to write from, so it wrote nothing.", "JobBored could not create the PDF files. Details are in the log." (with the browser's own detail on the next line), or "Install Google Chrome so JobBored can create PDF files." The documents cap counts drafts this run started, read from the workflow, so a restart cannot reset it.
+
+**PDF browser (safe default S-5, `server/materials-pdf.mjs`).** `JOBBORED_CHROMIUM_PATH` is used as given. Otherwise Playwright's own build is tried first, so a Mac that prints today keeps printing exactly as before; when it cannot start (the Mac app ships none), the first installed Google Chrome, Chromium or Microsoft Edge is used (`/Applications` and `~/Applications` on a Mac, the usual paths on Linux and Windows), always headless. With none, nothing is printed and the answer is the install sentence above. `probePdfBrowser()` answers `{ ok, browser: { name, source } }` or `{ ok: false, missing?: true, detail }`.
+
+**Logos (safe default S-6).** A draft whose action id starts with `ap.` uses only logos already saved on this Mac (the cache under the logo folder and uploaded marks). It makes no Google, Clearbit or Wikidata lookup and never starts the logo resolver. The owner's own drafts keep the full lookup.
 
 ## ServerItem
 

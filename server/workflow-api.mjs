@@ -70,6 +70,9 @@ async function pinDraftSources(directory, action, sources) {
   }
 }
 
+/** Action ids the unattended run builds (`ap.<runId>.<key>.<step>`, server/autopilot-plan.mjs). @param {unknown} actionId */
+export const isUnattendedAction = (actionId) => typeof actionId === "string" && actionId.startsWith("ap.");
+
 /** @param {unknown} error */
 function normalizeKnownError(error) {
   const known = /** @type {{code?:string,statusCode?:number,message?:string}|null} */ (error);
@@ -104,7 +107,7 @@ async function createOperations({ env, preview }) {
     pinDraft({ action, directory }) {
       return pinDraftSources(directory, action, sourcesFor(action.roleId));
     },
-    async draft({ workDir, version, pinned, ...args }) {
+    async draft({ workDir, version, pinned, actionId, ...args }) {
       const manifest = join(workDir, "Packet.json");
       try {
         return JSON.parse(await readFile(manifest, "utf8"));
@@ -119,8 +122,13 @@ async function createOperations({ env, preview }) {
         ]);
         if (!args.dossier) throw workflowError("workflow_dossier_needed", "Finish the role dossier before drafting.");
         const input = { ...args.input, office: pinned ?? sourcesFor(args.role.id), packetVersion: version };
-        /* The preview stays offline: only a live draft reads or looks up employer logos. */
-        const loadMarks = preview ? undefined : async (/** @type {string[]} */ names) => (await import("./brand-logos.mjs")).loadEmployerMarks(names);
+        /* The preview stays offline: only a live draft reads or looks up employer logos. A draft the
+           unattended run asked for uses only logos already saved on this Mac (safe default S-6): a zero
+           lookup budget makes loadEmployerMarks read its cache and never start the resolver, so the
+           owner's target list is not sent to logo services each night. */
+        const unattended = isUnattendedAction(actionId);
+        const loadMarks = preview ? undefined : async (/** @type {string[]} */ names) => (await import("./brand-logos.mjs"))
+          .loadEmployerMarks(names, unattended ? { budgetMs: 0 } : {});
         const packet = await prepareWorkflowDraft({ ...args, dossier: args.dossier, input, workDir, version, renderPacket: renderWorkflowPacket, loadMarks });
         args.signal.throwIfAborted();
         const output = { ...packet, version, _sources: input.office, files: packet.files.map((file) => ({ ...file, sha256: file.sha256 ?? "" })) };
@@ -162,7 +170,7 @@ async function createOperations({ env, preview }) {
 /**
  * Mount only on an explicitly enabled loopback API. The preview uses its own runtime directory and offline employer responses.
  * @param {Pick<import("express").Application,"get"|"post"|"put">} app
- * @param {{env?:NodeJS.ProcessEnv,host:string,port:number,operations?:WorkflowOperations,autopilot?:{clock?:()=>Date,intervalMs?:number,tickMs?:number,log?:(line:string)=>void}}} options
+ * @param {{env?:NodeJS.ProcessEnv,host:string,port:number,operations?:WorkflowOperations,autopilot?:{clock?:()=>Date,intervalMs?:number,tickMs?:number,log?:(line:string)=>void,probePdf?:import("./autopilot.mjs").PdfProbe}}} options
  */
 export async function registerWorkflowApi(app, { env = process.env, host, port, operations, autopilot: autopilotOptions = {} }) {
   if (env.JOBBORED_WORKFLOW !== "1") return null;

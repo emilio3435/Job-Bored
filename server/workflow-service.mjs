@@ -219,6 +219,8 @@ export function createWorkflowService({ directory, operations, apiBase = "", clo
       role: { ...context.snapshot, id: role.roleId, sheetId: role.sheetId },
       previous: context.dossier, dossier: context.dossier, packet: context.packet,
       input: context.input, pinned: context.pinned, answers: context.answers, signal,
+      /* Operations treat the unattended run's work differently (no third-party logo lookups, S-6). */
+      actionId: job.actionId,
     };
     if (job.kind === "draft") {
       const version = draftVersion(role, job);

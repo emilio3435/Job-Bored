@@ -1,8 +1,9 @@
-/* W1-SRV-A: which roles the unattended run works on, in what order, under which caps, and what it does next. */
+/* W1-SRV-A and W1-SRV-B: which roles the unattended run works on, in what order, under which caps, and what it
+   does next (prepare, draft, draft2, check), never anything the owner decides. */
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  DEFAULT_SETTINGS, MAX_CANDIDATES, nextStep, nightKey, normalizeCandidates, normalizeSettings, roleKey, runActionId, selectRoles,
+  DEFAULT_SETTINGS, MAX_CANDIDATES, NO_EVIDENCE, RUN_DRAFT_INPUT, nextStep, nightKey, normalizeCandidates, normalizeSettings, roleKey, runActionId, selectRoles,
 } from "../server/autopilot-plan.mjs";
 
 const settings = { ...DEFAULT_SETTINGS };
@@ -18,11 +19,11 @@ const stored = (extra = {}) => ({
 });
 /**
  * @param {ReturnType<typeof candidate>[]} candidates
- * @param {{ roles?: Map<string, any>, skipped?: Set<string>, failures?: (roleId: string, url: string) => number, settings?: typeof settings }} [options]
+ * @param {{ roles?: Map<string, any>, skipped?: Set<string>, failures?: (roleId: string, url: string) => number, settings?: typeof settings, drafting?: boolean }} [options]
  */
 const select = (candidates, options = {}) => selectRoles({
   candidates, roles: options.roles ?? new Map(), skipped: options.skipped ?? new Set(),
-  failures: options.failures ?? (() => 0), settings: options.settings ?? settings,
+  failures: options.failures ?? (() => 0), settings: options.settings ?? settings, drafting: options.drafting,
 });
 
 test("defaults are the safe ones: off, 8 roles, 5 document sets, fit 7, 30 minutes, 02:00", () => {
@@ -112,19 +113,73 @@ test("night key: before 02:00 belongs to the previous night; ids are fixed per r
 test("next step: prepare, wait, then a final outcome; never anything the owner decides", () => {
   const context = { runId: "night-2026-12-11", key: "0123456789abcdef", sent: false };
   const id = runActionId(context.runId, context.key, "prepare");
-  assert.deepEqual(nextStep(null, context), { act: { type: "prepare", actionId: id } });
-  assert.deepEqual(nextStep(stored(), context), { act: { type: "prepare", actionId: id } });
+  const prepare = { act: { type: "prepare", actionId: id, step: "prepare", input: { runId: context.runId } } };
+  assert.deepEqual(nextStep(null, context), prepare);
+  assert.deepEqual(nextStep(stored(), context), prepare);
   const queued = stored({ prepare: { runId: context.runId, at: "" }, jobs: { research: { status: "queued", actionId: id }, draft: null, form: null, audit: null } });
   assert.deepEqual(nextStep(queued, context), { wait: true });
-  assert.deepEqual(nextStep(stored({ dossier: { status: "ready" } }), context).outcome, "researched");
+  assert.deepEqual(nextStep(stored({ prepare: { runId: context.runId, at: "" }, dossier: { status: "ready" } }), context).outcome, "researched", "drafting off: a ready dossier is as far as it goes");
+  assert.deepEqual(nextStep(stored({ dossier: { status: "ready" } }), context), prepare, "a New role is marked prepared before any work, even with a dossier");
   const blocked = stored({ dossier: { status: "blocked", reason: "The posting did not load.", retryable: true }, jobs: { research: { status: "blocked", actionId: id }, draft: null, form: null, audit: null } });
   assert.deepEqual(nextStep(blocked, context), { outcome: "needs_you", detail: "The posting did not load.", retryable: true });
   const failed = stored({ jobs: { research: { status: "failed", actionId: id, error: "boom" }, draft: null, form: null, audit: null } });
   assert.equal(nextStep(failed, context).outcome, "needs_you");
   const lastNight = stored({ prepare: { runId: "night-2026-12-10", at: "" }, dossier: { status: "blocked", retryable: true }, jobs: { research: { status: "blocked", actionId: "ap.night-2026-12-10.0123456789abcdef.prepare" }, draft: null, form: null, audit: null } });
-  assert.deepEqual(nextStep(lastNight, context), { act: { type: "prepare", actionId: id } }, "a retryable failure from an earlier night is prepared again");
+  assert.deepEqual(nextStep(lastNight, context), prepare, "a retryable failure from an earlier night is prepared again");
   assert.equal(nextStep(lastNight, { ...context, sent: true }).outcome, "needs_you", "but only once per run");
   assert.equal(nextStep(stored({ stage: "Applied" }), context).outcome, "left_alone");
   const owner = stored({ jobs: { research: null, draft: { status: "running", actionId: "owner-draft" }, form: null, audit: null } });
   assert.equal(nextStep(owner, context).outcome, "left_alone");
+});
+
+test("loosened 'already done' rule: with drafting a researched role still has work; checked documents are done", () => {
+  const prepared = { prepare: { runId: "x", at: "" } };
+  const researched = candidate("researched");
+  const role = stored({ ...prepared, dossier: { status: "ready", version: "d1" } });
+  const roles = new Map([[researched.roleId, role]]);
+  assert.equal(select([researched], { roles }).counts.alreadyDone, 1, "without drafting it is done");
+  assert.deepEqual(select([researched], { roles, drafting: true }).chosen.map((entry) => entry.roleId), [researched.roleId], "with drafting it is chosen");
+  const stale = stored({ ...prepared, dossier: { status: "ready", version: "d2" }, packet: { version: "p1", dossierVersion: "d1" } });
+  assert.equal(select([researched], { roles: new Map([[researched.roleId, stale]]), drafting: true }).chosen.length, 1, "documents from an older posting are redrafted");
+  const unchecked = stored({ ...prepared, dossier: { status: "ready", version: "d1" }, packet: { version: "p1", dossierVersion: "d1" } });
+  assert.equal(select([researched], { roles: new Map([[researched.roleId, unchecked]]), drafting: true }).chosen.length, 1, "current documents without checks are checked");
+  const done = stored({ ...unchecked, applying: { attemptId: "a", status: "ready-for-review" } });
+  const result = select([researched], { roles: new Map([[researched.roleId, done]]), drafting: true });
+  assert.equal(result.chosen.length, 0);
+  assert.equal(result.counts.alreadyDone, 1, "checked documents for the current posting are done");
+});
+
+test("next step with drafting: draft, wait, check, then ready, documents ready or needs you", () => {
+  const context = { runId: "night-2026-12-11", key: "0123456789abcdef", sent: false };
+  const on = { ...context, drafting: { allowed: true, left: 5, reason: "" } };
+  const ids = /** @type {const} */ (["prepare", "draft", "draft2", "check"]).map((step) => runActionId(context.runId, context.key, step));
+  const base = { prepare: { runId: context.runId, at: "" }, dossier: { status: "ready", version: "d1" } };
+  const draft = { act: { type: "draft", actionId: ids[1], step: "draft", input: { ...RUN_DRAFT_INPUT, dossierVersion: "d1" } } };
+  assert.deepEqual(nextStep(stored(base), on), draft);
+  assert.deepEqual(RUN_DRAFT_INPUT, { audience: "job", style: "office-v3" });
+  assert.equal(nextStep(stored(base), { ...on, drafting: { allowed: true, left: 0, reason: "" } }).outcome, "researched", "the documents cap");
+  assert.deepEqual(nextStep(stored(base), { ...context, drafting: { allowed: false, left: 0, reason: NO_EVIDENCE } }), { outcome: "researched", detail: NO_EVIDENCE });
+  const jobs = (/** @type {Record<string, any>} */ extra) => ({ research: null, draft: null, form: null, audit: null, ...extra });
+  assert.deepEqual(nextStep(stored({ ...base, jobs: jobs({ draft: { status: "running", actionId: ids[1] } }) }), on), { wait: true });
+  const failed = nextStep(stored({ ...base, jobs: jobs({ draft: { status: "failed", actionId: ids[1], error: "The export could not publish all six checked files." } }) }), on);
+  assert.deepEqual(failed, { outcome: "needs_you", detail: "The export could not publish all six checked files.", retryable: true });
+  const lost = nextStep(stored({ ...base, dossier: { status: "ready", version: "d2" }, jobs: jobs({ draft: { status: "superseded", actionId: ids[1] } }) }), on);
+  assert.deepEqual(lost, { act: { type: "draft", actionId: ids[2], step: "draft2", input: { ...RUN_DRAFT_INPUT, dossierVersion: "d2" } } }, "one more try under .draft2");
+  assert.equal(nextStep(stored({ ...base, dossier: { status: "ready", version: "d3" }, jobs: jobs({ draft: { status: "superseded", actionId: ids[2] } }) }), on).outcome, "needs_you", "and no third");
+  const written = { ...base, packet: { version: "p1", dossierVersion: "d1" }, jobs: jobs({ draft: { status: "complete", actionId: ids[1] } }) };
+  assert.deepEqual(nextStep(stored(written), on), { act: { type: "applying", actionId: ids[3], step: "check", input: {} } });
+  assert.deepEqual(nextStep(stored(written), { ...on, drafting: { allowed: false, left: 0, reason: "off" } }).act?.type, "applying", "checks need no new documents");
+  const checking = { ...written, applying: { attemptId: ids[3], status: "preparing" }, jobs: jobs({ form: { status: "running", actionId: ids[3] } }) };
+  assert.deepEqual(nextStep(stored(checking), on), { wait: true });
+  const ready = { ...written, applying: { attemptId: ids[3], status: "ready-for-review", handoff: { status: "ready-for-review" }, audit: { status: "verified" }, form: { status: "verified" } } };
+  assert.equal(nextStep(stored(ready), on).outcome, "ready");
+  const formBlocked = { ...written, applying: { attemptId: ids[3], status: "blocked", handoff: { status: "blocked", detail: "x" }, audit: { status: "verified" }, form: { status: "blocked", detail: "The form needs a sign-in." } } };
+  assert.deepEqual(nextStep(stored(formBlocked), on), { outcome: "documents_ready", detail: "The form needs a sign-in." });
+  const auditFailed = { ...written, applying: { attemptId: ids[3], status: "blocked", handoff: { status: "blocked" }, audit: { status: "needs-evidence" }, form: { status: "verified" } } };
+  assert.equal(nextStep(stored(auditFailed), on).detail, "The fact check found wording it could not back up.");
+  const superseded = { ...written, applying: { attemptId: ids[3], status: "superseded" } };
+  assert.equal(nextStep(stored(superseded), on).outcome, "needs_you", "a check stopped under it is not started again in the same run");
+  for (const step of [nextStep(stored(base), on), nextStep(stored(written), on), nextStep(null, on)]) {
+    assert.ok("act" in step && ["prepare", "draft", "applying"].includes(step.act.type));
+  }
 });
