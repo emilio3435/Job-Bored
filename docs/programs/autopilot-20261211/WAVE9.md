@@ -86,3 +86,49 @@ Run `49003265803`: 19 jobs pass, two fail.
   canary 5/5; packaged RC-1..9, canary 1/1; e2e-smoke 33, e2e-journey 155, e2e-visual 146 pass + the two Mac-only Leads baselines.
   On Linux (arm64 container, verifier): release check and canary pass, e2e-visual 62/45/41, e2e-journey 108/0/47, e2e-smoke 33.
 - Not verified: Safari or iOS `pagehide` behaviour; the WebRTC flags from the net log (the offline proof test covers them).
+
+## C6 (after the fifth CI run, head `73191f4a`): two more intermittent failures, both traced to real behaviour
+
+Run `49019775793`: 18 jobs pass. `release-check-source` failed with `[RC-7:server-egress] ... "who":"browser" ... CONNECT docs.google.com:443`;
+`test-shard (unit)` failed `tests/autopilot-w1-owner-records.test.mjs:274` (owner tag `s:<uuid>` where the address hash was expected).
+Two lanes, each with a verifier, one repair round and a second verifier; the parent closed what the second verifiers still found.
+
+### As built (train 4 head `f9dc7014`)
+
+**A leaving page sends nothing further.**
+- Cause (confirmed, harness on Mac and Linux): a reload cancels the signed-in Sheet read; `sheets-read-load.js` read that as a failure and fell
+  back to the public gviz and CSV reads on `docs.google.com` from the page on its way out. Before: 8 to 21 requests started by a leaving page in
+  30 reloads; after: 0, with and without an earlier `pagehide` listener.
+- New `page-leaving.js`, the first page script in `index.html`: `JobBoredPageLeaving.stillHere()` (mark on `pagehide`, cleared on `pageshow`,
+  one-task wait). `settings-profile-tab.js` uses it instead of its private copy. It ships in the packaged app.
+- Sites that now ask it after a failed request: the Sheet read fallbacks, the relay (a request without its token), enrichment (the paid model lanes),
+  the workflow outbox, materials, Sheet rollbacks, "Set it up for me", the discovery run's steps and probes, the discovery drawer,
+  manual "Add manually" (a row append), the userinfo failure path in `auth-session.js` (it deleted saved records), and the hunts flush
+  (`hunts-store.js`, the next run's `retry-write` with the Google token; found by the second verifier, fixed by the parent, `f9dc7014`).
+
+**The account tag around a refresh or a reload.**
+- The CI failure was the test's timing (25 of 300 under load before, 0 of 300 after).
+- Real race found and fixed: a silent refresh before Google had named the account kept the same session tag, so a queued move was posted with the
+  refreshed token and kept for whichever account that token belonged to. An earlier token's records are now set aside unread until a naming decides.
+- First verifier: that fix deleted a same-account move queued during an hour when userinfo was down. Repaired (`4a52c323`).
+- Second verifier (ATK1r) and the commit security review: a reload adopted a set-aside record whose own answer from Google was still on its way.
+  Fixed by the parent (`355f81b3`): only a token whose own question is closed is kept for a reload. Cost, chosen on the safe side: the same
+  account can lose a move queued in that window if it reloads before Google answers.
+
+**Checks on this Mac at `f9dc7014`:** npm test 9763 / 9752 pass / 0 fail; desktop 359/359; lint, typecheck, contracts 0; release check RC-1..8,
+canary 5/5; dist; packaged RC-1..9, canary 1/1; e2e-smoke 33, e2e-journey 155, e2e-visual 146 pass + the two Mac-only Leads baselines; gitleaks clean.
+Linux (verifiers, 1.5 CPUs, before the parent's two small fixes): release check and canary 3 of 3, e2e 33 / 155 / 148.
+
+**Not verified:** Safari, WebKit and Electron `pagehide` order; the cost of the one-task wait in a background tab (timers can be slowed to about a
+second there, on failure paths only); the discovery drawer, probes and manual-entry sites in a real browser (vm tests only); the release-check
+flake itself could not be reproduced through the release check (the leak counts come from the harness).
+
+**For the owner:**
+1. Should a signed-in session fall back to the public Sheet read at all? On a link-shared Sheet the page then looks signed in while every write
+   fails. The lanes and verifiers recommend: no fallback when signed in, show the real error. Left as is.
+2. The ATK1r trade-off above (lose a same-account move in a narrow window, never adopt one that may be another account's).
+3. A dismiss on a leaving page can leave the Sheet marked without its Blacklist row, as when a tab is closed mid-write. Reconcile on next load?
+4. A scheduled browser run stopped by a reload still records "last fired", so the next one waits a full interval (older behaviour).
+
+**Open, older than this change:** two tabs on one account: the second tab's naming deletes the first tab's session-tagged move while the first
+tab is in an unconfirmed window (ATK7; same-account loss, no cross-account exposure).
