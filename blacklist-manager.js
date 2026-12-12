@@ -59,7 +59,18 @@
     return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
   }
 
+  /** The kit's empty-state bean (decorative). */
+  function bean(mood) {
+    var b = document.createElement("jb-bean");
+    b.className = "jb-empty__bean";
+    b.setAttribute("mood", mood);
+    b.setAttribute("size", "md");
+    b.setAttribute("decorative", "");
+    return b;
+  }
+
   function setStatus(view, text, retry) {
+    if (view.status.classList) view.status.classList.remove("jb-empty");
     view.status.replaceChildren();
     view.status.textContent = "";
     view.status.appendChild(el("span", null, text));
@@ -154,6 +165,10 @@
           var list = Array.isArray(entries) ? entries : [];
           if (!list.length) {
             setStatus(view, "Nothing is blocked. Roles you dismiss show up here.");
+            if (view.status.classList && typeof view.status.prepend === "function") {
+              view.status.classList.add("jb-empty");
+              view.status.prepend(bean("sleepy"));
+            }
             return;
           }
           for (var i = 0; i < list.length; i++) view.list.appendChild(renderItem(view, list[i]));

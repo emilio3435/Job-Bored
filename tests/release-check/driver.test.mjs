@@ -14,16 +14,25 @@ import {
   DEFAULT_OUT,
   EXPECTED_SCREENSHOTS,
   NOT_CHECKED,
+  PACKAGED_DIFFERENCE,
+  PACKAGED_HOLD_SECONDS,
   REPO_ROOT,
   assembleReport,
+  bundleVersionFromPlist,
   checkOriginAllowance,
   loadAppConfig,
+  ownedStopList,
+  packagedAppEnv,
   parseArgs,
+  parseSmokeLine,
   portInUse,
   readPlaywrightResults,
   readScreenshots,
+  readyProblems,
   renderSummary,
+  resolveAppBundle,
 } from "../../scripts/desktop-release-check.mjs";
+import { READY_PREFIX as APP_READY_PREFIX, smokeReadyLine } from "../../desktop/smoke-hold.mjs";
 import { CASES, judgeCase } from "./canary.mjs";
 
 await loadAppConfig();
@@ -267,4 +276,165 @@ test("canary: a skipped or not-run check, a startup failure, a passing report or
   assert.match(judgeCase(egress, missed).join("\n"), /no proxy attempt/);
 
   assert.deepEqual(judgeCase(switchOff, null), ["no report.json was written"]);
+});
+
+// ---- packaged mode (W4-S3) -------------------------------------------------
+
+// Recorded from the app's protocol (desktop/main.mjs runSmoke): a READY line
+// as smokeReadyLine prints it, a held RESULT, and a RESULT that failed before
+// any hold.
+const RECORDED_READY = smokeReadyLine({
+  version: "0.2.0",
+  packaged: true,
+  appRoot: "/Applications/JobBored.app/Contents/Resources/app-bundle",
+  home: "/var/folders/xy/T/jobbored-desktop-smoke-AbC123",
+  ports: { dashboard: 18580, api: 18581, worker: 18582 },
+  pids: [41001, 41002, 41003],
+  holdSeconds: 900,
+}).trimEnd();
+const RECORDED_RESULT_HELD =
+  'JOBBORED_DESKTOP_SMOKE_RESULT {"ok":true,"packaged":true,"version":"0.2.0","ports":{"dashboard":18580,"api":18581,"worker":18582},"appRoot":"/Applications/JobBored.app/Contents/Resources/app-bundle","indexStatus":200,"services":{"dashboard":{"state":"running","pid":41001,"detail":""},"api":{"state":"running","pid":41002,"detail":""},"worker":{"state":"running","pid":41003,"detail":""}},"ping":{"ok":true,"runtime":"desktop","desktopVersion":"0.2.0"},"held":true,"holdEndedBy":"stdin","failures":[],"portsFreed":true,"seconds":48.2}';
+const RECORDED_RESULT_EARLY =
+  'JOBBORED_DESKTOP_SMOKE_RESULT {"ok":false,"packaged":true,"version":"0.2.0","error":"smoke port 18580 is in use (nothing was killed)","seconds":0.4}';
+
+test("parseSmokeLine: reads the app's recorded READY and RESULT lines; ignores everything else", () => {
+  assert.ok(RECORDED_READY.startsWith(`${APP_READY_PREFIX} `), "the driver's READY prefix is the app's");
+  const ready = parseSmokeLine(RECORDED_READY);
+  assert.equal(ready?.kind, "ready");
+  assert.equal(ready.payload.version, "0.2.0");
+  assert.deepEqual(ready.payload.pids, [41001, 41002, 41003]);
+
+  const held = parseSmokeLine(`${RECORDED_RESULT_HELD}\n`);
+  assert.equal(held?.kind, "result");
+  assert.equal(held.payload.held, true);
+  assert.equal(held.payload.holdEndedBy, "stdin");
+
+  const early = parseSmokeLine(RECORDED_RESULT_EARLY);
+  assert.equal(early?.kind, "result");
+  assert.equal(early.payload.ok, false);
+
+  for (const noise of ["", "[desktop] supervisor: api running", "JOBBORED_DESKTOP_SMOKE_READY {not json", "JOBBORED_DESKTOP_SMOKE_READYX {}", 'JOBBORED_DESKTOP_SMOKE_RESULT "a string"']) {
+    assert.equal(parseSmokeLine(noise), null, noise);
+  }
+});
+
+test("readyProblems: READY must name this run's ports, a version, a HOME and real pids", () => {
+  const ports = { ...CHECK_PORTS };
+  const ready = parseSmokeLine(RECORDED_READY).payload;
+  assert.deepEqual(readyProblems(ready, ports), []);
+  assert.match(readyProblems({ ...ready, ports: { ...ready.ports, api: 3847 } }, ports).join(), /api port 3847 != 18581/);
+  assert.match(readyProblems({ ...ready, pids: [1] }, ports).join(), /pids/);
+  assert.match(readyProblems({ ...ready, version: "" }, ports).join(), /no version/);
+  assert.match(readyProblems({ ...ready, home: undefined }, ports).join(), /no home/);
+  assert.notDeepEqual(readyProblems(null, ports), []);
+});
+
+test("resolveAppBundle: auto picks the universal build; a path must hold the app's executable", () => {
+  const dist = "/x/desktop/dist";
+  const present = new Set([
+    `${dist}/mac-arm64/JobBored.app`,
+    `${dist}/mac-universal/JobBored.app`,
+    `${dist}/mac-universal/JobBored.app/Contents/MacOS/JobBored`,
+    `${dist}/mac-arm64/JobBored.app/Contents/MacOS/JobBored`,
+  ]);
+  const io = { distDir: dist, exists: (p) => present.has(p), list: () => ["mac-arm64", "release-check", "mac-universal"] };
+  assert.deepEqual(resolveAppBundle("auto", io), {
+    bundle: `${dist}/mac-universal/JobBored.app`,
+    executable: `${dist}/mac-universal/JobBored.app/Contents/MacOS/JobBored`,
+  });
+  assert.equal(resolveAppBundle(`${dist}/mac-arm64/JobBored.app`, io).bundle, `${dist}/mac-arm64/JobBored.app`);
+  assert.throws(() => resolveAppBundle("auto", { ...io, list: () => [] }), /dist:unsigned/);
+  assert.throws(() => resolveAppBundle("/nowhere/JobBored.app", io), /not a JobBored\.app/);
+});
+
+test("bundleVersionFromPlist: reads CFBundleShortVersionString from electron-builder's XML plist", () => {
+  const plist = `<?xml version="1.0"?><plist version="1.0"><dict>
+    <key>CFBundleName</key><string>JobBored</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.2.0</string>
+  </dict></plist>`;
+  assert.equal(bundleVersionFromPlist(plist), "0.2.0");
+  assert.equal(bundleVersionFromPlist("<plist/>"), "");
+});
+
+test("packagedAppEnv: smoke and hold on, the check ports, a throwaway HOME, and nothing else from this shell", () => {
+  const env = packagedAppEnv({
+    ports: { ...CHECK_PORTS },
+    home: "/tmp/rc-home",
+    tmp: "/tmp/rc-home/tmp",
+    env: {
+      PATH: "/usr/bin:/bin",
+      LANG: "en_US.UTF-8",
+      HOME: "/Users/someone",
+      NODE_OPTIONS: "--require evil.js",
+      JOBBORED_RELEASE_CHECK_BREAK: "switch-off",
+      JOBBORED_HOME: "/Users/someone/.jobbored",
+      GOOGLE_API_KEY: "secret",
+    },
+  });
+  assert.deepEqual(env, {
+    PATH: "/usr/bin:/bin",
+    HOME: "/tmp/rc-home",
+    TMPDIR: "/tmp/rc-home/tmp",
+    LANG: "en_US.UTF-8",
+    JOBBORED_DESKTOP_SMOKE: "1",
+    JOBBORED_SMOKE_HOLD: "1",
+    JOBBORED_SMOKE_HOLD_SECONDS: String(PACKAGED_HOLD_SECONDS),
+    JOBBORED_SMOKE_DASHBOARD_PORT: "18580",
+    JOBBORED_SMOKE_API_PORT: "18581",
+    JOBBORED_SMOKE_WORKER_PORT: "18582",
+  });
+  assert.ok(PACKAGED_HOLD_SECONDS >= 30 && PACKAGED_HOLD_SECONDS <= 900, "inside the app's accepted hold range");
+});
+
+test("ownedStopList: only the spawned app and the pids it reported, never this process or pid 1", () => {
+  const ready = parseSmokeLine(RECORDED_READY).payload;
+  assert.deepEqual(ownedStopList(40999, ready), [40999, 41001, 41002, 41003]);
+  assert.deepEqual(ownedStopList(undefined, null), []);
+  assert.deepEqual(ownedStopList(40999, { pids: [1, process.pid, "41004", 41005] }), [40999, 41005]);
+});
+
+test("packaged report: first line names the packaged version, carries RESULT, and says the servers were not fenced", () => {
+  withPictures((dir) => {
+    const input = goodInput(dir);
+    input.mode = "packaged";
+    input.app = { path: "/x/JobBored.app", version: "0.2.0", packaged: true };
+    input.smoke = parseSmokeLine(RECORDED_RESULT_HELD).payload;
+    const report = assembleReport(input);
+    assert.equal(report.ok, true, report.failures.join("\n"));
+    assert.equal(report.mode, "packaged");
+    assert.equal(report.smoke.holdEndedBy, "stdin");
+    assert.ok(report.differences.includes(PACKAGED_DIFFERENCE));
+    const md = renderSummary(report);
+    assert.match(md.split("\n")[0], /^# Release check, packaged app 0\.2\.0: PASSED$/);
+    assert.doesNotMatch(md, /checkout under Node/);
+    assert.match(md, /not fenced/);
+
+    const source = assembleReport(goodInput(dir));
+    assert.ok(!source.differences.includes(PACKAGED_DIFFERENCE), "source mode does fence its servers");
+  });
+});
+
+test("packaged report: a failed release step (no RESULT, hold not ended by stdin) is not ok", () => {
+  withPictures((dir) => {
+    const input = goodInput(dir);
+    input.mode = "packaged";
+    input.steps.release = { ok: false, detail: "the app printed no RESULT line" };
+    assert.equal(assembleReport(input).ok, false);
+  });
+});
+
+test("main --app: refuses an app path that is not a JobBored.app before touching any port", async () => {
+  const { main } = await import("../../scripts/desktop-release-check.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "rc-noapp-"));
+  const errors = [];
+  const write = process.stderr.write;
+  process.stderr.write = (chunk) => (errors.push(String(chunk)), true);
+  try {
+    assert.equal(await main(["--app", join(dir, "JobBored.app"), "--out", join(dir, "out")]), 2);
+  } finally {
+    process.stderr.write = write;
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.match(errors.join(""), process.platform === "darwin" ? /not a JobBored\.app/ : /run it on a Mac/);
 });

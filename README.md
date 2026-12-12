@@ -1,5 +1,12 @@
 # JobBored
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/lockup-stacked-dark.svg" />
+    <img src="assets/brand/lockup-stacked-light.svg" alt="JobBored" width="260" />
+  </picture>
+</p>
+
 A personal, open‑source job‑hunt dashboard for developers. Sheet‑native —
 your Google Sheet is the database. BYO API keys. 100% local‑first browser
 app with an optional local discovery worker. Not a hosted SaaS.
@@ -603,6 +610,7 @@ Index and contracts for automation and integrations (column layouts stay in [She
 - **[AGENT_CONTRACT.md](AGENT_CONTRACT.md)** — discovery webhook contract (JSON, columns, dedupe)
 - **[AUTOMATION_PLAN.md](AUTOMATION_PLAN.md)** — automation roadmap and template pointers
 - **[examples/](examples/)** — discovery webhook request fixtures for local testing
+- **[assets/brand/](assets/brand/README.md)** — the bean, its four moods, the wordmark lockups, favicons and share image, with the rules for using them
 
 ## Contributing
 

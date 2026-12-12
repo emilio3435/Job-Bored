@@ -4,6 +4,18 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>JobBored — Streamline the Search</title>
+    <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
+         the first stylesheet paints, so Night shift never flashes Paper.
+         Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("jb-theme");
+          var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.setAttribute("data-theme", "night");
+        } catch (e) { /* storage blocked: Paper */ }
+      })();
+    </script>
     <script>
       (function () {
         var events = [];
@@ -233,6 +245,7 @@
     <link rel="stylesheet" href="css/oneflow.css" />
     <link rel="stylesheet" href="css/profile-identity.css" />
     <link rel="stylesheet" href="css/profile-voice.css" />
+    <link rel="stylesheet" href="jb-toys.css" />
     <link rel="stylesheet" href="jb-v2-legacy-hide.css" />
     <!-- W2 morning page: layout rules for the home page and its chrome.
          After the repaint-owned sheets so its few structural rules apply. -->
@@ -243,6 +256,8 @@
     <!-- /HOLES · SCORE -->
     <script src="jb-text.js" defer></script>
     <script src="jb-ui.js" defer></script>
+    <script src="jb-theme.js" defer></script>
+    <script src="jb-bean.js" defer></script>
     <script src="jb-a11y.js" defer></script>
     <script src="welcome.js" defer></script>
     <script src="stage-registry.js" defer></script>
@@ -252,11 +267,15 @@
     <script src="dawn.js" defer></script>
     <script src="today-data.js" defer></script>
     <script src="today.js" defer></script>
+    <script src="morning-data.js" defer></script>
+    <script src="morning.js" defer></script>
+    <script src="jb-state-bean.js" defer></script>
     <script src="flowing-store.js" defer></script>
     <script src="flowing-chrome.js" defer></script>
     <script src="hosted-api-auth.js" defer></script>
     <script src="pipeline-transitions.js" defer></script>
     <script src="pipeline.js" defer></script>
+    <script src="jb-density.js" defer></script>
     <script src="leads-core.js" defer></script>
     <script src="leads.js" defer></script>
     <script src="leads-tune.js" defer></script>
@@ -282,6 +301,10 @@
     <script src="scribe-v2-versions.js" defer></script>
     <script src="scribe-v2.js" defer></script>
     <script src="pipeline-transition-adapter.js" defer></script>
+    <script src="jb-momentum.js" defer></script>
+    <script src="jb-milestones.js" defer></script>
+    <script src="jb-recap.js" defer></script>
+    <script src="jb-tab-badge.js" defer></script>
     <script src="jb-v2-boot-contract.js" defer></script>
     <script>
       // JB-V2 flag plumbing (Atlas). Sets body.jb-v2 from URL ?jb-v2=1|0
@@ -310,8 +333,21 @@
     </script>
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%2359CB89'/><g transform='translate(-17.2,-20.8) scale(0.32)'><path d='m85.88 89.82c0.58-4.91-2.31-6.95-5.73-7.25-4.14-0.36-7.46 2.49-7.72 6.96-0.26 4.21 2.76 7.42 7 7.42 3.58 0 5.99-3.11 6.45-7.13z' fill='%23FEFFFE' stroke='%23003851' stroke-width='1.4'/><path d='m82.65 94.21c3.04-0.62 4.75-3.94 3.86-6.49-1.2-3.46-4.22-2.79-5.22-2.53-3.18 0.88-4.21 3.63-3.38 5.9 0.87 2.52 2.86 3.58 4.74 3.12z' fill='%23003851'/><path d='m106.7 90.06c0-4.21-2.83-6.48-6.3-6.48-4.19 0-6.51 3.26-6.51 6.67 0 3.96 2.93 6.48 6.25 6.48 4.04 0 6.56-2.8 6.56-6.67z' fill='%23FEFFFE' stroke='%23003851' stroke-width='1.4'/><path d='m102.1 94.31c2.67-0.65 3.7-3.5 3.03-5.77-0.93-3.11-3.4-2.53-4.18-2.28-2.59 0.88-3.47 3.3-2.75 5.47 0.73 2.18 2.12 3.06 3.9 2.58z' fill='%23003851'/><path d='m86.03 100c1.75 2.12 5.69 2.67 8.26-0.38' stroke='%23003851' stroke-linecap='round' stroke-width='1.4'/></g></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32'><rect x='2' y='2' width='28' height='28' rx='9' fill='%2359CB89' stroke='%23003851' stroke-width='2.5'/><circle cx='11.5' cy='15' r='3.4' fill='%23FFFDF6'/><circle cx='20.5' cy='15' r='3.4' fill='%23FFFDF6'/><circle cx='12.5' cy='15.6' r='1.8' fill='%23003851'/><circle cx='21.5' cy='15.6' r='1.8' fill='%23003851'/><path d='M12.5 22.5q3.5 2.5 7 0' fill='none' stroke='%23003851' stroke-width='2' stroke-linecap='round'/></svg>"
     />
+    <meta name="theme-color" content="#FFFDF6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0E2A38" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="JobBored" />
+    <meta property="og:title" content="JobBored" />
+    <meta property="og:description" content="Your job search, run from your own Google Sheet." />
+    <meta property="og:url" content="https://jobbored.elioai.app/" />
+    <meta property="og:image" content="https://jobbored.elioai.app/assets/brand/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The JobBored bean beside the JobBored wordmark: Your job search, run from your own Google Sheet." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://jobbored.elioai.app/assets/brand/og-image.png" />
   </head>
   <body>
     <!-- ============================================================ -->
@@ -360,6 +396,15 @@
     <!-- remains in place outside these blocks for the off-flag fallback. -->
     <!-- ============================================================ -->
 
+    <!-- region:morning:start -->
+    <!-- W2 owns this block: the home page's head (the date, one h1),    -->
+    <!-- "What changed" and "Ready for your approval" (see morning.js /  -->
+    <!-- morning.css). Counts only; each points at the section that owns -->
+    <!-- those roles. W1's run controls draw into its                    -->
+    <!-- [data-morning-slot="inbox-controls"].                           -->
+    <section data-region="morning" id="region-morning" aria-label="This morning"></section>
+    <!-- region:morning:end -->
+
     <!-- region:today:start -->
     <!-- R3 owns this block: the Today attention queue.                -->
     <!-- Renders only when body.jb-v2 is set (see today.js / today.css). -->
@@ -376,6 +421,9 @@
     <!-- the legacy DOM read-only; no new fetches, no schema changes.   -->
     <section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>
     <!-- region:dawn:end -->
+    <!-- PAINT host (SPEC §3.4): the weekly recap (jb-recap.js, lane T). A
+         sibling of the Dawn region, outside the element dawn.js renders. -->
+    <div data-jb-host="recap" class="jb-host-recap"></div>
 
     <!-- region:materials-queue:start
          Global materials-drafting queue strip. Mounted as a top-level
@@ -517,7 +565,7 @@
         <aside class="login-gate__hero" aria-hidden="true">
           <div class="login-gate__mesh"></div>
           <div class="login-gate__hero-inner">
-            <p class="login-gate__eyebrow">JobBored</p>
+            <p class="login-gate__eyebrow"><span class="login-gate__wordmark-job">Job</span><span class="login-gate__wordmark-bored">Bored</span></p>
             <div class="login-gate__showcase">
               <p class="login-gate__tip-label" id="sheetAccessGateTipLabel">
                 Did you know?
@@ -538,28 +586,15 @@
         <div class="login-gate__panel">
           <div class="login-gate__panel-inner" id="sheetAccessGatePanelInner">
             <div class="login-gate__logo-wrap">
-              <!-- Official thinking-pose mascot — transparent + retina-quality
-                   set served from assets/chrome/ (same build pipeline as the
-                   top-bar rocket: trimmed off the off-cream brand-kit canvas
-                   so it sits flat on the gate's parchment surface). WebP first
-                   for sharpness, 1x/2x PNG fallback for non-WebP browsers and
-                   crisp retina rendering. -->
-              <picture>
-                <source
-                  type="image/webp"
-                  srcset="assets/chrome/jobbored-mascot-thinking.webp"
-                />
-                <img
-                  class="login-gate__logo login-gate__logo--mascot"
-                  src="assets/chrome/jobbored-mascot-thinking.png"
-                  srcset="assets/chrome/jobbored-mascot-thinking.png 1x, assets/chrome/jobbored-mascot-thinking@2x.png 2x"
-                  width="280"
-                  height="244"
-                  alt="JobBored"
-                  decoding="async"
-                  fetchpriority="high"
-                />
-              </picture>
+              <!-- PAINT O: the curious bean, vector, follows the theme
+                   (jb-bean.js). The raster thinking-pose files stay in
+                   assets/chrome/ as the brand-kit fallback. -->
+              <jb-bean
+                class="login-gate__logo login-gate__logo--mascot"
+                mood="curious"
+                size="176"
+                label="JobBored"
+              ></jb-bean>
             </div>
             <div id="sheetAccessGateMainFlow">
               <div
@@ -1334,11 +1369,12 @@
           class="onboarding-celebration__confetti"
           aria-hidden="true"
         ></div>
-        <img
+        <jb-bean
           class="onboarding-celebration__mascot"
-          src="assets/jobbored-brand-mascot-kit/exports/04-mascot-poses/pose-07-celebrating.webp"
-          alt=""
-        />
+          mood="proud"
+          size="148"
+          decorative
+        ></jb-bean>
         <p
           id="onboardingCelebrationTitle"
           class="onboarding-celebration__title"
@@ -1388,6 +1424,9 @@
 <!-- @include partials/ingest-manual-modal.html -->
     <!-- Toast Container -->
     <div class="toast-container" id="toastContainer"></div>
+    <!-- PAINT host (SPEC §3.4): milestone moments (jb-milestones.js, lane T),
+         a fixed layer at toast height. -->
+    <div data-jb-host="milestone" class="jb-host-milestone"></div>
 
     <!-- Vendored locally (vendor/) — the resume reader must not depend on a
          third-party CDN at parse time: the 1MB pdf.js worker was lazily

@@ -88,7 +88,8 @@ test("main.mjs wires the flow: blockers before opening, a fingerprint check, the
   const open = main.slice(main.indexOf("async function openTarget("), main.indexOf("const STATE_TEXT"));
   assert.match(open, /await resolveBlockers\(\)/);
   assert.match(open, /dashboardIsOurs\(\)/);
-  assert.ok(open.indexOf("dashboardIsOurs()") < open.indexOf("shell.openExternal"), "fingerprint checked before anything is shown");
+  assert.ok(open.includes(".loadURL("), "the window loads the target");
+  assert.ok(open.indexOf("dashboardIsOurs()") < open.indexOf(".loadURL("), "fingerprint checked before anything is shown");
   assert.doesNotMatch(main, /process\.kill\(/, "the app never signals a process it did not start");
   assert.doesNotMatch(main, /Stop the other copy/);
 });

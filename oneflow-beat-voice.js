@@ -199,6 +199,17 @@
         state.text = read.text;
         persist(ctx);
       }
+      // A loaded file is one deliberate edit, not typing: write the draft now
+      // instead of waiting out the typing debounce, so the guide is in the
+      // saved flow state as soon as "Loaded …" shows.
+      const flow = window.JobBoredOneFlow;
+      if (flow && typeof flow.flushDrafts === "function") {
+        try {
+          await flow.flushDrafts();
+        } catch (err) {
+          console.warn("[JobBored] one-flow voice flushDrafts:", err);
+        }
+      }
       status.textContent = "Loaded " + read.name + ". Check it below, then use it.";
       status.dataset.kind = "ok";
     });

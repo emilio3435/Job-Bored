@@ -1,12 +1,18 @@
 # Desktop (macOS): build a universal JobBored.app; sign, notarize and draft
 # a release only on a manual dispatch with Emilio's secrets present.
 #
-# - pull_request (desktop paths only): unsigned build + smoke test. Never
-#   touches a secret, never releases.
+# - pull_request (desktop paths and the release check's own files): unsigned
+#   build + release check. Never touches a secret, never releases.
 # - workflow_dispatch: same build; when MAC_CSC_LINK is set it signs with the
 #   Developer ID, notarizes with the App Store Connect API key, staples, and
 #   uploads a DRAFT release `desktop-v<version>` to emilio3435/jobbored-desktop.
 #   Emilio publishes that draft by hand; publishing is the moment users update.
+#
+# The release gate (W4-S3): the packaged app is launched and driven through
+# the morning page and a role's dossier before anything is uploaded. If the
+# check fails, "Upload build artifacts" does not run, so draft-release has
+# nothing to download and no draft exists. The evidence (summary, report,
+# screenshots, logs) is uploaded either way.
 #
 # NOT a required check: it is not in ci.yml's list or the main ruleset, and it
 # must stay that way (it only runs on desktop paths, and signing is manual).
@@ -26,6 +32,10 @@ on:
       - "desktop/**"
       - ".github/workflows/desktop-mac.yml"
       - "scripts/lib/runtime-env.mjs"
+      # The release check itself: a seams or journey edit must run the
+      # packaged check on its own PR, not first on release day (defect W4-2).
+      - "tests/release-check/**"
+      - "scripts/desktop-release-check.mjs"
 
 concurrency:
   group: desktop-mac-${{ github.ref }}
@@ -80,6 +90,10 @@ jobs:
 
       - name: Install desktop dependencies
         run: npm ci --prefix desktop
+
+      # No other workflow runs the desktop unit tests (hold mode included).
+      - name: Desktop unit tests
+        run: npm test --prefix desktop
 
       - name: Stage the runtime bundle
         run: npm run stage --prefix desktop
@@ -235,21 +249,60 @@ jobs:
           app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
           node scripts/verify-update-artifacts.mjs dist "$VERSION" "$app_version"
 
-      # Launches the packaged app headless: it boots dashboard, API and worker
-      # on the ports below, checks health and exits 0/1. Never the live ports.
-      - name: Smoke-test the packaged app
-        timeout-minutes: 10
-        env:
-          JOBBORED_DESKTOP_SMOKE: "1"
-          JOBBORED_SMOKE_DASHBOARD_PORT: "18580"
-          JOBBORED_SMOKE_API_PORT: "18581"
-          JOBBORED_SMOKE_WORKER_PORT: "18582"
+      - name: Read installed Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright Chromium
+        id: pw-cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw.outputs.version }}-chromium
+
+      - name: Install Playwright Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+
+      # Replaces the old smoke step: hold mode runs the same smoke verdict
+      # first (every server running, ping identity, GET /), then keeps the
+      # servers up while the journey drives the morning page and the dossier
+      # in Chromium on ports 18580-18582. Never the live ports.
+      - name: "Release check: drive the packaged app"
+        id: release_check
+        timeout-minutes: 15
         run: |
           app=$(find desktop/dist -maxdepth 2 -name 'JobBored.app' -type d | head -1)
           [ -n "$app" ] || { echo "::error::JobBored.app missing"; exit 1; }
-          perl -e 'alarm shift; exec @ARGV' 300 "$app/Contents/MacOS/JobBored"
+          node scripts/desktop-release-check.mjs --app "$app" --out desktop/dist/release-check
 
+      - name: Publish the release-check summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f desktop/dist/release-check/release-check.md ]; then
+            cat desktop/dist/release-check/release-check.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Release check wrote no summary (it did not get far enough to start)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Whether the check passed or not: a red run needs its pictures, report
+      # and logs more than a green one.
+      - name: Upload release-check evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: jobbored-release-check-${{ steps.gate.outputs.version }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            desktop/dist/release-check/**
+            tests/release-check/test-results/**
+
+      # Default `if: success()` on purpose: after a failed release check this
+      # is skipped, so draft-release finds no artifact and cannot run. The
+      # explicit outcome test keeps it that way if a later edit adds an `if`.
       - name: Upload build artifacts
+        if: ${{ success() && steps.release_check.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jobbored-mac-${{ steps.gate.outputs.version }}
@@ -260,6 +313,8 @@ jobs:
             desktop/dist/*.zip
             desktop/dist/*.zip.blockmap
             desktop/dist/latest-mac.yml
+            desktop/dist/release-check/*.png
+            desktop/dist/release-check/release-check.md
 
       - name: Remove key material
         if: always()
@@ -290,18 +345,32 @@ jobs:
         run: |
           [ -n "$GH_TOKEN" ] || { echo "::error::DESKTOP_RELEASES_TOKEN is not set"; exit 1; }
           tag="desktop-v$VERSION"
-          files=$(ls release/*.dmg release/*.zip release/*.zip.blockmap release/latest-mac.yml)
+          # The artifact's root is desktop/dist, so the check's files sit in
+          # release/release-check/. A draft without all six pictures is refused.
+          shots=$(ls release/release-check/release-check-*.png 2>/dev/null | wc -l | tr -d ' ')
+          if [ "$shots" != "6" ]; then
+            echo "::error::expected 6 release-check screenshots in the build artifact, found $shots"
+            exit 1
+          fi
+          [ -f release/release-check/release-check.md ] || { echo "::error::release-check.md missing from the build artifact"; exit 1; }
+          files=$(ls release/*.dmg release/*.zip release/*.zip.blockmap release/latest-mac.yml \
+            release/release-check/release-check-*.png release/release-check/release-check.md)
+          notes=$(printf '%s\n\n%s\n' \
+            "Signed and notarized macOS build from $GITHUB_REPOSITORY@$GITHUB_SHA. Draft: publish by hand." \
+            "Release check passed. Six screenshots attached; they show sample data only.")
           if gh release view "$tag" -R "$FEED_REPO" >/dev/null 2>&1; then
             draft=$(gh release view "$tag" -R "$FEED_REPO" --json isDraft -q .isDraft)
             if [ "$draft" != "true" ]; then
               echo "::error::$tag is already published in $FEED_REPO; bump the version instead"
               exit 1
             fi
+            # An existing draft keeps its notes: only a passing check reaches
+            # this job, and editing a release here could also publish it.
             # shellcheck disable=SC2086
             gh release upload "$tag" $files -R "$FEED_REPO" --clobber
           else
             # shellcheck disable=SC2086
             gh release create "$tag" $files -R "$FEED_REPO" --draft --title "JobBored $VERSION" \
-              --notes "Signed and notarized macOS build from $GITHUB_REPOSITORY@$GITHUB_SHA. Draft: publish by hand."
+              --notes "$notes"
           fi
           echo "Draft ready: https://github.com/$FEED_REPO/releases (tag $tag, unpublished)"

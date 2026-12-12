@@ -290,3 +290,30 @@ describe("W3-S1 build fingerprint, window flag and port-following", () => {
     assert.equal(dev.env.JOBBORED_API_PORT, "18581", "the dashboard learns the API port it serves in config.js");
   });
 });
+
+describe("W3-S2 the nightly timer's secret reaches the API child only (WAVE2 contract change 7)", () => {
+  const TOKEN = "Zm9vYmFyYmF6cXV4LXRpbWVyX3NlY3JldA";
+
+  it("sets JOBBORED_AUTOPILOT_TOKEN on the API child when the app gives one", () => {
+    assert.equal(resolveScraperEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("never gives it to the dashboard or the worker", () => {
+    assert.equal(resolveDevServerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+    assert.equal(resolveWorkerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+  });
+
+  it("drops an inherited token in desktop mode: only the app's own value counts", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", JOBBORED_AUTOPILOT_TOKEN: "inherited-token-0123456789" };
+    for (const resolve of [resolveDevServerEnv, resolveScraperEnv, resolveWorkerEnv]) {
+      assert.equal(resolve(desktopOpts({ baseEnv })).env.JOBBORED_AUTOPILOT_TOKEN, undefined, resolve.name);
+    }
+    assert.equal(resolveScraperEnv(desktopOpts({ baseEnv, autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("refuses a token that is short, long, or not base64url", () => {
+    for (const bad of ["short", "x".repeat(401), "has space in it here", "semi;colon-0123456789", 42]) {
+      assert.throws(() => resolveScraperEnv(desktopOpts({ autopilotToken: bad })), TypeError, String(bad));
+    }
+  });
+});

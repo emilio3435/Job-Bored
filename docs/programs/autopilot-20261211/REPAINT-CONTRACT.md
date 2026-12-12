@@ -37,3 +37,23 @@ This file records what this program must honor. It is coordination data, not own
 
 - The morning-page spec path (`docs/programs/autopilot-20261211/W2-morning-page.md`) once committed and pushed, before any build lane touches `dawn.*` or `today.*`.
 - Notice before renaming anything in item 4 or the class names in item 5.
+
+## Requests from the repaint swarm (2026-12-11, later)
+
+- **One solid primary per button group.** `dawn.js` renders both "Open dossier" and "Draft cover letter" as
+  `.brief-btn--primary` in the same group. When a W2 slice next touches that markup (W2-S2 or W2-S4), make the second
+  a secondary (`.brief-btn` without `--primary`, or `.jb-btn--secondary` in new markup). Apply the same rule to every
+  new button group in `morning*.js` and `inbox*.js`.
+- **Icon files are the swarm's:** `desktop/build/icon.svg`, `desktop/build/icon.icns`, and the drawing in
+  `desktop/tray-icon.mjs`. W3 does not edit them. W3 keeps calling `briefcaseBitmap()` / `ICON_SIZE`.
+- **`role.js`:** the swarm adds a few look-only class lines for empty states. W2-S3 owns the structure; expect a small rebase.
+- **Dead rules:** when the trains get close to main, send the swarm the list of rules in `today.css` and `dawn.css`
+  that this program no longer uses, so it can remove them.
+
+## What the swarm has landed on its local branch (not pushed yet)
+
+`tokens-v2.css` with the Night shift block; kit classes `.jb-btn` (`--primary` / `--accent` carry the solid shadow),
+`.jb-chip`, `.jb-card`, `.jb-press`, `.jb-empty`; `<jb-bean mood>`; hosts placed by `flowing-chrome.js buildPaintHosts()`
+and one line in `pipeline.js buildToolbar`; `jb-state-bean.js`; the top-bar brand mark as `<jb-bean>` plus a live-text
+wordmark inside the existing brand container. Reference on its branch: `JB-UI.md` and the Visual tokens section of `DESIGN.md`.
+Until that branch is on main, builders here use the kit classes that already exist on main.

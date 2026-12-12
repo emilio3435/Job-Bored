@@ -34,7 +34,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(14, 58, 78, 0.32);
+  background: var(--jb-scrim-modal);
   backdrop-filter: blur(2px);
 }
 
@@ -58,13 +58,11 @@
   gap: var(--space-2);
   width: min(420px, calc(100vw - 2 * var(--space-4)));
   padding: var(--space-7) var(--space-7) var(--space-6);
-  border-radius: var(--radius-xl, 20px);
-  background: var(--jb-paper, var(--surface));
-  border: 1px solid var(--jb-line-soft, var(--border));
-  border-top: 4px solid var(--jb-mint, var(--accent));
-  box-shadow:
-    0 24px 60px rgba(14, 58, 78, 0.28),
-    0 6px 16px rgba(14, 58, 78, 0.12);
+  /* PAINT O: a floating layer — ink edge, float shadow, no hard offset. */
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  box-shadow: var(--jb-shadow-float);
   text-align: center;
   overflow: hidden;
 }
@@ -109,9 +107,11 @@
   }
 }
 
+/* The proud bean (<jb-bean>, vector, follows the theme). */
 .onboarding-celebration__mascot {
   width: 148px;
   height: auto;
+  display: block;
   animation: celebrationBounce 0.9s ease 0.1s 2;
 }
 
@@ -190,7 +190,7 @@
 .onboarding-celebration__journey-step--done .onboarding-celebration__journey-dot {
   background: var(--jb-mint, var(--accent));
   border-color: var(--jb-mint, var(--accent));
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-accent);
 }
 
 .onboarding-celebration__journey-step--current {
@@ -198,9 +198,9 @@
 }
 
 .onboarding-celebration__journey-step--current .onboarding-celebration__journey-dot {
-  background: var(--jb-navy, var(--text));
+  background: var(--jb-action);
   border-color: var(--jb-navy, var(--text));
-  color: var(--jb-ink-inverse, #fff);
+  color: var(--jb-on-action);
   box-shadow: 0 0 0 3px var(--jb-mint-soft, rgba(95, 203, 142, 0.25));
 }
 
@@ -213,33 +213,31 @@
   font: inherit;
   font-size: var(--text-base);
   font-weight: 700;
-  color: var(--jb-ink-inverse, #fff);
-  background: linear-gradient(
-    135deg,
-    var(--jb-mint, #5fcb8e),
-    var(--jb-mint-deep, #2f8a5a)
-  );
-  border: none;
-  border-radius: var(--radius-lg);
+  /* The kit primary: action fill, ink edge, pop shadow, press. */
+  color: var(--jb-on-action);
+  background: var(--jb-action);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
   cursor: pointer;
-  box-shadow: 0 8px 20px rgba(47, 138, 90, 0.32);
+  box-shadow: var(--jb-shadow-pop);
   transition:
-    transform 0.12s var(--ease, ease),
-    box-shadow 0.12s var(--ease, ease);
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .onboarding-celebration__cta:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 12px 26px rgba(47, 138, 90, 0.4);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
 }
 
 .onboarding-celebration__cta:active {
-  transform: translateY(0);
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
 }
 
 .onboarding-celebration__cta:focus-visible {
-  outline: 3px solid var(--jb-mint-soft, rgba(95, 203, 142, 0.45));
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 /* Confetti */
@@ -292,6 +290,10 @@
   .onboarding-celebration__cta {
     transition: none;
   }
+  .onboarding-celebration__cta:hover,
+  .onboarding-celebration__cta:active {
+    transform: none;
+  }
 }
 
 /* While fading out, the overlay must not eat clicks meant for the next
@@ -331,31 +333,54 @@
    full-viewport scrim, `pointer-events: auto`, z-index 100002, and
    `Run discovery now` unclickable underneath it for the whole sample
    (NEW-1, BLOCKER). The burst variant is the same DOM with the modal
-   taken out of it — no scrim, no blur, no hit testing, and a card that
-   sits at the top of the viewport instead of over the beat's actions.
+   taken out of it — no scrim, no blur, no hit testing.
+
+   PAINT U: the card sat at the top of the viewport and covered the
+   wizard's "Set up JobBored" title and its progress bar. It now floats
+   low, a compact strip with the bean beside the two lines, clear of the
+   wizard's head at every width.
    ============================================================ */
 .onboarding-celebration--burst {
   pointer-events: none;
   background: none;
   backdrop-filter: none;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: center;
-  padding-top: var(--space-6);
+  padding: 0 0 var(--jb-space-6);
 }
 
 /* Opaque on purpose: the burst sits ON the beat, and a translucent card
    let B6's own headline ghost through it on a 390 px screen. */
 .onboarding-celebration--burst .onboarding-celebration__card {
-  width: min(340px, calc(100vw - 2 * var(--space-5)));
-  padding: var(--space-3) var(--space-5) var(--space-4);
-  gap: var(--space-1);
-  box-shadow:
-    0 16px 40px rgba(14, 58, 78, 0.22),
-    0 4px 12px rgba(14, 58, 78, 0.1);
+  width: min(420px, calc(100vw - 2 * var(--jb-space-4)));
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-items: center;
+  justify-items: start;
+  column-gap: var(--jb-space-4);
+  row-gap: 0;
+  padding: var(--jb-space-3) var(--jb-space-5);
+  text-align: left;
+  box-shadow: var(--jb-shadow-float);
 }
 
 .onboarding-celebration--burst .onboarding-celebration__mascot {
-  width: 72px;
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  width: 56px;
+}
+
+/* jb-bean sizes its SVG from the markup's size="148"; the strip wants a
+   small bean beside the lines. */
+.onboarding-celebration--burst .onboarding-celebration__mascot svg {
+  width: 56px;
+  height: 56px;
+}
+
+.onboarding-celebration--burst .onboarding-celebration__title,
+.onboarding-celebration--burst .onboarding-celebration__sub {
+  grid-column: 2;
+  margin: 0;
 }
 
 .onboarding-celebration--burst .onboarding-celebration__title {

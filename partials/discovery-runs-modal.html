@@ -19,11 +19,11 @@
         white-space: normal;
         overflow-wrap: anywhere;
         font-size: var(--text-xs);
-        color: var(--text-muted);
+        color: var(--jb-ink-2);
       }
       #runsModal .runs-row--failure td.runs-why-cell,
       #runsModal .runs-row--partial td.runs-why-cell {
-        color: var(--status-err);
+        color: var(--jb-err);
       }
       #runsModal .runs-row-toggle,
       #runsModal .runs-view-pipeline {
@@ -38,18 +38,19 @@
         text-underline-offset: 3px;
       }
       #runsModal .runs-view-pipeline {
-        color: var(--accent);
+        color: var(--jb-green-ink);
+        font-weight: 600;
         text-decoration-style: solid;
       }
       #runsModal .runs-row-toggle::after {
         content: " ▸";
-        color: var(--text-muted);
+        color: var(--jb-ink-2);
       }
       #runsModal .runs-row-toggle[aria-expanded="true"]::after {
         content: " ▾";
       }
       #runsModal .runs-detail-row td {
-        background: var(--surface-2);
+        background: var(--jb-paper-2);
       }
       #runsModal .runs-detail {
         display: grid;
@@ -59,7 +60,7 @@
       }
       #runsModal .runs-detail dt {
         font-size: var(--text-xs);
-        color: var(--text-muted);
+        color: var(--jb-ink-2);
       }
       #runsModal .runs-detail dd {
         margin: 0;

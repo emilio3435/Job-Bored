@@ -475,3 +475,31 @@ describe("GFX-D8/R4 · jobBoredOpenUrl allowlists the beat", () => {
     }
   });
 });
+
+describe("W3-S2 · the ping says when the Mac app shows JobBored in its own window", () => {
+  const answer = (body) => async () => ({ status: 200, json: async () => body });
+  const base = { ok: true, version: "0.3.0", routes: ["serpapi-check", "ping"] };
+
+  it("a windowed desktop app passes desktopWindow through next to desktopVersion", async () => {
+    const api = loadLocalServer();
+    const ping = await api.pingLocalServer({
+      base: "http://localhost:8080",
+      fetchImpl: answer({ ...base, runtime: "desktop", desktopVersion: "0.2.0", desktopWindow: true }),
+    });
+    assert.equal(ping.outcome, "ok");
+    assert.equal(ping.desktopVersion, "0.2.0");
+    assert.equal(ping.desktopWindow, true);
+  });
+
+  it("a 0.1.x app, a source checkout, or a truthy non-true value is not windowed", async () => {
+    const api = loadLocalServer();
+    for (const body of [
+      { ...base, runtime: "desktop", desktopVersion: "0.1.4" },
+      { ...base, runtime: "source", desktopWindow: true },
+      { ...base, runtime: "desktop", desktopWindow: "true" },
+    ]) {
+      const ping = await api.pingLocalServer({ base: "http://localhost:8080", fetchImpl: answer(body) });
+      assert.equal(ping.desktopWindow, false, JSON.stringify(body));
+    }
+  });
+});

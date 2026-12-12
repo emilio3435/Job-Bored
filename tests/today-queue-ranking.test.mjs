@@ -204,12 +204,47 @@ describe("Today attention queue — renderer", () => {
     return env;
   }
 
-  it("renders one row per queue item into the today region", () => {
+  it("renders one row per needs item into the today region, and no fresh role", () => {
     const env = renderToday();
     const region = env.document.querySelector('[data-region="today"]');
     const rows = region.querySelectorAll("[data-today-reason]");
-    assert.equal(rows.length, 5, "one row per queue item");
+    /* W2-S2: the untouched New role (Echo) is the Brief's fresh card now,
+       so Today draws the four rows that need the owner and nothing else. */
+    assert.equal(rows.length, 4, "one row per needs item");
     assert.equal(rows[0].getAttribute("data-today-reason"), "reply");
+    assert.equal(region.querySelectorAll('[data-today-reason="fit"]').length, 0, "no Worth a look band");
+    assert.equal(region.querySelector('[data-today-band="fit"]'), null);
+    for (const row of rows) {
+      assert.equal(row.getAttribute("data-morning-owner"), "needs");
+      assert.equal(row.getAttribute("data-morning-role"), row.getAttribute("data-today-key"));
+      assert.ok(row.hasAttribute("data-morning-card"));
+    }
+    assert.equal(region.getAttribute("data-morning-section"), "needs");
+    assert.equal(region.getAttribute("data-morning-state"), "ready");
+    assert.equal(region.getAttribute("data-morning-count"), "4");
+    assert.equal(region.querySelector("[data-morning-more]"), null, "no Show more under the cap");
+  });
+
+  it("draws the first seven needs items, then a Show more that reaches every one", () => {
+    /* Twelve quiet applications: the old 7-item slice made five of them
+       appear nowhere while the counts line still counted them. */
+    const quiet = Array.from({ length: 12 }, (_, i) => ({
+      title: `Quiet ${i}`, company: `Q${i}`, status: "Applied", fitScore: 5, appliedDate: iso(-(10 + i)),
+    }));
+    const env = renderToday(relativeToRealNow(quiet));
+    const region = env.document.querySelector('[data-region="today"]');
+    assert.equal(region.querySelectorAll("[data-today-reason]").length, 7);
+    assert.equal(region.getAttribute("data-morning-count"), "12", "the count covers every owned row");
+    const more = region.querySelector('[data-morning-more="needs"]');
+    assert.ok(more, "a Show more button follows the last band");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    assert.equal(more.textContent, "Show 5 more");
+    more.dispatchEvent({ type: "click", target: more, preventDefault() {}, stopPropagation() {} });
+    env.flushTimers();
+    assert.equal(region.querySelectorAll("[data-today-reason]").length, 12, "all twelve are reachable");
+    const after = region.querySelector('[data-morning-more="needs"]');
+    assert.equal(after.getAttribute("aria-expanded"), "true");
+    assert.equal(after.textContent, "Show fewer");
   });
 
   it("renders nothing at all when jb-v2 is off", () => {

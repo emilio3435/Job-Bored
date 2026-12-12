@@ -251,7 +251,9 @@ describe("P1-0 — the Case surface holds its own gutter and colors", () => {
      descendant — so the dossier could not have a persistent action bar at all,
      and the drafting buttons scrolled away after ~200px. */
   it("the frame clips with clip-path, so it is not a scroll container", () => {
-    assert.match(frameRule, /clip-path: inset\(0 round 14px\)/);
+    /* PAINT D: the radius moved to the scale (--jb-radius-lg), and the clip
+       grows 8px past the edge so the Fresh ink offset shadow is not cut. */
+    assert.match(frameRule, /clip-path: inset\(-8px round calc\(var\(--jb-radius-lg\) \+ 8px\)\)/);
     assert.doesNotMatch(frameRule, /overflow/);
     assert.match(frameRule, /container-type: inline-size/);
     assert.match(frameRule, /container-name: dossier/);
@@ -273,9 +275,10 @@ describe("P1-0 — the Case surface holds its own gutter and colors", () => {
   });
   /* P1-0c: mint-deep on parchment is 2.81:1 — the saved mark is invisible. */
   it("the on-light mint is darkened to a readable value", () => {
-    /* The file's own convention: a var(--jb-*) reference with the hex only as
-       the sanctioned fallback, never a literal of record. */
-    assert.match(caseCss, /--case-mint-on-light:\s*var\(--jb-[a-z-]+,\s*#3F6B55\)/i);
+    /* PAINT D: --jb-mint-ink never existed, so the #3F6B55 fallback was the
+       value of record and stayed dark green in Night shift. It is now the
+       theme-aware green ink (6.1:1 on Paper, 9.7:1 on Night). */
+    assert.match(caseCss, /--case-mint-on-light:\s*var\(--jb-green-ink\);/);
     assert.match(caseCss, /\.case__saved \{[^}]*color: var\(--case-mint-on-light\)/);
     assert.doesNotMatch(caseCss, /\.case__saved \{[^}]*color:\s*var\(--mint-deep\)/);
   });

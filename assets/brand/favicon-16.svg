@@ -1,0 +1,6 @@
+<!-- favicon-16.svg — PAINT B. The two-dot tile that still reads at 16 px.
+     Canonical source: direction board <symbol id="fav16">. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <rect x="1" y="1" width="14" height="14" rx="5" fill="#59CB89"/>
+  <circle cx="5.6" cy="8" r="1.7" fill="#003851"/><circle cx="10.4" cy="8" r="1.7" fill="#003851"/>
+</svg>
