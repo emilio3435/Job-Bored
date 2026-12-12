@@ -62,3 +62,16 @@ key for train 2's round 2.
    the stop dialog, a timer run, update from 0.1.x).
 8. **Owner-only steps:** the Google "Desktop app" sign-in client id; the `desktop-release` GitHub environment restricted to `main` with
    the signing secrets moved into it.
+
+## Integration with the repaint session's STEP branch (`feat/step-integration`)
+
+Draft PR #188 is open from the top of this stack into main. The repaint session's STEP branch is opening its own draft against main.
+Files both changed: `flowing-writes.js`, `pipeline-transition-adapter.js`, `sheets-writeback.js`, `index.html`. Whoever lands second
+merges main and wires the other in. This program's side when STEP is on main:
+
+- At every stage-move emit, spread `window.JobBoredHistory.moveFields({ sheetId, roleKey, fromStage, toStage, undoOf })` into the
+  event detail, inside its own try/catch so a failure never suppresses the event; always dispatch the original detail.
+- `roleKey` is `sheetsWrite.historyKeyOf(row)`, not `jobKeyOf`. STEP listens to `jb:write:succeeded` only.
+- When a write promotes a role to a new identity (`manual:` id), emit the post-write identity and the pinned Sheet.
+- This program's operation id and STEP's move id are independent and ride in the same detail.
+- `index.html`: keep both sets of script tags (`jb-history.js` before `jb-momentum.js`; `owner-records.js` before `stage-registry.js`).
