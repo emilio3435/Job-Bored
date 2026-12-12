@@ -294,7 +294,7 @@
     }
     var status = saving ? "Saving…" : tap ? tap.line : "";
     return el("article", {
-      class: "morning-card",
+      class: "morning-card jb-card",
       role: "listitem",
       "data-morning-card": true,
       "data-morning-owner": "ready",
@@ -309,11 +309,14 @@
         el("span", { class: "morning-card__eyebrow", text: it.company || "" }),
         el("h3", { class: "morning-card__title", text: it.title || "Untitled role" }),
         card.about ? el("p", { class: "morning-card__about", "data-morning-about": true, text: card.about }) : null,
-        it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
+        /* A card still being drafted says so once, in this page's words,
+           rather than beside the provider's sentence that says the same. */
+        it.state === "working"
+          ? el("p", { class: "morning-card__summary", text: "Still drafting. This card updates when it is ready." })
+          : it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
         it.detail ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
         card.urgent ? el("p", { class: "morning-card__urgent", "data-morning-urgent": true, text: card.urgent }) : null,
         it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + String(it.failure).replace(/[.\s]+$/, "") + "." }) : null,
-        it.state === "working" ? el("p", { class: "morning-card__detail", text: "Still drafting. This card updates when it is ready." }) : null,
         it.approveEffect ? el("p", { class: "morning-card__effect", text: it.approveEffect }) : null,
         plan.note ? el("p", { class: "morning-card__note", text: plan.note }) : null,
       ]),
