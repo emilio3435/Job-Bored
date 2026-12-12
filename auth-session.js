@@ -144,11 +144,24 @@ function ownerRecords() {
 }
 
 /** A new token from a sign-in, a silent restore or the app: its account is unknown until Google names it. */
-function beginOwnerSession(kept) {
+function beginOwnerSession(kept, pending) {
   try {
-    ownerRecords()?.begin?.(kept);
+    ownerRecords()?.begin?.(kept, pending);
   } catch (_) {
     /* best effort: without the records module nothing owned is kept */
+  }
+}
+
+/**
+ * A silently refreshed token: the owner may have switched Google accounts in
+ * the browser, so the account is unconfirmed and nothing it kept is read or
+ * posted until Google names the same account for this token.
+ */
+function refreshOwnerSession() {
+  try {
+    ownerRecords()?.refresh?.();
+  } catch (_) {
+    /* best effort */
   }
 }
 
@@ -183,7 +196,7 @@ async function settleOwner(data, asked) {
     /* best effort */
   }
   // The tag rides with the token in this tab's runtime session, for a reload.
-  if (tag && records.ticket() === asked && accessToken) persistRuntimeOAuthSession();
+  if (tag && records.question() === asked && accessToken) persistRuntimeOAuthSession();
 }
 
 function normalizeOauthScopes(raw) {
@@ -314,6 +327,8 @@ function persistRuntimeOAuthSession() {
         hasOauthSession: true,
         // Kept with the token it names, so a reload knows whose records are whose before it draws or posts.
         owner: ownerRecords()?.current?.() || "",
+        // After a silent refresh: the account not yet confirmed for this token, whose records a reload keeps unread.
+        ownerUnconfirmed: ownerRecords()?.remembered?.() || "",
       }),
     );
     console.info(
@@ -773,7 +788,7 @@ function restoreOAuthSession() {
       runtimeSession.grantedOauthScopes || GOOGLE_SIGNIN_SCOPES,
     );
     // Before anything loads: the records this token's account kept are known to be its own.
-    beginOwnerSession(runtimeSession.owner);
+    beginOwnerSession(runtimeSession.owner, runtimeSession.ownerUnconfirmed);
     updateAuthUI();
     if (sheetId()) {
       host().loadAllData().then((ok) => {
@@ -1413,8 +1428,9 @@ function handleTokenResponse(tokenResponse, asked) {
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
   tokenExpiresAt = Date.now() + expiresIn * 1000;
-  // A refresh keeps the session's account; any other token may be anyone's until Google says.
-  if (pending?.kind !== "silent-refresh") beginOwnerSession();
+  // Any new token may be anyone's until Google says; a refresh keeps the session's records, unread until then.
+  if (pending?.kind === "silent-refresh") refreshOwnerSession();
+  else beginOwnerSession();
   persistOAuthSession();
 
   if (pending?.kind === "silent-refresh") {
@@ -1485,7 +1501,7 @@ async function fetchUserEmail() {
   if (!accessToken) return;
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
   // WAVE8: the answer names the account of the session this asked for; a later session ignores it.
-  const asked = ownerRecords()?.ticket?.();
+  const asked = ownerRecords()?.question?.();
   let answered = false;
   try {
     let resp = await fetch(userInfoUrl, {

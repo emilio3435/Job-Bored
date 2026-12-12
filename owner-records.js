@@ -23,8 +23,19 @@
    those records for the account. A record from an earlier session stays
    unreadable until then.
 
-   Public surface: window.JobBoredOwner = { current, known, ticket, read,
-   write, begin, learn, failed, end, sweep, owns }. Fires jb:owner:changed
+   A silent refresh (refresh()) may bring another account's token: the
+   owner can switch Google accounts in the browser. The account becomes
+   unconfirmed: its tag is remembered, but the session writes under its
+   own tag again and nothing stored under the remembered one is read,
+   drawn or posted until Google names the same account for that refresh
+   (learn adopts the session's records, and the remembered ones are
+   readable again). Another account's answer deletes them, as at a
+   sign-in. If Google cannot say, they stay hidden and are NOT deleted (a
+   network blip must not lose queued work); the next refresh asks again.
+
+   Public surface: window.JobBoredOwner = { current, known, ticket,
+   question, remembered, read, write, begin, refresh, learn, failed, end,
+   sweep, owns }. Fires jb:owner:changed
    on document (no detail that names the account) when records became
    readable or were deleted, so the outbox posts and the page redraws.
    Classic script, no dependencies; loaded before every module that keeps
@@ -47,7 +58,9 @@
 
   var account = "";  // "a:..." once Google named the signed-in account
   var session = "";  // "s:..." this sign-in's own tag until then
-  var epoch = 0;     // bumped by every begin and end: a late answer names the session it was asked in
+  var held = "";     // "a:..." the account before a silent refresh, until Google names the refreshed token's
+  var epoch = 0;     // bumped by every begin and end: the sign-in a Sheet was read in
+  var asks = 0;      // bumped by every refresh: a late answer names the token it was asked for
   var previewEnded = false;
 
   function owns(key) {
@@ -96,9 +109,19 @@
     return !!account;
   }
 
-  /** The session a question to Google was asked in; learn() and failed() drop a stale answer. */
+  /** The sign-in this is (begin and end change it; a refresh does not). */
   function ticket() {
     return epoch;
+  }
+
+  /** The token a question to Google is asked for; learn() and failed() drop an answer to an older one. */
+  function question() {
+    return epoch + "." + asks;
+  }
+
+  /** The account a silent refresh left unconfirmed; "" otherwise. Its records stay unreadable. */
+  function remembered() {
+    return held;
   }
 
   /** The record at `key`, only when it belongs to whoever is signed in now. */
@@ -174,11 +197,14 @@
    * A sign-in: a new token, from the Sign in button, a silent restore or the
    * app. `tag` is what a reload in this tab kept with its token (the
    * account's tag, or the session's own); a new token passes nothing, and
-   * the account stays unknown until learn(). Answers the ticket for that.
+   * the account stays unknown until learn(). `pending` is the account a
+   * reload kept as unconfirmed (remembered()): its records are kept, unread,
+   * until Google answers. Answers the question for that.
    */
-  function begin(tag) {
+  function begin(tag, pending) {
     epoch += 1;
     previewEnded = true;
+    held = "";
     var kept = typeof tag === "string" ? tag : "";
     if (/^a:./.test(kept)) {
       // The token and this tag were kept together, so they name one account.
@@ -189,26 +215,47 @@
     } else {
       account = "";
       session = /^s:./.test(kept) ? kept : sessionTag();
+      if (/^s:./.test(kept) && typeof pending === "string" && /^a:./.test(pending)) held = pending;
     }
-    return epoch;
+    return question();
   }
 
-  /** Google named the account of the session `asked` began. */
+  /**
+   * A silent refresh: the new token may be another account's. Until Google
+   * names it, the account is unconfirmed: nothing kept under it is read,
+   * and the session writes under a tag of its own. Answers the question for that.
+   */
+  function refresh() {
+    asks += 1;
+    if (account) {
+      held = account;
+      account = "";
+      session = sessionTag();
+      announce();
+    }
+    return question();
+  }
+
+  /** Google named the account of the token `asked` was asked for. */
   function learn(tag, asked) {
-    if (asked !== epoch || (!account && !session)) return false;
+    if (asked !== question() || (!account && !session)) return false;
     if (!/^a:./.test(String(tag || ""))) return failed(asked);
     if (account === tag) return true;
     var adopt = account ? "" : session;
     account = tag;
     session = "";
+    held = "";
+    // The same account as before a refresh keeps its records; another's are deleted.
     sweep(account, adopt);
     announce();
     return true;
   }
 
-  /** Google could not say who is signed in: no record of an earlier session is this one's. */
+  /** Google could not say who is signed in: no record of an earlier session is this one's.
+   *  After a refresh they stay kept and unread until Google answers for a later token. */
   function failed(asked) {
-    if (asked !== epoch || account || !session) return false;
+    if (asked !== question() || account || !session) return false;
+    if (held) return false;
     sweep(session);
     announce();
     return true;
@@ -219,6 +266,7 @@
     epoch += 1;
     account = "";
     session = "";
+    held = "";
     previewEnded = true;
     var dropped = sweep("");
     announce();
@@ -247,9 +295,12 @@
     current: current,
     known: known,
     ticket: ticket,
+    question: question,
+    remembered: remembered,
     read: read,
     write: write,
     begin: begin,
+    refresh: refresh,
     learn: learn,
     failed: failed,
     end: end,
