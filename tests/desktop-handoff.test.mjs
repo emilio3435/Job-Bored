@@ -462,5 +462,7 @@ test("the page and its scripts ship as root files the dashboard serves and the a
   assert.equal((html.match(/jb-btn--primary/g) || []).length, 1, "one solid primary button");
   assert.doesNotMatch(html, /<script>(?!<)/, "no inline script");
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  assert.match(pkg.scripts["typecheck:repo"], /node --check desktop-handoff\.js && node --check desktop-handoff-keys\.js/);
+  // main's typecheck:repo passes the root scripts to check-syntax-parallel.mjs as one list.
+  const checked = pkg.scripts["typecheck:repo"].split(/\s+/);
+  assert.ok(checked.includes("desktop-handoff.js") && checked.includes("desktop-handoff-keys.js"));
 });
