@@ -798,8 +798,12 @@ async function checkRow(ref, expect) {
   return { ok: true, row: found.row, cells: found.cells };
 }
 
+/* An incident names titles, companies and values: only a signed-in page for
+   the same Sheet reads it (W1 B5). The record itself stays for the owner. */
 function listWriteIncidents() {
-  return readWriteIncidents().filter((incident) => incident.status === "open");
+  if (!hasWriteAccess()) return [];
+  const sid = sheetId();
+  return readWriteIncidents().filter((incident) => incident.status === "open" && incident.sheetId === sid);
 }
 
 function settleWriteIncident(id, status) {

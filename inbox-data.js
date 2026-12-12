@@ -63,6 +63,10 @@
   var again = false;
   var pollTimer = null;
   var candidatesSent = "";
+  /* W1 B5: bumped by a sign-out or a Sheet change; an answer started before
+     it belongs to the earlier session and is dropped. */
+  var session = 0;
+  var lastSheet = "";
 
   /* ---------------- page modules, read at call time ---------------- */
 
@@ -601,6 +605,7 @@
   /* ---------------- refresh ---------------- */
 
   async function loadServer(sid) {
+    var mine = session;
     var wf = workflow();
     if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
       server = null;
@@ -611,13 +616,13 @@
     }
     try {
       var answer = await api("GET", "/inbox?sheetId=" + encodeURIComponent(sid));
-      if (sid !== currentSheetId()) return;
+      if (mine !== session || sid !== currentSheetId()) return;
       server = answer && Array.isArray(answer.items) ? answer : { items: [], run: null };
       serverFor = sid;
       serverStatus = "ok";
       serverReason = "";
     } catch (err) {
-      if (sid !== currentSheetId()) return;
+      if (mine !== session || sid !== currentSheetId()) return;
       /* Keep nothing from another moment: a stale "ready" card is worse than none. */
       server = null;
       serverFor = sid;
@@ -633,22 +638,61 @@
       again = true;
       return refreshing;
     }
+    var mine = session;
     refreshing = (async function () {
       do {
         again = false;
         var sid = currentSheetId();
+        /* Another Sheet: nothing this page learned about the last one applies. */
+        if (sid !== lastSheet) {
+          forget();
+          lastSheet = sid;
+          mine = session;
+        }
         await loadServer(sid);
+        if (mine !== session) return;
         build();
         await sendCandidates(sid);
-      } while (again);
+      } while (again && mine === session);
     })().catch(function (err) {
+      if (mine !== session) return;
       try { console.warn("[JobBoredInbox] refresh failed", err); } catch (_) {}
       publish({ status: "failed", reason: "Couldn't load what's ready. Try again.", applications: serverStatus, items: [] });
     }).finally(function () {
       refreshing = null;
-      schedulePoll();
+      if (mine === session) schedulePoll();
     });
     return refreshing;
+  }
+
+  /** Drop everything held for the current Sheet and session. */
+  function forget() {
+    session += 1;
+    server = null;
+    serverFor = "";
+    serverStatus = "unavailable";
+    serverReason = "";
+    meta = new Map();
+    firstSeen.clear();
+    settled.clear();
+    moved.clear();
+    flights.clear();
+    candidatesSent = "";
+    again = false;
+    if (pollTimer !== null && typeof root.clearTimeout === "function") root.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+
+  /** Sign-out (auth-session.js): the inbox keeps no card, run or log, and
+   *  answers still on their way are dropped (W1 B5). */
+  function clearPrivateState() {
+    forget();
+    refreshing = null;
+    rowsLoaded = false;
+    lastSheet = "";
+    signature = "";
+    publish({ status: "unavailable", reason: "Sign in to see what is ready.", applications: "unavailable", items: [] });
+    emit("jb:inbox:reset", {});
   }
 
   function schedulePoll() {
@@ -1037,14 +1081,20 @@
   }
 
   async function getRunLog(runId) {
+    /* Only this Sheet's log, and only for this session (W1 B5). */
+    var mine = session;
+    var sid = currentSheetId();
+    if (!sid) return fail("Connect your Sheet first.");
+    var scope = "sheetId=" + encodeURIComponent(sid);
     try {
-      var path = runId ? "/autopilot/runs/" + encodeURIComponent(runId) : "/autopilot/runs?limit=1";
+      var path = runId ? "/autopilot/runs/" + encodeURIComponent(runId) + "?" + scope : "/autopilot/runs?limit=1&" + scope;
       var answer = await api("GET", path);
       if (!runId) {
         var last = answer && answer.runs && answer.runs[0];
-        if (!last) return { ok: true, run: null, events: [] };
-        answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id));
+        if (!last) return mine === session ? { ok: true, run: null, events: [] } : fail("Signed out.");
+        answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id) + "?" + scope);
       }
+      if (mine !== session || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
       return { ok: true, run: answer.run, roles: answer.roles || [], events: answer.events || [] };
     } catch (err) {
       return fail(err.message);
@@ -1093,6 +1143,7 @@
     getState: function () { return state; },
     refresh: refresh,
     act: act,
+    clearPrivateState: clearPrivateState,
     /* Not part of the card contract: what inbox-controls.js needs. */
     runs: {
       available: function () { return serverStatus === "ok"; },

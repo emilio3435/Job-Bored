@@ -251,6 +251,18 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.match(back.message, /2026-12-18/);
   });
 
+  it("autopilot-w1-train-B5: open incidents are not readable signed out, nor from another Sheet", async () => {
+    const { fake, env, ref } = setup();
+    shiftUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { R: "2026-12-11" } });
+    assert.equal(env.sw.listWriteIncidents().length, 1);
+    env.state.token = ""; // signed out
+    assert.equal(env.sw.listWriteIncidents().length, 0, "no titles or companies without a session");
+    env.state.token = "test-token";
+    env.host.getActiveSheetId = () => "sheet-other";
+    assert.equal(env.sw.listWriteIncidents().length, 0, "another Sheet's incident is not shown");
+  });
+
   it("Put back refuses when the landed row changed again since the incident", async () => {
     const { fake, env, ref } = setup();
     shiftUnderTheSave(fake);

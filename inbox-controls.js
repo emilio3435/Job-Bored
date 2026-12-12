@@ -265,14 +265,34 @@
     render();
   }
 
+  /* Bumped when the inbox is reset (sign-out, another Sheet): a log still
+     loading then belongs to the earlier session and is dropped (W1 B5). */
+  var generation = 0;
+
   async function loadLog() {
     var inbox = provider();
     if (!inbox) return;
+    var mine = generation;
     view.logLoading = true;
     render();
     var res = await inbox.runs.getRunLog();
+    if (mine !== generation) return;
     view.logLoading = false;
     view.log = res.ok ? { run: res.run, events: res.events || [] } : { error: res.reason || "The log did not load." };
+  }
+
+  /** Close the log and forget what this panel showed. */
+  function resetView() {
+    generation += 1;
+    view.busy = "";
+    setNote("");
+    view.nightly = null;
+    view.nightlyAsked = false;
+    view.logOpen = false;
+    view.log = null;
+    view.logLoading = false;
+    view.settingsFailedAt = 0;
+    render();
   }
 
   async function toggleLog() {
@@ -342,6 +362,7 @@
     ["jb:inbox:changed", "jb:write:incident", "jb:data:loaded", "jb:brief:rendered", "jb:morning:rendered"].forEach(function (name) {
       doc.addEventListener(name, function () { render(); });
     });
+    doc.addEventListener("jb:inbox:reset", resetView);
     if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { render(); });
     else if (typeof root.setTimeout === "function") root.setTimeout(render, 0);
   }

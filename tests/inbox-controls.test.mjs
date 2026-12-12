@@ -135,6 +135,18 @@ describe("W1-PROV · inbox-controls.js run controls", () => {
     assert.equal(h.slot.find("data-inbox-log-toggle").getAttribute("aria-expanded"), "true");
   });
 
+  it("autopilot-w1-train-B5: an inbox reset (sign-out) closes the open log and forgets its lines", async () => {
+    const h = harness({ lastRun: { status: "ok", found: 2, researched: 2, drafted: 0 } });
+    await h.settle();
+    h.slot.fire("click", h.slot.find("data-inbox-log-toggle"));
+    await h.settle();
+    assert.match(h.slot.text(), /Chose 2 of 9 new roles/);
+    h.document.dispatchEvent(new Event("jb:inbox:reset"));
+    await h.settle();
+    assert.doesNotMatch(h.slot.text(), /Chose 2 of 9 new roles/, "the log's lines are gone");
+    assert.equal(h.slot.find("data-inbox-log-toggle").getAttribute("aria-expanded"), "false");
+  });
+
   it("the nightly switch saves the owner's choice", async () => {
     const h = harness();
     await h.settle();

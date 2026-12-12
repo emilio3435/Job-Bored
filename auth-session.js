@@ -1475,6 +1475,13 @@ function endSessionLocally(message) {
   } catch (e) {
     /* best effort: the region may not be on this page */
   }
+  // W1 B5: the inbox holds prepared roles, their run and its log for this Sheet.
+  try {
+    const inbox = window.JobBoredInbox;
+    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
+  } catch (e) {
+    /* best effort: the inbox may not be on this page */
+  }
   // R-1: the hidden legacy brief still holds role titles and companies.
   try {
     window.JobBoredApp?.brief?.clear?.();

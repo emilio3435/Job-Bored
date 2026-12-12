@@ -118,6 +118,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
       const body = options.body ? JSON.parse(options.body) : null;
       if (path === "/inbox" && method === "GET") {
         net.inboxGets += 1;
+        if (net.holdInbox) await net.holdInbox;
         if (net.helper === "broken") return json(500, { error: "The workflow store is locked.", code: "store_locked" });
         return json(200, {
           contract: "job-bored-inbox.v1", generatedAt: "2026-12-11T09:00:00.000Z", sheetId: url.searchParams.get("sheetId"),
@@ -712,5 +713,36 @@ describe("autopilot-w1-train-B8 · Approved only once the approval is recorded",
     const ids = approvals(h).map((a) => a.actionId);
     assert.equal(ids.length, 2, "the new attempt's approval was posted");
     assert.notEqual(ids[1], one.actionId, "bound to the attempt, not only the handoff");
+  });
+});
+
+describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
+  it("clearPrivateState empties the inbox and its run, and a late answer from before is dropped", async () => {
+    const h = harness();
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready for your approval." };
+    await h.load();
+    assert.ok(h.item("application:"), "a card before sign-out");
+    assert.ok(h.inbox().getState().lastRun, "and a run");
+    let release;
+    h.net.holdInbox = new Promise((resolve) => { release = resolve; });
+    const late = h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.inbox().clearPrivateState();
+    const cleared = h.inbox().getState();
+    assertInboxState(cleared);
+    assert.equal(cleared.items.length, 0, "no card after sign-out");
+    assert.equal(cleared.lastRun, undefined, "no run after sign-out");
+    assert.ok(h.events.some((e) => e.type === "jb:inbox:reset"), "the controls are told to close their log");
+    h.net.holdInbox = null;
+    release();
+    await late;
+    assert.equal(h.inbox().getState().items.length, 0, "the answer that was on its way is not shown");
+    assert.equal(h.inbox().getState().lastRun, undefined);
+  });
+
+  it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
+    const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
+    const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
+    assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
   });
 });

@@ -104,11 +104,13 @@ export function registerAutopilotApi(app, {
       ]);
       checks.set(role.roleId, { intact, evidenceVersion });
     }
-    const last = autopilot.list(1)[0] ?? null;
+    /* Only this Sheet's runs: another Sheet must never receive its summary (W1 B5). */
+    const last = autopilot.list(1, scope.sheetId)[0] ?? null;
+    const active = autopilot.active();
     return {
       contract: INBOX_CONTRACT, generatedAt: clock().toISOString(), sheetId: scope.sheetId,
       items: buildInboxItems({ roles, decisions: store.decisions(scope.sheetId), checks }),
-      run: { active: autopilot.active(), last },
+      run: { active: active && active.sheetId === scope.sheetId ? active : null, last },
     };
   }
 
@@ -174,13 +176,29 @@ export function registerAutopilotApi(app, {
     res.status(answer.status).json(answer.body);
   }));
 
+  /**
+   * The Sheet a run read is for (W1 B5). A page (it always sends an Origin) must name one and sees only that
+   * Sheet's runs and logs, so a signed-in page for one Sheet never reads another's. The Mac app's timer
+   * sends no Origin and reads the night it claimed by id. @param {Request} req @returns {string|null}
+   */
+  const runScope = (req) => {
+    if (typeof req.query.sheetId === "string" && req.query.sheetId) return normalizeWorkflowScope(req.query.sheetId).sheetId;
+    if (req.get("origin")) throw workflowError("autopilot_sheet_required", "Name the Sheet whose runs to show.", 400);
+    return null;
+  };
+
   app.get(`${AUTOPILOT_PATH}/runs`, route((req, res) => {
     const limit = Number(req.query.limit ?? 7);
     const bounded = Number.isInteger(limit) && limit >= 1 && limit <= 50 ? limit : 7;
-    res.json({ runs: autopilot.list(bounded) });
+    res.json({ runs: autopilot.list(bounded, runScope(req)) });
   }));
 
-  app.get(`${AUTOPILOT_PATH}/runs/:id`, route((req, res) => res.json(autopilot.detail(String(req.params.id)))));
+  app.get(`${AUTOPILOT_PATH}/runs/:id`, route((req, res) => {
+    const sheetId = runScope(req);
+    const detail = autopilot.detail(String(req.params.id));
+    if (sheetId !== null && detail.run.sheetId !== sheetId) throw workflowError("autopilot_run_missing", "That run does not exist.", 404);
+    res.json(detail);
+  }));
 
   app.post(`${AUTOPILOT_PATH}/runs/:id/stop`, route((req, res) => res.json({ run: autopilot.stop(String(req.params.id)) })));
 

@@ -422,9 +422,9 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       const run = activeId ? store.run(activeId) : null;
       return run ? summarize(run, store.outcomes(run.runId)) : null;
     },
-    /** @param {number} limit */
-    list(limit) {
-      return store.runs(limit).map((run) => summarize(run, store.outcomes(run.runId)));
+    /** @param {number} limit @param {string|null} [sheetId] only that Sheet's runs */
+    list(limit, sheetId = null) {
+      return store.runs(limit, sheetId).map((run) => summarize(run, store.outcomes(run.runId)));
     },
     /** @param {string} runId */
     detail(runId) {

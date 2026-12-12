@@ -178,8 +178,11 @@ export function createAutopilotStore(directory) {
       const row = db.prepare("SELECT MAX(slot_key) AS key FROM runs WHERE slot_key IS NOT NULL").get();
       return row?.key == null ? null : String(row.key);
     },
-    /** @param {number} limit @returns {RunRecord[]} */
-    runs(limit) {
+    /** @param {number} limit @param {string|null} [sheetId] only that Sheet's runs @returns {RunRecord[]} */
+    runs(limit, sheetId = null) {
+      if (sheetId !== null) {
+        return db.prepare("SELECT * FROM runs WHERE sheet_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?").all(sheetId, limit).map(runFrom);
+      }
       return db.prepare("SELECT * FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?").all(limit).map(runFrom);
     },
     /** @returns {RunRecord[]} */
