@@ -344,8 +344,9 @@ function caughtReport(kase) {
     else steps[check] = { ok: false, detail: tag };
   }
   const serverEgress = (kase.egress || []).map((kind) => ({ kind }));
-  return { break: kase.name, ok: false, steps, checks, network: { serverEgress } };
+  return { runId: CANARY_RUN, break: kase.name, ok: false, steps, checks, network: { serverEgress } };
 }
+const CANARY_RUN = "canary-run-0001";
 
 test("canary: api-unmounted expects exactly the driver's dossier-missing startup failure (C-9)", () => {
   const kase = CASES.find((c) => c.name === "api-unmounted");
@@ -353,45 +354,45 @@ test("canary: api-unmounted expects exactly the driver's dossier-missing startup
 });
 
 test("canary: each break passes only when its named checks ran and failed for the injected reason", () => {
-  for (const kase of CASES) assert.deepEqual(judgeCase(kase, caughtReport(kase)), [], kase.name);
+  for (const kase of CASES) assert.deepEqual(judgeCase(kase, caughtReport(kase), CANARY_RUN), [], kase.name);
 });
 
 test("canary: a skipped or not-run check, a startup failure, a passing report or a wrong reason is a canary failure", () => {
   const [switchOff, apiUnmounted, egress] = CASES;
   const skipped = caughtReport(switchOff);
   Object.assign(skipped.checks.find((c) => c.id === "RC-5"), { status: "skipped", detail: "" });
-  assert.match(judgeCase(switchOff, skipped).join("\n"), /RC-5 was skipped/);
+  assert.match(judgeCase(switchOff, skipped, CANARY_RUN).join("\n"), /RC-5 was skipped/);
 
   const notRun = caughtReport(switchOff);
   Object.assign(notRun.checks.find((c) => c.id === "RC-1"), { status: "not run", detail: "This check did not run." });
-  assert.match(judgeCase(switchOff, notRun).join("\n"), /RC-1 was not run/);
+  assert.match(judgeCase(switchOff, notRun, CANARY_RUN).join("\n"), /RC-1 was not run/);
 
   // C-9: api-unmounted is caught only by the stack refusing the API for the
   // dossier service; a stack that started, or failed for another reason, is not.
   const started = caughtReport(apiUnmounted);
   started.steps.stack = { ok: true, detail: "dashboard, API and worker running" };
-  assert.match(judgeCase(apiUnmounted, started).join("\n"), /stack passed/);
+  assert.match(judgeCase(apiUnmounted, started, CANARY_RUN).join("\n"), /stack passed/);
   const otherStartup = caughtReport(apiUnmounted);
   otherStartup.steps.stack = { ok: false, detail: "api: Another copy of JobBored is running; api is conflict, not running" };
-  assert.match(judgeCase(apiUnmounted, otherStartup).join("\n"), /another reason/);
+  assert.match(judgeCase(apiUnmounted, otherStartup, CANARY_RUN).join("\n"), /another reason/);
 
   const noStack = caughtReport(switchOff);
   noStack.steps.stack = { ok: false, detail: "dashboard is conflict, not running" };
-  assert.match(judgeCase(switchOff, noStack).join("\n"), /stack did not start/);
+  assert.match(judgeCase(switchOff, noStack, CANARY_RUN).join("\n"), /stack did not start/);
 
   const passing = caughtReport(switchOff);
   passing.ok = true;
-  assert.match(judgeCase(switchOff, passing).join("\n"), /went unnoticed/);
+  assert.match(judgeCase(switchOff, passing, CANARY_RUN).join("\n"), /went unnoticed/);
 
   const wrongReason = caughtReport(switchOff);
   wrongReason.checks.find((c) => c.id === "RC-1").detail = "Error: [RC-boot] the Today region never appeared";
-  assert.match(judgeCase(switchOff, wrongReason).join("\n"), /another reason/);
+  assert.match(judgeCase(switchOff, wrongReason, CANARY_RUN).join("\n"), /another reason/);
 
   const missed = caughtReport(egress);
   missed.network.serverEgress = [{ kind: "socket" }];
-  assert.match(judgeCase(egress, missed).join("\n"), /no proxy attempt/);
+  assert.match(judgeCase(egress, missed, CANARY_RUN).join("\n"), /no proxy attempt/);
 
-  assert.deepEqual(judgeCase(switchOff, null), ["no report.json was written"]);
+  assert.deepEqual(judgeCase(switchOff, null, CANARY_RUN), ["no report.json was written"]);
 });
 
 // ---- packaged mode (W4-S3) -------------------------------------------------

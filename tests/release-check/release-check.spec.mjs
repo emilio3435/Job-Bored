@@ -15,6 +15,7 @@ import { test as base, expect } from "@playwright/test";
 import { installReleaseFence, FORBIDDEN_LISTS, BREAK_ENV } from "./fence.mjs";
 import { SEAMS } from "./seams.mjs";
 import { DOSSIER_COMPANY, SAMPLE_COMPANIES, bootSignedIn } from "./fixtures.mjs";
+import { describeAnswers, isRolesAnswer } from "./answers.mjs";
 
 const ENV = process.env;
 const PORTS = {
@@ -43,6 +44,8 @@ const test = base.extend({
     const consoleErrors = [];
     const assetFailures = [];
     const rolesStatuses = [];
+    /** @type {Array<{ status: number, body: any }>} */
+    const rolesAnswers = [];
     page.on("pageerror", (err) => pageErrors.push(String(err && err.message ? err.message : err)));
     page.on("console", (msg) => {
       if (msg.type() === "error") consoleErrors.push(msg.text().slice(0, 300));
@@ -53,11 +56,19 @@ const test = base.extend({
       if (url.origin === DASHBOARD && (type === "script" || type === "stylesheet") && res.status() >= 400) {
         assetFailures.push(`${res.status()} ${url.pathname}`);
       }
-      if (url.pathname === "/api/workflow/roles") rolesStatuses.push(res.status());
+      if (url.pathname === "/api/workflow/roles") {
+        const status = res.status();
+        rolesStatuses.push(status);
+        // The body too (Sol W4-S1): RC-6 needs the roles list, not just a 200.
+        res.json().then(
+          (body) => rolesAnswers.push({ status, body }),
+          () => rolesAnswers.push({ status, body: null }),
+        );
+      }
     });
     await page.setViewportSize(DESKTOP);
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await use({ records, pageErrors, consoleErrors, assetFailures, rolesStatuses });
+    await use({ records, pageErrors, consoleErrors, assetFailures, rolesStatuses, rolesAnswers });
     const id = testInfo.title.split(" ")[0];
     mkdirSync(JOURNAL, { recursive: true });
     writeFileSync(
@@ -79,13 +90,23 @@ async function boot(page) {
   await expect(page.locator(SEAMS.today), "[RC-boot] the Today region never appeared").toBeVisible({ timeout: 30_000 });
 }
 
-/** The open-dossier control on the sample interview row, from Today. */
+/**
+ * The open-dossier control on the sample interview row, from Today. The rows
+ * load after Today first draws, so the row index is polled until the sample
+ * is there, never read once (Sol W4-S1).
+ */
 async function openDossier(page) {
-  const key = await page.evaluate(
-    (company) => (window.JobBored.getPipelineJobs() || []).findIndex((j) => j && j.company === company),
-    DOSSIER_COMPANY,
-  );
-  expect(key, `[RC-5:row] ${DOSSIER_COMPANY} is not in the page's pipeline`).toBeGreaterThanOrEqual(0);
+  let key = -1;
+  await expect
+    .poll(
+      async () =>
+        (key = await page.evaluate(
+          (company) => (window.JobBored.getPipelineJobs() || []).findIndex((j) => j && j.company === company),
+          DOSSIER_COMPANY,
+        )),
+      { message: `[RC-5:row] ${DOSSIER_COMPANY} is not in the page's pipeline`, timeout: 20_000 },
+    )
+    .toBeGreaterThanOrEqual(0);
   const open = page.locator(SEAMS.today).locator(`${SEAMS.openDossier}[${SEAMS.todayKey}="${key}"]`);
   await expect(open, `[RC-5:open] no open-dossier control on the ${DOSSIER_COMPANY} row in Today`).toBeVisible();
   await open.click();
@@ -212,9 +233,20 @@ test("RC-6 Workflow service live", async ({ page, rc }) => {
   await boot(page);
   const key = await openDossier(page);
   await expect
-    .poll(() => rc.rolesStatuses.includes(200), { message: `[RC-6:roles] no 200 from /api/workflow/roles (saw ${rc.rolesStatuses.join(", ") || "nothing"})`, timeout: 20_000 })
+    .poll(() => rc.rolesAnswers.some(isRolesAnswer), {
+      message: `[RC-6:roles] no 200 with a roles list from /api/workflow/roles (saw ${describeAnswers(rc.rolesAnswers)})`,
+      timeout: 20_000,
+    })
     .toBe(true);
-  const offline = await page.evaluate((k) => window.JBRoleWorkflow.statusFor(window.JobBored.getPipelineJobs()[k]).offline, key);
+  // Settled, not just answered (Sol W4-S1): offline starts false before any
+  // answer, so read it only after the page's sync has consumed one. sync()
+  // joins the run in flight (or makes one) and resolves after the page applied
+  // the answer; two frames let the dossier redraw from it.
+  const offline = await page.evaluate(async (k) => {
+    await window.JBRoleWorkflow.sync();
+    await new Promise((done) => window.requestAnimationFrame(() => window.requestAnimationFrame(done)));
+    return window.JBRoleWorkflow.statusFor(window.JobBored.getPipelineJobs()[k]).offline;
+  }, key);
   expect(offline, "[RC-6:offline] the page reports the workflow API as offline").toBe(false);
   await expect(page.locator(SEAMS.role), "[RC-6:offline] the dossier says the workflow API is offline").not.toContainText(SEAMS.offlineNotice);
 });
