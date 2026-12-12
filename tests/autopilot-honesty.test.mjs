@@ -197,12 +197,14 @@ test("a GET with ?probe=1 and no Origin launches nothing (a cross-site <img> or 
   assert.equal(probes, 0);
 });
 
-test("with the app's timer token, GET ?probe=1 runs the check; a wrong token does not", async (t) => {
+/* W1 B1 (Sol round 2): the token no longer opens a launch path on GET; only the POST launches. */
+test("a GET ?probe=1 with the app's timer token launches nothing either; the POST does", async (t) => {
   let probes = 0;
   const { call } = await mountApi(t, async () => { probes += 1; return pdfOk(); }, { env: { JOBBORED_AUTOPILOT_TOKEN: "timer-secret" } });
   assert.equal((await call("/autopilot/health?probe=1", { headers: { "x-jobbored-autopilot-token": "wrong" } })).body.pdfEngine, "unchecked");
-  assert.equal(probes, 0, "a wrong token launches nothing");
-  assert.equal((await call("/autopilot/health?probe=1", { headers: { "x-jobbored-autopilot-token": "timer-secret" } })).body.pdfEngine, "ok");
+  assert.equal((await call("/autopilot/health?probe=1", { headers: { "x-jobbored-autopilot-token": "timer-secret" } })).body.pdfEngine, "unchecked");
+  assert.equal(probes, 0, "no GET launches, token or not");
+  assert.equal((await call("/autopilot/health/probe", { method: "POST", headers: { "x-jobbored-autopilot-token": "timer-secret" } })).body.pdfEngine, "ok");
   assert.equal(probes, 1);
 });
 
