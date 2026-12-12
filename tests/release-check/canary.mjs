@@ -8,7 +8,7 @@
  *     failure, not a pass), with the reason tag the break must cause,
  *   - the report as a whole is not ok.
  *
- *   npm run release-check:canary            (the three source breaks)
+ *   npm run release-check:canary            (the source breaks)
  *   npm run release-check:canary:packaged   (the window break, on the built app)
  *
  * Breaks, source mode only (the driver refuses them with --app):
@@ -25,6 +25,10 @@
  *   inbox-unregistered  the fence serves the inbox provider's script empty,
  *                  so window.JobBoredInbox is never registered: RC-8 must
  *                  fail even though the prepare run made a real card.
+ *   pdf-wall-off   the API's PDF browser is launched without the product's
+ *                  network wall (pdf-netlog-hook.mjs removes it at the
+ *                  Playwright import; the product is untouched): its own
+ *                  network log must show it reaching out, and RC-8 must fail.
  *
  * Packaged break (--app only; it changes nothing in the app):
  *   window-bridge-missing  RC-9 points the app's own window at the dashboard
@@ -65,6 +69,10 @@ export const CASES = Object.freeze([
   {
     name: "inbox-unregistered",
     expect: [{ check: "RC-8", tag: "[RC-8:provider]" }],
+  },
+  {
+    name: "pdf-wall-off",
+    expect: [{ check: "RC-8", tag: "[RC-8:pdf-egress]" }],
   },
   {
     name: "window-bridge-missing",

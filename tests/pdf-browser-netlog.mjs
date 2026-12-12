@@ -122,6 +122,8 @@ export function outsideAttempts(log) {
   const udpSent = new Set();
   /** @type {Set<string>} */
   const requests = new Set();
+  /** @type {Set<string>} */
+  const proxies = new Set();
   for (const event of log.events) {
     const type = names.get(Number(event.type)) || String(event.type);
     const params = event.params || {};
@@ -164,6 +166,10 @@ export function outsideAttempts(log) {
       udpSent.add(sourceId);
       continue;
     }
+    if (type === "PROXY_RESOLUTION_SERVICE_RESOLVED_PROXY_LIST" || type === "HTTP_STREAM_JOB_CONTROLLER_PROXY_SERVER_RESOLVED") {
+      for (const proxy of proxyServers(params.proxy_info ?? params.proxy_chain ?? params.proxy_server)) proxies.add(proxy);
+      continue;
+    }
     if (REQUEST_EVENTS.has(type)) {
       for (const key of ["url", "original_url"]) {
         const url = params[key];
@@ -183,8 +189,26 @@ export function outsideAttempts(log) {
     connects: [...connects.values()],
     routeChecks: [...new Set(routeChecks)].sort(),
     requests: [...requests].sort(),
+    proxies: [...proxies].sort(),
   };
 }
+
+/**
+ * The proxy servers a net log entry names ("PROXY 127.0.0.1:0; DIRECT",
+ * "[127.0.0.1:0]", "[direct://]"), as host:port; DIRECT is not a proxy.
+ * @param {unknown} value
+ * @returns {string[]}
+ */
+export function proxyServers(value) {
+  return String(value ?? "")
+    .replace(/^\[|\]$/g, "")
+    .split(/[;,]/)
+    .map((part) => part.trim().replace(/^(?:PROXY|HTTPS|HTTP|SOCKS5?|QUIC)\s+/i, "").replace(/^[a-z0-9]+:\/\//i, ""))
+    .filter((part) => part && !/^direct(?::\/\/)?$/i.test(part) && part.toLowerCase() !== "direct");
+}
+
+/** The wall's own proxy (server/materials-pdf.mjs PDF_BROWSER_WALL): nothing can listen there. */
+export const WALL_PROXY = "127.0.0.1:0";
 
 /** Every outside host the log names, sorted, for a plain list in a report. @param {ReturnType<typeof outsideAttempts>} found */
 export function outsideHosts(found) {
@@ -193,11 +217,12 @@ export function outsideHosts(found) {
 
 /**
  * The verdict the proofs share: what got out, or would have, in plain lines
- * (empty = nothing). A name that resolved, a lookup sent to a resolver, and
- * a socket opened (or tried) to an outside address each count (a literal
- * address that "resolved" to itself counts only if a socket followed); an attempt
- * the wall stopped before any of those (a request that failed at the dead
- * proxy) does not.
+ * (empty = nothing). A name that resolved, a lookup sent to a resolver, a
+ * socket opened (or tried) to an outside address, and a request handed to a
+ * proxy other than the wall's each count (a literal address that "resolved"
+ * to itself counts only if a socket followed). A proxy on this computer
+ * still counts: it may forward. An attempt the wall stopped before any of
+ * those (a request that failed at the wall's proxy) does not.
  * @param {ReturnType<typeof outsideAttempts>} found
  */
 export function outsideProblems(found) {
@@ -205,5 +230,6 @@ export function outsideProblems(found) {
     ...found.resolves.filter((r) => r.resolved && !isIpLiteral(r.host)).map((r) => `resolved ${r.host}`),
     ...found.lookups.map((host) => `looked up ${host}`),
     ...found.connects.map((c) => `${c.kind} ${c.address}`),
+    ...found.proxies.filter((proxy) => proxy !== WALL_PROXY).map((proxy) => `handed requests to the proxy ${proxy}`),
   ];
 }
