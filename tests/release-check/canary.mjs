@@ -19,6 +19,7 @@
  *                  the server fence, and RC-7 must fail on them.
  */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -57,10 +58,14 @@ export const CASES = Object.freeze([
  * saw the check fail the way it must).
  * @param {{ name: string, expect: Expectation[], egress?: string[] }} kase
  * @param {any} report
+ * @param {string} runId the id this canary gave the driver for this run
  */
-export function judgeCase(kase, report) {
+export function judgeCase(kase, report, runId) {
   const problems = [];
   if (!report) return ["no report.json was written"];
+  // The driver can exit before it clears --out (a busy port, a bad argument),
+  // leaving an earlier run's report.json in place: never judge that one (Sol W4-S3).
+  if (report.runId !== runId) return [`report.json is from another run (${report.runId || "no run id"}), not this one (${runId}); this run wrote none`];
   if (report.break !== kase.name) problems.push(`report is for break ${report.break || "none"}, not ${kase.name}`);
   if (!report.steps?.stack?.ok) problems.push(`the stack did not start (${report.steps?.stack?.detail || "no detail"}), so no check was exercised`);
   if (report.ok !== false) problems.push("the report says ok: the break went unnoticed");
@@ -94,17 +99,20 @@ function main() {
   let failed = 0;
   for (const kase of CASES) {
     const out = join(OUT_ROOT, kase.name);
+    const runId = randomUUID();
     process.stdout.write(`\n== canary: ${kase.name} ==\n`);
     const run = spawnSync(process.execPath, [DRIVER, "--source", "--out", out], {
       cwd: REPO_ROOT,
-      env: { ...process.env, JOBBORED_RELEASE_CHECK_BREAK: kase.name },
+      env: { ...process.env, JOBBORED_RELEASE_CHECK_BREAK: kase.name, JOBBORED_RELEASE_CHECK_RUN_ID: runId },
       stdio: ["ignore", "pipe", "pipe"],
       encoding: "utf8",
       maxBuffer: 64 * 1024 * 1024,
     });
     const reportPath = join(out, "report.json");
-    const report = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : null;
-    const problems = judgeCase(kase, report);
+    const found = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : null;
+    const problems = judgeCase(kase, found, runId);
+    // Nothing below may describe another run's report as this one's.
+    const report = found?.runId === runId ? found : null;
     if (run.status === 0) problems.push("the driver exited 0");
     const failedChecks = report
       ? [

@@ -30,6 +30,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,6 +42,19 @@ export const SOURCE_VERSION = "0.0.0-source";
 export const SCHEMA = "jobbored-release-check.v1";
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
 export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+/** A caller (the canary) names the run it is waiting for; the report carries it back. */
+export const RUN_ID_ENV = "JOBBORED_RELEASE_CHECK_RUN_ID";
+
+/**
+ * This run's identifier (Sol W4-S3): the caller's, when it gave a usable
+ * one, otherwise a fresh one. A report.json left by an earlier run carries
+ * another id, so a caller that reads it after a failed start can tell.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function resolveRunId(env = process.env) {
+  const given = String(env[RUN_ID_ENV] || "");
+  return /^[A-Za-z0-9-]{8,64}$/.test(given) ? given : randomUUID();
+}
 export const MIN_SCREENSHOT_BYTES = 10 * 1024;
 export const EXPECTED_SCREENSHOTS = Object.freeze([
   "release-check-01-morning-desktop.png",
@@ -88,6 +102,9 @@ export const READY_TIMEOUT_MS = 150_000;
 export const PACKAGED_HOLD_SECONDS = 900;
 const RELEASE_WAIT_MS = 30_000;
 const TERM_WAIT_MS = 10_000;
+const KILL_WAIT_MS = 5_000;
+/** The whole shutdown, from closing stdin to the app's output closing. */
+const STOP_DEADLINE_MS = RELEASE_WAIT_MS + TERM_WAIT_MS + KILL_WAIT_MS;
 
 const SERVER_FENCE = join(REPO_ROOT, "tests", "release-check", "server-fence.mjs");
 const PLAYWRIGHT_CONFIG = join(REPO_ROOT, "tests", "release-check", "playwright.config.mjs");
@@ -375,12 +392,14 @@ export function journeyStep(run, json, checks) {
 
 /**
  * How the packaged app's stop is judged (Sol W4-B6): RESULT must be ok, the
- * hold must have ended by stdin, and the app must have exited 0 on its own.
- * @param {{ how: string, released: boolean, result: any, ready: any, exited: { code: number | null, signal: string | null } | null }} input
+ * hold must have ended by stdin, the app must have exited 0 on its own, and
+ * its stdout must have closed (drained) before RESULT was read (Sol W4-S2).
+ * @param {{ how: string, released: boolean, result: any, ready: any, exited: { code: number | null, signal: string | null } | null, drained?: boolean }} input
  */
-export function packagedStopProblems({ how, released, result, ready, exited }) {
+export function packagedStopProblems({ how, released, result, ready, exited, drained = true }) {
   const problems = [];
   if (!released) problems.push(how);
+  if (!drained) problems.push("the app's output did not close within the shutdown deadline, so RESULT may be missing its end");
   if (!result) problems.push("the app printed no RESULT line");
   else {
     if (result.ok !== true) problems.push(`RESULT not ok: ${(result.failures || []).join("; ") || result.error || "no detail"}`);
@@ -558,6 +577,7 @@ export function assembleReport(input) {
   if (input.checks.length !== CHECKS.length) failures.push(`expected ${CHECKS.length} checks, got ${input.checks.length}`);
   return {
     schema: SCHEMA,
+    runId: input.runId ?? null,
     ok: failures.length === 0,
     mode: input.mode,
     ...(input.breakName ? { break: input.breakName } : {}),
@@ -745,7 +765,7 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  * the throwaway HOME its smoke run makes for its servers.
  * @param {{ executable: string, ports: any, logsDir: string }} options
  */
-async function startPackagedStack({ executable, ports, logsDir }) {
+export async function startPackagedStack({ executable, ports, logsDir }) {
   const home = mkdtempSync(join(tmpdir(), "jobbored-release-check-app-"));
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
@@ -782,6 +802,13 @@ async function startPackagedStack({ executable, ports, logsDir }) {
   const spawnError = new Promise((done) => child.once("error", (err) => done(err)));
   child.once("exit", (code, signal) => {
     exited = { code, signal };
+    wake();
+  });
+  // 'exit' can fire while stdout still holds the last chunk (the RESULT
+  // line); 'close' comes only after every stdio stream has drained (Sol W4-S2).
+  let closed = false;
+  child.once("close", () => {
+    closed = true;
     wake();
   });
   /** @param {() => boolean} predicate @param {number} ms */
@@ -829,6 +856,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
      */
     async stop() {
       const stopList = ownedStopList(child.pid, ready);
+      const deadline = Date.now() + STOP_DEADLINE_MS;
       child.stdin.end();
       let how = "released by closing stdin";
       if (!(await until(() => Boolean(exited), RELEASE_WAIT_MS))) {
@@ -837,11 +865,13 @@ async function startPackagedStack({ executable, ports, logsDir }) {
         if (!(await until(() => Boolean(exited), TERM_WAIT_MS))) {
           how = "did not exit after SIGTERM; sent SIGKILL to the app and its reported pids";
           for (const pid of stopList) if (alive(pid)) process.kill(pid, "SIGKILL");
-          await until(() => Boolean(exited), 5_000);
+          await until(() => Boolean(exited), KILL_WAIT_MS);
         }
       }
+      // RESULT is judged only once stdout has drained, inside the same deadline.
+      const drained = await until(() => closed, Math.max(0, deadline - Date.now()));
       rmSync(home, { recursive: true, force: true });
-      const problems = packagedStopProblems({ how, released: how === "released by closing stdin", result, ready, exited });
+      const problems = packagedStopProblems({ how, released: how === "released by closing stdin", result, ready, exited, drained });
       return { ok: problems.length === 0, detail: problems.join("; ") || `RESULT ok, hold ended by stdin, exit 0 (${how})` };
     },
   };
@@ -850,6 +880,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
 /** @param {string[]} argv */
 export async function main(argv = process.argv.slice(2)) {
   const started = Date.now();
+  const runId = resolveRunId();
   await loadAppConfig();
   let opts;
   /** @type {{ bundle: string, executable: string } | null} */
@@ -1028,6 +1059,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog) };
   const report = assembleReport({
+    runId,
     mode,
     breakName,
     app: appInfo,
