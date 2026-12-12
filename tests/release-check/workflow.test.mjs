@@ -160,3 +160,30 @@ test("ci.yml: the source check is not required and the desktop workflow is never
   assert.match(CI_RAW, /Advisory only \(never blocks a merge\):[^\n]*\n#[^\n]*release-check-source/);
   assert.doesNotMatch(CI_RAW, /desktop-mac|build-mac/);
 });
+
+test("credentials: only a dispatch from main attaches the protected environment or puts a secret in an env (Sol W4-B1)", () => {
+  const mainOnly = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'";
+  assert.equal(build.environment, `\${{ (${mainOnly}) && 'desktop-release' || '' }}`);
+  const draft = DESKTOP.jobs["draft-release"];
+  assert.equal(draft.environment, "desktop-release");
+  assert.match(String(draft.if), /github\.ref == 'refs\/heads\/main'/);
+  const gate = steps.find((s) => s.id === "gate");
+  // The event and branch are tested before the secret is read, inside the expression.
+  assert.equal(gate.env.MAC_CSC_LINK, `\${{ (${mainOnly}) && secrets.MAC_CSC_LINK || '' }}`);
+  assert.match(gate.run, /\[ "\$REF" = "refs\/heads\/main" \]/);
+  // Every other step that names a secret runs only when signing was decided.
+  for (const s of steps) {
+    if (s.id === "gate") continue;
+    if (/secrets\./.test(JSON.stringify(s.env ?? {}))) assert.match(String(s.if), /steps\.gate\.outputs\.sign == 'true'/, s.name);
+  }
+});
+
+test("signing material is deleted before the release check launches the app (Sol W4-B1)", () => {
+  const notarize = indexOf((s) => /notarytool submit/.test(s.run ?? ""), "notarize");
+  const remove = indexOf((s) => s.name === "Remove signing material before the release check", "early key removal");
+  const check = indexOf((s) => s.id === "release_check", "release check");
+  assert.ok(notarize < remove && remove < check);
+  assert.equal(steps[remove].if, "always()");
+  assert.match(steps[remove].run, /jobbored-AuthKey\.p8/);
+  assert.match(steps[remove].run, /security delete-keychain "\$RUNNER_TEMP\/jobbored-signing\.keychain-db"/);
+});

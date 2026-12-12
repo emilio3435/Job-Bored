@@ -141,8 +141,17 @@ function pipeline(extra) {
 const TOYS = ["jb-momentum.js", "jb-milestones.js", "jb-recap.js", "jb-tab-badge.js"];
 const STATS = { discRecent: 9, appRecent: 4 };
 
+// PAINT W: the recap counts rows itself, so the card needs rows dated in the
+// window: 9 found this week, appended after the milestone rows, with no
+// Applied Date so the milestone's "N roles applied" figures stay as pinned.
+function weekRows() {
+  const rows = [];
+  for (let i = 0; i < 9; i += 1) rows.push({ title: "Lead " + i, company: "Lead Co " + i, status: "New", dateFound: "2026-12-" + String(5 + (i % 7)).padStart(2, "0") });
+  return rows;
+}
+
 function bootAll(opts = {}) {
-  const jobs = opts.jobs || pipeline();
+  const jobs = (opts.jobs || pipeline()).concat(weekRows());
   const env = makeWindow({
     ...opts,
     JobBored: { getPipelineJobs: () => jobs, getTodayQueue: () => ({ items: [{ dueMs: nowMs - DAY }] }) },
@@ -303,20 +312,13 @@ describe("PAINT-B3: the recap shows two figures over seven dates", () => {
     for (let t = w.start; t < w.end; t += 3600000) dates.add(new Date(t).toDateString());
     assert.equal(dates.size, 7);
     assert.equal(R.model(STATS, nowMs).range, "Dec 5 to Dec 11");
-    // The brief's own window is eight dates; the eighth (Dec 4) is dropped
-    // before its counter runs, so the figures cover exactly the printed range.
-    const briefLike = (jobs) => {
-      const s = new Date(nowMs); s.setHours(0, 0, 0, 0); s.setDate(s.getDate() - 7);
-      const e = new Date(nowMs); e.setHours(0, 0, 0, 0); e.setDate(e.getDate() + 1);
-      const inW = (v) => { const d = v ? new Date(v) : null; return !!d && d >= s && d < e; };
-      return { discRecent: jobs.filter((j) => inW(j.dateFound)).length, appRecent: jobs.filter((j) => inW(j.appliedDate)).length };
-    };
+    // PAINT W: the recap counts the rows itself over exactly the printed dates.
     const jobs = [
       { dateFound: "2026-12-04T10:00:00-06:00", appliedDate: "2026-12-04T11:00:00-06:00" },
       { dateFound: "2026-12-05T10:00:00-06:00", appliedDate: "2026-12-11T09:00:00-06:00" },
       { dateFound: "2026-12-11T08:00:00-06:00" },
     ];
-    assert.deepEqual(R.weekStats(briefLike, jobs, nowMs), { discRecent: 2, appRecent: 1 });
+    assert.deepEqual(R.weekStats(jobs, nowMs), { discRecent: 2, appRecent: 1 });
   });
 
   it("B3: an Undo or a role seen at two row indices cannot change any figure", () => {

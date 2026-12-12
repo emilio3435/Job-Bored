@@ -780,8 +780,11 @@
       }),
       fitGauge: fitGauge,
       fitAssessment: fitAssessment,
-      oneLine: inline(enr.roleInOneLine),
-      oneLineSource: /title-and-company|inferred|no-url/.test([enr.source, enr.fallbackReason].join(" ")) ? "Inferred from title and company" : "AI summary",
+      /* The AI line wins; a Discovered row's posting summary (Sheet column
+         AD) fills the same slot when there is no AI line yet. */
+      oneLine: inline(enr.roleInOneLine) || inline(job.summary),
+      oneLineSource: !inline(enr.roleInOneLine) && inline(job.summary) ? "From the posting"
+        : /title-and-company|inferred|no-url/.test([enr.source, enr.fallbackReason].join(" ")) ? "Inferred from title and company" : "AI summary",
       theyWant: { requirements: requirements, visibleCount: 8, niceToHaves: niceToHaves, stack: stack, stackHidden: stackHidden, hasMatchData: !!keywords, source: requirementSource },
       score: buildScore(deps),
       moves: {

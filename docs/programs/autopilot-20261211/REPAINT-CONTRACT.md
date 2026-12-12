@@ -57,3 +57,28 @@ This file records what this program must honor. It is coordination data, not own
 and one line in `pipeline.js buildToolbar`; `jb-state-bean.js`; the top-bar brand mark as `<jb-bean>` plus a live-text
 wordmark inside the existing brand container. Reference on its branch: `JB-UI.md` and the Visual tokens section of `DESIGN.md`.
 Until that branch is on main, builders here use the kit classes that already exist on main.
+
+## STEP program (same swarm, branch `feat/step-integration`): stage-move history
+
+The swarm's `jb-history.js` keeps a dated, Sheet-scoped log of stage moves in the browser. It records only on
+`jb:write:succeeded`, never on `jb:write:incident`. STEP merges to main before this program; this program rebases.
+
+- **Keep its edits on rebase:** in `sheets-writeback.js`, inside `emitPipelineMoveSucceeded` plus one export line
+  (`window.JobBoredApp.sheetsWrite.jobKeyOf`, read-only); in `flowing-writes.js`, the `moveStage` fallback emit;
+  in `pipeline-transition-adapter.js`, `settleSuccess` and `undo`; additive lines in `role-case.js` and
+  `role-case-model.js` for "The record" section.
+- **Every stage-move emit this program adds must carry the same fields** (W1-S0's three new `flowing-writes.js`
+  emits, and any inbox path that moves a role: W1-INT, wave 3). One call supplies them:
+
+  ```js
+  var H = window.JobBoredHistory;
+  var extra = H && typeof H.moveFields === "function"
+    ? H.moveFields({ sheetId, roleKey, fromStage, toStage, undoOf })
+    : {};
+  // spread `extra` into the jb:write:succeeded detail
+  ```
+
+  It adds `sheetId`, `roleKey`, `fromStageKey`, `toStageKey`, `moveId` and, on an Undo, `undoOf`. The existing
+  `fromStage` / `toStage` keep their current values. `roleKey` is `jobKeyOf`'s output, the same value as a job
+  ref's `key`. Guard the call with the `typeof` check so a missing script cannot break a save.
+- `jb-history.js` loads before `jb-momentum.js` in `index.html`.
