@@ -14,6 +14,7 @@ import {
   clearPendingHandoff,
   codeHash,
   handoffSummary,
+  helloProof,
   newHandoffCode,
   shapePayload,
   shouldOfferHandoff,
@@ -97,18 +98,44 @@ test("wrong code, wrong Origin, no Origin, a second POST, an oversize body and a
   assert.equal(HANDOFF_MAX_BYTES, 64 * 1024 * 1024);
 });
 
-test("the hello answers only the right code, from the dashboard origin", async () => {
+test("Sol B4: the hello answers a fresh nonce with proof of the code, only to the dashboard origin, and never needs the code", async () => {
   const { r, url } = await receiver();
-  const hello = (/** @type {string} */ code, origin = PAGE) => fetch(`${url}/hello`, { headers: { origin, "x-jobbored-handoff-code": code } });
-  assert.equal((await hello("nope-nope-nope-nope-1")).status, 403);
-  assert.equal((await hello(CODE, "https://evil.example")).status, 403);
-  const ok = await hello(CODE);
+  const nonce = "0123456789abcdef0123456789abcdef";
+  const hello = (/** @type {Record<string, string>} */ headers, origin = PAGE) => fetch(`${url}/hello`, { headers: { origin, ...headers } });
+  assert.equal((await hello({ "x-jobbored-handoff-nonce": nonce }, "https://evil.example")).status, 403);
+  assert.equal((await hello({})).status, 400, "no nonce, no answer");
+  assert.equal((await hello({ "x-jobbored-handoff-nonce": "short" })).status, 400);
+  const ok = await hello({ "x-jobbored-handoff-nonce": nonce });
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { ok: true, app: "jobbored", state: "waiting" });
+  assert.deepEqual(await ok.json(), { ok: true, app: "jobbored", state: "waiting", proof: helloProof(CODE, nonce) });
+  assert.notEqual(helloProof("another-code-entirely-0", nonce), helloProof(CODE, nonce));
   const pre = await fetch(`${url}/handoff`, { method: "OPTIONS", headers: { origin: "http://127.0.0.1:8080" } });
   assert.equal(pre.status, 204);
   assert.equal(pre.headers.get("access-control-allow-origin"), "http://127.0.0.1:8080");
+  assert.match(String(pre.headers.get("access-control-allow-headers")), /x-jobbored-handoff-nonce/);
   r.close();
+});
+
+test("Sol S3: an upload cut off midway frees the receiver; the retry is accepted, not answered 409 used", async () => {
+  const { r, url } = await receiver();
+  const { request } = await import("node:http");
+  const port = Number(new URL(url).port);
+  await new Promise((resolve) => {
+    const req = request({ host: "127.0.0.1", port, method: "POST", path: "/handoff", headers: { origin: PAGE, "x-jobbored-handoff-code": CODE, "content-type": "application/json", "content-length": "100000" } });
+    req.on("error", () => resolve(undefined));
+    req.write("{\"code\":");
+    setTimeout(() => {
+      req.destroy();
+      setTimeout(resolve, 50);
+    }, 50);
+  });
+  try {
+    const retry = await post(url);
+    assert.equal(retry.status, 200, "the retry is received");
+    assert.equal(r.state, "ready");
+  } finally {
+    r.close();
+  }
 });
 
 test("the body is reduced to its expected shape; a code in the body must match", () => {
