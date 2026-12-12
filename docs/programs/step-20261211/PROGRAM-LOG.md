@@ -5,3 +5,4 @@
 
 rounds=0 handoffs=0 build_h=0 review_h=0 runner_queue_h=0 owner_wait_h=0 ci_h=0 merge_h=0 deploy_h=0 findings raised=0 fixed=0 rejected=0 escaped_defects=0 rework_rounds=0 stalls=none
 - 20:45 CT Sol plan check r1: FIX-THEN-PASS blocking=6; all folded into the spec and kickoffs; final-floor.sh now exits non-zero on any failed step.
+- 21:35 CT lanes A, B, C DONE and merged with main d4b65537 (#184). Lane M1 runs blocked by the lane publish guard (SSH disabled); integrator runs the floor.
