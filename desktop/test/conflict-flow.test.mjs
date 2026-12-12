@@ -35,7 +35,7 @@ test("our own dashboard or API failing blocks; a failed worker does not", () => 
 });
 
 test("D-5: another JobBored is offered 'Close the other copy' with the owner's wording; another app or a failure never is", () => {
-  const otherJb = { kind: /** @type {const} */ ("other-jobbored"), service: /** @type {const} */ ("dashboard"), snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: /** @type {const} */ ("other-jobbored"), owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0" } } };
+  const otherJb = { kind: /** @type {const} */ ("other-jobbored"), service: /** @type {const} */ ("dashboard"), snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: /** @type {const} */ ("other-jobbored"), owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0", responder: { pid: 4312, command: "node", cwd: "/Users/me/Job-Bored", address: "127.0.0.1:8080" }, stoppable: true } } };
   const d = conflictDialog(/** @type {any} */ (otherJb), { home: "/Users/me" });
   assert.equal(d.message, "Another JobBored is open. Close it and use this one?");
   assert.deepEqual(d.buttons, ["Close the other copy", "Try again", "Quit JobBored"]);
@@ -43,9 +43,20 @@ test("D-5: another JobBored is offered 'Close the other copy' with the owner's w
   assert.equal(d.actions[d.cancelId], "quit", "Escape quits, it never stops anything");
   assert.match(d.detail, /^It is running from ~\/Job-Bored \(version 0\.1\.0\)\. /);
   assert.match(d.detail, /Closing it does not delete anything\.$/);
-  const unknown = conflictDialog({ kind: "other-jobbored", service: "api", snap: { state: "conflict", detail: "", port: 3847, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [] } } });
+  const unknown = conflictDialog({ kind: "other-jobbored", service: "api", snap: { state: "conflict", detail: "", port: 3847, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [], responder: { pid: 9, command: "node", address: "127.0.0.1:3847" }, stoppable: true } } });
   assert.match(unknown.detail, /version unknown/);
   assert.equal(unknown.message, "Another JobBored is open. Close it and use this one?");
+  // Sol B2: a copy without a fingerprint, or with no single process to name, is never offered a stop.
+  for (const conflict of [
+    { kind: "other-jobbored", owners: [{ pid: 4312, command: "node" }], version: "0.1.0", responder: { pid: 4312, command: "node", address: "127.0.0.1:8080" }, stoppable: false },
+    { kind: "other-jobbored", owners: [{ pid: 1, command: "a" }, { pid: 2, command: "b" }], responder: null },
+  ]) {
+    const withheld = conflictDialog(/** @type {any} */ ({ kind: "other-jobbored", service: "dashboard", snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict } }));
+    assert.equal(withheld.message, "Another JobBored is open");
+    assert.ok(!withheld.actions.includes("stop"), "no stop action without a verified process");
+    assert.ok(!withheld.buttons.some((b) => /close/i.test(b)));
+    assert.match(withheld.detail, /Quit that copy yourself, then choose Try again\.$/);
+  }
   const otherApp = conflictDialog(
     { kind: "other-app", service: "dashboard", snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-app", owners: [{ pid: 1, command: "python3" }] } } },
   );
@@ -57,7 +68,7 @@ test("D-5: another JobBored is offered 'Close the other copy' with the owner's w
 
 // ---- the flow main.mjs runs (resolveConflicts) ----------------------------------
 
-const otherJbSnap = () => ({ state: "conflict", detail: "another JobBored", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0" } });
+const otherJbSnap = () => ({ state: "conflict", detail: "another JobBored", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0", responder: { pid: 4312, command: "node", cwd: "/Users/me/Job-Bored", address: "127.0.0.1:8080" }, stoppable: true } });
 const otherAppSnap = () => ({ state: "conflict", detail: "Port 8080 is in use by python3 (pid 4312)", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-app", owners: [{ pid: 4312, command: "python3" }] } });
 
 /**
@@ -66,6 +77,8 @@ const otherAppSnap = () => ({ state: "conflict", detail: "Port 8080 is in use by
  */
 function flowWorld({ snapshots, answers, stopResult = { ok: true, stopped: [4312] } }) {
   const events = /** @type {any[]} */ ([]);
+  /** What each stopForeign call was told the dialog showed. */
+  const stopped = /** @type {any[]} */ ([]);
   const queue = [...snapshots];
   let last = queue[0];
   const supervisor = {
@@ -74,7 +87,7 @@ function flowWorld({ snapshots, answers, stopResult = { ok: true, stopped: [4312
       return last;
     },
     restart: async () => void events.push("restart"),
-    stopForeign: async (/** @type {string} */ name) => (events.push(["stopForeign", name]), stopResult),
+    stopForeign: async (/** @type {string} */ name, /** @type {any} */ expected) => (events.push(["stopForeign", name]), stopped.push(expected), stopResult),
   };
   const replies = [...answers];
   const shown = /** @type {any[]} */ ([]);
@@ -95,13 +108,14 @@ function flowWorld({ snapshots, answers, stopResult = { ok: true, stopped: [4312
       },
       home: "/Users/me",
     });
-  return { run, events, shown, get quits() { return quits; } };
+  return { run, events, shown, stopped, get quits() { return quits; } };
 }
 
 test("D-5 flow: the owner clicks 'Close the other copy': stopForeign runs once, after the dialog, then the app's own servers open", async () => {
   const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherJbSnap() }, ok()], answers: ["stop"] });
   assert.equal(await w.run(), true);
   assert.deepEqual(w.events, [["dialog", "Another JobBored is open. Close it and use this one?"], ["stopForeign", "dashboard"]]);
+  assert.deepEqual(w.stopped, [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored", address: "127.0.0.1:8080" }], "the process the dialog named is what stopForeign rechecks");
   assert.equal(w.quits, 0);
 });
 

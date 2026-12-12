@@ -20,7 +20,7 @@
  * tests run without the app.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname } from "node:path";
@@ -45,6 +45,22 @@ function sameCode(a, b) {
   const y = Buffer.from(String(b), "utf8");
   // Compare digests so unequal lengths still take constant time.
   return timingSafeEqual(createHash("sha256").update(x).digest(), createHash("sha256").update(y).digest()) && x.length === y.length;
+}
+
+/** What the hello proof covers, so it can never be replayed as another message. */
+export const HELLO_PROOF_LABEL = "jobbored-handoff-hello:";
+const NONCE_PATTERN = /^[0-9a-f]{32,128}$/;
+
+/**
+ * The receiver's answer to a hello (Sol B4): HMAC-SHA256 of the page's
+ * fresh nonce, keyed by the code. Only the app's receiver holds the code
+ * before the page sends it, so a listener that took the port after the
+ * receiver closed cannot produce this; the page sends the code only after
+ * checking it.
+ * @param {string} code @param {string} nonce
+ */
+export function helloProof(code, nonce) {
+  return createHmac("sha256", String(code)).update(HELLO_PROOF_LABEL + String(nonce)).digest("hex");
 }
 
 /** The page origins the receiver answers: the dashboard on its fixed port. */
@@ -77,8 +93,9 @@ export function clearPendingHandoff(file) {
 /**
  * One receiver on 127.0.0.1, port chosen by the system. It accepts one
  * POST /handoff with the right code from the dashboard's origin, holds the
- * payload in memory, and closes. GET /hello answers only the right code,
- * so the page can check it found the app before it sends.
+ * payload in memory, and closes. GET /hello answers a fresh nonce with
+ * helloProof, so the page can check it found the app (not whatever holds
+ * the port now) before it sends the code or anything else.
  *
  * @param {object} options
  * @param {string} options.code
@@ -132,7 +149,7 @@ export async function startHandoffReceiver({
       res.writeHead(204, {
         "access-control-allow-origin": origin,
         "access-control-allow-methods": path === "/hello" ? "GET" : "POST",
-        "access-control-allow-headers": "content-type, x-jobbored-handoff-code",
+        "access-control-allow-headers": "content-type, x-jobbored-handoff-code, x-jobbored-handoff-nonce",
         "access-control-max-age": "60",
         vary: "origin",
       });
@@ -141,8 +158,14 @@ export async function startHandoffReceiver({
     }
     const given = String(req.headers["x-jobbored-handoff-code"] || "");
     if (req.method === "GET" && path === "/hello") {
-      if (!sameCode(given, code)) return refuse(403, "code");
-      return reply(200, { ok: true, app: "jobbored", state: state === "waiting" ? "waiting" : "used" });
+      const nonce = String(req.headers["x-jobbored-handoff-nonce"] || "");
+      if (!NONCE_PATTERN.test(nonce)) return refuse(400, "nonce");
+      return reply(200, {
+        ok: true,
+        app: "jobbored",
+        state: state === "waiting" && !receiving ? "waiting" : "used",
+        proof: helloProof(code, nonce),
+      });
     }
     if (req.method !== "POST" || path !== "/handoff") return refuse(404, "route");
     if (state !== "waiting" || receiving) return refuse(409, "used");
@@ -154,6 +177,14 @@ export async function startHandoffReceiver({
     const chunks = [];
     let size = 0;
     let over = false;
+    let ended = false;
+    // Sol S3: an upload cut off before its end frees the receiver for a retry.
+    req.on("close", () => {
+      if (ended) return;
+      receiving = false;
+      chunks.length = 0;
+      log("handoff: an upload stopped before it finished; waiting for another");
+    });
     req.on("data", (chunk) => {
       if (over) return;
       size += chunk.length;
@@ -165,6 +196,7 @@ export async function startHandoffReceiver({
       chunks.push(chunk);
     });
     req.on("end", () => {
+      ended = true;
       receiving = false;
       if (over) return refuse(413, "too-large");
       /** @type {any} */

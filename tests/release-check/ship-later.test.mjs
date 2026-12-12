@@ -91,9 +91,11 @@ function fakeApp(dir) {
   writeFileSync(
     exe,
     `#!/bin/bash
-# The window fields W4-S5 added to READY and RESULT (desktop/main.mjs smokeWindowCheck).
-window='{"loaded":true,"origin":"http://localhost:'$JOBBORED_SMOKE_DASHBOARD_PORT'","bridge":"object"}'
-ready='{"ok":true,"version":"0.0.0-fake","packaged":true,"home":"${dir}/home","ports":{"dashboard":'$JOBBORED_SMOKE_DASHBOARD_PORT',"api":'$JOBBORED_SMOKE_API_PORT',"worker":'$JOBBORED_SMOKE_WORKER_PORT'},"pids":['$$'],"holdSeconds":30,"window":'$window'}'
+# The window fields READY and RESULT carry (desktop/main.mjs): READY's window
+# waits on its starting page for the driver; RESULT's shows what it left there.
+waiting='{"loaded":false,"deferred":true,"page":"starting","bridge":"undefined"}'
+window='{"loaded":true,"deferred":true,"origin":"http://127.0.0.1:'$JOBBORED_SMOKE_DASHBOARD_PORT'","bridge":"object"}'
+ready='{"ok":true,"version":"0.0.0-fake","packaged":true,"home":"${dir}/home","ports":{"dashboard":'$JOBBORED_SMOKE_DASHBOARD_PORT',"api":'$JOBBORED_SMOKE_API_PORT',"worker":'$JOBBORED_SMOKE_WORKER_PORT'},"pids":['$$'],"holdSeconds":30,"window":'$waiting'}'
 echo "JOBBORED_DESKTOP_SMOKE_READY $ready"
 cat >/dev/null
 ( sleep 0.6; echo 'JOBBORED_DESKTOP_SMOKE_RESULT {"ok":true,"held":true,"holdEndedBy":"stdin","failures":[],"window":'"$window"'}' ) &

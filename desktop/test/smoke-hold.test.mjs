@@ -8,9 +8,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  DEBUGGING_SWITCHES,
   READY_PREFIX,
   SMOKE_HOLD_DEFAULT_SECONDS,
+  applyDebuggingSwitches,
   createHoldGate,
+  deferWindowLoad,
   holdFailures,
   resolveSmokeHold,
   smokeCdpSwitches,
@@ -218,14 +221,100 @@ test("the debugging port opens only in hold mode with JOBBORED_SMOKE_CDP_PORT se
   }
 });
 
-test("main.mjs appends the debugging switch only through smokeCdpSwitches, before 'ready'", () => {
+test("main.mjs sets the debugging switches only through applyDebuggingSwitches, before 'ready'", () => {
   const main = readFileSync(join(DESKTOP_DIR, "main.mjs"), "utf8");
-  const wiring = "for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);";
-  assert.ok(main.includes(wiring), "main.mjs appends smokeCdpSwitches' switches");
-  // The only appendSwitch in the app, and no other debugging switch or port.
-  assert.equal(main.split("appendSwitch(").length - 1, 1, "one appendSwitch call");
+  const wiring = "const debugging = applyDebuggingSwitches(app.commandLine, process.env, inspector);";
+  assert.ok(main.includes(wiring), "main.mjs strips inherited switches and appends smokeCdpSwitches' switches");
+  // No other switch handling in the app, and no debugging switch or port of its own.
+  assert.doesNotMatch(main, /appendSwitch\(|removeSwitch\(/);
   assert.doesNotMatch(main, /["'`]remote-debugging|--inspect|process\.env\.JOBBORED_SMOKE_CDP_PORT/);
   // Top level, before the app is ready and before any window exists.
   assert.ok(main.indexOf(wiring) < main.indexOf("app.whenReady()"));
   assert.ok(main.indexOf(wiring) < main.indexOf("function runApp"));
+  assert.match(main, /^import inspector from "node:inspector";$/m);
+});
+
+/** Chromium's command line as Electron's app.commandLine exposes it. */
+function fakeCommandLine(/** @type {string[]} */ argv) {
+  /** @type {Map<string, string>} */
+  const switches = new Map();
+  for (const arg of argv) {
+    const m = /^--([^=]+)(?:=(.*))?$/.exec(arg);
+    if (m) switches.set(m[1], m[2] ?? "");
+  }
+  return {
+    switches,
+    hasSwitch: (/** @type {string} */ name) => switches.has(name),
+    removeSwitch: (/** @type {string} */ name) => void switches.delete(name),
+    appendSwitch: (/** @type {string} */ name, /** @type {string} */ value = "") => void switches.set(name, value),
+  };
+}
+
+const INHERITED = [
+  "--remote-debugging-port=9222",
+  "--remote-debugging-pipe",
+  "--remote-debugging-address=0.0.0.0",
+  "--remote-allow-origins=*",
+  "--inspect=9229",
+  "--inspect-brk",
+  "--lang=en-US",
+];
+
+test("Sol B5: a launch that inherited debugging switches keeps none of them (normal, plain smoke, hold without a port)", () => {
+  for (const env of [{}, { JOBBORED_SMOKE_CDP_PORT: "18583" }, SMOKE, HOLD, { ...SMOKE, JOBBORED_SMOKE_CDP_PORT: "18583" }]) {
+    const cl = fakeCommandLine(INHERITED);
+    const result = applyDebuggingSwitches(cl, env);
+    for (const name of DEBUGGING_SWITCHES) assert.equal(cl.hasSwitch(name), false, `${name} survives with ${JSON.stringify(env)}`);
+    assert.equal(cl.switches.get("lang"), "en-US", "unrelated switches stay");
+    assert.deepEqual(result.appended, []);
+    assert.ok(result.removed.includes("remote-debugging-port") && result.removed.includes("remote-debugging-pipe"));
+  }
+});
+
+test("Sol B5: hold mode with the port set ends with exactly the validated port, never the inherited one", () => {
+  const cl = fakeCommandLine(INHERITED);
+  const result = applyDebuggingSwitches(cl, { ...HOLD, JOBBORED_SMOKE_CDP_PORT: "18583" });
+  assert.equal(cl.switches.get("remote-debugging-port"), "18583");
+  for (const name of DEBUGGING_SWITCHES.filter((n) => n !== "remote-debugging-port")) assert.equal(cl.hasSwitch(name), false, name);
+  assert.deepEqual(result.appended, [["remote-debugging-port", "18583"]]);
+  // A malformed port appends nothing and still strips (runSmoke then fails loudly).
+  const bad = fakeCommandLine(INHERITED);
+  applyDebuggingSwitches(bad, { ...HOLD, JOBBORED_SMOKE_CDP_PORT: "8080" });
+  assert.equal(bad.hasSwitch("remote-debugging-port"), false);
+});
+
+test("Sol B5: an inspector the launch already opened is closed", () => {
+  let closed = 0;
+  const open = { url: () => "ws://127.0.0.1:9229/x", close: () => void (closed += 1) };
+  assert.equal(applyDebuggingSwitches(fakeCommandLine([]), {}, open).inspectorClosed, true);
+  assert.equal(closed, 1);
+  const none = { url: () => undefined, close: () => void (closed += 1) };
+  assert.equal(applyDebuggingSwitches(fakeCommandLine([]), {}, none).inspectorClosed, false);
+  assert.equal(closed, 1);
+});
+
+// ---- the leftover of Sol W4-B4: no unfenced first load in a driven hold ----------
+
+test("W4-B4 leftover: only a hold with a debugging port keeps the window on its starting page; every other launch loads the dashboard as before", () => {
+  assert.equal(deferWindowLoad(resolveSmokeHold({ ...HOLD, JOBBORED_SMOKE_CDP_PORT: "18583" })), true);
+  assert.equal(deferWindowLoad(resolveSmokeHold(HOLD)), false, "a hold without a port: no driver in the window");
+  assert.equal(deferWindowLoad(resolveSmokeHold(SMOKE)), false, "plain smoke loads and checks the window itself");
+  assert.equal(deferWindowLoad(resolveSmokeHold({ JOBBORED_SMOKE_CDP_PORT: "18583" })), false, "a normal launch");
+  assert.equal(deferWindowLoad(resolveSmokeHold({})), false);
+});
+
+test("W4-B4 leftover: runSmoke defers the window only through deferWindowLoad, checks it after the hold, and a normal launch never consults it", () => {
+  const main = readFileSync(join(DESKTOP_DIR, "main.mjs"), "utf8");
+  const runSmoke = main.slice(main.indexOf("async function runSmoke()"), main.indexOf("// ---- lifecycle"));
+  const runApp = main.slice(main.indexOf("async function runApp()"), main.indexOf("function recordHandoffForNewInstall"));
+  assert.match(runSmoke, /const deferWindow = deferWindowLoad\(hold\);/);
+  assert.match(runSmoke, /smokeWindowCheck\(ports, supervisor\.desktopBuild, \{ defer: deferWindow \}\)/);
+  assert.match(runSmoke, /if \(!deferWindow\) verdict\.failures\.push\(\.\.\.evaluateWindow/);
+  // After the hold the window must show the dashboard the driver navigated to, with the bridge.
+  assert.match(runSmoke, /if \(deferWindow\) \{\s*\/\/[^\n]*\n\s*result\.window = await finalWindowCheck\(\);\s*verdict\.failures\.push\(\.\.\.evaluateWindow/);
+  assert.doesNotMatch(runApp, /deferWindow/);
+  const check = main.slice(main.indexOf("async function smokeWindowCheck"), main.indexOf("async function probeSmokeWindow"));
+  // Deferred: the starting page and nothing else; loadURL only after that branch.
+  assert.ok(check.indexOf("if (defer)") < check.indexOf("win.loadURL("), "the deferred branch returns before any dashboard load");
+  assert.match(check, /if \(defer\) \{\s*await win\.loadFile\(STARTING_PAGE\)[^\n]*\n\s*return \{ \.\.\.check, deferred: true, page: "starting" \};/);
 });

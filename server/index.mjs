@@ -102,6 +102,7 @@ import { leadsChatHandler } from "./leads-chat.mjs";
 import { createRouteLimiter, limitFromEnv } from "./route-limits.mjs";
 import { atsFailureResponse } from "./ats-route-errors.mjs";
 import { deepHealth } from "./health-deep.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./launch-proof.mjs";
 
 const PORT = Number(process.env.PORT) || 3847;
 /** 127.0.0.1 for local dev; set LISTEN_HOST=0.0.0.0 on Render/Fly/Docker so the service accepts external traffic. */
@@ -360,10 +361,16 @@ if (WORKFLOW_PREVIEW) {
  * service mounts, below. */
 const DESKTOP_RUNTIME = process.env.JOBBORED_DESKTOP === "1";
 const DESKTOP_BUILD = String(process.env.JOBBORED_DESKTOP_BUILD || "").trim();
+/* Sol B7: the nightly timer's token doubles as this launch's proof key. An
+ * API left running by an earlier launch holds that launch's token and
+ * cannot answer the current app's challenge, so the app never mistakes it
+ * for one that will accept tonight's claim. */
+const LAUNCH_TOKEN = String(process.env.JOBBORED_AUTOPILOT_TOKEN || "").trim();
 let workflowMounted = false;
 
 app.get("/health", (req, res, next) => {
   const ats = getAtsConfigStatus();
+  const proof = launchProof(LAUNCH_TOKEN, req.get(LAUNCH_CHALLENGE_HEADER));
   const shallow = {
     ok: true,
     service: "command-center-job-scraper",
@@ -372,6 +379,7 @@ app.get("/health", (req, res, next) => {
     ...(ats.configured ? {} : { atsConfigError: ats.reason }),
     ...(DESKTOP_BUILD ? { desktopBuild: DESKTOP_BUILD } : {}),
     ...(DESKTOP_RUNTIME ? { workflow: workflowMounted } : {}),
+    ...(proof ? { launchProof: proof } : {}),
   };
   if (String(req.query.deep || "") !== "1") return res.json(shallow);
   /* HOLES: readiness names what this host has installed, so a hosted

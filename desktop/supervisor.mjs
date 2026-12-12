@@ -5,8 +5,10 @@
  *
  * For each server:
  *   1. Probe its port. A healthy JobBored that echoes THIS build's
- *      fingerprint (a same-build orphan after a crash, the dashboard's own
- *      worker respawn) is ATTACHED to, never doubled (identity.mjs).
+ *      fingerprint is ATTACHED to, never doubled (identity.mjs). The
+ *      dashboard and the API must also prove this launch's secret (Sol B1,
+ *      B7): a same-build orphan of a crashed launch cannot, and is another
+ *      copy for the owner to close, never attached as ours.
  *   2. Anything else holding the port is a CONFLICT: another JobBored (a
  *      source checkout, an older app, an old LaunchAgent) or another app,
  *      named through lsof, never signalled on its own. The owner decides
@@ -22,6 +24,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { classifyHolder, isHealthyBody, readBuildFingerprint, reportedVersion } from "./identity.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
 import { runFile } from "./run-file.mjs";
 
 export { isHealthyBody };
@@ -31,8 +34,22 @@ export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker:
 
 /** @typedef {"dashboard" | "api" | "worker"} ServiceName */
 /** @typedef {"idle" | "starting" | "running" | "attached" | "conflict" | "restarting" | "failed" | "stopped"} ServiceState */
-/** @typedef {{ pid: number, command: string, cwd?: string }} PortOwner */
-/** @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string }} ServiceConflict */
+/**
+ * `addresses` are the listening addresses lsof reports for that process on
+ * the port ("127.0.0.1:8080", "*:8080", "[::1]:8080"); `started` is its
+ * start time, so a reused pid is not mistaken for the process shown.
+ * @typedef {{ pid: number, command: string, cwd?: string, addresses?: string[], started?: string }} PortOwner
+ */
+/**
+ * `responder` is the one process whose socket answered the probe on
+ * 127.0.0.1 (null when that cannot be told apart); `stoppable` is true only
+ * when that process is known and answered with a JobBored build fingerprint
+ * (Sol B2): only then may the dialog offer to close it.
+ * @typedef {{ pid: number, command: string, cwd?: string, address: string, started?: string }} Responder
+ * `stale` is true for a server of this very build that could not prove this
+ * launch's secret: an orphan of an earlier launch.
+ * @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string, responder?: Responder | null, stoppable?: boolean, stale?: boolean }} ServiceConflict
+ */
 /**
  * `own` is true only for this build's server: our running child, or an
  * attached server that echoed this build's fingerprint. Callers that act on
@@ -79,29 +96,60 @@ export function decideSupervisorExit({ initiatedByUs, replacementHealthy, foreig
 }
 
 /**
- * Parses `lsof -F` output into one record per process.
+ * Parses `lsof -F` output into one record per process. `name` is the first
+ * name field; `names` every one (a process can listen on several addresses).
  * @param {string} text
- * @returns {Array<{ pid: number, command?: string, name?: string }>}
+ * @returns {Array<{ pid: number, command?: string, name?: string, names: string[] }>}
  */
 export function parseLsofFields(text) {
-  /** @type {Array<{ pid: number, command?: string, name?: string }>} */
+  /** @type {Array<{ pid: number, command?: string, name?: string, names: string[] }>} */
   const out = [];
-  /** @type {{ pid: number, command?: string, name?: string } | null} */
+  /** @type {{ pid: number, command?: string, name?: string, names: string[] } | null} */
   let current = null;
   for (const line of String(text).split("\n")) {
     const tag = line[0];
     const value = line.slice(1);
     if (tag === "p") {
       const pid = Number(value);
-      current = Number.isInteger(pid) && pid > 0 ? { pid } : null;
+      current = Number.isInteger(pid) && pid > 0 ? { pid, names: [] } : null;
       if (current) out.push(current);
     } else if (current && tag === "c") {
       current.command = value;
-    } else if (current && tag === "n" && current.name === undefined) {
-      current.name = value;
+    } else if (current && tag === "n") {
+      if (current.name === undefined) current.name = value;
+      current.names.push(value);
     }
   }
   return out;
+}
+
+/**
+ * The one process whose listening socket a connection to 127.0.0.1:port
+ * reaches: a socket bound to 127.0.0.1 itself wins over a wildcard one, as
+ * the kernel picks. Null when no process, or more than one, fits: then
+ * nobody can say which process answered the probe (Sol B2).
+ * @param {PortOwner[]} owners
+ * @param {number} port
+ * @returns {Responder | null}
+ */
+export function responderOf(owners, port) {
+  const on = (/** @type {string} */ address) => owners.filter((o) => Array.isArray(o.addresses) && o.addresses.includes(address));
+  const exact = on(`127.0.0.1:${port}`);
+  const pick = exact.length ? exact : on(`*:${port}`);
+  if (new Set(pick.map((o) => o.pid)).size !== 1) return null;
+  const [o] = pick;
+  return {
+    pid: o.pid,
+    command: o.command,
+    ...(o.cwd ? { cwd: o.cwd } : {}),
+    address: exact.length ? `127.0.0.1:${port}` : `*:${port}`,
+    ...(o.started ? { started: o.started } : {}),
+  };
+}
+
+/** A JobBored that names its build (identity.mjs) can be told apart from any other program. @param {any} body */
+function hasBuildFingerprint(body) {
+  return Boolean(body && typeof body === "object" && typeof body.desktopBuild === "string" && body.desktopBuild.trim());
 }
 
 /**
@@ -111,13 +159,14 @@ export function parseLsofFields(text) {
  */
 export async function systemLsof(port) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return [];
-  const listing = await runFile("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"]);
+  const listing = await runFile("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcn"]);
   /** @type {PortOwner[]} */
   const owners = [];
-  for (const { pid, command } of parseLsofFields(listing.stdout)) {
+  for (const { pid, command, names } of parseLsofFields(listing.stdout)) {
     const cwdListing = await runFile("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
     const cwd = parseLsofFields(cwdListing.stdout)[0]?.name;
-    owners.push({ pid, command: command || "unknown", ...(cwd ? { cwd } : {}) });
+    const started = (await runFile("/bin/ps", ["-o", "lstart=", "-p", String(pid)])).stdout.trim();
+    owners.push({ pid, command: command || "unknown", ...(cwd ? { cwd } : {}), addresses: names, ...(started ? { started } : {}) });
   }
   return owners;
 }
@@ -152,7 +201,11 @@ function defaultKillChild(child, signal) {
  *   its own window; the ping answers `desktopWindow: true`, so the hosted
  *   doorway stops handing the browser tab to localhost.
  * @param {string} [options.autopilotToken] Secret the API child requires
- *   on the app timer's nightly claim (X-JobBored-Autopilot-Token).
+ *   on the app timer's nightly claim (X-JobBored-Autopilot-Token). Given,
+ *   the API must also prove it holds it before it counts as ours (Sol B7).
+ * @param {string} [options.launchKey] This launch's secret for the dashboard
+ *   child. Given, the dashboard must prove it holds it before it counts as
+ *   ours, so the window and its bridge only ever meet that child (Sol B1).
  * @param {{ dashboard: number, api: number, worker: number }} [options.ports]
  * @param {Record<string, (opts: object) => { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} options.runtimeEnv
  *   scripts/lib/runtime-env.mjs (the frozen contract), loaded from the bundle.
@@ -177,6 +230,7 @@ export function createSupervisor({
   desktopBuild,
   desktopWindow,
   autopilotToken,
+  launchKey,
   ports = DEFAULT_PORTS,
   runtimeEnv,
   baseEnv,
@@ -205,9 +259,17 @@ export function createSupervisor({
     desktopBuild: ourBuild,
     ...(desktopWindow === true ? { desktopWindow: true } : {}),
     ...(autopilotToken ? { autopilotToken } : {}),
+    ...(launchKey ? { launchKey } : {}),
     ports,
     baseEnv,
   };
+  /** The secret each server must prove it holds, or "" when this launch asks none. */
+  const proofKey = /** @type {Record<ServiceName, string>} */ ({
+    dashboard: launchKey || "",
+    api: autopilotToken || "",
+    // The discovery worker cannot answer a challenge yet (another session's code).
+    worker: "",
+  });
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
   /** @type {Record<ServiceName, { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} */
@@ -278,7 +340,13 @@ export function createSupervisor({
             restarts: s.restarts,
             own: s.own && (s.state === "running" || s.state === "attached"),
           };
-          if (s.state === "conflict" && s.conflict) snap.conflict = { ...s.conflict, owners: s.conflict.owners.map((o) => ({ ...o })) };
+          if (s.state === "conflict" && s.conflict) {
+            snap.conflict = {
+              ...s.conflict,
+              owners: s.conflict.owners.map((o) => ({ ...o })),
+              ...(s.conflict.responder ? { responder: { ...s.conflict.responder } } : {}),
+            };
+          }
           return [name, snap];
         }),
       )
@@ -312,6 +380,9 @@ export function createSupervisor({
       s.name === "dashboard" ? `http://127.0.0.1:${s.port}/__proxy/ping` : `http://127.0.0.1:${s.port}/health`;
     /** @type {Record<string, string>} */
     const headers = s.name === "dashboard" ? { origin: `http://localhost:${s.port}` } : {};
+    const secret = proofKey[/** @type {ServiceName} */ (s.name)];
+    const challenge = secret ? newLaunchChallenge() : "";
+    if (challenge) headers[LAUNCH_CHALLENGE_HEADER] = challenge;
     try {
       const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timing.probeTimeoutMs), redirect: "manual" });
       const text = await res.text();
@@ -321,7 +392,8 @@ export function createSupervisor({
       } catch {
         body = null;
       }
-      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild), body };
+      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof) };
+      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild, proof), body };
     } catch {
       return { kind: /** @type {const} */ ("none"), body: null };
     }
@@ -353,15 +425,22 @@ export function createSupervisor({
   function conflict(s, found, kind, body) {
     s.attachedPid = null;
     /** @type {ServiceConflict} */
-    const info = { kind, owners: found.map((o) => ({ ...o })) };
+    const info = { kind, owners: found.map((o) => ({ pid: o.pid, command: o.command, ...(o.cwd ? { cwd: o.cwd } : {}) })) };
     let detail;
     if (kind === "other-jobbored") {
       const version = reportedVersion(body);
       if (version) info.version = version;
       if (body && typeof body.runtime === "string") info.runtime = body.runtime;
-      const first = found[0];
+      const responder = responderOf(found, s.port);
+      info.responder = responder;
+      info.stoppable = Boolean(responder && hasBuildFingerprint(body));
+      const first = responder || found[0];
       const where = first ? tildify(first.cwd) || first.command : "";
-      detail = `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
+      // This build, but not this launch: left running by an earlier one (Sol B7).
+      if (body && body.desktopBuild === ourBuild) info.stale = true;
+      detail = info.stale
+        ? `An earlier launch of this JobBored is still running${where ? ` from ${where}` : ""}`
+        : `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
     } else {
       const who = found.length
         ? found.map((o) => `${o.command} (pid ${o.pid})`).join(", ")
@@ -614,45 +693,63 @@ export function createSupervisor({
 
   /**
    * Stops another copy of JobBored holding one of our ports, after the
-   * owner clicked "Stop the other copy" (spec 3.4.3 step 4, decision D-5).
+   * owner clicked "Close the other copy" (spec 3.4.3 step 4, decision D-5).
    *
-   * It signals only what it has just identified: the port is probed again
-   * and must still answer as a JobBored with another build's fingerprint
-   * ("other-jobbored"), and only the pids lsof lists as listening on that
-   * port right then are signalled, with one SIGTERM each. Never a process
-   * group, never SIGKILL, never another app, never our own children.
+   * It signals one process, and only the one it can prove answered (Sol
+   * B2): the port is probed again on 127.0.0.1 and must still answer as a
+   * JobBored that names another build's fingerprint; exactly one process
+   * must listen on the address that probe reached (responderOf); and that
+   * process must be the one the dialog showed (`expected`: same pid,
+   * command, folder and start time). Anything else, a legacy copy without
+   * a fingerprint, two listeners, a different process at the click, is
+   * refused without a signal. One SIGTERM: never a process group, never
+   * SIGKILL, never another app, never our own children.
    *
    * @param {ServiceName} name
-   * @returns {Promise<{ ok: true, stopped: PortOwner[] } | { ok: false, reason: "not-jobbored" | "nothing-listening" | "still-held" | "came-back", stopped: PortOwner[] }>}
+   * @param {Partial<Responder> | null} [expected] the responder the dialog named
+   * @returns {Promise<{ ok: true, stopped: PortOwner[] } | { ok: false, reason: "not-jobbored" | "unverified" | "ambiguous" | "changed" | "still-held" | "came-back", stopped: PortOwner[] }>}
    */
-  async function stopForeign(name) {
+  async function stopForeign(name, expected = null) {
     const s = services[name];
     if (!s) throw new TypeError(`supervisor: unknown service ${name}`);
+    /** @param {"not-jobbored" | "unverified" | "ambiguous" | "changed"} reason @param {string} why */
+    const refuse = async (reason, why) => {
+      log(`${name}: not stopping anything, ${why}`);
+      // Show the owner what is there now, not what the dialog saw.
+      await run(s, () => ensure(s));
+      /** @type {{ ok: false, reason: typeof reason, stopped: PortOwner[] }} */
+      const refused = { ok: false, reason, stopped: [] };
+      return refused;
+    };
     const fresh = await probe(s);
-    if (fresh.kind !== "other-jobbored") {
-      log(`${name}: not stopping anything, the port no longer holds another JobBored (${fresh.kind})`);
-      return { ok: false, reason: "not-jobbored", stopped: [] };
+    if (fresh.kind !== "other-jobbored") return refuse("not-jobbored", `the port no longer holds another JobBored (${fresh.kind})`);
+    if (!hasBuildFingerprint(fresh.body)) return refuse("unverified", "the copy on the port does not name its build");
+    const responder = responderOf(await owners(s), s.port);
+    if (!responder) return refuse("ambiguous", "which process answered on the port cannot be told apart");
+    if (responder.pid <= 1 || responder.pid === process.pid || ownedPids().includes(responder.pid)) {
+      return refuse("not-jobbored", "the process on the port is this app's own");
     }
-    const ours = new Set(ownedPids());
-    const targets = (await owners(s)).filter(
-      (o) => Number.isInteger(o.pid) && o.pid > 1 && o.pid !== process.pid && !ours.has(o.pid),
-    );
-    if (!targets.length) return { ok: false, reason: "nothing-listening", stopped: [] };
+    const same =
+      expected &&
+      expected.pid === responder.pid &&
+      expected.command === responder.command &&
+      (expected.cwd || "") === (responder.cwd || "") &&
+      (!expected.started || !responder.started || expected.started === responder.started);
+    if (!same) return refuse("changed", `the process on the port is not the one shown (now pid ${responder.pid})`);
     /** @type {PortOwner[]} */
     const stopped = [];
-    for (const o of targets) {
-      try {
-        signalProcess(o.pid, "SIGTERM");
-        stopped.push(o);
-        log(`${name}: asked the other JobBored to stop: pid ${o.pid}, ${o.command}${o.cwd ? `, in ${tildify(o.cwd)}` : ""}`);
-      } catch (err) {
-        log(`${name}: could not signal pid ${o.pid} (${/** @type {NodeJS.ErrnoException} */ (err).code || "error"})`);
-      }
+    try {
+      signalProcess(responder.pid, "SIGTERM");
+      stopped.push({ pid: responder.pid, command: responder.command, ...(responder.cwd ? { cwd: responder.cwd } : {}) });
+      log(`${name}: asked the other JobBored to stop: pid ${responder.pid}, ${responder.command}${responder.cwd ? `, in ${tildify(responder.cwd)}` : ""}`);
+    } catch (err) {
+      log(`${name}: could not signal pid ${responder.pid} (${/** @type {NodeJS.ErrnoException} */ (err).code || "error"})`);
     }
     const deadline = Date.now() + timing.foreignStopWaitMs;
     let free = false;
     while (Date.now() <= deadline) {
-      if (!(await owners(s)).length && (await probe(s)).kind === "none") {
+      const still = (await owners(s)).some((o) => o.pid === responder.pid);
+      if (!still && (await probe(s)).kind === "none") {
         free = true;
         break;
       }
@@ -665,6 +762,18 @@ export function createSupervisor({
       return { ok: false, reason: "came-back", stopped };
     }
     return { ok: true, stopped };
+  }
+
+  /**
+   * Asks the server on a port, right now, to prove it is this launch's own
+   * (fingerprint and launch proof). main checks the dashboard this way
+   * before every load and on every navigation of the window (Sol B1).
+   * @param {ServiceName} name
+   */
+  async function proveOwn(name) {
+    const s = services[name];
+    if (!s) throw new TypeError(`supervisor: unknown service ${name}`);
+    return (await probe(s)).kind === "own";
   }
 
   /** PIDs of the children this supervisor started and still owns. */
@@ -680,6 +789,7 @@ export function createSupervisor({
     checkNow,
     ownedPids,
     stopForeign,
+    proveOwn,
     desktopBuild: ourBuild,
     label: (/** @type {ServiceName} */ n) => LABEL[n],
   };

@@ -33,9 +33,9 @@ const MODE = ENV.JOBBORED_RELEASE_CHECK_MODE || "";
 // Source breaks act on the checkout; the one packaged break acts only on what
 // this spec does in the app window, never on the app (canary.mjs).
 const BREAK = MODE === "source" || PACKAGED_BREAKS.includes(ENV[BREAK_ENV] || "") ? ENV[BREAK_ENV] || "" : "";
-/** RC-9: the app window's debugging port (packaged hold mode only) and the origin it must show. */
+/** RC-9: the app window's debugging port (packaged hold mode only) and the origin it must show (Sol B1: the address the app probes). */
 const CDP_PORT = Number(ENV.JOBBORED_RELEASE_CHECK_CDP_PORT) || 0;
-const APP_ORIGIN = `http://localhost:${PORTS.dashboard}`;
+const APP_ORIGIN = `http://127.0.0.1:${PORTS.dashboard}`;
 const JOURNAL = OUT ? join(OUT, "journal") : "";
 const DESKTOP = { width: 1440, height: 900 };
 /** The seventh picture: the morning page inside the app window (RC-9, packaged only). */
@@ -390,11 +390,12 @@ test("RC-9 App window", async ({ browserName }, testInfo) => {
   let sheets = { reads: [], writes: [] };
   try {
     const context = browser.contexts()[0];
-    const page = context?.pages().find((p) => p.url().startsWith(`${APP_ORIGIN}/`));
-    expect(page, `[RC-9:window] no app window on ${APP_ORIGIN} (windows: ${(context?.pages() || []).map((p) => p.url()).join(", ") || "none"})`).toBeTruthy();
+    // The app leaves its window on the starting page in this mode: nothing
+    // from the dashboard has loaded yet, so the fence below precedes it all.
+    const page = context?.pages().find((p) => p.url().startsWith("file:") && p.url().endsWith("/starting.html"));
+    expect(page, `[RC-9:window] the app window is not waiting on its starting page (windows: ${(context?.pages() || []).map((p) => p.url()).join(", ") || "none"})`).toBeTruthy();
     page.on("pageerror", (err) => pageErrors.push(String(err && err.message ? err.message : err)));
-    // The fence goes on before the window loads anything again; the reload
-    // below is the window's first navigation under it.
+    // The fence goes on before the window's first load of the dashboard.
     records = await installWindowFence(context, page, PORTS);
     await page.addInitScript(
       ({ key, sheetId }) => {
@@ -408,7 +409,7 @@ test("RC-9 App window", async ({ browserName }, testInfo) => {
     );
     // Canary: the same dashboard under another host name, where the app's
     // preload withholds the bridge (it is exposed on the app origin only).
-    const target = BREAK === "window-bridge-missing" ? `http://127.0.0.1:${PORTS.dashboard}/` : `${APP_ORIGIN}/`;
+    const target = BREAK === "window-bridge-missing" ? `http://localhost:${PORTS.dashboard}/` : `${APP_ORIGIN}/`;
     await page.goto(target, { waitUntil: "load" });
     await page.evaluate(async () => {
       await globalThis.CommandCenterUserContent.completeInfraSetup();

@@ -14,8 +14,12 @@
    page can open this page with a link of its own. The page asks the server
    it was loaded from (/__desktop/handoff/pending) which receiver the app is
    waiting on, requires the link's code to match that receiver's code hash
-   and the link's port to match its port, and checks the receiver answers a
-   hello with the code before it sends anything.
+   and the link's port to match its port.
+
+   At Send (Sol B4) it asks again, refuses an expired or changed record, and
+   sends the receiver a fresh nonce: only a receiver that holds the code can
+   answer it (HMAC), and only then does the code or the setup leave the
+   page. No request follows a redirect.
    ============================================ */
 (function (root, factory) {
   const keys =
@@ -225,9 +229,24 @@
     return { port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 0, code: /^[A-Za-z0-9_-]{16,64}$/.test(code) ? code : "" };
   }
 
+  function toHex(bytes) {
+    return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   async function sha256Hex(text) {
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text)));
-    return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(text))));
+  }
+
+  /** Same label and key as desktop/handoff.mjs helloProof. */
+  const HELLO_PROOF_LABEL = "jobbored-handoff-hello:";
+
+  async function helloProof(code, nonce) {
+    const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(code)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return toHex(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(HELLO_PROOF_LABEL + nonce)));
+  }
+
+  function freshNonce() {
+    return toHex(crypto.getRandomValues(new Uint8Array(16)));
   }
 
   /**
@@ -240,7 +259,7 @@
     if (!fragment.code) return { ok: false, reason: "bad-link" };
     let pending = null;
     try {
-      const res = await fetchFn(pendingUrl, { cache: "no-store", credentials: "omit" });
+      const res = await fetchFn(pendingUrl, { cache: "no-store", credentials: "omit", redirect: "error" });
       pending = res.ok ? await res.json() : null;
     } catch (_) {
       pending = null;
@@ -248,26 +267,45 @@
     if (!pending || pending.pending !== true || !Number.isInteger(pending.port)) return { ok: false, reason: "no-pending" };
     if ((await sha256Hex(fragment.code)) !== pending.codeHash) return { ok: false, reason: "not-this-app" };
     if (fragment.port !== pending.port) return { ok: false, reason: "not-this-app" };
-    return { ok: true, url: "http://127.0.0.1:" + pending.port, code: fragment.code };
+    return {
+      ok: true,
+      url: "http://127.0.0.1:" + pending.port,
+      code: fragment.code,
+      port: pending.port,
+      expiresAt: Number(pending.expiresAt) || 0,
+      pendingUrl,
+    };
   }
 
   /**
-   * After the owner's click: hello, then the one POST. Nothing is sent to a
-   * receiver that did not answer the hello with this code.
-   * @param {{ destination: { url: string, code: string }, payload: object, fetch: typeof fetch }} input
+   * After the owner's click: the pending record again, a hello the receiver
+   * must answer with proof that it holds the code, then the one POST. The
+   * destination bound at page load is never trusted on its own: the page may
+   * have sat open past the receiver's expiry (Sol B4).
+   * @param {{ destination: { url: string, code: string, port: number, expiresAt: number, pendingUrl: string }, payload: object, fetch: typeof fetch, now?: () => number }} input
    */
-  async function sendToApp({ destination, payload, fetch: fetchFn }) {
-    const headers = { "x-jobbored-handoff-code": destination.code };
+  async function sendToApp({ destination, payload, fetch: fetchFn, now = Date.now }) {
+    if (!destination || !(destination.expiresAt > now())) return { ok: false, reason: "expired" };
+    const again = await bindDestination({ fragment: { port: destination.port, code: destination.code }, pendingUrl: destination.pendingUrl, fetch: fetchFn });
+    if (!again.ok || again.url !== destination.url || !(again.expiresAt > now())) return { ok: false, reason: "expired" };
     try {
-      const hello = await fetchFn(destination.url + "/hello", { headers, cache: "no-store", credentials: "omit" });
+      const nonce = freshNonce();
+      const hello = await fetchFn(destination.url + "/hello", {
+        headers: { "x-jobbored-handoff-nonce": nonce },
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+      });
       const body = hello.ok ? await hello.json() : null;
       if (!body || body.ok !== true || body.app !== "jobbored") return { ok: false, reason: "no-answer" };
+      if (typeof body.proof !== "string" || body.proof !== (await helloProof(destination.code, nonce))) return { ok: false, reason: "no-answer" };
       if (body.state !== "waiting") return { ok: false, reason: "used" };
       const res = await fetchFn(destination.url + "/handoff", {
         method: "POST",
-        headers: { ...headers, "content-type": "application/json" },
+        headers: { "x-jobbored-handoff-code": destination.code, "content-type": "application/json" },
         body: JSON.stringify({ code: destination.code, ...payload }),
         credentials: "omit",
+        redirect: "error",
       });
       return res.ok ? { ok: true } : { ok: false, reason: res.status === 413 ? "too-large" : "refused" };
     } catch (_) {
@@ -294,21 +332,74 @@
     );
   }
 
+  /**
+   * Every store in one readwrite transaction (Sol B6): a failed put aborts
+   * the whole write, so no store keeps half of an import.
+   */
   function writeAllRecords(openDb, records) {
-    return openDb().then((db) =>
-      Promise.all(
-        STORES.filter((s) => (records[s] || []).length && db.objectStoreNames.contains(s)).map(
-          (store) =>
-            new Promise((resolve, reject) => {
-              const tx = db.transaction(store, "readwrite");
-              const os = tx.objectStore(store);
-              for (const record of records[store]) os.put(record);
-              tx.oncomplete = () => resolve(undefined);
-              tx.onerror = () => reject(tx.error);
-            }),
-        ),
-      ),
-    );
+    return openDb().then((db) => {
+      const stores = STORES.filter((s) => (records[s] || []).length && db.objectStoreNames.contains(s));
+      if (!stores.length) return undefined;
+      return new Promise((resolve, reject) => {
+        let tx;
+        try {
+          tx = db.transaction(stores, "readwrite");
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        tx.oncomplete = () => resolve(undefined);
+        tx.onerror = () => reject(tx.error || new Error("the copy could not be saved"));
+        tx.onabort = () => reject(tx.error || new Error("the copy could not be saved"));
+        try {
+          for (const store of stores) {
+            const os = tx.objectStore(store);
+            for (const record of records[store]) os.put(record);
+          }
+        } catch (err) {
+          try {
+            tx.abort();
+          } catch (_) {
+            /* already finished */
+          }
+          reject(err);
+        }
+      });
+    });
+  }
+
+  /**
+   * Writes an imported setup into the window's storage, all or nothing
+   * (Sol B6). Everything is decoded first; the settings are written with
+   * their previous values kept aside, then the records in one transaction.
+   * If either step fails, the settings go back to exactly what they were and
+   * the error is thrown, so the caller reports a failed copy.
+   * @param {{ storage: Storage, openDb: (() => Promise<IDBDatabase>) | null, payload: object }} input
+   * @returns {Promise<Record<string, number>>} the counts main reports
+   */
+  async function applySetup({ storage, openDb, payload }) {
+    const { localStorage: settings, records, skipped } = importSetup(payload);
+    const keys = Object.keys(settings);
+    const previous = {};
+    for (const key of keys) previous[key] = storage.getItem(key);
+    const restore = () => {
+      for (const key of keys) {
+        try {
+          storage.removeItem(key);
+          if (previous[key] !== null) storage.setItem(key, previous[key]);
+        } catch (_) {
+          /* removing first frees the room the old value needs */
+        }
+      }
+    };
+    try {
+      for (const key of keys) storage.setItem(key, settings[key]);
+      if (typeof openDb === "function") await writeAllRecords(openDb, records);
+    } catch (err) {
+      restore();
+      throw err;
+    }
+    return { ...countSetup(payload), skipped };
   }
 
   // ---------------------------------------------------------------- page
@@ -326,6 +417,7 @@
     noAnswer: "The JobBored app did not answer. Check that it is still open and waiting, then try again.",
     used: "The app already has a copy from this link. To copy again, choose File › Copy Setup from My Browser… in the app.",
     tooLarge: "Your setup is too large to send in one go. Nothing was sent.",
+    linkExpired: "This link has expired, so nothing was sent. In the app, choose File › Copy Setup from My Browser… to get a new one.",
     waiting: "Waiting for your browser…",
     waitHint: "Nothing yet? Open this link in the browser you used JobBored in:",
     expired: "The link has expired. Choose File › Copy Setup from My Browser… to try again.",
@@ -422,8 +514,12 @@
         return;
       }
       host.setAttribute("data-jb-handoff-state", "send-" + sent.reason);
-      setText(host, "status", sent.reason === "used" ? TEXT.used : sent.reason === "too-large" ? TEXT.tooLarge : TEXT.noAnswer);
-      button.disabled = sent.reason === "used" || sent.reason === "too-large";
+      setText(
+        host,
+        "status",
+        sent.reason === "used" ? TEXT.used : sent.reason === "too-large" ? TEXT.tooLarge : sent.reason === "expired" ? TEXT.linkExpired : TEXT.noAnswer,
+      );
+      button.disabled = sent.reason === "used" || sent.reason === "too-large" || sent.reason === "expired";
     });
   }
 
@@ -471,13 +567,20 @@
     }
     host.setAttribute("data-jb-handoff-state", "applying");
     setText(host, "status", TEXT.applying);
+    let counts;
     try {
-      const { localStorage, records, skipped } = importSetup(payload);
-      for (const [key, value] of Object.entries(localStorage)) win.localStorage.setItem(key, value);
       const userContent = win.CommandCenterUserContent;
-      if (userContent && typeof userContent.openDb === "function") await writeAllRecords(userContent.openDb, records);
-      await bridge.done({ ...countSetup(payload), skipped });
+      counts = await applySetup({
+        storage: win.localStorage,
+        openDb: userContent && typeof userContent.openDb === "function" ? userContent.openDb : null,
+        payload,
+      });
     } catch (_) {
+      counts = null;
+    }
+    if (counts) {
+      await bridge.done(counts);
+    } else {
       host.setAttribute("data-jb-handoff-state", "failed");
       setText(host, "status", TEXT.failed);
       await bridge.done({ failed: true });
@@ -496,6 +599,7 @@
     parseFragment,
     bindDestination,
     sendToApp,
+    applySetup,
     boot,
   });
 });
