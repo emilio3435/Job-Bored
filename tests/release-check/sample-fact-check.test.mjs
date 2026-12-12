@@ -5,10 +5,13 @@
  * PATH, locale and time zone only; no keys, no JOBBORED_ or COMMAND_CENTER_
  * settings, no NODE_OPTIONS but the server fence).
  *
- * CI's RC-8 failed while this Mac passed because the runners had no Poppler,
- * the fact check's PDF reader. A machine without pdftotext, pdfinfo, Python 3
- * or a browser for PDF fails here too, with the reason the product gives: the
- * sample is never allowed to pass unread.
+ * CI's RC-8 failed while this Mac passed because the fact check read PDFs
+ * with Poppler (pdftotext, pdfinfo), which this Mac has from Homebrew and the
+ * runners do not. The API here gets the app's PATH with every folder that
+ * holds pdftotext or pdfinfo taken out, as on a runner or a fresh Mac, so this
+ * Mac reproduces CI. A machine without Python 3 or a browser for PDF still
+ * fails here, with the reason the product gives: the sample is never allowed
+ * to pass unread.
  *
  * Each pass starts the real API (server/index.mjs, desktop mode, a throwaway
  * HOME), runs the driver's own inbox pass (inbox-pass.mjs) against it, and
@@ -51,6 +54,11 @@ async function freePort() {
   }
 }
 
+/** The app's child PATH without Poppler, the way a CI runner or a fresh Mac has it. @param {string} path */
+function withoutPoppler(path) {
+  return path.split(":").filter((dir) => dir && !["pdftotext", "pdfinfo"].some((tool) => existsSync(join(dir, tool)))).join(":");
+}
+
 /** @param {string} url @param {number} ms */
 async function waitForHealth(url, ms) {
   for (const deadline = Date.now() + ms; Date.now() < deadline; await new Promise((done) => setTimeout(done, 250))) {
@@ -73,8 +81,10 @@ async function samplePass(timeZone) {
   /** @type {string[]} */
   const proxied = [];
   const proxy = await startEgressProxy((attempt) => proxied.push(`${attempt.method} ${attempt.target}`));
+  const appEnv = childBaseEnv({ TZ: timeZone, LANG: "C" }, tmp);
   const baseEnv = {
-    ...childBaseEnv({ TZ: timeZone, LANG: "C" }, tmp),
+    ...appEnv,
+    PATH: withoutPoppler(appEnv.PATH),
     ...proxyEnv(proxy.url),
     NODE_OPTIONS: `--import=${SERVER_FENCE}`,
     [EGRESS_LOG_ENV]: egressLog,
@@ -90,6 +100,7 @@ async function samplePass(timeZone) {
   api.stderr.on("data", (chunk) => { output += chunk; });
   try {
     assert.equal(spec.env.TZ, timeZone);
+    assert.equal(withoutPoppler(spec.env.PATH), spec.env.PATH, "the API cannot find pdftotext or pdfinfo, as on CI");
     assert.deepEqual(Object.keys(spec.env).filter((key) => LEAK.test(key)), [], "the API gets no key or drafting setting from this shell");
     assert.ok(await waitForHealth(`http://127.0.0.1:${ports.api}/health`, 60_000), `the API did not start:\n${output}`);
     const pass = await prepareInboxSample({ apiPort: ports.api, jobboredHome: spec.env.JOBBORED_HOME });
