@@ -103,3 +103,19 @@ describe("printing without Playwright's own browser", () => {
     assert.deepEqual(fake.launches.map((options) => options.executablePath), ["/opt/chromium/chrome"]);
   });
 });
+
+describe("late launch", () => it("autopilot-w1-train-S1: a PDF session browser that arrives after the timeout is closed", async () => {
+  let closes = 0;
+  const importer = async () => ({
+    chromium: {
+      launch: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 80));
+        return { close: async () => { closes += 1; }, newPage: async () => ({}) };
+      },
+    },
+  });
+  const session = await openPdfSession({ playwrightImport: importer, timeoutMs: 20 });
+  assert.equal(session, null);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(closes, 1, "the late browser was closed");
+}));

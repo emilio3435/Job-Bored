@@ -354,7 +354,14 @@ export async function openPdfSession(options = {}) {
   let browser = null;
   try {
     const { chromium } = await withTimeout(load(), timeoutMs);
-    browser = (await withTimeout(launchPdfBrowser(chromium, options.findBrowser), timeoutMs)).browser;
+    const launching = launchPdfBrowser(chromium, options.findBrowser);
+    try {
+      browser = (await withTimeout(launching, timeoutMs)).browser;
+    } catch (error) {
+      /* As in the probe: a browser that comes up after the timeout is closed, not left running. */
+      launching.then((late) => late.browser.close(), () => {}).catch(() => {});
+      throw error;
+    }
   } catch {
     return null;
   }
