@@ -574,7 +574,10 @@ export function createAutopilotTimer({
       }
       return SEARCH_REFUSALS[code] ?? `Nightly search was refused (${res.status}${code ? ` ${code}` : ""}).`;
     }
-    // The token's work is done: from here on only the run id is used.
+    /* The token's work is done: from here on only the run id is used. The POST's `state` decides nothing but
+       the "could not start" wording of a fresh failed run: the run is read at once, so a replayed POST (r6: it
+       answers the same state as the GET) for a search that already ended is settled by that first read, never
+       by a 40-minute wait. */
     for (;;) {
       if (halted) return "";
       /** @type {any} */

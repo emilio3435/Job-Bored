@@ -1660,3 +1660,80 @@ test("r6: unconfirmed saves when the API refuses the rows: the later-preparation
     + "5 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
   w.timer.stop();
 });
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (c): a replayed POST /runs answers the GET's state -----------------------------
+// The timer never took a replay to mean "running": it reads GET /runs/:id at once after any accepted POST and
+// follows that state. These tests pin it.
+
+/** A worker that already has tonight's run, as after a relaunch. */
+function replayWorld(/** @type {any} */ run) {
+  const w = world({ at: local("2026-12-14T03:10:00"), worker: OWN_WORKER });
+  w.state.search.runs.set(`${SHEET_ID}|2026-12-14`, { runId: "nightly_replayed", trigger: "scheduled", kind: "nightly", night: "2026-12-14", reads: 0, ...run });
+  return w;
+}
+
+for (const [state, final, said] of /** @type {Array<[string, any, string]>} */ ([
+  ["done", { found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS }, "Nightly search looked at 3 roles and added 2 new ones to your Sheet."],
+  ["failed", { found: 4, written: 0, message: EXPIRED, errorCode: SIGNIN_CODE }, "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again."],
+])) {
+  test(`r6: a replayed POST that answers ${state} is settled by one read at once, never a 40-minute wait`, async () => {
+    const w = replayWorld({ state, ...final });
+    const start = w.now().getTime();
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerPosts().length, 1);
+    const answer = w.state.search.runs.get(`${SHEET_ID}|2026-12-14`);
+    assert.equal(answer.state, state, "the worker kept the ended run");
+    assert.equal(w.workerReads().length, 1, "read once, straight after the POST");
+    assert.equal(w.workerReads()[0].at, start, "with no wait before it");
+    assert.equal(w.posts().length, 1, "the prepare run starts at once");
+    assert.equal(w.posts()[0].at, start);
+    assert.equal(w.state.search.searches, 0, "nothing searched again");
+    assert.equal(searchSaid(w), said);
+    if (state === "done") assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+    w.timer.stop();
+  });
+}
+
+test("r6: a replayed POST that answers running is read every 30 s until the GET says it ended", async () => {
+  const w = replayWorld({ state: "running", found: 0, written: 0, message: "Searching." });
+  w.state.search.readsToFinish = 3;
+  w.timer.start();
+  await settle();
+  assert.equal(w.workerReads().length, 1);
+  assert.equal(w.posts().length, 0, "the prepare run waits while the GET says running");
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 0);
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.workerReads().length, 3);
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  w.timer.stop();
+});
+
+test("r6: the GET decides, not the POST: a POST that says done while the GET still says running is waited for", async () => {
+  const w = replayWorld({ state: "running", found: 0, written: 0, message: "Searching." });
+  w.state.search.readsToFinish = 2;
+  const realGet = w.state.search.runs.get.bind(w.state.search.runs);
+  // The POST's replay reads the stored run; make only that answer claim "done".
+  let first = true;
+  w.state.search.runs.get = (key) => {
+    const run = realGet(key);
+    if (first && run) {
+      first = false;
+      return { ...run, state: "done" };
+    }
+    return run;
+  };
+  w.timer.start();
+  await settle();
+  assert.equal(w.workerReads().length, 1);
+  assert.equal(w.posts().length, 0, "still running by the GET");
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.match(searchSaid(w), /looked at 3 roles and added 2 new ones/);
+  w.timer.stop();
+});
