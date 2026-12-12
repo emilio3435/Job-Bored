@@ -1,5 +1,6 @@
 import type { WorkerRuntimeConfig } from "../config.ts";
 import { normalizeLeadUrl } from "../normalize/lead-normalizer.ts";
+import { readErrorSummary } from "./redact-credentials.ts";
 import {
   PIPELINE_STATUS_VALUES,
   isoDay,
@@ -246,7 +247,7 @@ export function createPipelinePatcher(
     if (data.length) {
       const response = await batchUpdateSheetValues(sheetId, data, token, fetchImpl);
       if (!response.ok) {
-        const body = await response.text().catch(() => "");
+        const body = await readErrorSummary(response);
         throw new Error(
           `Sheet write failed during narrow update: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
         );
