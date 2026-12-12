@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import { readdir, writeFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -14,7 +13,7 @@ import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { NO_EVIDENCE, NO_PDF } from "../server/autopilot-plan.mjs";
 import { PDF_BROWSER_MISSING } from "../server/materials-pdf.mjs";
 import { PROBE_REUSE_MS } from "../server/autopilot-api.mjs";
-import { GROWTH, SHEET, fakeOperations, pdfOk, row, runToEnd, setupRun } from "./autopilot-fixtures.mjs";
+import { GROWTH, SHEET, fakeOperations, pdfOk, row, runToEnd, setupRun, listenOnFreePort } from "./autopilot-fixtures.mjs";
 
 /** @param {any} fixture */
 async function runOnce(fixture) {
@@ -59,25 +58,6 @@ test("with a PDF browser that will not start the run writes no documents and say
   assert.equal((await missing.autopilot.pdfEngine()).detail, "Install Google Chrome so JobBored can create PDF files.");
 });
 
-/** @param {number} port */
-function portIsFree(port) {
-  return new Promise((done) => {
-    const probe = createServer();
-    probe.once("error", () => done(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
-  });
-}
-
-/* W1-B's private port band (19510-19519), second half; tests/autopilot-boundaries.test.mjs takes the first half.
-   A busy port belongs to another lane: wait, never take it. */
-async function pickPort() {
-  for (let round = 0; round < 40; round += 1) {
-    for (let port = 19515; port <= 19519; port += 1) if (await portIsFree(port)) return port;
-    await sleep(500);
-  }
-  throw new Error("no free port in 19515-19519");
-}
-
 /**
  * The real API mount on a private port with fake operations.
  * @param {import("node:test").TestContext} t @param {import("../server/autopilot.mjs").PdfProbe} probePdf
@@ -90,16 +70,15 @@ async function pickPort() {
 async function mountApi(t, probePdf, { clock, env = {} } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "jobbored-honesty-"));
   const operations = fakeOperations();
-  const port = await pickPort();
   const app = express();
   app.use(express.json());
+  /* Listen first on a port the system picks, then mount the API with it (WAVE7 item 6: no probe-then-listen race). */
+  const { server, port } = await listenOnFreePort(app);
   const api = await registerWorkflowApi(app, {
     env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, ...env }, host: "127.0.0.1", port,
     operations: /** @type {any} */ (operations), autopilot: { intervalMs: 10, log: () => {}, probePdf, ...(clock ? { clock } : {}) },
   });
   assert.ok(api);
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((done) => server.once("listening", done));
   t.after(async () => {
     await new Promise((done) => server.close(done));
     api.close();

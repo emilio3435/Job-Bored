@@ -8,6 +8,36 @@
   const runs = new Map();
   const locks = new Map();
   let started = false;
+  /* Bumped by sign-out: an answer that started in an ended session is dropped
+     (W1 B5), even when the same Sheet is open again by the time it lands. */
+  let session = 0;
+  /* The session a Sheet-bound action was prepared in. A symbol, so it is
+     never stored with the action. */
+  const BORN = Symbol("session");
+  /* The Sheets this session has read itself (WAVE8 item 3), keyed with the
+     session and the sign-in they were read in. The helper keeps roles per
+     Sheet, not per Google account, so its roles are read only for a Sheet
+     the signed-in account could read: the gate the inbox keeps as rowsLoaded. */
+  const readSheets = new Set();
+
+  function readKey(sid) {
+    const records = root.JobBoredOwner;
+    return session + ":" + (records && typeof records.ticket === "function" ? records.ticket() : 0) + ":" + sid;
+  }
+
+  function sameSheet(read, sid) {
+    return typeof read === "string" && read.trim() !== "" && read.trim() === String(sid || "").trim();
+  }
+
+  function sheetRead(sid) {
+    if (!sid) return false;
+    // The local preview Sheet is synthetic and belongs to no Google account.
+    const preview = root.JBRoleWorkflowFixture;
+    try {
+      if (preview && typeof preview.enabled === "function" && preview.enabled() && sid === preview.sheetId) return true;
+    } catch (_) {}
+    return readSheets.has(readKey(sid));
+  }
 
   function localHost(hostname) {
     return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
@@ -107,6 +137,8 @@
   }
 
   function emit(sid, roleId) {
+    // While signed out there is no workflow Sheet, and nothing is announced (W1 B5).
+    if (!sheetId()) return;
     if (root.document && typeof root.CustomEvent === "function") {
       root.document.dispatchEvent(new root.CustomEvent(EVENT, { detail: { sheetId: sid, roleId } }));
     }
@@ -122,22 +154,32 @@
      answer as a duplicate instead of a second approval. */
   const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 
+  /* A queued action belongs to the Google account that queued it (owner-records.js): it is kept across
+     a reload, and read, drawn and posted only while that account is signed in (WAVE8 section 2). */
+  function owner() {
+    return root.JobBoredOwner || null;
+  }
+
   function write(entry) {
-    root.localStorage.setItem(OUTBOX + entry.action.actionId, JSON.stringify(entry));
+    const records = owner();
+    if (!records || !records.write(OUTBOX + entry.action.actionId, entry)) throw new Error("Nobody is signed in.");
   }
 
   function readEntries(sid) {
     const entries = [];
+    const records = owner();
+    if (!records || !records.current()) return entries;
     try {
       const storage = root.localStorage;
+      const keys = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (!key || !key.startsWith(OUTBOX)) continue;
-        try {
-          const entry = JSON.parse(storage.getItem(key));
-          if (entry && entry.action && entry.action.sheetId === sid &&
-              key === OUTBOX + entry.action.actionId) entries.push(entry);
-        } catch (_) {}
+        if (key && key.startsWith(OUTBOX)) keys.push(key);
+      }
+      for (const key of keys) {
+        const entry = records.read(key);
+        if (entry && entry.action && entry.action.sheetId === sid &&
+            key === OUTBOX + entry.action.actionId) entries.push(entry);
       }
     } catch (_) {}
     return entries.sort((a, b) => a.createdAt - b.createdAt || a.action.actionId.localeCompare(b.action.actionId));
@@ -148,23 +190,29 @@
   }
 
   function stillQueued(actionId) {
-    try { return root.localStorage.getItem(OUTBOX + actionId) !== null; } catch (_) { return false; }
+    const records = owner();
+    return !!(records && records.read(OUTBOX + actionId));
   }
 
-  /* Drops every queued action whose id starts with the prefix, on every Sheet. Sign-out uses it for the
-     inbox's Approve taps: a tap from an ended session must not be sent in the next one, and its action
-     holds the row's Title and Company. */
+  /* Drops every queued action whose id starts with the prefix, on every Sheet, and says how many.
+     A queued action holds the role's Title and Company, and one from an ended session must never be sent
+     in the next; sign-out drops them all (endSession), the inbox its Approve taps. */
   function forgetActions(prefix) {
-    if (!prefix) return;
+    return prefix ? dropQueued(prefix) : 0;
+  }
+
+  function dropQueued(prefix) {
+    let dropped = 0;
     try {
       const storage = root.localStorage;
       const keys = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (key && key.startsWith(OUTBOX + prefix)) keys.push(key);
+        if (key && key.startsWith(OUTBOX + (prefix || ""))) keys.push(key);
       }
-      keys.forEach((key) => storage.removeItem(key));
+      keys.forEach((key) => { storage.removeItem(key); dropped += 1; });
     } catch (_) {}
+    return dropped;
   }
 
   function nextActionTime(sid) {
@@ -180,6 +228,7 @@
       item.input = { ...item.input, sourceSnapshotRef: "sheet-transition:" + item.actionId };
       const entry = { action: item, status: "verifying", createdAt: nextActionTime(sid), receipt: true };
       write(entry);
+      entry[BORN] = session;
       return entry;
     } catch (_) {
       return null;
@@ -188,6 +237,9 @@
 
   function settleSheetAction(entry, result) {
     if (!entry) return;
+    /* The Sheet answered after sign-out: sign-out already dropped the action,
+       and writing it back would post it in the next session (W1 B5). */
+    if (BORN in entry && entry[BORN] !== session) return;
     if (result === "rejected") {
       remove(entry);
     } else if (result === "committed") {
@@ -251,11 +303,11 @@
     return response.json();
   }
 
-  async function deliver(sid) {
+  async function deliver(sid, mine) {
     const writer = sheets();
     const behind = new Set();
     for (const stored of readEntries(sid)) {
-      if (sheetId() !== sid) return;
+      if (sheetId() !== sid || mine !== session) return;
       const item = stored.action;
       if (stored.status === "failed" || behind.has(item.roleId)) continue;
       let entry = stored;
@@ -267,6 +319,8 @@
           behind.add(item.roleId);
           continue;
         }
+        // Signed out while the receipt was checked: the action was dropped, and stays dropped.
+        if (mine !== session || !stillQueued(item.actionId)) return;
         entry = { ...entry, status: "ready" };
         try { write(entry); } catch (_) {}
         if (typeof writer.refreshWorkflowSheet === "function") writer.refreshWorkflowSheet();
@@ -277,7 +331,7 @@
       if (!stillQueued(item.actionId)) continue;
       try {
         const result = await api("/actions", item);
-        if (result.role) cache(sid).roles.set(item.roleId, result.role);
+        if (result.role && mine === session) cache(sid).roles.set(item.roleId, result.role);
         remove(entry);
         /* A later action of the same slot that went through supersedes an
            earlier failure, so its recovery advice stops showing; a failure
@@ -287,14 +341,16 @@
             try { remove(older); } catch (_) {}
           }
         }
-        emit(sid, item.roleId);
+        if (mine === session) emit(sid, item.roleId);
         if (entry.receipt && writer && typeof writer.removeWorkflowReceipt === "function") {
           void writer.removeWorkflowReceipt(sid, item.actionId).catch(() => {});
         }
       } catch (error) {
         if (![400, 409, 422].includes(error.status)) throw error;
+        // A refusal that lands after sign-out stores nothing: the action was dropped with the session.
+        if (mine !== session || !stillQueued(item.actionId)) return;
         try { write({ ...entry, status: "failed", error: error.message }); } catch (_) {}
-        emit(sid, item.roleId);
+        if (mine === session) emit(sid, item.roleId);
       }
     }
   }
@@ -302,17 +358,19 @@
   function sync(sid = sheetId()) {
     if (!enabled() || !sid || sid !== sheetId()) return Promise.resolve();
     if (runs.has(sid)) return runs.get(sid);
+    const mine = session;
     const run = Promise.resolve().then(async () => {
       try {
-        await deliver(sid);
-        if (sheetId() !== sid) return;
+        await deliver(sid, mine);
+        if (sheetId() !== sid || mine !== session || !sheetRead(sid)) return;
         const result = await api("/roles?sheetId=" + encodeURIComponent(sid));
+        if (mine !== session) return;
         if (Array.isArray(result.roles)) replaceRoles(sid, result.roles);
         setOffline(sid, false);
       } catch (_) {
-        setOffline(sid, true);
+        if (mine === session) setOffline(sid, true);
       }
-    }).finally(() => runs.delete(sid));
+    }).finally(() => { if (runs.get(sid) === run) runs.delete(sid); });
     runs.set(sid, run);
     return run;
   }
@@ -397,6 +455,7 @@
     if (fixedId && !ACTION_ID.test(fixedId)) return { ok: false, code: "bad_action_id" };
     const job = jobOf(value);
     const sid = sheetId();
+    const mine = session;
     const jobs = root.JobBored?.getPipelineJobs() || [];
     const index = jobs.indexOf(job);
     if (!job || !sid || index < 0 || (job._workflowSheetId && job._workflowSheetId !== sid)) {
@@ -441,6 +500,8 @@
           (type === "draft" && current && ["queued", "running"].includes(current.jobs?.draft?.status))) {
         return { ok: true, queued: false, role: current };
       }
+      // A tap from a session that ended while this waited is not queued for the next one (W1 B5).
+      if (mine !== session || sid !== sheetId()) return { ok: false, code: "different_sheet" };
       try {
         const slot = options.slot || (type === "draft" ? "draft:new" : "");
         write({ action: action(sid, roleId, type, role, { input }, fixedId), status: "ready", createdAt: nextActionTime(sid), ...(slot ? { slot: String(slot) } : {}) });
@@ -493,6 +554,16 @@
     return currentIndex >= 0 ? request(currentIndex, "recorded", { receiptId }) : { ok: true, queued: true };
   }
 
+  /** Sign-out (auth-session.js endSessionLocally): the roles read for the
+   *  ended session are forgotten, and its answers still on the way are dropped. */
+  function endSession() {
+    session += 1;
+    bySheet.clear();
+    runs.clear();
+    readSheets.clear();
+    return dropQueued("");
+  }
+
   function start() {
     if (started || !enabled()) return;
     started = true;
@@ -501,7 +572,16 @@
     root.addEventListener("storage", (event) => {
       if (event.key && event.key.startsWith(OUTBOX)) tick();
     });
-    root.document.addEventListener("jb:data:loaded", tick);
+    root.document.addEventListener("jb:data:loaded", (event) => {
+      // Mark the Sheet the load read, and only while it is still the one configured: Settings
+      // switches the Sheet before the page reloads, and a read of the old Sheet can land in
+      // between. A load announced while signed out is no read of this session's (sheetId() is "").
+      const sid = sheetId();
+      if (sid && sameSheet(event && event.detail && event.detail.sheetId, sid)) readSheets.add(readKey(sid));
+      tick();
+    });
+    // The signed-in account was learned: its own queued actions, kept across a reload, are posted now.
+    root.document.addEventListener("jb:owner:changed", tick);
     root.document.addEventListener("visibilitychange", () => {
       if (!root.document.hidden) tick();
     });
@@ -512,5 +592,6 @@
   root.JBRoleWorkflow = {
     enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, actionState, clearFailures, roleIdFor, projectStage,
     stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id, forgetActions,
+    endSession,
   };
 })(window);

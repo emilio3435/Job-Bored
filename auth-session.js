@@ -138,6 +138,67 @@ function canUseSessionStorage() {
   }
 }
 
+/** owner-records.js: whose stored records are whose (WAVE8 section 2). */
+function ownerRecords() {
+  return (typeof window !== "undefined" && window.JobBoredOwner) || null;
+}
+
+/** A new token from a sign-in, a silent restore or the app: its account is unknown until Google names it. */
+function beginOwnerSession(kept, pending) {
+  try {
+    ownerRecords()?.begin?.(kept, pending);
+  } catch (_) {
+    /* best effort: without the records module nothing owned is kept */
+  }
+}
+
+/**
+ * A silently refreshed token: the owner may have switched Google accounts in
+ * the browser, so the account is unconfirmed and nothing it kept is read or
+ * posted until Google names the same account for this token.
+ */
+function refreshOwnerSession() {
+  try {
+    ownerRecords()?.refresh?.();
+  } catch (_) {
+    /* best effort */
+  }
+}
+
+/**
+ * The stable id of the signed-in Google account, as the records' owner tag:
+ * userinfo's `sub`; with no `sub`, a SHA-256 of the address (never the
+ * address itself). "" when neither can be had.
+ */
+async function accountTagOf(data) {
+  const sub = data && typeof data.sub === "string" ? data.sub.trim() : "";
+  if (sub) return "a:" + sub;
+  const email = data && typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+  const subtle = typeof crypto !== "undefined" && crypto && crypto.subtle;
+  if (!email || !subtle || typeof TextEncoder !== "function") return "";
+  try {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(email));
+    return "a:e" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return "";
+  }
+}
+
+/** Google's userinfo answer for the session `asked` began: its records become readable, or go. */
+async function settleOwner(data, asked) {
+  const records = ownerRecords();
+  if (!records) return;
+  const tag = await accountTagOf(data);
+  try {
+    if (tag) records.learn(tag, asked);
+    else records.failed(asked);
+  } catch (_) {
+    /* best effort */
+  }
+  // The tag rides with the token in this tab's runtime session, for a reload.
+  if (tag && records.question() === asked && accessToken) persistRuntimeOAuthSession();
+}
+
 function normalizeOauthScopes(raw) {
   if (!raw) return "";
   return [...new Set(String(raw).trim().split(/\s+/).filter(Boolean))].join(
@@ -264,6 +325,10 @@ function persistRuntimeOAuthSession() {
         grantedOauthScopes,
         oauthClientId: cid,
         hasOauthSession: true,
+        // Kept with the token it names, so a reload knows whose records are whose before it draws or posts.
+        owner: ownerRecords()?.current?.() || "",
+        // After a silent refresh: the account not yet confirmed for this token, whose records a reload keeps unread.
+        ownerUnconfirmed: ownerRecords()?.remembered?.() || "",
       }),
     );
     console.info(
@@ -313,8 +378,109 @@ function clearPersistedRuntimeOAuthSession() {
   }
 }
 
-/** Drop auth state after expiry or failed refresh (does not revoke the token server-side). */
+/** End the session after expiry, a 401 or a failed refresh (does not revoke the token server-side):
+ *  the token goes, then everything the session kept that names a role. */
 function clearSessionAuthState() {
+  const dropped = dropSessionAuthState();
+  if (dropped > 0) showToast(droppedActionsLine(dropped, "when your Google session ended"), "warning");
+}
+
+/** One plain line for the workflow actions a session end dropped (W1 B5). */
+function droppedActionsLine(count, when) {
+  return count === 1
+    ? `An unsaved action was dropped ${when} and will not be sent.`
+    : `${count} unsaved actions were dropped ${when} and will not be sent.`;
+}
+
+/**
+ * W1 B5: what this session kept that names roles ends with it, however it
+ * ends: the Sign out button, another tab's sign-out, the token running out,
+ * or a 401 from Google on a read or a write. Without it, a move queued while
+ * the helper was down outlived an expired session and was posted at the
+ * next sign-in, whichever account signed in (Sol round 2, adversary).
+ * Answers the number of queued workflow actions dropped.
+ */
+function endSessionPrivateState() {
+  let dropped = 0;
+  // WAVE8 item 2: a Sheet read on its way holds this session's token, however
+  // the session ends (Sign out, expiry, a 401); its late answer must neither
+  // paint while signed out nor join the next account's load.
+  try {
+    window.JobBoredApp?.sheetsRead?.endSession?.();
+  } catch (e) {
+    /* best effort: the loader may not be on this page */
+  }
+  // Wipe in-memory and on-DOM pipeline data so the ended session can't be
+  // seen or acted on. A sign-in as someone without access to the Sheet would
+  // otherwise keep them: a failed load keeps the last good board.
+  try {
+    host().setPipelineRawRows(null);
+    host().setPipelineData([]);
+    host().setDashboardDataHydrated(false);
+  } catch (e) {
+    /* best effort: a page without the board holds no rows */
+  }
+  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
+  // per-role let-go state; a signed-out session keeps neither.
+  try {
+    const dawn = window.JobBoredDawn;
+    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
+  } catch (e) {
+    /* best effort: the region may not be on this page */
+  }
+  // Sol B1: the morning page's cards and answers, the open role and the
+  // recently-opened list (titles and companies in localStorage) go too.
+  try {
+    window.JobBoredMorning?.clearPrivateState?.();
+  } catch (e) {
+    /* best effort: the morning region may not be on this page */
+  }
+  try {
+    window.JobBoredFlowing?.openRole?.clear?.();
+    window.JobBoredFlowing?.recents?.clear?.();
+  } catch (e) {
+    /* best effort: the flowing store may not be on this page */
+  }
+  // The workflow has no Sheet while signed out, so its poll reads nothing and
+  // fires nothing; the roles it read and its answers still on the way belong
+  // to the ended session. Its queued actions hold role titles and are
+  // dropped: nothing queued in this session is sent in a later one.
+  try {
+    window.JobBoredApp?.sheetsWrite?.endWorkflowSession?.();
+    dropped = Number(window.JBRoleWorkflow?.endSession?.()) || 0;
+  } catch (e) {
+    /* best effort: the workflow may not be on this page */
+  }
+  // The inbox holds prepared roles, their run and its log for this Sheet.
+  try {
+    const inbox = window.JobBoredInbox;
+    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
+  } catch (e) {
+    /* best effort: the inbox may not be on this page */
+  }
+  // A save that landed on the wrong row is kept with both roles' names and values.
+  try {
+    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
+  } catch (e) {
+    /* best effort: the writer may not be on this page */
+  }
+  // R-1: the hidden legacy brief still holds role titles and companies.
+  try {
+    window.JobBoredApp?.brief?.clear?.();
+  } catch (e) {
+    /* best effort: the legacy brief may not be on this page */
+  }
+  // WAVE8: every record an account owns goes too, and nothing owned is read until the next sign-in.
+  try {
+    ownerRecords()?.end?.();
+  } catch (e) {
+    /* best effort: the records module may not be on this page */
+  }
+  return dropped;
+}
+
+/** clearSessionAuthState without its notice; answers the actions dropped. */
+function dropSessionAuthState() {
   clearScheduledTokenRefresh();
   const abandoned = oauthPendingOp;
   // A1: settle a refresh still in flight, so its shared promise never
@@ -337,7 +503,10 @@ function clearSessionAuthState() {
   host().setPendingSetupStarterSheetCreate(false);
   clearPersistedOAuthSession();
   clearPersistedRuntimeOAuthSession();
+  // After the token is gone, so nothing reset here can read with it.
+  const dropped = endSessionPrivateState();
   updateAuthUI();
+  return dropped;
 }
 
 function loadPersistedOAuthSession() {
@@ -618,6 +787,8 @@ function restoreOAuthSession() {
     grantedOauthScopes = normalizeOauthScopes(
       runtimeSession.grantedOauthScopes || GOOGLE_SIGNIN_SCOPES,
     );
+    // Before anything loads: the records this token's account kept are known to be its own.
+    beginOwnerSession(runtimeSession.owner, runtimeSession.ownerUnconfirmed);
     updateAuthUI();
     if (sheetId()) {
       host().loadAllData().then((ok) => {
@@ -1257,6 +1428,9 @@ function handleTokenResponse(tokenResponse, asked) {
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
   tokenExpiresAt = Date.now() + expiresIn * 1000;
+  // Any new token may be anyone's until Google says; a refresh keeps the session's records, unread until then.
+  if (pending?.kind === "silent-refresh") refreshOwnerSession();
+  else beginOwnerSession();
   persistOAuthSession();
 
   if (pending?.kind === "silent-refresh") {
@@ -1326,6 +1500,9 @@ function readGivenName(data) {
 async function fetchUserEmail() {
   if (!accessToken) return;
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
+  // WAVE8: the answer names the account of the session this asked for; a later session ignores it.
+  const asked = ownerRecords()?.question?.();
+  let answered = false;
   try {
     let resp = await fetch(userInfoUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -1340,6 +1517,8 @@ async function fetchUserEmail() {
       userGivenName = readGivenName(data);
       updateAuthUI();
       updatePersistedUserEmail();
+      answered = true;
+      await settleOwner(data, asked);
       return;
     }
     if (resp.status === 401) {
@@ -1358,10 +1537,15 @@ async function fetchUserEmail() {
         userGivenName = readGivenName(data);
         updateAuthUI();
         updatePersistedUserEmail();
+        answered = true;
+        await settleOwner(data, asked);
       }
     }
   } catch (err) {
     console.warn("[JobBored] Could not fetch user email:", err.message);
+  } finally {
+    // Google did not say who is signed in: no record kept by an earlier session is this one's.
+    if (!answered) await settleOwner(null, asked);
   }
 }
 
@@ -1457,62 +1641,20 @@ function signOut() {
 
 /** This tab's signed-out state, shared by signOut and a sign-out elsewhere (A3). */
 function endSessionLocally(message) {
-  clearSessionAuthState();
+  // The rows and everything kept that names a role end with the token
+  // (endSessionPrivateState); the dropped-actions notice follows "Signed out".
+  const droppedActions = dropSessionAuthState();
   // A3: a sign-out ends a sign-in still open too, and no reply still on its
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
-  // Wipe in-memory and on-DOM pipeline data so the signed-out session can't
-  // see or interact with what was loaded before.
-  host().setPipelineRawRows(null);
-  host().setPipelineData([]);
-  host().setDashboardDataHydrated(false);
-  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
-  // per-role let-go state; a signed-out session keeps neither.
-  try {
-    const dawn = window.JobBoredDawn;
-    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
-  } catch (e) {
-    /* best effort: the region may not be on this page */
-  }
-  // Sol B1: the morning page's cards and answers, the open role and the
-  // recently-opened list (titles and companies in localStorage) go too.
-  try {
-    window.JobBoredMorning?.clearPrivateState?.();
-  } catch (e) {
-    /* best effort: the morning region may not be on this page */
-  }
-  try {
-    window.JobBoredFlowing?.openRole?.clear?.();
-    window.JobBoredFlowing?.recents?.clear?.();
-  } catch (e) {
-    /* best effort: the flowing store may not be on this page */
-  }
-  // W1 B5: the inbox holds prepared roles, their run and its log for this Sheet.
-  try {
-    const inbox = window.JobBoredInbox;
-    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
-  } catch (e) {
-    /* best effort: the inbox may not be on this page */
-  }
-  // W1 B5: a save that landed on the wrong row is kept with both roles' names and values.
-  try {
-    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
-  } catch (e) {
-    /* best effort: the writer may not be on this page */
-  }
-  // R-1: the hidden legacy brief still holds role titles and companies.
-  try {
-    window.JobBoredApp?.brief?.clear?.();
-  } catch (e) {
-    /* best effort: the legacy brief may not be on this page */
-  }
   try {
     host().renderPipeline();
   } catch (e) {
     /* render may no-op if the dashboard is hidden — safe to ignore */
   }
   showToast(message, "info");
+  if (droppedActions > 0) showToast(droppedActionsLine(droppedActions, "at sign-out"), "warning");
   host().maybeSyncSettingsModalModeAfterAuth();
   if (sheetId()) {
     host().setInitialSheetAccessResolved(false);

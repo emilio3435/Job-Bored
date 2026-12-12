@@ -1,0 +1,64 @@
+# Autopilot program: status after wave 8 (2026-12-12)
+
+Written by the program host. The wave files hold the history; this file is the current state.
+
+## Branches
+
+Four stacked trains; each contains the one below it. Nothing is on main.
+
+| Train | Branch | What it holds |
+|---|---|---|
+| 1 | `feat/autopilot-w4-release-check` | The release check (RC-1 to RC-9), its canary, the release workflow guards |
+| 2 | `feat/autopilot-w3-mac-app` | The Mac app: own servers, window and Dock, Google sign-in, setup copy, "close the other copy" |
+| 3 | `feat/autopilot-w2-morning-page` | One morning page, three tabs, operation ids on every card action |
+| 4 | `feat/autopilot-w1-approvals-inbox` | Approvals inbox, verified saves, nightly prepare run and search caller, account-owned stored records |
+
+Evidence branch, never merged: `feat/autopilot-nightly-proof` (train 4 + the discovery session's worker at `571e324d`).
+
+## Proof on the top of the stack
+
+- `npm test`: 9,500+ tests, 1 known red (`tests/integration/materials-edit-api.test.mjs`, also red on main) and one expected-fail marker.
+- Lint, typecheck, contract tests: green. Desktop tests: green.
+- `npm run release-check`: RC-1 to RC-8 pass. Packaged app (`release-check:packaged`): RC-1 to RC-9 pass, hidden window.
+- Canary: every planted break is caught (four in source mode, one packaged).
+
+## Review state (Sol, two rounds allowed per scope)
+
+| Scope | Round 1 | Round 2 | Since |
+|---|---|---|---|
+| Train 1 (release check) | BLOCK, 6 | BLOCK, 1 (W4-B4) | Fixed in `22e07731` and the starting-page wait; not re-reviewed (cap reached) |
+| Train 2 (Mac app) | BLOCK, 7 | **not run** (Codex hardware-key wall, twice) | All 7 fixed and independently verified in wave 5 |
+| Train 3 (morning page) | BLOCK, 6 | BLOCK, 3 | All 3 fixed in wave 6; adversary tried 18 attacks, broke none; cap reached |
+| Train 4 (inbox) | BLOCK, 10 | BLOCK, 7 | Fixed across waves 6 to 8 with adversary passes; B6/B7 proven on the evidence branch; cap reached |
+
+Owner decisions owed: a third Sol round on trains 1, 3 and 4 limited to the ids fixed after round 2 (host recommends yes); the hardware
+key for train 2's round 2.
+
+## Open items
+
+1. **Nightly search depends on the discovery session's worker branch** (`feat/nightly-search-worker`, `571e324d`) reaching main. Until
+   then the timer logs that this build's search helper cannot run a nightly search and still runs the prepare step.
+2. **Worker launch proof:** the worker cannot yet answer the launch challenge on `/health`, so a worker left over from an earlier launch
+   is treated as not this app's for the nightly path (asked of the discovery session).
+3. **Unconfirmed-account window:** after a quiet token refresh, single-key records (the incident list, the recents list, a day's skips)
+   written during the window replace the stored copy; if Google's confirmation fails the window can last about 55 minutes. Queued moves
+   are not affected. Fix needs a per-record merge.
+4. **Two live tabs of one account** can post the same queued move twice (same action id; the helper applies the same stage change).
+5. **Signing in as another account over a live session without signing out** joins the Sheet read already in flight. No owner-reachable
+   path found (the gate shows no Sign in while a token is live).
+6. **Storage that predates this program** and is not separated by Google account (from `tests/autopilot-w1-storage-audit.test.mjs`):
+
+| Key | Holds | Recommendation |
+|---|---|---|
+| `jobbored.favorites.pending` | favourites not yet in the Sheet (a queued write) | owner-tag; today it survives sign-out |
+| `jb_oneflow_draft_resumeText` | résumé text typed during onboarding | owner-tag or clear once saved |
+| `jb_enrichment_v1`, `jb_ats_scorecard_v1` | posting summaries, ATS scorecards (caches) | drop at sign-out and owner-tag |
+| `jb_viewedKeys`, `command_center_hunts_cache_v1`, `command_center_discovery_run_state` | viewed cards, saved hunts, last run progress | drop at sign-out |
+| IndexedDB `command-center-user-content` | résumés, writing samples, generated drafts | decide whether it is per Google account |
+| IndexedDB `jobbored-leads` | leads found for the owner | owner-tag or drop at sign-out |
+| `jb-brief-seen` | hashed row identities | owner-tag when the recap baseline can wait for the account |
+
+7. **Not yet done by hand:** the virtual-Mac checklist in `docs/DESKTOP-RELEASE.md` (windowed launch, Dock, real sign-in, setup copy,
+   the stop dialog, a timer run, update from 0.1.x).
+8. **Owner-only steps:** the Google "Desktop app" sign-in client id; the `desktop-release` GitHub environment restricted to `main` with
+   the signing secrets moved into it.

@@ -276,10 +276,13 @@ export function approvalRoleMismatch(existing, action) {
     if (fields.some((field) => identityText(captured[field]) !== identityText(posted[field]))) return "the row changed since the card was drawn";
     if (captured.url && posted.url && captured.url !== posted.url) return "the row changed since the card was drawn";
   }
-  /* An approval that posts no row at all (a caller holding only the role id) merges nothing, so it cannot
-     put another role's row on this one; the handoff version still binds it. */
-  if (!posted.title && !posted.company) return "";
   const stored = existing?.snapshot ?? {};
+  /* An approval that names no role (no row posted, or a row whose Title and Company are blank) merges
+     nothing, but it cannot show which role it was tapped for either. When the stored role has a Title or
+     Company it is refused: only the handoff version would bind it (WAVE7 item 4). */
+  if (!identityText(posted.title) && !identityText(posted.company)) {
+    return fields.some((field) => identityText(stored[field])) ? "the approval names no role" : "";
+  }
   if (fields.some((field) => stored[field] && identityText(stored[field]) !== identityText(posted[field]))) return "another role was prepared";
   return "";
 }

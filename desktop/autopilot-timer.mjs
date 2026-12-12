@@ -45,6 +45,55 @@ export const NIGHTLY_MAX_LEADS = 30;
 const MAX_GOOGLE_TOKEN_LENGTH = 4096;
 /** The most rows a finished search lists in `writtenRows` (NIGHTLY-SEARCH-CONTRACT r4). */
 const MAX_WRITTEN_ROWS = 200;
+/* Tracking parameters the API drops from a Link (server/autopilot-plan.mjs STRIP_PARAMS). */
+const STRIP_PARAMS = /^(utm_.+|ref|source|src|gh_src|lever-source|fbclid|gclid|trk)$/i;
+
+/**
+ * The identity the API's append route gives a row the search wrote: "posting:" + the normalized link, or ""
+ * when the link is not a plain http(s) address (the API drops such a row). A copy of postingRoleId in
+ * server/autopilot-plan.mjs, which the app bundle does not ship; a test keeps the two equal.
+ * @param {unknown} link
+ */
+export function appendIdentity(link) {
+  const trimmed = typeof link === "string" ? link.trim() : "";
+  if (!trimmed) return "";
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return "";
+  url.hash = "";
+  if ((url.protocol === "http:" && url.port === "80") || (url.protocol === "https:" && url.port === "443")) url.port = "";
+  const params = new URLSearchParams();
+  for (const [key, value] of url.searchParams) if (!STRIP_PARAMS.test(key)) params.append(key, value);
+  url.search = params.toString() ? `?${params.toString()}` : "";
+  if (url.pathname && url.pathname !== "/") url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const roleId = `posting:${url.toString()}`;
+  return roleId.length <= 1500 && !/[\u0000- ]/u.test(roleId) ? roleId : "";
+}
+
+/**
+ * The uncertain rows (NIGHTLY-SEARCH-CONTRACT r5: an append whose answer was lost, found in the Sheet by a
+ * re-read) that are not already among the written rows, by the append route's identity, each once. A row with
+ * no usable link is left out: the API would drop it.
+ * @param {unknown[]} written @param {unknown} uncertain
+ */
+export function freshUncertainRows(written, uncertain) {
+  if (!Array.isArray(uncertain) || !uncertain.length) return [];
+  const seen = new Set(written.map((row) => appendIdentity(/** @type {any} */ (row)?.link)).filter(Boolean));
+  /** @type {unknown[]} */
+  const fresh = [];
+  for (const row of uncertain) {
+    const id = appendIdentity(/** @type {any} */ (row)?.link);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    fresh.push(row);
+  }
+  return fresh.slice(0, MAX_WRITTEN_ROWS);
+}
+
 /** What the run log says when the search's new rows could not be handed to this night's prepare run. */
 export const PREPARED_LATER = "The new roles will be prepared the next night, or after you open JobBored.";
 /** A worker built before the nightly route (WAVE5 B6): it answers POST /runs with 404 or 405. */
@@ -289,7 +338,7 @@ export function createAutopilotTimer({
       if (searchedNight !== night) {
         const search = await searchFirst(api, night, settings.sheetId);
         if (halted) return;
-        searchLine = search.rows.length ? await handOver(api, settings.sheetId, search) : search.line;
+        searchLine = search.rows.length || search.uncertain.length ? await handOver(api, settings.sheetId, search) : search.line;
         if (halted) return;
         searchedNight = night;
         if (searchLine) log(`autopilot timer: ${night} ${searchLine}`);
@@ -305,28 +354,47 @@ export function createAutopilotTimer({
    * night's run can choose them (W1 B7): the API knows only the rows the page last sent, and the page
    * does not refresh them while it is closed or hidden. A search that failed after some rows landed
    * lists those too (contract r4.1): they are in the Sheet, so they are handed over the same way, and
-   * the run log says the search stopped. Never throws; returns the search's log sentence.
-   * @param {ApiSnapshot} api @param {string} sheetId @param {{ line: string, rows: unknown[], state?: string }} search
+   * the run log says the search stopped. Rows whose save was not confirmed but that a re-read found in the
+   * Sheet (`uncertain`, contract r5) are in the Sheet too: they go over in the same request (a second one only
+   * past the route's 200-row limit), and the run log counts them apart. Never throws; returns the search's
+   * log sentence.
+   * @param {ApiSnapshot} api @param {string} sheetId @param {{ line: string, rows: unknown[], uncertain: unknown[], state?: string }} search
    */
   async function handOver(api, sheetId, search) {
     const failed = search.state === "failed";
     const n = search.rows.length;
-    const stopped = failed ? ` It added ${n} role${n === 1 ? "" : "s"} to your Sheet before it stopped` : "";
+    const u = search.uncertain.length;
+    const total = n + u;
+    const more = n ? "more " : "";
+    const found = u
+      ? `${u} ${more}role${u === 1 ? " was" : "s were"} found already in your Sheet after a save JobBored could not confirm`
+      : "";
+    /* A failed search's sentence is finished by the outcome below; a done search's stands on its own. */
+    const said = failed
+      ? `${search.line} ${[n ? `It added ${n} role${n === 1 ? "" : "s"} to your Sheet before it stopped` : "", found].filter(Boolean).join(", and ")}`
+      : `${search.line}${found ? ` ${found}.` : ""}`;
+    const all = [...search.rows, ...search.uncertain];
     try {
-      const res = await request(`${baseUrl(api)}/candidates/append`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sheetId, rows: search.rows }),
-      });
-      if (res.ok) {
-        log(`autopilot timer: handed ${n} row${n === 1 ? "" : "s"} from the ${failed ? "failed" : "finished"} search to tonight's prepare run`);
-        return failed ? `${search.line}${stopped}; JobBored is preparing ${n === 1 ? "it" : "them"} tonight.` : search.line;
+      let refused = 0;
+      for (let at = 0; at < all.length && !refused; at += MAX_WRITTEN_ROWS) {
+        const res = await request(`${baseUrl(api)}/candidates/append`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sheetId, rows: all.slice(at, at + MAX_WRITTEN_ROWS) }),
+        });
+        if (!res.ok) refused = res.status;
       }
-      log(`autopilot timer: the API did not take the search's new rows (${res.status})`);
+      if (!refused) {
+        const unsure = u ? `, ${u} found after an unconfirmed save` : "";
+        log(`autopilot timer: handed ${total} row${total === 1 ? "" : "s"}${u ? ` (${n} added${unsure})` : ""} from the ${failed ? "failed" : "finished"} search to tonight's prepare run`);
+        if (failed) return `${said}; JobBored is preparing ${total === 1 ? "it" : "them"} tonight.`;
+        return said;
+      }
+      log(`autopilot timer: the API did not take the search's new rows (${refused})`);
     } catch (err) {
       log(`autopilot timer: the search's new rows could not be handed over (${/** @type {Error} */ (err).message})`);
     }
-    return failed ? `${search.line}${stopped}. ${PREPARED_LATER}` : `${search.line} ${PREPARED_LATER}`;
+    return failed ? `${said}. ${PREPARED_LATER}` : `${said} ${PREPARED_LATER}`;
   }
 
   /** @param {ApiSnapshot} api @param {string} night @param {string} why @param {string} [sheetId] */
@@ -395,18 +463,19 @@ export function createAutopilotTimer({
    * and return one plain sentence for the run log ("" when there is nothing
    * to say, as after a relaunch on a night already prepared). Never throws;
    * whatever happens, the prepare run is asked for next. `rows` are the rows a finished search wrote
-   * (NIGHTLY-SEARCH-CONTRACT r4), empty when it listed none.
+   * (NIGHTLY-SEARCH-CONTRACT r4), empty when it listed none; `uncertain` are the rows it found in the Sheet
+   * after an unconfirmed save that are not among `rows` (r5).
    * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
-   * @returns {Promise<{ line: string, rows: unknown[], state?: string }>}
+   * @returns {Promise<{ line: string, rows: unknown[], uncertain: unknown[], state?: string }>}
    */
   async function searchFirst(api, night, sheetId) {
     const line = await searchStep(api, night, sheetId);
-    return typeof line === "string" ? { line, rows: [] } : line;
+    return typeof line === "string" ? { line, rows: [], uncertain: [] } : line;
   }
 
   /**
    * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
-   * @returns {Promise<string | { line: string, rows: unknown[], state?: string }>}
+   * @returns {Promise<string | { line: string, rows: unknown[], uncertain: unknown[], state?: string }>}
    */
   async function searchStep(api, night, sheetId) {
     if (!isWeekdayNight(night)) return "No nightly search on Saturday or Sunday mornings.";
@@ -447,7 +516,7 @@ export function createAutopilotTimer({
    * same 40 minutes; the token minted once is the one sent each time, and
    * only a request the worker accepts uses it.
    * @param {NonNullable<ApiSnapshot>} worker @param {string} night @param {string} sheetId @param {string} googleAccessToken
-   * @returns {Promise<string | { line: string, rows: unknown[], state?: string }>}
+   * @returns {Promise<string | { line: string, rows: unknown[], uncertain: unknown[], state?: string }>}
    */
   async function runSearch(worker, night, sheetId, googleAccessToken) {
     const base = `http://127.0.0.1:${Number.isInteger(worker.port) ? worker.port : workerPort}`;
@@ -495,8 +564,10 @@ export function createAutopilotTimer({
         /* r4.1: done or failed, whatever rows landed are listed and handed over. A run that wrote rows
            started, however soon it failed (even before the POST answered). */
         const rows = Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
-        const line = searchSentence(run, failedAtStart && !rows.length);
-        if (rows.length) return { line, rows, state: run.state };
+        /* r5: rows whose save was not confirmed but that a re-read found in the Sheet; not counted in `written`. */
+        const uncertain = freshUncertainRows(rows, run.uncertainRows);
+        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length);
+        if (rows.length || uncertain.length) return { line, rows, uncertain, state: run.state };
         /* An older worker lists no rows: whatever it added waits for the next night or the page's next send. */
         return Number.isInteger(run.written) && run.written > 0 ? `${line} ${PREPARED_LATER}` : line;
       }
@@ -517,10 +588,15 @@ export function createAutopilotTimer({
       return `Nightly search did not finish${message ? `: ${message}` : "."}`;
     }
     const count = (/** @type {unknown} */ n) => (Number.isInteger(n) && /** @type {number} */ (n) > 0 ? /** @type {number} */ (n) : 0);
-    const found = count(run.found);
+    /* The worker's `found` is every role it looked at, ones already in the Sheet included; only
+       `written` are new (WAVE7 item 5). */
     const written = count(run.written);
-    if (!found && !written) return "Nightly search found no new roles.";
-    return `Nightly search found ${found} new role${found === 1 ? "" : "s"} and added ${written} to your Sheet.`;
+    /* Every role added was looked at: counts off the contract never say it looked at fewer than it added. */
+    const looked = Math.max(count(run.found), written);
+    if (!looked && !written) return "Nightly search looked at no roles and added nothing to your Sheet.";
+    const lookedAt = `${looked} role${looked === 1 ? "" : "s"}`;
+    const added = written ? `${written} new one${written === 1 ? "" : "s"}` : "no new ones";
+    return `Nightly search looked at ${lookedAt} and added ${added} to your Sheet.`;
   }
 
   /** @param {string} runId */

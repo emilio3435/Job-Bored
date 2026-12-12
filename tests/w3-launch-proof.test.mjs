@@ -12,9 +12,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDevServerEnv, resolveScraperEnv } from "../scripts/lib/runtime-env.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../server/launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, LAUNCH_PROOF_LABEL, launchProof } from "../server/launch-proof.mjs";
 import {
   LAUNCH_CHALLENGE_HEADER as APP_HEADER,
+  LAUNCH_PROOF_LABEL as APP_LABEL,
+  LAUNCH_PROOF_LABEL_WORKER,
   expectedLaunchProof,
   launchProofMatches,
   newLaunchChallenge,
@@ -75,6 +77,15 @@ test("the app's check and the servers' answer are the same HMAC", () => {
   assert.equal(launchProofMatches(secret, challenge, undefined), false);
   assert.equal(launchProof("", challenge), "", "no secret, no proof");
   assert.equal(launchProof(secret, "short"), "", "a malformed challenge gets none");
+  // The app's default label is the servers' label; the worker's own label never matches a server answer.
+  assert.equal(APP_LABEL, LAUNCH_PROOF_LABEL);
+  assert.equal(expectedLaunchProof(secret, challenge, APP_LABEL), launchProof(secret, challenge));
+  assert.notEqual(LAUNCH_PROOF_LABEL_WORKER, LAUNCH_PROOF_LABEL);
+  assert.equal(launchProofMatches(secret, challenge, launchProof(secret, challenge), LAUNCH_PROOF_LABEL_WORKER), false,
+    "a server's (API-label) answer is no worker proof");
+  assert.equal(launchProofMatches(secret, challenge, expectedLaunchProof(secret, challenge, LAUNCH_PROOF_LABEL_WORKER), LAUNCH_PROOF_LABEL_WORKER), true);
+  assert.equal(launchProofMatches(secret, challenge, expectedLaunchProof(secret, challenge, LAUNCH_PROOF_LABEL_WORKER)), false,
+    "a worker-label answer is no server proof");
 });
 
 test("Sol B1: the real dashboard proves this launch's key on a challenge, never shows the key, and a dashboard of another launch cannot", async () => {

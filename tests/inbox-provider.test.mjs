@@ -26,7 +26,7 @@ import vm from "node:vm";
 import { INBOX_CHANGED_EVENT, assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
 
 const scripts = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
   "sheets-writeback.js", "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "inbox-data.js",
 ].map((name) => [name, readFileSync(new URL("../" + name, import.meta.url), "utf8")]);
 
@@ -221,7 +221,8 @@ function harness({ helper = "up", serverItems = null, controls = false } = {}) {
     await writer.hydrateWorkflowRoleIds(jobs, fixture.sheetId);
     const roleOf = (link) => window.JBRoleWorkflow.roleIdFor({ link });
     net.items = serverItems ? serverItems(roleOf) : [serverItem(roleOf(NORTHWIND))];
-    document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    // The loader names the Sheet it read (sheets-read-load.js recordLoadSuccess).
+    document.dispatchEvent(new CustomEvent("jb:data:loaded", { detail: { sheetId: fixture.sheetId } }));
     await window.JobBoredInbox.refresh();
     return jobs;
   }
@@ -238,6 +239,8 @@ function harness({ helper = "up", serverItems = null, controls = false } = {}) {
     signOut() {
       auth.token = "";
       jobs = [];
+      window.JobBoredApp.sheetsWrite.endWorkflowSession();
+      window.JBRoleWorkflow.endSession();
       window.JobBoredInbox.clearPrivateState();
       window.JobBoredApp.sheetsWrite.clearWriteIncidents();
     },
@@ -526,7 +529,8 @@ describe("W1-PROV · follow-ups and let-go through the verified save", () => {
     assert.deepEqual([...h.item("follow-up:").verbs], ["restore"]);
     assert.equal(h.net.sheetWrites.length, 0);
     const stored = JSON.parse(h.storage.getItem("jobBored:inbox:skip:v1:" + h.fixture.sheetId));
-    assert.equal(stored[item.id], localDay(Date.now()));
+    assert.equal(stored.days[item.id], localDay(Date.now()));
+    assert.equal(stored.owner, h.window.JobBoredOwner.current(), "kept for whoever skipped it (WAVE8)");
     await h.inbox().act(item.id, "restore");
     assert.equal(h.item("follow-up:").state, "ready");
   });
@@ -930,7 +934,7 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     const gets = h.net.inboxGets;
     const runReads = h.net.runReads || 0;
     for (const name of ["jb:inbox:changed", "jb:workflow:changed", "jb:data:loaded", "jb:write:succeeded"]) {
-      h.document.dispatchEvent(new CustomEvent(name, { detail: {} }));
+      h.document.dispatchEvent(new CustomEvent(name, { detail: { sheetId: h.fixture.sheetId } }));
     }
     h.net.holdInbox = null;
     release();
@@ -1033,7 +1037,7 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     const [queued] = h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-"));
     // An earlier action for another role sits ahead of it, and its POST is slow.
     const ahead = { ...queued.action, actionId: "outbox-ahead-1", type: "decision", roleId: "posting:https://example.invalid/other", input: { decision: "hold" } };
-    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0 }));
+    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0, owner: h.window.JobBoredOwner.current() }));
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
     h.net.actionReply = async (body) => { if (body.actionId === ahead.actionId) await gate; return null; };
@@ -1047,12 +1051,16 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     assert.equal(approvalsPosted(h), before, "the Approve queued behind it was not sent after sign-out");
   });
 
-  it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
+  it("sign-out clears the inbox: every session end (sign-out, expiry, a 401) calls it", () => {
     const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
-    const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
-    assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
-    assert.match(body, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
-    assert.ok(body.indexOf("clearSessionAuthState()") < body.indexOf("clearPrivateState()"),
+    const fn = (name) => source.slice(source.indexOf("function " + name + "("), source.indexOf("\n}\n", source.indexOf("function " + name + "(")));
+    const privateState = fn("endSessionPrivateState");
+    assert.match(privateState, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "the session's end clears the inbox");
+    assert.match(privateState, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
+    const drop = fn("dropSessionAuthState");
+    assert.ok(drop.indexOf("accessToken = null") >= 0 && drop.indexOf("accessToken = null") < drop.indexOf("endSessionPrivateState()"),
       "the token goes first, so nothing the inbox does on reset can read with it");
+    assert.match(fn("clearSessionAuthState"), /dropSessionAuthState\(\)/, "expiry and a 401 end it this way");
+    assert.match(fn("endSessionLocally"), /dropSessionAuthState\(\)/, "and so does sign-out");
   });
 });

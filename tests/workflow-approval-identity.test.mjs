@@ -14,7 +14,7 @@ import { setTimeout } from "node:timers/promises";
 import { buildRoleDossier } from "../server/role-dossier.mjs";
 import { composeWorkflowHandoff, inspectWorkflowForm, validateWorkflowApproval, validateWorkflowReceipt } from "../server/workflow-applying.mjs";
 import { fetchWorkflowPreview } from "../server/workflow-preview-fixture.mjs";
-import { hashValue } from "../server/workflow-state.mjs";
+import { approvalRoleMismatch, hashValue } from "../server/workflow-state.mjs";
 import { createWorkflowService } from "../server/workflow-service.mjs";
 
 const sheetId = "workflow-identity-tests";
@@ -199,4 +199,45 @@ test("a role with no prepared work still follows a renamed row", async (t) => {
   await service.act({ sheetId, roleId: fresh, actionId: "identity-rename-1", type: "decision", role: { ...alpha, stage: "New" }, input: { decision: "hold" } });
   await service.act({ sheetId, roleId: fresh, actionId: "identity-rename-2", type: "decision", role: { ...alpha, stage: "New", company: "Alpha Company Inc" }, input: { decision: "hold" } });
   assert.equal(service.get(sheetId, fresh).snapshot.company, "Alpha Company Inc");
+});
+
+/* WAVE7 item 4 (B4 nit): an approval that names no role (no row posted, or a row whose Title and Company are
+   blank) used to pass the identity check, since it merges nothing; the handoff version alone bound it. When
+   the stored role has a Title or Company, such an approval is refused too. The dossier's own Approve
+   (role-case.js) always posts the row, so it is unaffected. */
+for (const [label, role, identity] of [
+  ["no row at all", undefined, undefined],
+  ["a row with a blank Title and Company", { title: "", company: "  ", url, stage: "Researching" }, undefined],
+  ["a blank row with a blank captured identity", { title: "", company: "", url, stage: "Researching" }, { title: "", company: "", url }],
+]) {
+  test(`an approval posting ${label} is refused when the stored role has a Title and Company`, async (t) => {
+    const { service, ready } = await prepared(t, beta);
+    const { version, requiredGrants: grants } = ready.applying.handoff;
+    const before = service.get(sheetId, roleId);
+    const input = { version, grants, attemptId: ready.applying.attemptId, ...(identity ? { identity } : {}) };
+    await assert.rejects(
+      service.act({ sheetId, roleId, actionId: `identity-approve-blank-${label.length}`, type: "approval", ...(role ? { role } : {}), input }),
+      (err) => { assert.equal(err.code, "workflow_role_mismatch"); assert.equal(err.status, 409); assert.match(err.message, /Nothing was recorded/); return true; },
+    );
+    const after = service.get(sheetId, roleId);
+    assert.equal(after.applying.approval, null, "nothing was approved");
+    assert.equal(after.revision, before.revision, "the stored role did not change");
+    // Beta's own row, with its identity, still approves.
+    const ok = await approve(service, `identity-approve-after-blank-${label.length}`, beta, { version, grants, attemptId: ready.applying.attemptId, identity: { ...beta } });
+    assert.equal(ok.role.applying.approval.version, version);
+  });
+}
+
+test("the dossier's Approve (the row posted, no captured identity) still approves its own role", async (t) => {
+  const { service, ready } = await prepared(t, beta);
+  const { version, requiredGrants: grants } = ready.applying.handoff;
+  const result = await approve(service, "identity-approve-dossier", beta, { version, grants });
+  assert.equal(result.role.applying.approval.version, version);
+});
+
+test("a stored role with no Title or Company still takes an approval that names none (nothing to compare)", () => {
+  const bare = { snapshot: { title: "", company: "", url } };
+  assert.equal(approvalRoleMismatch(bare, { snapshot: {}, input: { version: "v", grants: [] } }), "");
+  assert.equal(approvalRoleMismatch(null, { snapshot: {}, input: { version: "v", grants: [] } }), "");
+  assert.equal(approvalRoleMismatch({ snapshot: { title: "Growth Analyst", company: "" } }, { snapshot: { url }, input: {} }), "the approval names no role");
 });

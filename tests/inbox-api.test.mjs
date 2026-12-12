@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { privateOriginAllowed } from "../server/autopilot-api.mjs";
-import { GROWTH, CEDAR, HARBOR, SHEET, fakeOperations, row, waitFor } from "./autopilot-fixtures.mjs";
+import { GROWTH, CEDAR, HARBOR, SHEET, fakeOperations, row, waitFor, listenOnFreePort } from "./autopilot-fixtures.mjs";
 
 const repoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const FOREIGN = "https://foreign.example";
@@ -197,17 +197,16 @@ test("under the fixture preview a manual run succeeds, and an unrelated route st
 
 /** In-process API on a private port, so a restart is a close and a fresh mount on the same folder. */
 async function startInProcess(t, directory, env = {}) {
-  const port = await pickPort();
   const app = express();
   app.use(express.json());
+  /* Listen first on a port the system picks, then mount the API with it (WAVE7 item 6: no probe-then-listen race). */
+  const { server, port } = await listenOnFreePort(app);
   const service = await registerWorkflowApi(app, {
     env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, ...env }, host: "127.0.0.1", port,
     operations: /** @type {any} */ (fakeOperations()),
     /* A stand-in PDF check: no browser is launched by this test. */
     autopilot: { intervalMs: 10, log: () => {}, probePdf: async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } }) },
   });
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((done) => server.once("listening", done));
   let open = true;
   const stop = async () => {
     if (!open) return;

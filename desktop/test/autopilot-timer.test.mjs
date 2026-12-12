@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
-  createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
+  appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
 } from "../autopilot-timer.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -740,7 +740,7 @@ test("weekday: search first with the contract's body and header, read every 30 s
   assert.equal(reads[1].at - reads[0].at, SEARCH_POLL_MS, "read every 30 s");
   assert.deepEqual(w.postedNights().slice(before), ["night-2026-12-14"], "then the prepare run, once");
   /* This worker lists no writtenRows (an older build), so the new roles wait for the next night (W1 B7). */
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
   assert.equal(w.state.runs.get("night-2026-12-14").search, searchSaid(w), "the API got the sentence for its run log");
   assert.equal(w.state.mints, 1, "the token is requested once");
   assertTokenOnlyInWorkerPost(w);
@@ -859,7 +859,7 @@ for (const withRunId of [true, false]) {
     assert.equal(w.state.mints, 1, "requested once, whatever the retries");
     assert.equal(w.state.search.searches, 1);
     assert.equal(w.posts().length, 1);
-    assert.match(searchSaid(w), /found 3 new roles/);
+    assert.match(searchSaid(w), /looked at 3 roles and added 2 new ones/);
     // Only the accepted request started a run with the token; the two refused asks used nothing.
     assertTokenOnlyInWorkerPost(w, 3);
     w.timer.stop();
@@ -1008,7 +1008,7 @@ test("relaunch mid-search (quit before the prepare run): the worker answers reus
   }
   assert.equal(first.state.search.searches, 1, "the worker started one search for the night");
   assert.deepEqual(second.postedNights(), ["night-2026-12-14"]);
-  assert.match(searchSaid(second), /found 3 new roles/);
+  assert.match(searchSaid(second), /looked at 3 roles and added 2 new ones/);
   second.timer.stop();
 });
 
@@ -1035,7 +1035,7 @@ test("autopilot-w1-train-B7: after a done search the written rows go to the API 
   const claim = w.posts()[0];
   assert.ok(append && claim && w.state.requests.indexOf(append) < w.state.requests.indexOf(claim), "appended before the prepare run is asked for");
   assert.equal(JSON.parse(claim.init.body).sheetId, SHEET_ID, "the claim is pinned to the searched Sheet");
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
   assertTokenOnlyInWorkerPost(w);
   w.timer.stop();
 });
@@ -1048,7 +1048,7 @@ test("autopilot-w1-train-B7: a search that wrote rows but did not list them says
   await settle();
   assert.equal(w.state.appended.length, 0, "nothing to hand over");
   assert.equal(w.posts().length, 1, "the prepare run starts as before");
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
   w.timer.stop();
 });
 
@@ -1124,7 +1124,7 @@ test("r4.1: a done search that wrote rows says it finished; the same rows are ha
   await settle();
   assert.equal(w.state.appended.length, 1);
   assert.equal(w.state.appended[0].rows.length, 1);
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
   assert.ok(w.logs.some((line) => /handed 1 row from the finished search to tonight's prepare run/.test(line)), w.logs.join("\n"));
   w.timer.stop();
 });
@@ -1204,5 +1204,171 @@ test("r4.1: a search that failed before its POST answered but wrote rows reads a
   assert.equal(w.state.appended.length, 1);
   assert.equal(searchSaid(w),
     `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.`);
+  w.timer.stop();
+});
+
+/* WAVE7 item 5: the worker's `found` counts every role it looked at, including ones already in the Sheet, so
+   the run log never calls them "new". Only `written` (the rows it added) are new. */
+for (const [label, counts, said] of [
+  ["all already in the Sheet", { found: 5, written: 0 }, "Nightly search looked at 5 roles and added no new ones to your Sheet."],
+  ["one looked at, one added", { found: 1, written: 1 }, "Nightly search looked at 1 role and added 1 new one to your Sheet."],
+  ["nothing at all", { found: 0, written: 0 }, "Nightly search looked at no roles and added nothing to your Sheet."],
+  /* Adversary: counts off the contract (written above found, a text or fractional found) never make a
+     sentence that looks at fewer roles than it adds. */
+  ["written above found", { found: 2, written: 7 }, "Nightly search looked at 7 roles and added 7 new ones to your Sheet."],
+  ["found as text", { found: "3", written: 2 }, "Nightly search looked at 2 roles and added 2 new ones to your Sheet."],
+  ["a fractional found", { found: 2.5, written: 2 }, "Nightly search looked at 2 roles and added 2 new ones to your Sheet."],
+]) {
+  test(`WAVE7 item 5: a done search with ${label} says what it looked at and what it added`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "done", ...counts, message: "Done.", writtenRows: [] };
+    w.timer.start();
+    await settle();
+    await w.advance(2 * SEARCH_POLL_MS);
+    await settle();
+    // A worker that added rows without listing them also says when they will be prepared (W1 B7).
+    assert.ok(searchSaid(w).startsWith(said), searchSaid(w));
+    assert.doesNotMatch(searchSaid(w), /found \d+ new role/, "never 'found N new roles'");
+    w.timer.stop();
+  });
+}
+
+// ---- NIGHTLY-SEARCH-CONTRACT r5: rows found in the Sheet after an unconfirmed save -------------------------
+// `uncertainRows` has the writtenRows shape: an append whose answer was lost, and a re-read found the row. It is
+// in the Sheet, so it goes to the API with the written rows, each role once by the append route's identity.
+
+/** A row whose save Google did not confirm, found by the re-read. */
+const UNCERTAIN_ROW = { ...WRITTEN_ROWS[0], title: "Ops Analyst", company: "Birch Ledger", link: "https://example.invalid/jobs/ops", fitScore: 7 };
+/** The first written row again, as the worker could list it in both lists (tracking parameter and trailing slash). */
+const SAME_AS_WRITTEN = { ...WRITTEN_ROWS[0], link: "https://example.invalid/jobs/growth/?utm_source=nightly" };
+
+/* The app bundle does not ship server/ (nor its dependencies), so equality with the API's postingRoleId is checked
+   in tests/autopilot-append-identity.test.mjs; here, the identities themselves. */
+test("r5: appendIdentity normalizes a link as the append route does", () => {
+  for (const [link, id] of /** @type {Array<[unknown, string]>} */ ([
+    ["https://example.invalid/jobs/growth", "posting:https://example.invalid/jobs/growth"],
+    ["https://example.invalid/jobs/growth/?utm_source=nightly#top", "posting:https://example.invalid/jobs/growth"],
+    ["HTTPS://Example.invalid:443/a?b=1&ref=x", "posting:https://example.invalid/a?b=1"],
+    ["http://example.invalid:80/", "posting:http://example.invalid/"],
+    ["https://user:pw@example.invalid/x", ""], ["mailto:hr@example.invalid", ""], ["not a link", ""], ["", ""], [42, ""], [null, ""],
+  ])) assert.equal(appendIdentity(link), id, String(link));
+});
+
+test("r5: a done search with uncertain rows only hands them over before the prepare run, and the log counts them", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 0, message: "Done.", writtenRows: [], uncertainRows: [UNCERTAIN_ROW] };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1);
+  assert.deepEqual(w.state.appended[0], { sheetId: SHEET_ID, rows: [UNCERTAIN_ROW] });
+  const append = w.state.requests.find((r) => new URL(r.url).pathname === "/api/workflow/autopilot/candidates/append");
+  const claim = w.posts()[0];
+  assert.ok(append && claim && w.state.requests.indexOf(append) < w.state.requests.indexOf(claim), "appended before the prepare run");
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added no new ones to your Sheet. 1 role was found already in your Sheet after a save JobBored could not confirm.");
+  assert.ok(w.logs.some((l) => l.includes("handed 1 row (0 added, 1 found after an unconfirmed save) from the finished search")), w.logs.join("\n"));
+  assertTokenOnlyInWorkerPost(w);
+  w.timer.stop();
+});
+
+test("r5: a done search with written and uncertain rows hands both over in one request; the log says how many of each", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW] };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1, "one append call");
+  assert.deepEqual(w.state.appended[0].rows, [...WRITTEN_ROWS, UNCERTAIN_ROW]);
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added 2 new ones to your Sheet. 1 more role was found already in your Sheet after a save JobBored could not confirm.");
+  assert.equal(w.posts().length, 1);
+  w.timer.stop();
+});
+
+test("r5: a row listed in both writtenRows and uncertainRows is posted once", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = {
+    state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS,
+    uncertainRows: [SAME_AS_WRITTEN, UNCERTAIN_ROW, { ...UNCERTAIN_ROW, link: "https://example.invalid/jobs/ops#again" }],
+  };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1);
+  const ids = w.state.appended[0].rows.map((/** @type {any} */ r) => appendIdentity(r.link));
+  assert.equal(new Set(ids).size, ids.length, "each role once");
+  assert.deepEqual(w.state.appended[0].rows, [...WRITTEN_ROWS, UNCERTAIN_ROW]);
+  assert.match(searchSaid(w), /added 2 new ones to your Sheet\. 1 more role was found already in your Sheet after a save JobBored could not confirm\.$/);
+  w.timer.stop();
+});
+
+test("r5: neither list (absent or empty uncertainRows) changes nothing", async () => {
+  for (const uncertainRows of [undefined, []]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { ...w.state.search.final, writtenRows: [], ...(uncertainRows ? { uncertainRows } : {}) };
+    w.timer.start();
+    await settle();
+    await w.advance(2 * SEARCH_POLL_MS);
+    await settle();
+    assert.equal(w.state.appended.length, 0, "nothing to hand over");
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+    assert.ok(!w.logs.some((l) => /unconfirmed/.test(l)));
+    w.timer.stop();
+  }
+  // Written rows only, uncertainRows empty: exactly the r4 hand-over.
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { ...w.state.search.final, writtenRows: WRITTEN_ROWS, uncertainRows: [] };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
+  w.timer.stop();
+});
+
+test("r5: a failed search with written and uncertain rows hands both over and says it stopped", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 2, message: EXPIRED, writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW] };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.deepEqual(w.state.appended[0].rows, [...WRITTEN_ROWS, UNCERTAIN_ROW]);
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped, and 1 more role was found already in your Sheet after a save JobBored could not confirm; JobBored is preparing them tonight.`);
+  w.timer.stop();
+});
+
+test("r5: a failed search with only uncertain rows reads as stopped and hands the row over", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 1, written: 0, message: EXPIRED, writtenRows: [], uncertainRows: [UNCERTAIN_ROW] };
+  w.state.appendStatus = 500;
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} 1 role was found already in your Sheet after a save JobBored could not confirm. The new roles will be prepared the next night, or after you open JobBored.`);
+  w.timer.stop();
+});
+
+test("r5: more than 200 rows across both lists go over in a second request, never past the route's limit", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  const written = Array.from({ length: 150 }, (_, i) => ({ ...WRITTEN_ROWS[0], link: `https://example.invalid/jobs/w-${i}` }));
+  const uncertain = Array.from({ length: 80 }, (_, i) => ({ ...UNCERTAIN_ROW, link: `https://example.invalid/jobs/u-${i}` }));
+  w.state.search.final = { state: "done", found: 230, written: 150, message: "Done.", writtenRows: written, uncertainRows: uncertain };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.deepEqual(w.state.appended.map((b) => b.rows.length), [200, 30]);
+  assert.match(searchSaid(w), /80 more roles were found already in your Sheet after a save JobBored could not confirm\.$/);
   w.timer.stop();
 });

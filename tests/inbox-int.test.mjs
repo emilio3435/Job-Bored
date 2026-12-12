@@ -125,7 +125,7 @@ async function mountApp({ skip = [], rows = [], helper = "up", config = {} } = {
   }
   env.flush();
   state.data = w.JobBoredApp.sheetsRead.parsePipelineCSV(fake.rows("Pipeline").map((r) => r.slice()));
-  env.fire(env.document, "jb:data:loaded", { detail: { generation: 1, rowCount: state.data.length } });
+  env.fire(env.document, "jb:data:loaded", { detail: { generation: 1, sheetId: "sheet-int", rowCount: state.data.length } });
   env.fire(env.document, "jb:pipeline:rendered");
   await settle(env);
   const q = (sel) => env.document.querySelector(sel);
