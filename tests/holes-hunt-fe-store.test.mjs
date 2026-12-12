@@ -306,6 +306,41 @@ test("HUNT-FE-STORE-7 (§0.9): the flush retries the sheet write for awaiting ru
   assert.equal(signedOut.calls.length, 0, "no token, no requests");
 });
 
+test("HUNT-FE-STORE-7b (C6): a page that is leaving does not hand the token to the next run's retry; a page that stays goes on", async () => {
+  const routes = {
+    "GET /runs?limit=100": json(200, {
+      ok: true,
+      runs: [
+        { runId: "run_a", status: "write_failed", awaitingSheetWrite: { leads: 4 } },
+        { runId: "run_b", status: "write_failed", awaitingSheetWrite: { leads: 2 } },
+      ],
+    }),
+    // A reload cancels the first write: the fetch rejects like an offline one.
+    "POST /runs/run_a/retry-write": () => new TypeError("Failed to fetch"),
+    "POST /runs/run_b/retry-write": json(200, { ok: true, run: { runId: "run_b", status: "completed" } }),
+  };
+  const before = globalThis.JobBoredPageLeaving;
+  try {
+    globalThis.JobBoredPageLeaving = { stillHere: () => Promise.resolve(false) };
+    const leaving = makeStore({ routes });
+    const report = await leaving.store.flushAwaitingSheetWrites();
+    const sent = leaving.calls.filter((c) => c.path.endsWith("/retry-write")).map((c) => c.path);
+    assert.deepEqual(sent, ["/runs/run_a/retry-write"], "nothing is sent after the cancelled write");
+    assert.deepEqual(report.flushed, []);
+
+    globalThis.JobBoredPageLeaving = { stillHere: () => Promise.resolve(true) };
+    const staying = makeStore({ routes });
+    const kept = await staying.store.flushAwaitingSheetWrites();
+    const all = staying.calls.filter((c) => c.path.endsWith("/retry-write")).map((c) => c.path);
+    assert.deepEqual(all, ["/runs/run_a/retry-write", "/runs/run_b/retry-write"], "a real failure does not stop the flush");
+    assert.deepEqual(kept.failed, ["run_a"]);
+    assert.deepEqual(kept.flushed, ["run_b"]);
+  } finally {
+    if (before === undefined) delete globalThis.JobBoredPageLeaving;
+    else globalThis.JobBoredPageLeaving = before;
+  }
+});
+
 test("HUNT-FE-STORE-8: a run counts as saved when a hunt came from it or shares its search key (INTERFACE-HUNTS §8)", async () => {
   const { store } = makeStore({ routes: ONLINE });
   await store.refresh();

@@ -67,6 +67,7 @@ const HELPER_USERS = [
   "discovery-drawer.js",
   "discovery-wizard-probes.js",
   "ingest-url-flow.js",
+  "hunts-store.js",
 ];
 
 function loadHelper() {
