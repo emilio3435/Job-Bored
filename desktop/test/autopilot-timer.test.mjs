@@ -14,7 +14,6 @@ import {
   CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
   appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
 } from "../autopilot-timer.mjs";
-import { postingRoleId } from "../../server/autopilot-plan.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz012345";
@@ -1243,12 +1242,16 @@ const UNCERTAIN_ROW = { ...WRITTEN_ROWS[0], title: "Ops Analyst", company: "Birc
 /** The first written row again, as the worker could list it in both lists (tracking parameter and trailing slash). */
 const SAME_AS_WRITTEN = { ...WRITTEN_ROWS[0], link: "https://example.invalid/jobs/growth/?utm_source=nightly" };
 
-test("r5: appendIdentity is the API's postingRoleId, so de-duplication uses the append route's identity", () => {
-  for (const link of [
-    "https://example.invalid/jobs/growth", "https://example.invalid/jobs/growth/?utm_source=nightly#top", "HTTPS://Example.invalid:443/a?b=1&ref=x",
-    "http://example.invalid:80/", "https://user:pw@example.invalid/x", "mailto:hr@example.invalid", "not a link", "", "  https://example.invalid/x  ",
-    "https://example.invalid/a b", 42, null, undefined,
-  ]) assert.equal(appendIdentity(link), postingRoleId(link), String(link));
+/* The app bundle does not ship server/ (nor its dependencies), so equality with the API's postingRoleId is checked
+   in tests/autopilot-append-identity.test.mjs; here, the identities themselves. */
+test("r5: appendIdentity normalizes a link as the append route does", () => {
+  for (const [link, id] of /** @type {Array<[unknown, string]>} */ ([
+    ["https://example.invalid/jobs/growth", "posting:https://example.invalid/jobs/growth"],
+    ["https://example.invalid/jobs/growth/?utm_source=nightly#top", "posting:https://example.invalid/jobs/growth"],
+    ["HTTPS://Example.invalid:443/a?b=1&ref=x", "posting:https://example.invalid/a?b=1"],
+    ["http://example.invalid:80/", "posting:http://example.invalid/"],
+    ["https://user:pw@example.invalid/x", ""], ["mailto:hr@example.invalid", ""], ["not a link", ""], ["", ""], [42, ""], [null, ""],
+  ])) assert.equal(appendIdentity(link), id, String(link));
 });
 
 test("r5: a done search with uncertain rows only hands them over before the prepare run, and the log counts them", async () => {
@@ -1296,7 +1299,7 @@ test("r5: a row listed in both writtenRows and uncertainRows is posted once", as
   await w.advance(2 * SEARCH_POLL_MS);
   await settle();
   assert.equal(w.state.appended.length, 1);
-  const ids = w.state.appended[0].rows.map((/** @type {any} */ r) => postingRoleId(r.link));
+  const ids = w.state.appended[0].rows.map((/** @type {any} */ r) => appendIdentity(r.link));
   assert.equal(new Set(ids).size, ids.length, "each role once");
   assert.deepEqual(w.state.appended[0].rows, [...WRITTEN_ROWS, UNCERTAIN_ROW]);
   assert.match(searchSaid(w), /added 2 new ones to your Sheet\. 1 more role was found already in your Sheet after a save JobBored could not confirm\.$/);
