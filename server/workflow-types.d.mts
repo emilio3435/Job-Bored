@@ -1,6 +1,6 @@
 export type JobKind = "research" | "draft" | "form" | "audit";
 export type JobStatus = "queued" | "running" | "complete" | "blocked" | "failed" | "superseded";
-export type ActionType = "transition" | "research" | "draft" | "applying" | "cancelApplying" | "retry" | "dismiss" | "decision" | "answers" | "approval" | "receipt" | "recorded";
+export type ActionType = "transition" | "prepare" | "research" | "draft" | "applying" | "cancelApplying" | "retry" | "dismiss" | "decision" | "answers" | "approval" | "receipt" | "recorded";
 export type RoleScope = { sheetId: string; roleId: string };
 export type RoleSnapshot = Record<string, string>;
 export type ApprovedPaths = { contentPath?: string; ledgerPath?: string; stylePath?: string; legacyVoicePath?: string };
@@ -17,7 +17,7 @@ export type ActionInput = {
   style?: string; template?: string; dossierVersion?: string; job?: JobKind; decision?: string; answers?: WorkflowAnswer[];
   grants?: string[]; version?: string; confirmationId?: string; confirmedAt?: string;
   destination?: string; files?: ReceiptFile[]; ownerConfirmed?: boolean; receiptId?: string;
-  basePacketVersion?: string; revision?: { resume?: { claimIds: string[] }; letter?: { paragraphs: string[] } };
+  basePacketVersion?: string; runId?: string; revision?: { resume?: { claimIds: string[] }; letter?: { paragraphs: string[] } };
 };
 export type WorkflowAction = RoleScope & {
   actionId: string; type: ActionType; snapshot: RoleSnapshot; from: string; to: string; input: ActionInput;
@@ -52,6 +52,8 @@ export type StoredRole = RoleScope & {
   snapshot: RoleSnapshot; stage: string; dossier: Dossier | null; packet: WorkflowPacket | null;
   packetHistory: WorkflowPacket[]; applying: ApplyingState | null; decision: string | null;
   receipt: WorkflowReceipt | null; jobs: Record<JobKind, WorkflowJob | null>;
+  /** Set by the unattended run; absent on roles saved before it existed. */
+  prepare?: { runId: string; at: string } | null;
   revision: number; createdAt: string; updatedAt: string;
 };
 export type OperationArgs = {

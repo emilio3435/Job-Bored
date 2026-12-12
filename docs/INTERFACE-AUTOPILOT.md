@@ -1,0 +1,73 @@
+# Local contracts: approvals inbox and unattended run
+
+Contracts `job-bored-inbox.v1` and `job-bored-autopilot.v1`. Local API only (`server/index.mjs`, loopback), mounted from inside `registerWorkflowApi` (`server/workflow-api.mjs`), so they exist only when `JOBBORED_WORKFLOW=1` and `JOBBORED_WORKFLOW_DIR` is an absolute folder.
+
+Built in slice W1-SRV-A of program autopilot-20261211. Drafting, checks and the PDF engine probe come in W1-SRV-B; the nightly timer in W1-S5.
+
+## Paths
+
+The routes live under `/api/workflow/` rather than `/api/inbox` and `/api/autopilot` (the W1 spec's names). The fixture preview (`JOBBORED_PREVIEW=1`) admits only `/api/workflow/*` plus a short read list, and `server/index.mjs` belongs to W3, so this keeps the preview journey working without a change there.
+
+| Route | Body or query | Answer |
+|---|---|---|
+| `GET /api/workflow/inbox?sheetId=` | | `{ contract: "job-bored-inbox.v1", generatedAt, sheetId, items: ServerItem[], run: { active, last } }` |
+| `POST /api/workflow/inbox/decisions` | `{ sheetId, itemId: "application:<roleId>", decision: "skipped" \| "restored" \| "approved", basis }` | `{ decision }`; `restored` deletes and answers `{ decision: null }`; `approved` needs `basis` (the packet version) |
+| `PUT /api/workflow/autopilot/candidates` | `{ sheetId, rows[] }`, at most 2,000 rows | `{ stored, receivedAt }` |
+| `POST /api/workflow/autopilot/runs` | `{ trigger: "nightly", slotKey: "night-YYYY-MM-DD" }` or `{ trigger: "manual", sheetId }` | `201 { run }` created, `200 { run }` existing, or `200 { skipped, reason }` |
+| `GET /api/workflow/autopilot/runs?limit=` | 1 to 50, default 7 | `{ runs: RunSummary[] }`, newest first |
+| `GET /api/workflow/autopilot/runs/:id` | | `{ run, roles[], events[] }` |
+| `POST /api/workflow/autopilot/runs/:id/stop` | | `{ run }`. Nothing more is queued; work already queued finishes |
+| `GET /api/workflow/autopilot/settings` | | `{ settings, defaults, bounds }` |
+| `PUT /api/workflow/autopilot/settings` | partial settings | `{ settings }`; out-of-range or unknown keys are 400, never clamped |
+| `GET /api/workflow/autopilot/health` | | `{ ok, contract: "job-bored-autopilot.v1", nightly, evidence: "ok" \| "missing", pdfEngine: "unchecked", drafting: false, candidatesAt }` |
+
+Errors use the workflow shape `{ error, code }` (plus the API's shared envelope). Every answer sets `Cache-Control: no-store`.
+
+`skipped` values: `off`, `older_night`, `no_rows`, `stale_rows` (older than 72 hours), `nothing_to_do`, `already_running`. A skipped request claims nothing.
+
+## Who may call
+
+- The API's shared checks run first: Host allowlist (DNS rebinding), the shared CORS policy, the token gate on a non-loopback listener, the rate limiter.
+- On top of those, these routes answer a browser page only when its `Origin` is `http(s)://localhost`, `127.0.0.1` or `[::1]` on any port. A configured remote origin, `*`, `null` or a malformed origin gets `403 { code: "origin_not_allowed" }` with no `Access-Control-Allow-Origin`. A request with no `Origin` (the Mac app's main process, curl) is not a page and is let in.
+- `trigger: "nightly"` is refused (`403 autopilot_nightly_refused`) whenever an `Origin` is present: only the app's timer claims a night. When `JOBBORED_AUTOPILOT_TOKEN` is set in the API's environment, the claim must also carry it in `X-JobBored-Autopilot-Token`. The desktop app (W3, `scripts/lib/runtime-env.mjs`) has to pass the same value to the API child and the timer for this to bind; until then the no-Origin rule is the only check.
+
+## Settings
+
+`{ nightly, hour, maxRoles, maxDrafts, fitThreshold, activeMinutes }`. Defaults (safe default S-1): `nightly: false`, `hour: 2`, `maxRoles: 8`, `maxDrafts: 5`, `fitThreshold: 7`, `activeMinutes: 30`. Ranges: hour 0-23, roles 1-20, drafts 0-10, fit 0-10, minutes 5-60. These are the owner's preferences for unattended work, shown in the page; they are not feature flags.
+
+## What a run does
+
+- Works only on rows the page last sent for one Sheet. It does not search, never writes to the Sheet, makes no paid model call, and sends only `prepare` (later also `draft` and `applying`) to the workflow. Approval, receipts and stage moves stay the owner's.
+- Qualifying rows: New or Researching, not dismissed, an `http(s)` employer link that is not a job board, Fit Score at or above the threshold, not skipped by the owner, not sent back to New after work, no hold or pass decision, no owner job running, not failed in two earlier runs at the same link, not refused by research for a reason only the owner can fix, not already researched.
+- Order: Researching first, then Fit Score, favorite, newest Date Found, role id. At most `maxRoles`, two in progress at once.
+- Action ids are `ap.<runId>.<first 16 hex of sha256(sheetId NUL roleId)>.prepare`. `runId` is the night key or `manual-<uuid>`.
+- Working time is counted in 5-second ticks, so sleep does not use it up.
+- Restart: a run in its own night (or a manual run under 24 hours old) resumes; an older one closes as `timed_out` ("The app closed before this finished."). Completed research is never repeated. Research the app was killed during is started again at most once more; after a second interruption it is failed with "JobBored closed twice while this was running."
+- A later run prepares a role again when its last read failed in a retryable way; after two failed runs at the same link it is left for the owner.
+
+Outcomes per role: `researched`, `needs_you`, `left_alone`, `not_reached`, `failed`. Each is also a plain-language line in the run log (`events`) and on stdout as `[autopilot] …`.
+
+## ServerItem
+
+```
+{
+  itemId: "application:" + roleId, roleId, title, company, url,
+  state: "working" | "ready" | "failed" | "approved" | "skipped",
+  phase: "working" | "researched" | "drafted" | "checked" | "blocked",
+  readiness: "application" | "documents" | null,     // only checked packets; never a researched role
+  problem: null | { code, message, step: "research" | "draft" | "check" | "evidence" | "files" },
+  origin: "overnight" | "you", runId, preparedAt,
+  fit: null | { backed, gaps, total },
+  packet: null | { version, edited, files: [{ id, kind, format, url }] },
+  handoff: null | { status, version, destination, requiredGrants, ownerDecisions },
+  approval: null | { version, approvedAt },
+  decision: null | { decision, basis, decidedAt },
+  intact
+}
+```
+
+A role is listed when it has documents or the run prepared it, its workflow stage is New or Researching, it has no receipt and no pass decision. Stale documents (older than the dossier or the approved evidence), changed files and unfinished checks are `failed`, never `ready`.
+
+## Storage
+
+`<JOBBORED_WORKFLOW_DIR>/autopilot.sqlite` (0600, WAL), next to `workflow.sqlite`, opened only by the API process that owns the workflow folder. Tables: `runs`, `run_roles`, `events`, `candidates`, `meta` (settings, latest Sheet, when rows arrived), `decisions`.

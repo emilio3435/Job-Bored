@@ -1,0 +1,195 @@
+import { timingSafeEqual } from "node:crypto";
+import { createAutopilot } from "./autopilot.mjs";
+import {
+  AUTOPILOT_CONTRACT, DEFAULT_SETTINGS, INBOX_CONTRACT, SETTING_BOUNDS, normalizeCandidates, normalizeSettings, validRoleId,
+} from "./autopilot-plan.mjs";
+import { createAutopilotStore } from "./autopilot-store.mjs";
+import { buildInboxItems } from "./inbox-model.mjs";
+import { normalizeWorkflowScope } from "./workflow-state.mjs";
+import { workflowError } from "./workflow-store.mjs";
+
+/** @typedef {import("express").Request} Request */
+/** @typedef {import("express").Response} Response */
+/** @typedef {import("./workflow-types.d.mts").WorkflowError} WorkflowError */
+/** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
+/**
+ * @typedef {import("./autopilot.mjs").RunService & {
+ *   verifyPacket: (sheetId: unknown, roleId: unknown) => Promise<boolean>,
+ *   evidenceVersion: (sheetId: unknown, roleId: unknown) => Promise<string | null>,
+ * }} InboxService
+ */
+
+/* Under /api/workflow so the fixture preview, which admits only that namespace, can run them too. */
+export const INBOX_PATH = "/api/workflow/inbox";
+export const AUTOPILOT_PATH = "/api/workflow/autopilot";
+const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const DECISIONS = new Set(["skipped", "restored", "approved"]);
+const TOKEN_HEADER = "x-jobbored-autopilot-token";
+
+/**
+ * These routes hold the owner's target list and can start work, so they answer only JobBored's own pages
+ * on this Mac. The shared CORS policy may admit a configured remote origin or "*"; this narrower rule
+ * still refuses them. A request with no Origin (the Mac app's timer, curl) is not a page.
+ * @param {unknown} origin
+ */
+export function privateOriginAllowed(origin) {
+  if (origin === undefined || origin === "") return true;
+  if (typeof origin !== "string") return false;
+  let url;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  return (url.protocol === "http:" || url.protocol === "https:") && LOOPBACK_HOSTNAMES.has(url.hostname) && url.origin === origin;
+}
+
+/** @param {string} provided @param {string} expected */
+function sameToken(provided, expected) {
+  const a = Buffer.from(provided);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** @param {unknown} value @param {number} max */
+const text = (value, max) => typeof value === "string" ? value.trim().slice(0, max) : "";
+
+/**
+ * Mount the inbox and the unattended run. Called by registerWorkflowApi once the workflow service exists,
+ * so every route inherits its rule: loopback host and an explicit state folder.
+ * @param {Pick<import("express").Application,"get"|"post"|"put">} app
+ * @param {{ env: NodeJS.ProcessEnv, service: InboxService, directory: string, clock?: () => Date, intervalMs?: number, tickMs?: number, log?: (line: string) => void }} options
+ */
+export function registerAutopilotApi(app, { env, service, directory, clock = () => new Date(), intervalMs, tickMs, log }) {
+  const store = createAutopilotStore(directory);
+  const autopilot = createAutopilot({ service, store, clock, intervalMs, tickMs, log });
+  const timerToken = text(env.JOBBORED_AUTOPILOT_TOKEN, 400);
+
+  /** @param {(req:Request,res:Response)=>unknown} handler @returns {import("express").RequestHandler} */
+  const route = (handler) => async (req, res, next) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (!privateOriginAllowed(req.get("origin"))) {
+      res.removeHeader("Access-Control-Allow-Origin");
+      res.status(403).json({ error: "Only JobBored on this Mac can open your approvals.", code: "origin_not_allowed" });
+      return;
+    }
+    try {
+      await handler(req, res);
+    } catch (error) {
+      const known = /** @type {WorkflowError | null} */ (error);
+      if (!known?.workflowError) return next(error);
+      res.status(known.status).json({ error: known.message, code: known.code });
+    }
+  };
+
+  /** @param {unknown} sheetId */
+  async function inbox(sheetId) {
+    const scope = normalizeWorkflowScope(sheetId);
+    const roles = /** @type {StoredRole[]} */ (service.list(scope.sheetId).filter(Boolean));
+    /** @type {Map<string, {intact:boolean, evidenceVersion:string|null}>} */
+    const checks = new Map();
+    for (const role of roles) {
+      if (!role.packet) continue;
+      const [intact, evidenceVersion] = await Promise.all([
+        service.verifyPacket(scope.sheetId, role.roleId),
+        service.evidenceVersion(scope.sheetId, role.roleId).catch(() => null),
+      ]);
+      checks.set(role.roleId, { intact, evidenceVersion });
+    }
+    const last = autopilot.list(1)[0] ?? null;
+    return {
+      contract: INBOX_CONTRACT, generatedAt: clock().toISOString(), sheetId: scope.sheetId,
+      items: buildInboxItems({ roles, decisions: store.decisions(scope.sheetId), checks }),
+      run: { active: autopilot.active(), last },
+    };
+  }
+
+  app.get(INBOX_PATH, route(async (req, res) => res.json(await inbox(req.query.sheetId))));
+
+  app.post(`${INBOX_PATH}/decisions`, route((req, res) => {
+    /** @type {Record<string, any>} */
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const { sheetId } = normalizeWorkflowScope(body.sheetId);
+    const itemId = typeof body.itemId === "string" ? body.itemId : "";
+    if (!itemId.startsWith("application:") || !validRoleId(itemId.slice("application:".length))) {
+      throw workflowError("inbox_bad_item", "Choose an application in the inbox.", 400);
+    }
+    const decision = typeof body.decision === "string" ? body.decision : "";
+    if (!DECISIONS.has(decision)) throw workflowError("inbox_bad_decision", "Choose skip, restore or use these documents.", 400);
+    const basis = text(body.basis, 180);
+    if (decision === "approved" && !basis) throw workflowError("inbox_bad_decision", "Name the documents you are using.", 400);
+    if (decision === "restored") {
+      store.deleteDecision(sheetId, itemId);
+      res.json({ decision: null });
+      return;
+    }
+    const saved = { sheetId, itemId, decision, basis, decidedAt: clock().toISOString() };
+    store.putDecision(saved);
+    res.json({ decision: saved });
+  }));
+
+  app.put(`${AUTOPILOT_PATH}/candidates`, route((req, res) => {
+    /** @type {Record<string, any>} */
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const { sheetId } = normalizeWorkflowScope(body.sheetId);
+    const rows = normalizeCandidates(body.rows);
+    const receivedAt = clock().toISOString();
+    store.replaceCandidates(sheetId, rows, receivedAt);
+    res.json({ stored: rows.length, receivedAt });
+  }));
+
+  app.post(`${AUTOPILOT_PATH}/runs`, route((req, res) => {
+    /** @type {Record<string, any>} */
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    /* Only the Mac app's timer claims a night. A page always sends an Origin, so it can start a manual run
+       and nothing else; when the app shares a token with this API, the timer must also show it. */
+    if (body.trigger === "nightly") {
+      if (req.get("origin")) throw workflowError("autopilot_nightly_refused", "Only the JobBored app starts the nightly run.", 403);
+      if (timerToken && !sameToken(String(req.get(TOKEN_HEADER) || ""), timerToken)) {
+        throw workflowError("autopilot_nightly_refused", "Only the JobBored app starts the nightly run.", 403);
+      }
+    }
+    const answer = autopilot.start(body);
+    res.status(answer.status).json(answer.body);
+  }));
+
+  app.get(`${AUTOPILOT_PATH}/runs`, route((req, res) => {
+    const limit = Number(req.query.limit ?? 7);
+    const bounded = Number.isInteger(limit) && limit >= 1 && limit <= 50 ? limit : 7;
+    res.json({ runs: autopilot.list(bounded) });
+  }));
+
+  app.get(`${AUTOPILOT_PATH}/runs/:id`, route((req, res) => res.json(autopilot.detail(String(req.params.id)))));
+
+  app.post(`${AUTOPILOT_PATH}/runs/:id/stop`, route((req, res) => res.json({ run: autopilot.stop(String(req.params.id)) })));
+
+  app.get(`${AUTOPILOT_PATH}/settings`, route((_req, res) => res.json({ settings: store.settings(), defaults: DEFAULT_SETTINGS, bounds: SETTING_BOUNDS })));
+
+  app.put(`${AUTOPILOT_PATH}/settings`, route((req, res) => {
+    const settings = normalizeSettings(req.body, store.settings());
+    store.saveSettings(settings);
+    res.json({ settings });
+  }));
+
+  app.get(`${AUTOPILOT_PATH}/health`, route(async (_req, res) => {
+    const sheetId = store.latestSheetId();
+    const evidence = await service.evidenceVersion(sheetId ?? "autopilot-health", "autopilot:health").catch(() => null);
+    res.json({
+      ok: true, contract: AUTOPILOT_CONTRACT, nightly: store.settings().nightly,
+      evidence: evidence ? "ok" : "missing",
+      /* The PDF engine is probed when drafting is built (W1-SRV-B); this run writes no documents yet. */
+      pdfEngine: "unchecked",
+      drafting: false,
+      candidatesAt: sheetId ? store.candidatesAt(sheetId) : null,
+    });
+  }));
+
+  return {
+    autopilot,
+    store,
+    close() {
+      autopilot.close();
+      store.close();
+    },
+  };
+}
