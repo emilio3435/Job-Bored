@@ -11,14 +11,15 @@
 //     (localDay below: a date-only "2026-12-05" is Dec 5 in every time zone;
 //     cells that are not dates are ignored). The window is the seven local
 //     dates ending today, inclusive, exactly the range the card prints.
-//     Without a row list, or when both figures are zero, nothing renders.
+//     Without a row list, or when both figures are zero (and no covered
+//     stage move, STEP F), nothing renders.
 //   - STEP A: a third figure, "moved to a screen or interview": distinct
 //     roles moved forward into phone screen or interviewing in this browser
 //     inside the same seven dates (jb-history.js movedInto). Shown only when
 //     the history covers the whole window (coversSince(local midnight of the
 //     first date)); otherwise the card stays at found and applied. Never
-//     called replies: a manual move is not a reply. Card and picture share
-//     model(stats()).
+//     called replies: a manual move is not a reply. The picture exports the
+//     model that painted the card (STEP F).
 //   - Shown only while the app is signed in (body.jb-authed, kept by
 //     app-bootstrap.js); emptied the moment that ends.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
@@ -143,7 +144,8 @@
   /** Card model, or null when found and applied are not both known. */
   function model(stats, nowMs) {
     if (!stats || !isCount(stats.discRecent) || !isCount(stats.appRecent)) return null;
-    if (stats.discRecent === 0 && stats.appRecent === 0) return null;
+    // STEP F: a covered week with stage moves still has something to show.
+    if (stats.discRecent === 0 && stats.appRecent === 0 && !(isCount(stats.moved) && stats.moved > 0)) return null;
     var w = weekWindow(nowMs);
     var items = [
       { id: "found", value: stats.discRecent, label: "found" },
@@ -229,7 +231,8 @@
 
   var save = safe(function (host) {
     if (!authed()) return;
-    var m = model(stats(), Date.now());
+    // STEP F: the picture is the card on screen, not a fresh recompute.
+    var m = host && host._jbRecapModel;
     if (!m) return;
     var card = host.querySelector(".jb-recap__card");
     var title = host.querySelector(".jb-recap__title");
@@ -286,6 +289,18 @@
     } catch (_) { return null; }
   }
 
+  /** STEP F: a write pinned to another Sheet (detail.sheetId) is not the open Sheet's. */
+  function foreign(e) {
+    try {
+      var d = e && e.detail;
+      var pinned = d && typeof d.sheetId === "string" ? d.sheetId.trim() : "";
+      if (!pinned) return false;
+      var api = root.JobBored;
+      var id = api && typeof api.getSheetId === "function" ? api.getSheetId() : "";
+      return pinned !== (typeof id === "string" ? id.trim() : "");
+    } catch (_) { return false; }
+  }
+
   function hostEl() {
     return doc && typeof doc.querySelector === "function" ? doc.querySelector('[data-jb-host="recap"]') : null;
   }
@@ -293,8 +308,10 @@
   var render = safe(function () {
     var host = hostEl();
     if (!host) return;
-    var markup = authed() ? html(model(stats(), Date.now())) : "";
+    var m = authed() ? model(stats(), Date.now()) : null;
+    var markup = html(m);
     if (host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
+    host._jbRecapModel = m;
     host.innerHTML = markup;
     host._jbToyMarkup = markup;
     if (!host._jbToyBound && typeof host.addEventListener === "function") {
@@ -317,14 +334,15 @@
   var clear = safe(function () {
     if (pending) { root.clearTimeout(pending); pending = null; }
     var host = hostEl();
-    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; }
+    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; host._jbRecapModel = null; }
   });
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
-    ["jb:data:loaded", "jb:pipeline:rendered", "jb:write:succeeded", "jb:themechange"].forEach(function (name) {
+    ["jb:data:loaded", "jb:pipeline:rendered", "jb:themechange"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
+    doc.addEventListener("jb:write:succeeded", function (e) { if (!foreign(e)) schedule(); });
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(safe(function () { if (authed()) render(); else clear(); }))
         .observe(doc.body, { attributes: true, attributeFilter: ["class"] });

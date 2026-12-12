@@ -10,12 +10,13 @@
          Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
     <script>
       (function () {
+        var t = null;
+        try { t = localStorage.getItem("jb-theme"); } catch (e) { t = null; /* storage blocked: follow the system */ }
+        if (t !== "paper" && t !== "night") t = "system";
         try {
-          var t = localStorage.getItem("jb-theme");
-          if (t !== "paper" && t !== "night") t = "system";
           var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.setAttribute("data-theme", "night");
-        } catch (e) { /* storage blocked: Paper */ }
+        } catch (e) { /* no matchMedia: Paper */ }
       })();
     </script>
     <script>

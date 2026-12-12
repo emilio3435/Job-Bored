@@ -11,7 +11,9 @@
 //     "pipeline:move" and detail.toStage (pipeline-transition-adapter.js
 //     settleSuccess, flowing-writes.js moveStage). Stage keys are the
 //     stage-registry ones: "phone-screen", "interviewing", "offer".
-//     Undo (detail.undo), same-stage and backward moves never show a card.
+//     Undo (detail.undo), same-stage and backward moves never show a card;
+//     an Undo naming the move the open card was shown for dismisses it.
+//     A move pinned to another Sheet (detail.sheetId) is ignored (STEP F).
 //   - The title never claims a "first". The sentence is built from what is
 //     visible now: the role, and how many roles in
 //     window.JobBored.getPipelineJobs() carry an appliedDate.
@@ -229,6 +231,7 @@
   var hideTimer = null;
   var liveTimer = null;
   var shownFor = null; // the Sheet id the open card belongs to
+  var shownMove = null; // the moveId the open card was shown for
   /** Remove the card (and its live region) and cancel every pending timer. */
   var dismiss = safe(function () {
     var host = hostEl();
@@ -236,6 +239,7 @@
     if (liveTimer) { root.clearTimeout(liveTimer); liveTimer = null; }
     if (clearTimer) { root.clearInterval(clearTimer); clearTimer = null; }
     shownFor = null;
+    shownMove = null;
     if (host) host.innerHTML = "";
   });
 
@@ -303,12 +307,20 @@
     if (!authed()) { dismiss(); return; }
     var id = sheetId();
     if (!id) return;
+    // STEP F: a late move pinned to another Sheet says nothing about this one.
+    var pinned = typeof detail.sheetId === "string" ? detail.sheetId.trim() : "";
+    if (pinned && pinned !== id) return;
     if (shownFor != null && shownFor !== id) dismiss();
+    // Undo of the move this card was shown for: the card is no longer true.
+    if (detail.undo && detail.undoOf && shownMove && String(detail.undoOf) === shownMove) { dismiss(); return; }
     var now = Date.now();
     var key = storeKey(id);
     var out = decide(readJson(key), detail, jobsNow(), now, root.JobBoredHistory || null);
     writeJson(key, out.state);
-    if (out.show) show(out.show);
+    if (out.show) {
+      show(out.show);
+      if (shownFor != null) shownMove = detail.moveId ? String(detail.moveId) : null;
+    }
   });
 
   /* Sign-out, account switch, session expiry or a different Sheet: nothing

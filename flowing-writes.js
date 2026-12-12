@@ -473,7 +473,7 @@
   // ---------------------------------------------------------------------------
 
   /* STEP A move contract (see jb-history.js): the Sheet, the role key
-     (sheets-writeback.js jobKeyOf) and the stage it left, read before any
+     (sheets-writeback.js historyKeyOf) and the stage it left, read before any
      await so a reload mid-write cannot change them. */
   function pinMove(jobKey) {
     var pin = { sheetId: "", roleKey: "", status: undefined };
@@ -483,7 +483,8 @@
       var jobs = jb && typeof jb.getPipelineJobs === "function" ? jb.getPipelineJobs() : null;
       var job = jobs && !isMissingKey(jobKey) ? jobs[Number(jobKey)] : null;
       var sw = window.JobBoredApp && window.JobBoredApp.sheetsWrite;
-      if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
+      if (job && sw && typeof sw.historyKeyOf === "function") pin.roleKey = String(sw.historyKeyOf(job) || "");
+      else if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
       if (job && job.status) pin.status = job.status;
     } catch (_) { /* not recorded */ }
     return pin;

@@ -886,6 +886,11 @@
         items[i].setAttribute("tabindex", i === wrapped ? "0" : "-1");
       }
       focusEl(items[wrapped]);
+      // STEP F: focus uses preventScroll; inside the height-limited phone
+      // sheet the focused row is scrolled into view explicitly.
+      if (sheet && typeof items[wrapped].scrollIntoView === "function") {
+        try { items[wrapped].scrollIntoView({ block: "nearest" }); } catch (_) { /* */ }
+      }
     }
 
     /* TR-07 / AX-02: the list used to paint inside the card, under the next

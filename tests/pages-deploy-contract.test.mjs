@@ -497,6 +497,18 @@ describe("ASSET-1: deployed HTML cannot reference stale browser JavaScript", () 
       );
     });
   });
+  it("STEP-F: an unquoted rel install link (rel=manifest, quoted href) is stamped and verified", () => {
+    withTempRoot((root) => {
+      writeFileSync(join(root, "m.webmanifest"), "{}\n");
+      const html = stampLocalAssetDigests('<link rel=manifest href="m.webmanifest">', root);
+      assert.match(html, /<link rel=manifest href="m\.webmanifest\?v=[0-9a-f]+">/, "the unquoted-rel manifest is stamped");
+      writeFileSync(join(root, "index.html"), '<link rel=manifest href="m.webmanifest">');
+      assert.ok(
+        verifySiteAssets(root).some((problem) => /m\.webmanifest: reference carries no content digest/.test(problem)),
+        "an unstamped unquoted-rel manifest is reported, not waved past",
+      );
+    });
+  });
   it("ASSET-1: an attribute value containing > neither truncates the tag nor invents a problem", () => {
     withTempRoot((root) => {
       writeFileSync(join(root, "a.js"), "window.a = 1;\n");

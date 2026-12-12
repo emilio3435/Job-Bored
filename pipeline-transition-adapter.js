@@ -230,7 +230,7 @@
   }
 
   /* STEP A: the move contract. Every confirmed move's event detail also
-     carries sheetId, roleKey (sheets-writeback.js jobKeyOf), canonical
+     carries sheetId, roleKey (sheets-writeback.js historyKeyOf), canonical
      fromStageKey / toStageKey, moveId and, on an Undo, undoOf
      (jb-history.js moveFields). Pinned before any await. */
   function pinFor(ref, jobKey) {
@@ -240,13 +240,15 @@
       else if (root.JobBored && typeof root.JobBored.getSheetId === "function") pin.sheetId = String(root.JobBored.getSheetId() || "");
     } catch (_) { /* no Sheet id: not recorded */ }
     try {
-      if (ref && ref.key) pin.roleKey = String(ref.key);
-      else {
-        var sw = sheetsWrite();
+      var sw = sheetsWrite();
+      var job = ref && ref.job;
+      if (!job) {
         var jobs = root.JobBored && typeof root.JobBored.getPipelineJobs === "function" ? root.JobBored.getPipelineJobs() : null;
-        var job = jobs && jobs[Number(jobKey)];
-        if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
+        job = jobs && jobs[Number(jobKey)];
       }
+      if (job && sw && typeof sw.historyKeyOf === "function") pin.roleKey = String(sw.historyKeyOf(job) || "");
+      else if (ref && ref.key) pin.roleKey = String(ref.key);
+      else if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
     } catch (_) { /* no role key: not recorded */ }
     return pin;
   }
@@ -255,8 +257,22 @@
     var h = root.JobBoredHistory;
     if (!h || typeof h.moveFields !== "function") return {};
     try {
-      return h.moveFields({ sheetId: pin && pin.sheetId, roleKey: pin && pin.roleKey, fromStage: from, toStage: to, undoOf: undoOf }) || {};
+      return h.moveFields({ sheetId: pin && pin.sheetId, roleKey: pin && pin.roleKey, rekeyFrom: pin && pin.rekeyFrom, fromStage: from, toStage: to, undoOf: undoOf }) || {};
     } catch (_) { return {}; }
+  }
+
+  /* STEP F: a successful write can give a link-less role its Workflow ID
+     ("manual:…"). The move is then recorded under that live identity, still
+     on the Sheet pinned before the write, and the history re-keys the role's
+     earlier entries from the old key. */
+  function promotedPin(pin, roleId) {
+    try {
+      var id = typeof roleId === "string" ? roleId : "";
+      if (!pin || !/^manual:/.test(id) || pin.roleKey === id) return pin;
+      var next = { sheetId: pin.sheetId, roleKey: id };
+      if (pin.roleKey) next.rekeyFrom = pin.roleKey;
+      return next;
+    } catch (_) { return pin; }
   }
 
   /** Where the job sits now: null when it is gone; the caller's key without a ref. */
@@ -392,7 +408,9 @@
     if (key != null && Object.prototype.hasOwnProperty.call(planned, "currentStatus")) {
       syncLocal(key, [{ column: "M", value: planned.currentStatus }]);
     }
-    var contract = contractFields(planned.pin, from, to);
+    var live = promotedPin(planned.pin, planned.roleId);
+    var contract = contractFields(live, from, to);
+    if (live && live !== planned.pin) planned.pin = { sheetId: live.sheetId, roleKey: live.roleKey };
     if (contract.moveId) planned.moveId = contract.moveId;
     dispatch(SUCCEEDED_EVENT, Object.assign({
       jobKey: key == null ? payload.jobKey : key,

@@ -313,9 +313,10 @@ describe("STEP-A dossier: The record shows the role's dated moves", () => {
     assert.deepEqual(model([]), model(undefined));
   });
 
-  it("A-D3 collectDeps reads forRole with jobKeyOf(rawJob)", () => {
+  it("A-D3 collectDeps reads forRole with historyKeyOf(rawJob)", () => {
     const src = read("role-case-model.js");
-    assert.match(src, /sw\.jobKeyOf\(rawJob\)/);
+    // STEP F (STEP-B2): the dossier reads under the history key.
+    assert.match(src, /sw\.historyKeyOf\(rawJob\)/);
     assert.match(src, /hist\.forRole\(roleKey\)/);
     assert.match(src, /stageMoves: stageMoves/);
   });

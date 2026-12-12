@@ -847,7 +847,7 @@
     try {
       var hist = root.JobBoredHistory;
       var sw = app.sheetsWrite;
-      var roleKey = rawJob && sw && typeof sw.jobKeyOf === "function" ? sw.jobKeyOf(rawJob) : "";
+      var roleKey = rawJob && sw && typeof sw.historyKeyOf === "function" ? sw.historyKeyOf(rawJob) : "";
       if (roleKey && hist && typeof hist.forRole === "function") stageMoves = hist.forRole(roleKey) || [];
     } catch (e) { stageMoves = []; warn("history forRole failed", e); }
     return {
