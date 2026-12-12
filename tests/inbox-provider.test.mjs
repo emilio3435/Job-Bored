@@ -239,6 +239,7 @@ function harness({ helper = "up", serverItems = null, controls = false } = {}) {
       auth.token = "";
       jobs = [];
       window.JobBoredInbox.clearPrivateState();
+      window.JobBoredApp.sheetsWrite.clearWriteIncidents();
     },
   };
 }
@@ -889,9 +890,119 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     assert.equal(h.inbox().getState().lastRun, undefined);
   });
 
+  const ROLE_TEXT = [/Growth Analyst/i, /Northwind/i, /Revenue Operations/i, /Cedar/i, /Data Lead/i, /Quiet Harbor/i,
+    /preview-growth-analyst/, /preview-cold-application/, /secret run line/i];
+  /** Every key this program writes in this browser: the inbox's own skips, and the Sheet-save incidents. */
+  const ownedStorage = (h) => Array.from({ length: h.storage.length }, (_, i) => h.storage.key(i))
+    .filter((k) => k.startsWith("jobBored:inbox:") || k.startsWith("jobBored:writeIncident:"))
+    .map((k) => k + "=" + h.storage.getItem(k)).join("\n");
+
+  /* WAVE6 section 3: sign out with everything loaded, then fire every refresh path. */
+  it("WAVE6: signed out with everything loaded, every refresh event and a late answer leave no role text on the page or in storage", async () => {
+    const h = harness({ controls: true });
+    h.auth.token = "signed-in-token";
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "Prepared Growth Analyst at Northwind Studio (secret run line)." };
+    h.net.runEvents = [{ at: "2026-12-11T08:00:00.000Z", message: "Chose Growth Analyst at Northwind Studio (secret run line)." }];
+    await h.load(addColdRow);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(h.item("application:"), "a card before sign-out");
+    const letGo = h.item("let-go:");
+    assert.ok(letGo, "a let-go item before sign-out");
+    assert.equal((await h.inbox().act(letGo.id, "skip")).ok, true, "a skip is stored for today");
+    assert.match(ownedStorage(h), /preview-cold-application/, "the skip holds the role's link before sign-out");
+    // A save that landed on the wrong row, as the writer keeps it.
+    h.storage.setItem("jobBored:writeIncident:v1", JSON.stringify([{ id: "wi-1", status: "open", sheetId: h.fixture.sheetId,
+      intended: { title: "Growth Analyst", company: "Northwind Studio" }, landed: { row: 3, title: "Revenue Operations Lead", company: "Cedar Relay" },
+      cells: [{ column: "O", wrote: "Call Friday" }] }]));
+    // The owner opens the run log.
+    h.slot.fire("click", { disabled: false, closest: () => ({ disabled: false, hasAttribute: (n) => n === "data-inbox-log-toggle", getAttribute: () => "" }) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.match(h.slot.innerHTML, /secret run line/, "the log and the run line show before sign-out");
+
+    // A fetch is on its way when the owner signs out.
+    let release;
+    h.net.holdInbox = new Promise((resolve) => { release = resolve; });
+    const late = h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.signOut();
+    const gets = h.net.inboxGets;
+    const runReads = h.net.runReads || 0;
+    for (const name of ["jb:inbox:changed", "jb:workflow:changed", "jb:data:loaded", "jb:write:succeeded"]) {
+      h.document.dispatchEvent(new CustomEvent(name, { detail: {} }));
+    }
+    h.net.holdInbox = null;
+    release();
+    await late;
+    await h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const state = h.inbox().getState();
+    assertInboxState(state);
+    const shown = JSON.stringify(state) + "\n" + h.slot.innerHTML;
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(shown, pattern, "the page shows no role text after sign-out");
+    assert.equal(state.lastRun, undefined, "no run summary");
+    const stored = ownedStorage(h);
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(stored, pattern, "storage this program writes holds no role text");
+    assert.equal(h.net.inboxGets, gets, "no inbox read while signed out");
+    assert.equal(h.net.runReads || 0, runReads, "no run read while signed out");
+    const after = h.events.slice(h.events.findIndex((e) => e.type === "jb:inbox:reset"));
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(JSON.stringify(after.map((e) => e.detail)), pattern, "no event after sign-out carries role text");
+  });
+
+  /* Sol round 2's reproduction: zero loaded jobs, the configured Sheet still set, then a workflow refresh. */
+  it("a jb:workflow:changed refresh after sign-out does not bring the run summary back, and run controls ask nothing", async () => {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready for your approval." };
+    await h.load();
+    assert.ok(h.inbox().getState().lastRun);
+    h.signOut();
+    const gets = h.net.inboxGets;
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await h.inbox().refresh();
+    assert.equal(h.inbox().getState().lastRun, undefined, "the private run summary stays gone");
+    assert.equal(h.inbox().getState().items.length, 0);
+    assert.equal(h.net.inboxGets, gets, "the configured Sheet id was not used for a read");
+    const runs = h.net.runs.length;
+    assert.equal((await h.inbox().runs.prepareNow()).ok, false);
+    assert.equal((await h.inbox().runs.getRunLog()).ok, false);
+    assert.equal((await h.inbox().runs.getSettings()).ok, false);
+    assert.equal(h.net.runs.length, runs, "no run started");
+    assert.equal(h.net.inboxGets, gets);
+    assert.equal(h.net.runReads || 0, 0);
+  });
+
+  it("an approval answered after sign-out is not cached or shown, and signing in again loads the inbox afresh", async () => {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    await h.load();
+    const id = h.item("application:").id;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.type === "approval") await gate; return null; };
+    const pending = h.inbox().act(id, "approve");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.signOut();
+    release();
+    await settles(pending, 15000, "the approval in flight");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(h.inbox().getState().items.length, 0, "nothing came back after sign-out");
+    // Signed in again: the next load shows the inbox, read fresh.
+    h.auth.token = "new-session-token";
+    h.net.actionReply = null;
+    const before = h.net.inboxGets;
+    await h.load();
+    assert.ok(h.net.inboxGets > before, "the new session reads the inbox again");
+    assert.ok(h.item("application:"), "and shows it");
+  });
+
   it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
     const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
     const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
     assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
+    assert.match(body, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
+    assert.ok(body.indexOf("clearSessionAuthState()") < body.indexOf("clearPrivateState()"),
+      "the token goes first, so nothing the inbox does on reset can read with it");
   });
 });

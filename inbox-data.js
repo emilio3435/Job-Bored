@@ -43,6 +43,7 @@
 
   var HELPER_DOWN = "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.";
   var HELPER_OFF = "Prepared applications show in the JobBored app on this Mac. Follow-ups and let-go still work here.";
+  var SIGNED_OUT = "Sign in to see what is ready.";
   var NOTHING_SENT = "Nothing is sent to the employer.";
   var APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
   var APPROVAL_PREFIX = "inbox-approve-";
@@ -67,6 +68,9 @@
      it belongs to the earlier session and is dropped. */
   var session = 0;
   var lastSheet = "";
+  /* Set by sign-out. The preview Sheet (role-workflow-fixture.js) needs no
+     Google token, so without this flag a signed-out preview would read again. */
+  var signedOut = false;
 
   /* ---------------- page modules, read at call time ---------------- */
 
@@ -90,7 +94,29 @@
     }
   }
 
+  /** Signed in to Google (the page holds a token), or the preview Sheet that
+   *  needs none and has not been signed out of. While signed out the inbox
+   *  reads nothing, keeps nothing and shows nothing (W1 B5). */
+  function signedIn() {
+    var app = root.JobBoredApp;
+    var host = app && app.core && app.core.host;
+    try {
+      if (host && typeof host.getAccessToken === "function" && host.getAccessToken()) return true;
+    } catch (_) {}
+    var fixture = root.JBRoleWorkflowFixture;
+    var preview = false;
+    try { preview = !!(fixture && typeof fixture.enabled === "function" && fixture.enabled()); } catch (_) {}
+    return preview && !signedOut;
+  }
+
+  function signedOutState() {
+    return { status: "unavailable", reason: SIGNED_OUT, applications: "unavailable", items: [] };
+  }
+
+  /* The configured Sheet id outlives a sign-out; it is not used for a read
+     until someone is signed in again. */
   function currentSheetId() {
+    if (!signedIn()) return "";
     var sw = sheetsWrite();
     try {
       if (sw && typeof sw.getWorkflowSheetId === "function") return String(sw.getWorkflowSheetId() || "");
@@ -560,6 +586,10 @@
   }
 
   function build() {
+    if (!signedIn()) {
+      publish(signedOutState());
+      return;
+    }
     var sid = currentSheetId();
     var nowMs = Date.now();
     var index = rowIndex();
@@ -677,6 +707,13 @@
 
   async function loadServer(sid) {
     var mine = session;
+    if (!signedIn()) {
+      server = null;
+      serverFor = "";
+      serverStatus = "unavailable";
+      serverReason = SIGNED_OUT;
+      return;
+    }
     var wf = workflow();
     if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
       server = null;
@@ -687,13 +724,13 @@
     }
     try {
       var answer = await api("GET", "/inbox?sheetId=" + encodeURIComponent(sid));
-      if (mine !== session || sid !== currentSheetId()) return;
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return;
       server = answer && Array.isArray(answer.items) ? answer : { items: [], run: null };
       serverFor = sid;
       serverStatus = "ok";
       serverReason = "";
     } catch (err) {
-      if (mine !== session || sid !== currentSheetId()) return;
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return;
       /* Keep nothing from another moment: a stale "ready" card is worse than none. */
       server = null;
       serverFor = sid;
@@ -713,6 +750,12 @@
     refreshing = (async function () {
       do {
         again = false;
+        /* Every refresh path (a Sheet load, jb:workflow:changed, the poll,
+           a tap) stops here while signed out (W1 B5). */
+        if (!signedIn()) {
+          publish(signedOutState());
+          return;
+        }
         var sid = currentSheetId();
         /* Another Sheet: nothing this page learned about the last one applies. */
         if (sid !== lastSheet) {
@@ -721,7 +764,7 @@
           mine = session;
         }
         await loadServer(sid);
-        if (mine !== session) return;
+        if (mine !== session || !signedIn()) return;
         build();
         await sendCandidates(sid);
       } while (again && mine === session);
@@ -757,13 +800,31 @@
   /** Sign-out (auth-session.js): the inbox keeps no card, run or log, and
    *  answers still on their way are dropped (W1 B5). */
   function clearPrivateState() {
+    signedOut = true;
     forget();
     refreshing = null;
     rowsLoaded = false;
     lastSheet = "";
     signature = "";
-    publish({ status: "unavailable", reason: "Sign in to see what is ready.", applications: "unavailable", items: [] });
+    serverReason = SIGNED_OUT;
+    forgetSkips();
+    publish(signedOutState());
     emit("jb:inbox:reset", {});
+  }
+
+  /* Today's skips name roles (their link, or Title and Company); a signed-out
+     browser keeps none. */
+  function forgetSkips() {
+    var store = root.localStorage;
+    if (!store) return;
+    try {
+      var keys = [];
+      for (var i = 0; i < store.length; i++) {
+        var key = store.key(i);
+        if (key && key.indexOf(SKIP_PREFIX) === 0) keys.push(key);
+      }
+      keys.forEach(function (key) { store.removeItem(key); });
+    } catch (_) {}
   }
 
   function schedulePoll() {
@@ -800,7 +861,7 @@
   }
 
   async function sendCandidates(sid, force) {
-    if (!sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
+    if (!signedIn() || !sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
     var rows = candidateRows();
     var sig = sid + "\n" + JSON.stringify(rows);
     if (!force && sig === candidatesSent) return { ok: true };
@@ -823,6 +884,7 @@
   }
 
   function act(itemId, verb, payload) {
+    if (!signedIn()) return Promise.resolve(fail(SIGNED_OUT));
     var item = findItem(String(itemId || ""));
     if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
     /* A repeated tap on something already done gets the same answer, even
@@ -837,12 +899,18 @@
         ? flight.promise
         : Promise.resolve(fail("Still saving the last change for this role."));
     }
+    var mine = session;
     var promise = perform(item, verb, payload || {})
       .catch(function (err) {
         try { console.warn("[JobBoredInbox] " + verb + " failed", err); } catch (_) {}
         return fail("That did not save. Nothing changed.");
       })
       .then(function (result) {
+        if (mine !== session) {
+          /* Answered after a sign-out or a Sheet change: remember nothing of it. */
+          Array.from(settled.keys()).forEach(function (k) { if (k.indexOf(item.id + ":") === 0) settled.delete(k); });
+          return fail("You signed out or changed Sheets before this finished. Check the role in your Sheet.");
+        }
         flights.delete(key);
         return result;
       });
@@ -1148,6 +1216,7 @@
   /* ---------------- run controls (drawn by inbox-controls.js) ---------------- */
 
   async function prepareNow() {
+    if (!signedIn()) return fail(SIGNED_OUT);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     try {
@@ -1166,6 +1235,7 @@
   async function getRunLog(runId) {
     /* Only this Sheet's log, and only for this session (W1 B5). */
     var mine = session;
+    if (!signedIn()) return fail(SIGNED_OUT);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     var scope = "sheetId=" + encodeURIComponent(sid);
@@ -1177,7 +1247,7 @@
         if (!last) return mine === session ? { ok: true, run: null, events: [] } : fail("Signed out.");
         answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id) + "?" + scope);
       }
-      if (mine !== session || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
       return { ok: true, run: answer.run, roles: answer.roles || [], events: answer.events || [] };
     } catch (err) {
       return fail(err.message);
@@ -1185,6 +1255,7 @@
   }
 
   async function getSettings() {
+    if (!signedIn()) return fail(SIGNED_OUT);
     try {
       var answer = await api("GET", "/autopilot/settings");
       return { ok: true, settings: answer.settings };
@@ -1194,6 +1265,7 @@
   }
 
   async function setNightly(on) {
+    if (!signedIn()) return fail(SIGNED_OUT);
     try {
       var answer = await api("PUT", "/autopilot/settings", { nightly: !!on });
       emit(EVENT, { status: state.status, count: state.items.length, settings: true });
@@ -1229,8 +1301,11 @@
     clearPrivateState: clearPrivateState,
     /* Not part of the card contract: what inbox-controls.js needs. */
     runs: {
-      available: function () { return serverStatus === "ok"; },
-      unavailableReason: function () { return serverStatus === "ok" ? "" : serverReason || HELPER_DOWN; },
+      available: function () { return signedIn() && serverStatus === "ok"; },
+      unavailableReason: function () {
+        if (!signedIn()) return SIGNED_OUT;
+        return serverStatus === "ok" ? "" : serverReason || HELPER_DOWN;
+      },
       prepareNow: prepareNow,
       getRunLog: getRunLog,
       getSettings: getSettings,

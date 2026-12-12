@@ -849,6 +849,14 @@ function dismissWriteIncident(id) {
   return !!settleWriteIncident(id, "dismissed");
 }
 
+/** Sign-out (auth-session.js endSessionLocally): an incident names roles and
+ *  the values written to them, so a signed-out browser keeps none (W1 B5). */
+function clearWriteIncidents() {
+  try {
+    incidentStorage().removeItem(WRITE_INCIDENT_KEY);
+  } catch (_) {}
+}
+
 /** The owner's "Put back": write the values the row held before the save
  *  onto the role the save landed on. A cell is restored only while it still
  *  holds what the save wrote; a cell changed since then keeps the newer value,
@@ -2689,6 +2697,7 @@ async function updateJobResponseFlag(dataIndex, value) {
     listWriteIncidents,
     putBackWriteIncident,
     dismissWriteIncident,
+    clearWriteIncidents,
     todayStr,
     futureDateStr,
     getStatusSideEffects,

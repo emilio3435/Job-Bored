@@ -1495,6 +1495,12 @@ function endSessionLocally(message) {
   } catch (e) {
     /* best effort: the inbox may not be on this page */
   }
+  // W1 B5: a save that landed on the wrong row is kept with both roles' names and values.
+  try {
+    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
+  } catch (e) {
+    /* best effort: the writer may not be on this page */
+  }
   // R-1: the hidden legacy brief still holds role titles and companies.
   try {
     window.JobBoredApp?.brief?.clear?.();
