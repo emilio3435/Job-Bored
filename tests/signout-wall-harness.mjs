@@ -92,9 +92,22 @@ function makeGoogleSheets() {
   vm.createContext(ctx);
   vm.runInContext(source("role-workflow-fixture.js"), ctx, { filename: "role-workflow-fixture.js" });
   const fixture = ctx.JBRoleWorkflowFixture;
+  const key = "jobBored:fixtureSheet:" + fixture.sheetId;
   return {
     fixture,
     rows: () => fixture.rows("Pipeline"),
+    /** The owner edits the Sheet in Google's own tab (sorts it, types in it). */
+    async edit(change) {
+      if (!storage.getItem(key)) {
+        // The fixture keeps its starting Sheet in memory until the first write.
+        await fixture.fetch(`https://sheets.googleapis.com/v4/spreadsheets/${fixture.sheetId}/values/Pipeline!X1`, {
+          method: "PUT", body: JSON.stringify({ values: [["Approval Status"]] }),
+        });
+      }
+      const state = JSON.parse(storage.getItem(key));
+      change(state.tabs.Pipeline);
+      storage.setItem(key, JSON.stringify(state));
+    },
     /** A Sheets API request for SHEET_ID, answered as Google would. */
     fetch(url, options) {
       const parsed = new URL(url);

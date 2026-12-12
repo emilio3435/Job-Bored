@@ -238,6 +238,8 @@ function harness({ helper = "up", serverItems = null, controls = false } = {}) {
     signOut() {
       auth.token = "";
       jobs = [];
+      window.JobBoredApp.sheetsWrite.endWorkflowSession();
+      window.JBRoleWorkflow.endSession();
       window.JobBoredInbox.clearPrivateState();
       window.JobBoredApp.sheetsWrite.clearWriteIncidents();
     },

@@ -35,6 +35,9 @@
      needs no Google token, so without it a signed-out preview would still
      have a workflow Sheet. A real sign-in brings a token, which reopens. */
   let previewEnded = false;
+  /* Bumped by sign-out. A write pins it with its Sheet; an answer that lands
+     after the session it started in ended keeps no role text (W1 B5). */
+  let sessionEpoch = 0;
 
   function workflowSessionOpen() {
     try {
@@ -53,6 +56,11 @@
 
   function endWorkflowSession() {
     previewEnded = true;
+    sessionEpoch += 1;
+  }
+
+  function endedSession(target) {
+    return !!target && target.session != null && target.session !== sessionEpoch;
   }
 
   function fetchSheets(url, options) {
@@ -102,6 +110,7 @@ function targetForJob(job) {
     // The spreadsheet this write is for, pinned before any await: every
     // request of the write, its 401 retry and its rollback go here.
     sid: sheetId(),
+    session: sessionEpoch,
     key: jobKeyOf(job),
     row: job._rawIndex + 2,
     roleId: job._workflowRoleId || "",
@@ -416,6 +425,10 @@ function describeLanded(landed) {
 }
 
 function incidentMessage(incident) {
+  if (incident.ended) {
+    return `A save started before you signed out landed on row ${incident.landed.row} of your Sheet, ` +
+      "not on the role it was for. Open the Sheet to check that row.";
+  }
   const meant = [incident.intended.company, incident.intended.title].filter(Boolean).join(", ") || "this role";
   const cells = incident.cells
     .map((c) => `${COLUMN_NAMES[c.column] || "column " + c.column} set to “${c.wrote}”`)
@@ -444,6 +457,19 @@ function priorCellsFor(landedCells, rowsBefore) {
  *  owner, and leave any repair to his tap. `rowsBefore` is the tab as the
  *  save's own check read it, just before the write. */
 function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRow, rowsBefore) {
+  /* The save started in a session that has ended (signed out, maybe in as
+     someone else): the owner still hears which row changed, but nothing
+     names a role, nothing is kept and no event carries it. */
+  if (endedSession(entry.target)) {
+    const ended = {
+      id: "wi-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
+      ended: true, sheetId: sid, landed: { row: landedRow || entry.target.found.row },
+      columns: Object.keys(entry.set), canPutBack: false, status: "open",
+    };
+    console.error("[JobBored] A save from an ended session landed on another row", { row: ended.landed.row, columns: ended.columns });
+    host().showToast(incidentMessage(ended), "error", true);
+    return ended;
+  }
   const cells = landedCells || [];
   const other = cells.length ? loadedJobFor(cells) : null;
   const prior = priorCellsFor(cells, rowsBefore);
@@ -1588,7 +1614,7 @@ async function applyWorkflowTransition(payload, ref, rollback) {
   }
   const key = wf.roleIdFor(ref.job) || ref.key;
   return wf.withLock(ref.sid + ":" + key, async () => {
-    if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
+    if (ref.sid !== sheetId() || endedSession(ref)) return workflowFailure("stale_role", "The active Sheet changed.");
     if (wf.statusFor(ref.job).uncertain) {
       return workflowFailure("write_uncertain", "JobBored is still checking the previous Sheet write for this role.");
     }
@@ -1623,7 +1649,7 @@ async function applyWorkflowTransition(payload, ref, rollback) {
     if (changed && (payload.receiptId || from === "Researching" || to === "Researching" ||
         wf.getRole(ctx.job) || wf.statusFor(ctx.job).queued)) {
       const gridId = await workflowGridId(ref.sid);
-      if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
+      if (ref.sid !== sheetId() || endedSession(ref)) return workflowFailure("stale_role", "The active Sheet changed.");
       const role = wf.snapshot({ ...ctx.job, title: ctx.found.cells[1], company: ctx.found.cells[2],
         location: ctx.found.cells[3], link: ctx.found.cells[4], source: ctx.found.cells[5], salary: ctx.found.cells[6] }, to);
       const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "transition", role, {
@@ -1990,7 +2016,7 @@ async function persistWorkflowDismiss(wf, ref, at) {
         userEnteredValue: { stringValue: String(value || "") },
       })) }], fields: "userEnteredValue" } });
     }
-    if (ref.sid !== sheetId()) return false;
+    if (ref.sid !== sheetId() || endedSession(ref)) return false;
     const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "dismiss", wf.snapshot(ctx.job, "Dismissed"), {
       from, to: "Dismissed",
     });
@@ -2136,7 +2162,7 @@ async function restoreJob(stableKey) {
 function recordWorkflowRestore(target) {
   const wf = activeWorkflow();
   const cells = target.found?.cells;
-  if (!wf || !cells?.[W_INDEX] || target.sid !== sheetId()) return;
+  if (!wf || !cells?.[W_INDEX] || target.sid !== sheetId() || endedSession(target)) return;
   const job = liveJob(target) || target.job;
   const stage = wf.stageOf(cells[12]);
   const roleId = wf.roleIdFor(job);

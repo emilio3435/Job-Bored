@@ -1490,10 +1490,12 @@ function endSessionLocally(message) {
   }
   // W1 B5: the workflow has no Sheet while signed out, so its poll reads
   // nothing and fires nothing; the roles it read and its answers still on
-  // the way belong to the ended session.
+  // the way belong to the ended session. Its queued actions hold role titles
+  // and are dropped: nothing queued in this session is sent in a later one.
+  let droppedActions = 0;
   try {
     window.JobBoredApp?.sheetsWrite?.endWorkflowSession?.();
-    window.JBRoleWorkflow?.endSession?.();
+    droppedActions = Number(window.JBRoleWorkflow?.endSession?.()) || 0;
   } catch (e) {
     /* best effort: the workflow may not be on this page */
   }
@@ -1522,6 +1524,14 @@ function endSessionLocally(message) {
     /* render may no-op if the dashboard is hidden — safe to ignore */
   }
   showToast(message, "info");
+  if (droppedActions > 0) {
+    showToast(
+      droppedActions === 1
+        ? "An unsaved action was dropped at sign-out and will not be sent."
+        : `${droppedActions} unsaved actions were dropped at sign-out and will not be sent.`,
+      "warning",
+    );
+  }
   host().maybeSyncSettingsModalModeAfterAuth();
   if (sheetId()) {
     host().setInitialSheetAccessResolved(false);

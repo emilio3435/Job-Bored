@@ -136,3 +136,206 @@ describe("autopilot-w1-train-B5 residual A · no workflow read or event while si
     assert.deepEqual(roleTextIn(h.pageText()), [], "no role text on the page for account B");
   });
 });
+
+/* ------------------------------------------------------------------ */
+
+const GROWTH = "https://example.invalid/jobs/preview-growth-analyst";
+const CEDAR = "https://example.invalid/jobs/preview-revenue-operations";
+const OUTBOX = "jobBored:workflowAction:v1:";
+
+const indexOf = (h, link) => h.jobs().findIndex((job) => job.link === link);
+const outboxKeys = (h) => h.localStorage.entries().map(([k]) => k).filter((k) => k.startsWith(OUTBOX));
+/** Every stored value that names one of account A's roles. */
+const storedRoleText = (h) => h.stored().filter(([, v]) => roleTextIn(v).length).map(([k]) => k);
+const dropLine = (h) => h.shown.filter((line) => /dropped/i.test(line));
+
+/** A stage move through the real transition adapter, as a board drag does it. */
+function stageMove(h, link, fromStage, toStage) {
+  return h.adapter().move({ jobKey: indexOf(h, link), fromStage, toStage, source: "test" });
+}
+
+describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session is posted in a later one", () => {
+  it("Sol round 2: a queued stage move (the role's title in its snapshot) is gone after sign-out and never posted next session", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.net.helper = "down";
+    const moved = await stageMove(h, GROWTH, "New", "Researching");
+    assert.equal(moved.ok, true, "the Sheet took the move");
+    await h.settle();
+    assert.equal(h.outbox().length, 1, "the helper is down, so the move waits in the outbox");
+    assert.equal(h.outbox()[0].action.role.title, "Growth Analyst", "with the role's title");
+
+    h.signOut();
+    await h.settle();
+    assert.deepEqual(outboxKeys(h), [], "sign-out drops the queued move");
+    assert.deepEqual(storedRoleText(h), [], "no stored value names a role");
+    assert.equal(dropLine(h).length, 1, "one plain line says an unsaved action was dropped");
+
+    h.net.helper = "up";
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted, [], "the ended session's move is never posted");
+  });
+
+  it("no line about dropped actions when nothing was queued", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.signOut();
+    await h.settle();
+    assert.deepEqual(dropLine(h), []);
+    assert.ok(h.shown.includes("Signed out"));
+  });
+
+  it("a move whose Sheet write is on its way at sign-out is not queued when the write lands", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    const held = gate();
+    h.net.holdSheetWrites = held.promise;
+    const moving = stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    assert.equal(h.outbox().length, 1, "the move is recorded before its Sheet write");
+    h.signOut();
+    await h.settle();
+    assert.deepEqual(outboxKeys(h), []);
+    held.open();
+    h.net.holdSheetWrites = null;
+    await moving;
+    await h.settle();
+    assert.deepEqual(outboxKeys(h), [], "the late write does not put the move back");
+    assert.deepEqual(storedRoleText(h), [], "nor any role text");
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted.filter((p) => p.type === "transition"), [], "and the next session posts nothing of it");
+  });
+
+  it("two moves in flight: sign-out while the first is being posted; the second is never posted", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.net.helper = "down";
+    await stageMove(h, GROWTH, "New", "Researching");
+    await stageMove(h, CEDAR, "New", "Researching");
+    await h.settle();
+    assert.equal(h.outbox().length, 2);
+    h.net.helper = "up";
+    const held = gate();
+    h.net.hold["POST /actions"] = held.promise;
+    void h.tickPoll();
+    await h.settle();
+    h.signOut();
+    await h.settle();
+    held.open();
+    delete h.net.hold["POST /actions"];
+    await h.settle();
+    assert.equal(h.net.posted.length, 1, "only the action already on its way reached the helper");
+    assert.deepEqual(outboxKeys(h), []);
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.equal(h.net.posted.length, 1, "nothing more after signing in again");
+  });
+
+  it("the reverse order: the helper refuses the first move after sign-out; no failure is stored", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.net.helper = "down";
+    await stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    h.net.helper = "up";
+    const held = gate();
+    h.net.hold["POST /actions"] = held.promise;
+    h.net.refuse["POST /actions"] = 409;
+    void h.tickPoll();
+    await h.settle();
+    h.signOut();
+    await h.settle();
+    held.open();
+    await h.settle();
+    assert.deepEqual(outboxKeys(h), [], "a refusal after sign-out writes no failed entry back");
+    assert.deepEqual(storedRoleText(h), []);
+  });
+
+  it("an Applying tap waiting on its Researching check at sign-out queues nothing when the check answers", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    const held = gate();
+    h.net.holdSheets = held.promise;
+    const tap = stageMove(h, MARKET, "Researching", "Applying");
+    await h.settle();
+    h.signOut();
+    await h.settle();
+    held.open();
+    h.net.holdSheets = null;
+    const result = await tap;
+    await h.settle();
+    assert.equal(result.ok, false, "the tap did not go through");
+    assert.deepEqual(outboxKeys(h), [], "nothing was queued after sign-out");
+    assert.deepEqual(storedRoleText(h), []);
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted, [], "and nothing is posted in the next session");
+  });
+
+  it("a stage move that lands on another row after sign-out keeps no incident naming either role", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    const held = gate();
+    h.net.holdSheetWrites = held.promise;
+    const moving = stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    // The owner sorts the Sheet in Google meanwhile: the move's row now holds another role.
+    await h.google.edit((rows) => { [rows[1], rows[2]] = [rows[2], rows[1]]; });
+    const mark = h.shown.length;
+    const events = h.events.length;
+    h.signOut();
+    await h.settle();
+    held.open();
+    h.net.holdSheetWrites = null;
+    const result = await moving;
+    await h.settle();
+    assert.equal(result.code, "wrong_row");
+    assert.deepEqual(storedRoleText(h), [], "no incident with role names is stored after sign-out");
+    assert.equal(h.localStorage.getItem("jobBored:writeIncident:v1"), null);
+    const said = h.shown.slice(mark).join("\n");
+    assert.deepEqual(roleTextIn(said), [], "what the owner reads names no role");
+    assert.match(said, /landed on row 2 of your Sheet/, "but says which row changed");
+    /* The adapter's failure event keeps its roleId (the posting link) so the page that started the move can
+       free that card (WAVE6 operation ids); its words name no role, and nothing is drawn from it signed out. */
+    const late = h.events.slice(events).map((e) => (e.type === "jb:write:failed" ? { ...e.detail, roleId: undefined } : e.detail));
+    assert.deepEqual(roleTextIn(JSON.stringify(late)), [], "no event's words carry role text");
+    assert.deepEqual(outboxKeys(h), []);
+  });
+
+  it("the same wrong-row write while still signed in keeps its incident as before (owner's evidence)", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    const held = gate();
+    h.net.holdSheetWrites = held.promise;
+    const moving = stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    await h.google.edit((rows) => { [rows[1], rows[2]] = [rows[2], rows[1]]; });
+    held.open();
+    h.net.holdSheetWrites = null;
+    const result = await moving;
+    assert.equal(result.code, "wrong_row");
+    const kept = JSON.parse(h.localStorage.getItem("jobBored:writeIncident:v1"));
+    assert.equal(kept.length, 1);
+    assert.equal(kept[0].intended.title, "Growth Analyst", "signed in, the incident names both roles");
+    h.signOut();
+    await h.settle();
+    assert.equal(h.localStorage.getItem("jobBored:writeIncident:v1"), null, "and sign-out removes it");
+  });
+
+  it("a move on a second tab's queue is dropped by this tab's sign-out too (one browser storage)", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    // Another tab of this browser queued a move on the same Sheet.
+    h.localStorage.setItem(OUTBOX + "other-tab-1", JSON.stringify({
+      action: { actionId: "other-tab-1", sheetId: SHEET_ID, roleId: h.roleOf(CEDAR), type: "transition",
+        role: { title: "Revenue Operations Lead", company: "Cedar Relay" }, to: "Researching" },
+      status: "ready", createdAt: Date.now(),
+    }));
+    h.signOut();
+    await h.settle();
+    assert.deepEqual(outboxKeys(h), []);
+    assert.equal(dropLine(h).length, 1);
+  });
+});
