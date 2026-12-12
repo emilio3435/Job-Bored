@@ -15,6 +15,7 @@ const LIMITED_ROUTES = [
   ["POST", /^\/profile\/from-resume$/],
   ["POST", /^\/api\/llm-config\/judge-test$/],
   ["POST", /^\/api\/llm-config\/judge-models$/],
+  ["POST", /^\/health\/probe$/],
   [
     "POST",
     /^\/api\/applications\/[^/]+\/(?:request|repair|regenerate|scrape-job-description|edits|edits\/manual|edits\/[^/]+\/accept|versions\/[^/]+\/restore|runs\/[^/]+\/rescore)$/,

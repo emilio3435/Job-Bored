@@ -1,5 +1,6 @@
 /**
- * HOLES HOST: GET /health?deep=1, the readiness half of /health.
+ * HOLES HOST: GET /health?deep=1, the readiness half of /health, and POST /health/probe, the one hosted
+ * route that launches the PDF browser.
  *
  * The materials modules read ../schemas, ../templates/materials and
  * ../vendor/fonts at request time, so an image without them boots, answers
@@ -14,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { getLogoResolverScript, logoResolverGate } from "./brand-logos.mjs";
 import { lastPdfProbe, probePdfBrowser } from "./materials-pdf.mjs";
 import { materialsFontFaces } from "./materials-render.mjs";
+import { createProbeGate, PROBE_REUSE_MS } from "./probe-gate.mjs";
 import { listFamilies } from "./materials-templates.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -96,39 +98,32 @@ export function checkFonts(faces = materialsFontFaces, dir = FONTS_DIR) {
   return { ok: true, faces: list.length };
 }
 
-/* A launch costs a second of CPU, so one verdict serves five minutes and
- * concurrent callers share it. */
-const PLAYWRIGHT_TTL_MS = 5 * 60_000;
-/** @type {{ at: number, verdict: Promise<Check> } | null} */
-let playwrightVerdict = null;
+/* Process-wide, so concurrent POST /health/probe callers share one launch and a fresh answer. */
+const pdfProbeGate = createProbeGate({ probe: () => probePdfBrowser({ timeoutMs: 15_000 }) });
 
 /**
  * Optional: without a browser, renders keep their HTML and skip the PDF.
- * `active: false` reports the last launch check in this process and launches nothing; only a caller
- * that showed the API token may launch one (W1 B1).
- * @param {{ probe?: () => Promise<{ ok: boolean, detail?: string }>, env?: NodeJS.ProcessEnv, now?: () => number, active?: boolean, read?: typeof lastPdfProbe }} [options]
+ * `active: false` (every GET) reports the last launch check in this process and launches nothing.
+ * `active: true` (POST /health/probe, behind the API token) launches one through the shared gate: one at
+ * a time, and an answer less than 30 seconds old is reused (W1 B1).
+ * @param {{ env?: NodeJS.ProcessEnv, active?: boolean, gate?: { run: (options?: { reuseMs?: number }) => Promise<unknown> }, read?: typeof lastPdfProbe }} [options]
  * @returns {Promise<Check>}
  */
-export function checkPlaywright({
-  probe = () => probePdfBrowser({ timeoutMs: 15_000 }),
+export async function checkPlaywright({
   env = process.env,
-  now = Date.now,
-  active = true,
+  active = false,
+  gate = pdfProbeGate,
   read = lastPdfProbe,
 } = {}) {
   const browser = String(env.JOBBORED_CHROMIUM_PATH || "").trim() ? "system" : "playwright";
-  if (!active) {
-    const last = read();
-    if (!last) return Promise.resolve({ ok: false, state: "unchecked", browser, detail: "not checked yet" });
-    return Promise.resolve({
-      ok: last.ok, state: "checked", browser, checkedAt: new Date(last.at).toISOString(),
-      ...(last.detail ? { detail: last.detail } : {}),
-    });
-  }
-  if (!playwrightVerdict || now() - playwrightVerdict.at > PLAYWRIGHT_TTL_MS) {
-    playwrightVerdict = { at: now(), verdict: probe().then((result) => ({ ...result, state: "checked", browser })) };
-  }
-  return playwrightVerdict.verdict;
+  // A probe that throws records nothing; the answer below then says so instead of failing the route.
+  if (active) await gate.run({ reuseMs: PROBE_REUSE_MS }).catch(() => {});
+  const last = read();
+  if (!last) return { ok: false, state: "unchecked", browser, detail: "not checked yet" };
+  return {
+    ok: last.ok, state: "checked", browser, checkedAt: new Date(last.at).toISOString(),
+    ...(last.detail ? { detail: last.detail } : {}),
+  };
 }
 
 /** @type {boolean | null} */
@@ -159,7 +154,8 @@ export function checkLogoResolver({ env = process.env, probePython = probePython
 }
 
 /**
- * @param {{ probe?: boolean }} [options] `probe` may launch the PDF browser; without it the last check is reported.
+ * @param {{ probe?: boolean }} [options] `probe` may launch the PDF browser (POST /health/probe only); without it
+ * the last check is reported.
  * @returns {Promise<{ ok: boolean, checks: Record<string, Check> }>}
  */
 export async function deepHealth({ probe = false } = {}) {
