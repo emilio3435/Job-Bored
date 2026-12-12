@@ -527,16 +527,17 @@ describe("W2-S2 · a fresh card's Pass and Start researching move the rendered j
        sets the local row; the Brief only frees its card (Sol B4). */
     assert.equal(rows[0].status, "New", "the Brief writes no row itself");
     rows[0].status = "Passed";
-    emit(d, "jb:write:succeeded", { kind: "pipeline:move", jobKey: "0", toStage: "passed" });
+    /* The writer echoes the move's operation id (Sol round 2, WAVE6). */
+    emit(d, "jb:write:succeeded", { kind: "pipeline:move", jobKey: "0", toStage: "passed", opId: moves[0].opId });
     assert.deepEqual(leadKeys(d), ["1"], "the passed role left the fresh section");
   });
 
   it("should give the buttons back with a reason when the move fails", () => {
     const rows = rowsOf();
-    const { d } = mountWithRefs([lead("0", { stage: "new" })], rows);
+    const { d, moves } = mountWithRefs([lead("0", { stage: "new" })], rows);
     d.fire(d.region.querySelector('[data-lead-action="pass"][data-key="0"]'), "click");
     d.flush();
-    emit(d, "jb:write:failed", { kind: "pipeline:move", jobKey: "0", error: "boom" });
+    emit(d, "jb:write:failed", { kind: "pipeline:move", jobKey: "0", error: "boom", opId: moves[0].opId });
     const pass = d.region.querySelector('[data-lead-action="pass"][data-key="0"]');
     assert.equal(pass.disabled, false);
     assert.match(d.region.textContent, /That did not save\. Nothing changed\./);

@@ -55,9 +55,15 @@
      A click resolves the role through it, so a reorder before the repaint
      cannot hand the tap to whatever row now sits at the drawn index. */
   var drawnRefs = Object.create(null);
-  /* Bumped when the session ends: an answer from before then belongs to a
-     signed-out session and is dropped, never drawn or announced. */
+  /* Bumped when the session ends and when the next one begins: an answer
+     from before then belongs to another session and is dropped, never drawn
+     or announced. */
   var session = 0;
+  /* True from sign-out until auth-session.js reports someone signed in
+     again. While it holds, nothing the inbox says reaches the page: the
+     provider may still hold the ended session's items, its run summary or
+     its log, or answer late (Sol round 2, B1). */
+  var signedOut = false;
 
   function data() {
     return (root.JobBoredMorning && root.JobBoredMorning.data) || null;
@@ -112,7 +118,22 @@
     try { return (api && typeof api.getSheetId === "function" && api.getSheetId()) || ""; } catch (_) { return ""; }
   }
 
+  /* A session the page may draw from. After a sign-out, the next sign-in is
+     read from the auth module itself: until it holds a token again, the
+     ended session's state stays out of the document. */
+  function sessionLive() {
+    if (!signedOut) return true;
+    var auth = root.JobBoredApp && root.JobBoredApp.auth;
+    var back = false;
+    try { back = !!(auth && typeof auth.isSignedIn === "function" && auth.isSignedIn()); } catch (_) { back = false; }
+    if (!back) return false;
+    signedOut = false;
+    session += 1;
+    return true;
+  }
+
   function provider() {
+    if (!sessionLive()) return null;
     var p = root.JobBoredInbox;
     return p && typeof p.getState === "function" ? p : null;
   }
@@ -504,6 +525,14 @@
       return;
     }
     if (!data()) return;
+    if (!sessionLive()) {
+      /* Signed out: the region holds nothing, not even the run controls'
+         slot, so no card, run summary or run log can be drawn into it. */
+      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      region.innerHTML = "";
+      region.removeAttribute("data-morning-page-state");
+      return;
+    }
     placeSyncBar(region);
     var focusSel = captureFocus(region);
     var focusSection = focusSel ? sectionOfFocus(region) : null;
@@ -864,11 +893,23 @@
     bodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
 
-  /** Sign-out (auth-session.js): forget every answer, Undo and match this
-   *  page holds about the ended session's roles, and empty the region now
-   *  rather than at the next frame. W1's run controls keep their node. */
+  /** Sign-out (auth-session.js): end the session. Forget every answer, Undo
+   *  and match this page holds about the ended session's roles, ask the
+   *  provider to reset, and empty the region now rather than at the next
+   *  frame. Until someone signs in again the page draws nothing from the
+   *  inbox, whatever the provider still holds or says. */
   function clearPrivateState() {
     session += 1;
+    signedOut = true;
+    var p = root.JobBoredInbox;
+    try {
+      /* reset() is the provider contract's name (WAVE6); W1's provider
+         also answers to clearPrivateState(). Either is safe to call twice. */
+      if (p && typeof p.reset === "function") p.reset();
+      else if (p && typeof p.clearPrivateState === "function") p.clearPrivateState();
+    } catch (_) {
+      /* the page still draws nothing from it while signed out */
+    }
     acts = Object.create(null);
     drawnRefs = Object.create(null);
     lastUndo = null;
@@ -881,7 +922,11 @@
     if (region) {
       if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
       region.innerHTML = "";
+      region.removeAttribute("data-morning-page-state");
     }
+    /* The run controls drew the ended session's run and log into this node;
+       the next session gets a new, empty one. */
+    controlsSlot = null;
     if (shouldRun()) scheduleRender();
   }
 
