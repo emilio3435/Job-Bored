@@ -79,20 +79,6 @@ export function resolveSmokeHold(env) {
 }
 
 /**
- * The one key hold mode adds to the children's base environment. With no
- * configured origins the API trusts only a dashboard on 8080, so a page on
- * the check dashboard port would be refused and the dossier would show
- * "Workflow API offline" on a healthy stack (W4 spec 2.5).
- * @param {{ dashboard: number }} ports
- * @returns {{ COMMAND_CENTER_ALLOWED_ORIGINS: string }}
- */
-export function smokeHoldChildEnv(ports) {
-  const port = ports.dashboard;
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new TypeError("dashboard port must be a port number");
-  return { COMMAND_CENTER_ALLOWED_ORIGINS: `http://localhost:${port},http://127.0.0.1:${port}` };
-}
-
-/**
  * @param {Record<string, unknown>} payload
  * @returns {string} one line, newline-terminated
  */

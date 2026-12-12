@@ -70,8 +70,7 @@ export const NOT_CHECKED = Object.freeze([
   "the app's own window (until W4-S5)",
 ]);
 export const DIFFERENCES = Object.freeze([
-  "The page's API and worker addresses were re-pointed from the default ports (3847, 8644) to the check ports.",
-  "One origin allowance (COMMAND_CENTER_ALLOWED_ORIGINS) was added to the API for the check dashboard.",
+  "The page's discovery worker address was re-pointed from the default port (8644) to the check worker; the page found its API on the check port by itself, and any request to 3847 failed the run.",
   "The data was five fictional sample rows; Google and the Sheet were stubbed in the browser.",
 ]);
 
@@ -171,16 +170,63 @@ function smokePorts(env) {
 }
 export { loadAppConfig };
 
+/** desktop/identity.mjs, loaded lazily for the same reason. */
+let identity = /** @type {any} */ (null);
+async function loadIdentity() {
+  identity ??= await import(pathToFileURL(join(REPO_ROOT, "desktop", "identity.mjs")).href);
+  return identity;
+}
+
 /**
- * The one origin allowance the API needs to trust a page served from the
- * check dashboard (W4 2.5). Same value as W4-S1's smokeHoldChildEnv; W4-S2b
- * deletes both once the app follows its own ports (conflict C-11).
- * @param {{ dashboard: number }} ports
+ * The fingerprint the check servers must echo (conflict C-10). Source mode:
+ * this checkout under the source version. Packaged mode: the build-id.json
+ * inside the bundle the driver launched, so READY cannot vouch for itself.
+ * @param {string} appRoot
+ * @param {string} version
  */
-export function checkOriginAllowance(ports) {
+export async function expectedBuild(appRoot, version) {
+  return (await loadIdentity()).readBuildFingerprint(appRoot, version);
+}
+
+/**
+ * Source mode only (conflict C-9): the app's runtime-env decides that the API
+ * mounts the dossier service and ignores an inherited JOBBORED_WORKFLOW, so
+ * the api-unmounted canary has to change the API's resolved spec instead.
+ * Every other break, and every packaged run, gets runtime-env untouched.
+ * @param {Record<string, any>} runtimeEnv scripts/lib/runtime-env.mjs
+ * @param {string} breakName
+ */
+export function sourceRuntimeEnv(runtimeEnv, breakName) {
+  if (breakName !== "api-unmounted") return runtimeEnv;
   return {
-    COMMAND_CENTER_ALLOWED_ORIGINS: `http://localhost:${ports.dashboard},http://127.0.0.1:${ports.dashboard}`,
+    ...runtimeEnv,
+    resolveScraperEnv(/** @type {any} */ opts) {
+      const spec = runtimeEnv.resolveScraperEnv(opts);
+      return { ...spec, env: { ...spec.env, JOBBORED_WORKFLOW: "0" } };
+    },
   };
+}
+
+/** What the canary's api-unmounted break must produce, and nothing else does. */
+export const DOSSIER_MISSING = "the API did not start: dossier service missing";
+
+/**
+ * Driver step 2's verdict in plain words. The supervisor marks an API of this
+ * build without the dossier service as failed with "dossier service" in its
+ * detail; that one case is named exactly, so a canary cannot pass on some
+ * other startup failure.
+ * @param {Record<string, { state: string, detail: string }>} snapshot
+ * @param {string[]} failures evaluateSmoke's
+ */
+export function stackFailureDetail(snapshot, failures) {
+  const api = snapshot?.api;
+  const lines = [];
+  if (api?.state === "failed" && /dossier service/.test(api.detail || "")) lines.push(DOSSIER_MISSING);
+  for (const [name, s] of Object.entries(snapshot || {})) {
+    if (s.state !== "running" && s.detail) lines.push(`${name}: ${s.detail}`);
+  }
+  lines.push(...failures);
+  return lines.join("; ");
 }
 
 /**
@@ -352,14 +398,16 @@ export function readPlaywrightResults(json) {
     const last = results[results.length - 1] || {};
     const ok = t.status === "expected" || t.status === "flaky";
     const failed = results.find((r) => r.status !== "passed" && r.status !== "skipped");
-    const message = failed?.error?.message || failed?.errors?.[0]?.message || "";
+    // A check with soft assertions (RC-7) fails for several reasons at once;
+    // the first line of each is kept so every reason tag reaches the report.
+    const messages = (failed?.errors?.length ? failed.errors : failed?.error ? [failed.error] : []).map((e) => String(e?.message || ""));
     return {
       id,
       title,
       ok,
       status: t.status === "skipped" ? "skipped" : ok ? "passed" : String(last.status || "failed"),
       retried: t.status === "flaky",
-      detail: stripAnsi(message).split("\n").filter(Boolean).slice(0, 3).join(" ").slice(0, 600),
+      detail: messages.map((m) => stripAnsi(m).split("\n").filter(Boolean).slice(0, messages.length > 1 ? 1 : 3).join(" ")).join(" / ").slice(0, 900),
     };
   });
 }
@@ -503,17 +551,39 @@ async function getJson(url, headers = {}) {
 }
 
 /**
+ * Which servers did not echo this build's fingerprint (empty = all did).
+ * An expected fingerprint that is empty proves nothing and is itself a problem.
+ * @param {Record<string, unknown>} builds desktopBuild as each server reported it
+ * @param {string} build
+ */
+export function buildMismatches(builds, build) {
+  if (typeof build !== "string" || !build) return ["the driver has no fingerprint to check against"];
+  return Object.entries(builds)
+    .filter(([, seen]) => seen !== build)
+    .map(([name, seen]) => `${name} desktopBuild ${seen === undefined ? "missing" : seen} != ${build}`);
+}
+
+/**
  * Driver step 3: the servers answer as this build, and the workflow API is
  * mounted. Asked from Node, before and independent of the browser.
- * @param {{ dashboard: number, api: number }} ports
+ * @param {{ dashboard: number, api: number, worker: number }} ports
  * @param {string} version
+ * @param {string} build this build's fingerprint (expectedBuild)
  */
-export async function preflight(ports, version) {
+export async function preflight(ports, version, build) {
   const ping = await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` });
   const pingProblems = [];
   if (ping.status !== 200) pingProblems.push(`ping answered ${ping.status}`);
   if (ping.body?.runtime !== "desktop") pingProblems.push(`runtime ${ping.body?.runtime}`);
   if (ping.body?.desktopVersion !== version) pingProblems.push(`desktopVersion ${ping.body?.desktopVersion} != ${version}`);
+  // Conflict C-10: a server that answers with another build's fingerprint is
+  // another copy of JobBored, whatever version it reports.
+  const builds = {
+    dashboard: ping.body?.desktopBuild,
+    api: (await getJson(`http://127.0.0.1:${ports.api}/health`)).body?.desktopBuild,
+    worker: (await getJson(`http://127.0.0.1:${ports.worker}/health`)).body?.desktopBuild,
+  };
+  const buildProblems = buildMismatches(builds, build);
   const health = await getJson(`http://127.0.0.1:${ports.api}/api/workflow/health`);
   const healthProblems = [];
   if (health.status !== 200) healthProblems.push(`/api/workflow/health answered ${health.status}`);
@@ -523,6 +593,7 @@ export async function preflight(ports, version) {
   }
   return {
     ping: { ok: pingProblems.length === 0, detail: pingProblems.join("; ") || `desktop ${version}` },
+    desktopBuild: { ok: buildProblems.length === 0, detail: buildProblems.join("; ") || `all three servers echo ${build}` },
     workflowHealth: { ok: healthProblems.length === 0, detail: healthProblems.join("; ") || "job-bored-workflow.v1" },
   };
 }
@@ -530,9 +601,9 @@ export async function preflight(ports, version) {
 /**
  * Source mode: the app's own supervisor and settings (main.mjs runSmoke),
  * started from the checkout under this Node.
- * @param {{ ports: any, breakName: string, logsDir: string, egressLog: string, proxyUrl: string }} options
+ * @param {{ ports: any, breakName: string, build: string, logsDir: string, egressLog: string, proxyUrl: string }} options
  */
-async function startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl }) {
+async function startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl }) {
   const [{ createSupervisor }, runtimeEnv, { childBaseEnv }, { proxyEnv }] = await Promise.all([
     import(pathToFileURL(join(REPO_ROOT, "desktop", "supervisor.mjs")).href),
     import(pathToFileURL(join(REPO_ROOT, "scripts", "lib", "runtime-env.mjs")).href),
@@ -546,21 +617,21 @@ async function startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl
   /** @type {Record<string, string>} */
   const baseEnv = {
     ...childBaseEnv(process.env, tmp),
-    ...checkOriginAllowance(ports),
     ...proxyEnv(proxyUrl),
     NODE_OPTIONS: `--import=${pathToFileURL(SERVER_FENCE).href}`,
     JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
   };
-  // Canary breaks, source mode only (W4 3.5).
-  if (breakName === "api-unmounted") baseEnv.JOBBORED_WORKFLOW = "0";
+  // Canary breaks, source mode only (W4 3.5); api-unmounted goes through
+  // sourceRuntimeEnv below, since runtime-env drops an inherited value.
   if (breakName === "server-egress") baseEnv[BREAK_ENV] = breakName;
   const supervisor = createSupervisor({
     appRoot: REPO_ROOT,
     home,
     execPath: process.execPath,
     desktopVersion: SOURCE_VERSION,
+    desktopBuild: build,
     ports,
-    runtimeEnv,
+    runtimeEnv: sourceRuntimeEnv(runtimeEnv, breakName),
     baseEnv,
     onOutput: (/** @type {string} */ service, /** @type {string} */ chunk) => appendFileSync(join(logsDir, `${service}.log`), chunk),
     log: (/** @type {string} */ line) => appendFileSync(join(logsDir, "supervisor.log"), `${line}\n`),
@@ -688,6 +759,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
     home,
     step,
     version: ready?.version || "",
+    appRoot: ready?.appRoot || "",
     get smoke() {
       return result;
     },
@@ -771,6 +843,7 @@ export async function main(argv = process.argv.slice(2)) {
     ? { path: bundle.bundle, version: "", packaged: true }
     : { path: REPO_ROOT, version: SOURCE_VERSION, packaged: false };
   let version = mode === "source" ? SOURCE_VERSION : "";
+  let build = mode === "source" ? await expectedBuild(REPO_ROOT, SOURCE_VERSION) : "";
   /** @type {any} */
   let smoke = null;
 
@@ -823,8 +896,16 @@ export async function main(argv = process.argv.slice(2)) {
       if (app.step.ok && bundleVersion && app.version !== bundleVersion) {
         steps.stack = { ok: false, detail: `the app reported ${app.version}, but the bundle's Info.plist says ${bundleVersion}` };
       }
+      if (app.step.ok) {
+        const appRoot = String(app.appRoot || "");
+        if (!appRoot.startsWith(`${bundle.bundle}/`)) {
+          steps.stack = { ok: false, detail: `the app runs from ${appRoot || "nowhere"}, not from inside ${bundle.bundle}` };
+        } else {
+          build = await expectedBuild(appRoot, app.version);
+        }
+      }
     } else {
-      const src = await startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl: /** @type {any} */ (proxy).url });
+      const src = await startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl: /** @type {any} */ (proxy).url });
       stack = {
         ownedPids: () => src.supervisor.ownedPids(),
         stop: async () => {
@@ -838,18 +919,19 @@ export async function main(argv = process.argv.slice(2)) {
       const { evaluateSmoke } = await loadAppConfig();
       const snap = src.supervisor.snapshot();
       const ping = (await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` })).body;
-      const verdict = evaluateSmoke(snap, ping, SOURCE_VERSION);
+      const verdict = evaluateSmoke(snap, ping, SOURCE_VERSION, build);
       steps.stack = {
         ok: verdict.ok,
         detail: verdict.ok
           ? `dashboard, API and worker running (pids ${src.supervisor.ownedPids().join(", ")})`
-          : verdict.failures.join("; "),
+          : stackFailureDetail(snap, verdict.failures),
       };
     }
     owned = stack.ownedPids();
     if (steps.stack.ok) {
-      const pre = await preflight(ports, version);
+      const pre = await preflight(ports, version, build);
       steps.ping = pre.ping;
+      steps.desktopBuild = pre.desktopBuild;
       steps.workflowHealth = pre.workflowHealth;
       // The journey runs even when a preflight failed, so every check reports
       // for itself (finding F7): the API-unmounted canary needs RC-6 to run.
@@ -860,6 +942,7 @@ export async function main(argv = process.argv.slice(2)) {
           JOBBORED_RELEASE_CHECK_API_PORT: String(ports.api),
           JOBBORED_RELEASE_CHECK_WORKER_PORT: String(ports.worker),
           JOBBORED_RELEASE_CHECK_VERSION: version,
+          JOBBORED_RELEASE_CHECK_BUILD: build,
           JOBBORED_RELEASE_CHECK_OUT: out,
           JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
           [BREAK_ENV]: breakName,

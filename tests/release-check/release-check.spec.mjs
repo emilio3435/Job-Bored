@@ -24,6 +24,7 @@ const PORTS = {
 };
 const DASHBOARD = `http://127.0.0.1:${PORTS.dashboard}`;
 const VERSION = ENV.JOBBORED_RELEASE_CHECK_VERSION || "";
+const BUILD = ENV.JOBBORED_RELEASE_CHECK_BUILD || "";
 const OUT = ENV.JOBBORED_RELEASE_CHECK_OUT || "";
 const EGRESS_LOG = ENV.JOBBORED_RELEASE_CHECK_EGRESS_LOG || "";
 const BREAK = ENV.JOBBORED_RELEASE_CHECK_MODE === "source" ? ENV[BREAK_ENV] || "" : "";
@@ -142,6 +143,8 @@ test("RC-2 Identity", async ({ page, rc }) => {
   expect(ping.status, "[RC-2:ping] /__proxy/ping did not answer 200").toBe(200);
   expect(ping.body && ping.body.runtime, "[RC-2:runtime] the page's server is not the desktop runtime").toBe("desktop");
   expect(ping.body && ping.body.desktopVersion, "[RC-2:version] the page's server is another build").toBe(VERSION);
+  expect(BUILD, "[RC-2:build] the driver passed no build fingerprint").not.toBe("");
+  expect(ping.body && ping.body.desktopBuild, "[RC-2:build] the page's server echoes another build's fingerprint").toBe(BUILD);
 });
 
 test("RC-3 Morning page", async ({ page, rc }) => {
@@ -236,9 +239,14 @@ test("RC-7 Clean run", async ({ page, rc }) => {
   for (const id of await tabIds(page)) await showTab(page, id).catch(() => {});
   const earlier = earlierRecords();
   const own = FORBIDDEN_LISTS.flatMap((list) => rc.records[list].map((r) => `RC-7 ${list}: ${r}`));
-  expect([...rc.pageErrors, ...earlier.pageErrors], "[RC-7:errors] uncaught page errors").toEqual([]);
-  expect([...rc.assetFailures, ...earlier.assetFailures], "[RC-7:assets] a script or stylesheet failed to load from the dashboard").toEqual([]);
-  expect([...own, ...earlier.forbidden], "[RC-7:network] the page touched a live port or tried to send something").toEqual([]);
   const egress = EGRESS_LOG && existsSync(EGRESS_LOG) ? readFileSync(EGRESS_LOG, "utf8").trim().split("\n").filter(Boolean) : [];
-  expect(egress, "[RC-7:server-egress] the check stack tried to reach the outside").toEqual([]);
+  // Soft, so each reason reports for itself: a page that touches a live port
+  // must not hide a server that reached the outside, and the report names
+  // the first offenders of each.
+  /** @param {string} tag @param {string} what @param {string[]} seen */
+  const clean = (tag, what, seen) => expect.soft(seen, `[RC-7:${tag}] ${what}${seen.length ? `: ${seen.slice(0, 3).join(", ")}` : ""}`).toEqual([]);
+  clean("errors", "uncaught page errors", [...rc.pageErrors, ...earlier.pageErrors]);
+  clean("assets", "a script or stylesheet failed to load from the dashboard", [...rc.assetFailures, ...earlier.assetFailures]);
+  clean("network", "the page touched a live port or tried to send something", [...own, ...earlier.forbidden]);
+  clean("server-egress", "the check stack tried to reach the outside", egress);
 });
