@@ -59,6 +59,7 @@ const HELPER_USERS = [
   "discovery-wizard-relay.js",
   "posting-enrichment.js",
   "role-workflow.js",
+  "role-materials.js",
 ];
 
 function loadHelper() {
