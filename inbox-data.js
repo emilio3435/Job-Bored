@@ -397,7 +397,12 @@
       item.verbs = ["restore"];
     }
     item.createdAt = stamp(id);
-    meta.set(id, { kind: "follow-up", shownP: row.job.followUpDate == null ? "" : String(row.job.followUpDate), index: row.index });
+    meta.set(id, {
+      kind: "follow-up",
+      shownP: row.job.followUpDate == null ? "" : String(row.job.followUpDate),
+      shownR: row.job.lastHeardFrom == null ? "" : String(row.job.lastHeardFrom),
+      index: row.index,
+    });
     return item;
   }
 
@@ -835,8 +840,9 @@
     var nextMs = addDays(nowMs, NEXT_FOLLOW_UP_DAYS);
     var result = await sw.commitRow(item.jobRef, {
       set: { R: localDay(nowMs), P: localDay(nextMs) },
-      /* The date the card showed: a change in the Sheet since refuses the save. */
-      expect: { P: mark.shownP || "" },
+      /* Every cell Done writes, as the card saw it: a change to either in
+         the Sheet since refuses the save, so newer contact history stays (W1 B9). */
+      expect: { P: mark.shownP || "", R: mark.shownR || "" },
       // RAW keeps stored values in the form the page shows, as Today's Done does.
       valueInputOption: "RAW",
     });

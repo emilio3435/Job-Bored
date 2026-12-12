@@ -448,6 +448,21 @@ describe("W1-PROV · follow-ups and let-go through the verified save", () => {
     assert.equal(h.pipeline()[4][15], "2030-01-01");
   });
 
+  it("autopilot-w1-train-B9: a Last contact changed in the Sheet refuses Done, so newer contact history is kept", async () => {
+    const h = harness();
+    await h.load();
+    const item = h.item("follow-up:");
+    const key = "jobBored:fixtureSheet:" + h.fixture.sheetId;
+    const state = JSON.parse(h.storage.getItem(key));
+    state.tabs.Pipeline[4][17] = "2026-12-15"; // a newer Last contact, written elsewhere after the page loaded
+    h.storage.setItem(key, JSON.stringify(state));
+    const result = await h.inbox().act(item.id, "approve");
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /changed in your Sheet/);
+    assert.equal(h.pipeline()[4][17], "2026-12-15", "the newer Last contact is kept");
+    assert.equal(h.net.sheetWrites.filter((w) => /values:batchUpdate$/.test(new URL(w.url).pathname)).length, 0, "nothing was written");
+  });
+
   it("Skip hides a person item for today on this device and writes nothing; Restore brings it back", async () => {
     const h = harness();
     await h.load();
