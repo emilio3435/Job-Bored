@@ -47,7 +47,7 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
  * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
  * (the Alpine image has no Playwright browser build).
  */
-function launchOptions() {
+export function launchOptions() {
   const executablePath = String(process.env.JOBBORED_CHROMIUM_PATH || "").trim();
   return {
     headless: true,
