@@ -171,7 +171,11 @@ export function registerAutopilotApi(app, {
 
   app.post(`${AUTOPILOT_PATH}/runs/:id/stop`, route((req, res) => res.json({ run: autopilot.stop(String(req.params.id)) })));
 
-  app.get(`${AUTOPILOT_PATH}/settings`, route((_req, res) => res.json({ settings: store.settings(), defaults: DEFAULT_SETTINGS, bounds: SETTING_BOUNDS })));
+  /* `sheetId` is the Sheet the page last sent rows for: the Mac app's nightly search reads it here, never from
+     the page, so the search and the prepare run work on the same Sheet. */
+  app.get(`${AUTOPILOT_PATH}/settings`, route((_req, res) => res.json({
+    settings: store.settings(), defaults: DEFAULT_SETTINGS, bounds: SETTING_BOUNDS, sheetId: store.latestSheetId() ?? null,
+  })));
 
   app.put(`${AUTOPILOT_PATH}/settings`, route((req, res) => {
     const settings = normalizeSettings(req.body, store.settings());

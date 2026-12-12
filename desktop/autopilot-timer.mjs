@@ -12,8 +12,15 @@
  * - It never wakes the Mac: no power assertion, no launchd job. A Mac that
  *   slept through the hour catches up at the first check after it wakes,
  *   and only once, because the night key is the same until the next night.
- * - No nightly search (decision D-2 is unconfirmed): the run prepares roles
- *   already in the Sheet.
+ * - Nightly search first (W1-S6, decision D-2, NIGHTLY-SEARCH-CONTRACT.md):
+ *   on Monday to Friday mornings only (the night key's date decides), the
+ *   timer asks this app's own discovery worker to search, with a Google
+ *   access token the main process mints once for that night, waits for the
+ *   search (30 s polls, 40 minutes at most), then asks for the prepare run
+ *   whatever the search did. One search per night: the worker is idempotent
+ *   per Sheet and night, and a night the API already claimed is not searched
+ *   again after a relaunch. The token is never logged and is sent only in
+ *   the request body the contract names.
  *
  * Electron-free and clock-injected, in the style of supervisor.mjs and
  * updater.mjs; main.mjs supplies `powerMonitor`, `fetch` and the timers.
@@ -29,6 +36,13 @@ export const OFF_RETRY_MS = 15 * 60_000;
 export const RUN_POLL_MS = 15_000;
 export const DEFAULT_HOUR = 2;
 const REQUEST_TIMEOUT_MS = 10_000;
+/** The nightly search: how often it is read, and how long the prepare run waits for it at most. */
+export const SEARCH_POLL_MS = 30_000;
+export const SEARCH_MAX_WAIT_MS = 40 * 60_000;
+/** The most new leads one night may add; the worker's own cap still applies, whichever is lower. */
+export const NIGHTLY_MAX_LEADS = 30;
+/** The contract's ceiling on a raw Google access token. */
+const MAX_GOOGLE_TOKEN_LENGTH = 4096;
 
 /* Answers after which this night is settled and the timer stops asking.
    `off` is the one exception (asked again after OFF_RETRY_MS);
@@ -60,6 +74,33 @@ export function nightKeyFor(date, hour = DEFAULT_HOUR) {
   }
   return `night-${y}-${two(m + 1)}-${two(d)}`;
 }
+
+/** The worker's `night` from a night key: the caller's local calendar date. @param {string} night */
+export function searchNightOf(night) {
+  return night.replace(/^night-/, "");
+}
+
+/**
+ * Whether a night key's morning is Monday to Friday. The key's own date
+ * decides (it is the morning the run fires on), so a Saturday or Sunday
+ * morning never searches, whatever the zone.
+ * @param {string} night `night-YYYY-MM-DD`
+ */
+export function isWeekdayNight(night) {
+  const match = /^night-(\d{4})-(\d{2})-(\d{2})$/.exec(night);
+  if (!match) return false;
+  const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+  return day >= 1 && day <= 5;
+}
+
+/* Plain sentences for each refusal the worker can give (contract "Refusals"). */
+const SEARCH_REFUSALS = /** @type {Record<string, string>} */ ({
+  token_required: "Nightly search was refused: the search helper did not accept this app's key. Quit and reopen JobBored.",
+  origin_not_allowed: "Nightly search was refused: the search helper only takes requests from the JobBored app.",
+  loopback_only: "Nightly search was refused: the search helper only takes requests from this Mac.",
+  google_access_missing: "Nightly search did not run: no Google sign-in reached the search helper.",
+  invalid_request: "Nightly search was refused: the request was not valid.",
+});
 
 /**
  * What the app shows when a run ends: the Dock badge is the number of roles
@@ -103,6 +144,11 @@ export function runFinishedNotice(summary) {
  * @param {PowerEvents | null} [options.power] Electron's powerMonitor: a check on `resume` and `unlock-screen`
  * @param {() => ApiSnapshot} options.apiState `supervisor.snapshot().api`
  * @param {number} [options.apiPort] used when the snapshot carries no port
+ * @param {() => ApiSnapshot} [options.workerState] `supervisor.snapshot().worker`; the search is asked only when `own === true`
+ * @param {number} [options.workerPort] used when the worker snapshot carries no port
+ * @param {(() => Promise<string | null> | string | null) | null} [options.mintGoogleAccessToken] a fresh Google access
+ *   token from the main process's sign-in store; null means nobody is signed in
+ * @param {(ms: number) => Promise<void>} [options.wait] how the search waits between reads; default: one injected interval
  * @param {string} [options.token] the per-launch token the API child was given
  * @param {(finished: RunFinished) => void} [options.onRunFinished] once per run this timer saw working
  * @param {boolean} [options.smoke] a smoke run never starts the timer
@@ -116,6 +162,10 @@ export function createAutopilotTimer({
   power = null,
   apiState,
   apiPort = 3847,
+  workerState = () => null,
+  workerPort = 8644,
+  mintGoogleAccessToken = null,
+  wait = undefined,
   token = "",
   onRunFinished = () => {},
   smoke = false,
@@ -128,6 +178,8 @@ export function createAutopilotTimer({
   /** One check at a time: an interval tick and a wake event must not both post. */
   let checking = false;
   let started = false;
+  /** Set by stop(): a search in progress gives up without asking for the prepare run. */
+  let halted = false;
   /** @type {any} */
   let checkHandle = null;
   /** @type {any} */
@@ -137,8 +189,19 @@ export function createAutopilotTimer({
   let polling = false;
   /** @type {Set<string>} */
   const announced = new Set();
+  /* The search waits on the same injected interval the clock check uses, so
+     tests drive it with the fake clock and the timer keeps one timing source. */
+  const pause = wait ?? ((/** @type {number} */ ms) => new Promise((resolve) => {
+    const handle = setIntervalImpl(() => {
+      clearIntervalImpl(handle);
+      resolve(undefined);
+    }, ms);
+  }));
   /** Last reason a check did nothing, so the log says it once rather than every minute. */
   let lastQuiet = "";
+  /** The night whose search step is over (run, skipped or given up), and what it said for the run log. */
+  let searchedNight = /** @type {string | null} */ (null);
+  let searchLine = "";
 
   /** @param {string} reason */
   const quiet = (reason) => {
@@ -176,7 +239,9 @@ export function createAutopilotTimer({
     const settings = body && typeof body === "object" ? body.settings : null;
     if (!settings || typeof settings !== "object") throw new Error("settings answer had no settings");
     const hour = Number.isInteger(settings.hour) && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_HOUR;
-    return { nightly: settings.nightly === true, hour };
+    // The Sheet the page last sent rows for: the search and the prepare run work on the same one.
+    const sheetId = typeof body.sheetId === "string" && body.sheetId.trim() ? body.sheetId.trim() : "";
+    return { nightly: settings.nightly === true, hour, sheetId };
   }
 
   /**
@@ -215,6 +280,12 @@ export function createAutopilotTimer({
       const night = nightKeyFor(at, settings.hour);
       if (night === settledNight) return;
       if (offUntil && offUntil.night === night && at.getTime() < offUntil.until) return;
+      if (searchedNight !== night) {
+        searchLine = await searchFirst(api, night, settings.sheetId);
+        if (halted) return;
+        searchedNight = night;
+        if (searchLine) log(`autopilot timer: ${night} ${searchLine}`);
+      }
       await claim(api, night, why);
     } finally {
       checking = false;
@@ -229,7 +300,7 @@ export function createAutopilotTimer({
       res = await request(`${baseUrl(api)}/runs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ trigger: "nightly", slotKey: night }),
+        body: JSON.stringify({ trigger: "nightly", slotKey: night, ...(searchLine ? { search: searchLine } : {}) }),
       });
       body = /** @type {any} */ (await res.json().catch(() => null));
     } catch (err) {
@@ -267,6 +338,129 @@ export function createAutopilotTimer({
     log(`autopilot timer: ${night} ${res.status === 201 ? "started" : "already claimed"} on ${why} (run ${run.id}, ${run.state})`);
     // A run that already ended before this launch was announced by the launch that saw it work.
     if (run.state === "running") watch(run.id);
+  }
+
+  /** @returns {ApiSnapshot} */
+  function ownWorker() {
+    let worker;
+    try {
+      worker = workerState();
+    } catch {
+      worker = null;
+    }
+    return worker && worker.own === true ? worker : null;
+  }
+
+  /**
+   * The night's first step: ask this app's own worker to search, wait for it,
+   * and return one plain sentence for the run log ("" when there is nothing
+   * to say, as after a relaunch on a night already prepared). Never throws;
+   * whatever happens, the prepare run is asked for next.
+   * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
+   */
+  async function searchFirst(api, night, sheetId) {
+    if (!isWeekdayNight(night)) return "No nightly search on Saturday or Sunday mornings.";
+    const worker = ownWorker();
+    if (!worker) return "Nightly search did not run: the search helper on this Mac is not this app's own.";
+    if (!sheetId) return "Nightly search did not run: JobBored does not know your Sheet yet. Open JobBored once so it can.";
+    // A night the API already claimed was searched (or skipped) by an earlier launch: one search per night.
+    try {
+      const res = await request(`${baseUrl(api)}/runs/${encodeURIComponent(night)}`);
+      if (res.ok) return "";
+    } catch {
+      // The API may be restarting; the worker's own once-per-night rule still holds.
+    }
+    if (typeof mintGoogleAccessToken !== "function") {
+      return "Nightly search did not run: nobody is signed in to Google in JobBored. Open JobBored and sign in.";
+    }
+    /** @type {unknown} */
+    let minted;
+    try {
+      minted = await mintGoogleAccessToken();
+    } catch {
+      // The store's error is not logged: it is not ours to word, and it must never carry a token.
+      return "Nightly search did not run: JobBored could not get a fresh Google sign-in. Open JobBored and sign in again.";
+    }
+    const googleAccessToken = typeof minted === "string" ? minted.trim() : "";
+    if (!googleAccessToken) {
+      return "Nightly search did not run: nobody is signed in to Google in JobBored. Open JobBored and sign in.";
+    }
+    if (googleAccessToken.length > MAX_GOOGLE_TOKEN_LENGTH) {
+      return "Nightly search did not run: the Google sign-in could not be used. Open JobBored and sign in again.";
+    }
+    return runSearch(worker, night, sheetId, googleAccessToken);
+  }
+
+  /**
+   * POST /runs, then read the run until it ends or 40 minutes pass. A busy
+   * worker (a manual search is running) is asked again every 30 s within the
+   * same 40 minutes; the token minted once is the one sent each time, and
+   * only a request the worker accepts uses it.
+   * @param {NonNullable<ApiSnapshot>} worker @param {string} night @param {string} sheetId @param {string} googleAccessToken
+   */
+  async function runSearch(worker, night, sheetId, googleAccessToken) {
+    const base = `http://127.0.0.1:${Number.isInteger(worker.port) ? worker.port : workerPort}`;
+    const deadline = now().getTime() + SEARCH_MAX_WAIT_MS;
+    const payload = JSON.stringify({ trigger: "nightly", night: searchNightOf(night), sheetId, maxLeads: NIGHTLY_MAX_LEADS, googleAccessToken });
+    /** @type {string} */
+    let runId = "";
+    let failedAtStart = false;
+    for (;;) {
+      if (halted) return "";
+      let res;
+      let body;
+      try {
+        res = await request(`${base}/runs`, { method: "POST", headers: { "content-type": "application/json" }, body: payload });
+        body = /** @type {any} */ (await res.json().catch(() => null));
+      } catch {
+        return "Nightly search did not run: the search helper did not answer.";
+      }
+      if (res.ok && body && typeof body.runId === "string" && body.runId) {
+        runId = body.runId;
+        failedAtStart = body.state === "failed" && body.reused !== true;
+        break;
+      }
+      const code = body && typeof body.code === "string" ? body.code : "";
+      if (res.status === 409 && code === "busy") {
+        if (now().getTime() + SEARCH_POLL_MS > deadline) return "Nightly search did not run: another search was still running.";
+        await pause(SEARCH_POLL_MS);
+        continue;
+      }
+      return SEARCH_REFUSALS[code] ?? `Nightly search was refused (${res.status}${code ? ` ${code}` : ""}).`;
+    }
+    // The token's work is done: from here on only the run id is used.
+    for (;;) {
+      if (halted) return "";
+      /** @type {any} */
+      let run = null;
+      try {
+        const res = await request(`${base}/runs/${encodeURIComponent(runId)}`);
+        if (res.ok) run = await res.json();
+      } catch {
+        // The worker may be busy; the next read tries again.
+      }
+      if (run && (run.state === "done" || run.state === "failed")) return searchSentence(run, failedAtStart);
+      if (now().getTime() + SEARCH_POLL_MS > deadline) {
+        return "Nightly search was still running after 40 minutes, so JobBored prepared the roles already in your Sheet.";
+      }
+      await pause(SEARCH_POLL_MS);
+    }
+  }
+
+  /** @param {any} run @param {boolean} failedAtStart */
+  function searchSentence(run, failedAtStart) {
+    const message = typeof run.message === "string" ? run.message.trim() : "";
+    if (run.state === "failed") {
+      if (failedAtStart) {
+        return `Nightly search could not start${message ? `: ${message.replace(/\.$/, "")}` : ""}. Fix your search settings, then use Find jobs to search now; tonight will not search again.`;
+      }
+      return `Nightly search did not finish${message ? `: ${message}` : "."}`;
+    }
+    const count = (/** @type {unknown} */ n) => (Number.isInteger(n) && /** @type {number} */ (n) > 0 ? /** @type {number} */ (n) : 0);
+    const found = count(run.found);
+    const written = count(run.written);
+    if (!found && !written) return "Nightly search found no new roles.";
+    return `Nightly search found ${found} new role${found === 1 ? "" : "s"} and added ${written} to your Sheet.`;
   }
 
   /** @param {string} runId */
@@ -323,6 +517,7 @@ export function createAutopilotTimer({
       return;
     }
     started = true;
+    halted = false;
     power?.on("resume", onWake);
     power?.on("unlock-screen", onWake);
     checkHandle = setIntervalImpl(() => void checkNow("tick"), CHECK_INTERVAL_MS);
@@ -332,6 +527,7 @@ export function createAutopilotTimer({
   function stop() {
     if (!started) return;
     started = false;
+    halted = true;
     power?.removeListener("resume", onWake);
     power?.removeListener("unlock-screen", onWake);
     if (checkHandle != null) clearIntervalImpl(checkHandle);
