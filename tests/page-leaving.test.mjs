@@ -56,6 +56,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 const HELPER_USERS = [
   "settings-profile-tab.js",
   "sheets-read-load.js",
+  "discovery-wizard-relay.js",
 ];
 
 function loadHelper() {
@@ -182,5 +183,70 @@ describe("sheets-read-load.js on a page that is leaving", () => {
     assert.equal(await r.sr.loadAllData(), true);
     assert.equal(r.state.data.length, 1);
     assert.deepEqual(outside, []);
+  });
+});
+
+/* ---------------- the relay (discovery-wizard-relay.js) ---------------- */
+
+const RELAY = "https://jobbored-relay.example.workers.dev";
+
+/** The relay module with the helper; the dashboard's token read is held open. */
+function relayWithHeldTokenRead() {
+  const store = new Map();
+  const sent = [];
+  let rejectTokenRead = null;
+  const listeners = {};
+  const win = {
+    listeners,
+    addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+    setTimeout,
+    clearTimeout,
+    location: { hostname: "localhost", origin: "http://localhost:8080" },
+    localStorage: {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    },
+    fetch: (url) => {
+      if (String(url) === "/__proxy/discovery-relay-token") {
+        return new Promise((_, reject) => { rejectTokenRead = reject; });
+      }
+      sent.push(String(url));
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }) });
+    },
+  };
+  const ctx = { window: win, URL, console, setTimeout, clearTimeout, Promise, AbortController, DOMException };
+  ctx.fetch = win.fetch;
+  ctx.localStorage = win.localStorage;
+  vm.createContext(ctx);
+  for (const file of ["page-leaving.js", "discovery-wizard-relay.js"]) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+  return { win, sent, cancelTokenRead: () => rejectTokenRead(new TypeError("Failed to fetch")) };
+}
+
+describe("discovery-wizard-relay.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`sends no relay request when a reload cancels the token read${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = relayWithHeldTokenRead();
+      if (earlier) addEarlierListener(r.win);
+      const call = r.win.JobBoredRelayAuth.fetch(`${RELAY}/webhook`, { method: "POST", body: "{}" });
+      const outcome = call.then(() => "sent", (err) => (err && err.pageLeaving ? "not sent" : String(err)));
+      await drainMicrotasks();
+      await leavePage(r.win, r.cancelTokenRead);
+      await settle();
+      assert.deepEqual(r.sent, [], "a leaving page POSTed to the relay without its token");
+      assert.equal(await outcome, "not sent");
+    });
+  }
+
+  it("still sends the request when the token read fails on a page that stays", async () => {
+    const r = relayWithHeldTokenRead();
+    const call = r.win.JobBoredRelayAuth.fetch(`${RELAY}/runs`, { method: "GET" });
+    await drainMicrotasks();
+    r.cancelTokenRead();
+    const res = await call;
+    assert.equal(res.ok, true);
+    assert.deepEqual(r.sent, [`${RELAY}/runs`]);
   });
 });
