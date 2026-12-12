@@ -70,21 +70,72 @@ const ROWS = [
   row({ title: "Platform Engineer", company: "Lumen", status: "New", fit: 9 }),
 ];
 
+/** "R" -> 17: a Sheet column letter as a zero-based index. */
+function columnIndex(letters) {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
 /**
- * Serve `rows` for every Sheet GET and record every Sheet write. Registered
- * after the fence, so it takes precedence for sheets.googleapis.com only.
+ * Serve `rows` for every Sheet GET and apply every Sheet write, as Sheets
+ * does: the verified save (sheets-writeback.js commitRows) reads the row the
+ * write echoes back (includeValuesInResponse), or re-reads the Sheet, and
+ * keeps what landed. A fake that answered writes but kept serving the old
+ * rows would hand the page its own stale values back. Each write is recorded
+ * with the cells it set ("R4", "P4"). Registered after the fence, so it
+ * takes precedence for sheets.googleapis.com only.
  */
 async function serveSheet(page, rows) {
   const writes = [];
+  const sheet = [PIPELINE_HEADERS.slice(), ...rows.map((r) => r.slice())];
+  /* Write one range's values (null leaves a cell as is); answer the row(s). */
+  const apply = (range, values, cells) => {
+    const m = /^Pipeline!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(range);
+    if (!m) throw new Error(`unexpected write range ${range}`);
+    const col0 = columnIndex(m[1]);
+    const row0 = Number(m[2]) - 1;
+    const echoed = [];
+    (values || []).forEach((vals, dr) => {
+      const r = row0 + dr;
+      while (sheet.length <= r) sheet.push([]);
+      vals.forEach((v, dc) => {
+        if (v == null) return;
+        const c = col0 + dc;
+        while (sheet[r].length <= c) sheet[r].push("");
+        sheet[r][c] = String(v);
+        cells.push(`${String.fromCharCode(65 + c)}${r + 1}`);
+      });
+      const last = m[3] ? columnIndex(m[3]) : col0 + vals.length - 1;
+      echoed.push(Array.from({ length: last - col0 + 1 }, (_, i) => sheet[r][col0 + i] ?? ""));
+    });
+    return { range, majorDimension: "ROWS", values: echoed };
+  };
   await page.route("https://sheets.googleapis.com/**", async (route) => {
     const req = route.request();
+    const url = decodeURIComponent(req.url());
     if (req.method() !== "GET") {
-      writes.push({ method: req.method(), url: decodeURIComponent(req.url()) });
+      const cells = [];
+      const body = req.postDataJSON() || {};
+      let reply;
+      if (/values:batchUpdate/.test(url)) {
+        const responses = (body.data || []).map((d) => {
+          const updatedData = apply(d.range, d.values, cells);
+          return { updatedRange: d.range, ...(body.includeValuesInResponse ? { updatedData } : {}) };
+        });
+        reply = { totalUpdatedCells: cells.length, responses };
+      } else {
+        const range = body.range || /\/values\/([^?:]+)/.exec(url)[1];
+        const updatedData = apply(range, body.values, cells);
+        reply = { updatedRange: range, updatedCells: cells.length,
+          ...(/includeValuesInResponse=true/.test(url) ? { updatedData } : {}) };
+      }
+      writes.push({ method: req.method(), url, cells });
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         headers: { "access-control-allow-origin": "*" },
-        body: JSON.stringify({ updatedCells: 1 }),
+        body: JSON.stringify(reply),
       });
       return;
     }
@@ -95,11 +146,16 @@ async function serveSheet(page, rows) {
       body: JSON.stringify({
         range: "Pipeline!A:ZZ",
         majorDimension: "ROWS",
-        values: [PIPELINE_HEADERS, ...rows],
+        values: sheet,
       }),
     });
   });
   return writes;
+}
+
+/** Every cell the page wrote in `column` ("R"), one entry per write. */
+function cellsWritten(writes, column) {
+  return writes.flatMap((w) => w.cells).filter((c) => new RegExp(`^${column}\\d+$`).test(c));
 }
 
 async function bootSignedIn(page, rows = ROWS) {
@@ -123,6 +179,7 @@ const TODAY = '[data-region="today"]';
 const DAWN = '[data-region="dawn"]';
 const PIPELINE = '[data-region="pipeline"]';
 const ROLE = '[data-region="role"]';
+const READY = '[data-region="morning"] [data-morning-section="ready"]';
 
 test("should open on Today and show one view at a time, moving focus to the view picked", async ({ page }) => {
   const { fence } = await bootSignedIn(page);
@@ -132,12 +189,14 @@ test("should open on Today and show one view at a time, moving focus to the view
   await expect(page.locator(PIPELINE)).toBeHidden();
   await expect(page.locator(ROLE)).toBeHidden();
 
-  /* W2-S4: the six section roots, in reading order; Ready is hidden in the
-     browser while no inbox provider is registered. */
+  /* W2-S4: the six section roots, in reading order. W1-INT registers the
+     inbox on the page, so Ready shows in the browser too: it holds Juniper's
+     slipped follow-up, which the provider builds from the Sheet rows. */
   await expect(page.locator(MORNING)).toHaveAttribute("data-morning-page-state", "ready");
   expect(await page.$$eval("[data-morning-section]", (els) => els.map((e) => e.getAttribute("data-morning-section"))))
     .toEqual(["changed", "ready", "needs", "fresh", "week", "letgo"]);
-  await expect(page.locator('[data-morning-section="ready"]')).toBeHidden();
+  await expect(page.locator(READY)).toBeVisible();
+  await expect(page.locator(READY)).toHaveAttribute("data-morning-count", "1");
   await expect(page.locator("h1:visible")).toHaveCount(1);
   await expect(page.locator("h1:visible")).toHaveId("jb-view-morning-title");
 
@@ -248,25 +307,29 @@ test("should give an empty pipeline the three ways in, each a real button", asyn
   await expect(page.locator("[data-pipeline-url-modal]")).toBeVisible();
 });
 
-test("should band Today and clear a slipped follow-up with one Done, writing each cell once", async ({ page }) => {
+test("should hand a slipped follow-up to Ready and clear it with one Done, writing each cell once", async ({ page }) => {
   const { writes } = await bootSignedIn(page);
   const today = page.locator(TODAY);
+  const ready = page.locator(READY);
   await expect(today.getByRole("heading", { name: "You owe an answer" })).toBeVisible();
-  await expect(today.getByRole("heading", { name: "Follow-up slipped" })).toBeVisible();
+  /* W1-INT (PLAN C-4): the inbox owns a slipped follow-up. It is drawn once,
+     in Ready, and Today points there instead of banding it again. */
+  await expect(today.getByRole("heading", { name: "Follow-up slipped" })).toHaveCount(0);
+  await expect(today.locator('[data-morning-pointer="follow-up"]')).toHaveText("1 follow-up in Ready for your approval");
   // W2-S2: an untouched role is the Brief's fresh card, not a Today band.
   await expect(today.getByRole("heading", { name: "Worth a look" })).toHaveCount(0);
   const fresh = page.locator(DAWN).locator('[data-morning-section="fresh"]');
   await expect(fresh.getByRole("heading", { name: /Apply while it.s fresh/ })).toBeVisible();
   await expect(fresh.locator('[data-morning-owner="fresh"]', { hasText: "Lumen" })).toHaveCount(1);
 
-  const juniper = today.locator('[data-today-reason="follow-up"]', { hasText: "Juniper" });
-  await expect(juniper.getByRole("button", { name: "Snooze" })).toBeVisible();
-  await expect(juniper.getByRole("button", { name: "Add to calendar" })).toBeVisible();
+  const juniper = ready.locator('[data-morning-owner="ready"]', { hasText: "Juniper" });
+  await expect(juniper).toContainText("Follow-up slipped");
+  await expect(juniper).toContainText("Nothing is sent.");
   await juniper.getByRole("button", { name: "Done" }).click();
 
-  await expect(today.locator('[data-today-reason="follow-up"]', { hasText: "Juniper" })).toHaveCount(0);
-  const rWrites = writes.filter((w) => /Pipeline!R\d+/.test(w.url));
-  const pWrites = writes.filter((w) => /Pipeline!P\d+/.test(w.url));
+  await expect(ready.locator('[data-morning-owner="ready"]', { hasText: "Juniper" })).toHaveCount(0);
+  const rWrites = cellsWritten(writes, "R");
+  const pWrites = cellsWritten(writes, "P");
   expect(rWrites.length, "Last contact is written once").toBe(1);
   expect(pWrites.length, "Follow-up Date is written once").toBe(1);
 
@@ -282,12 +345,15 @@ test("should reach every quiet application from the home page and draw no role t
   }));
   await bootSignedIn(page, [...quiet, ...ROWS]);
   const today = page.locator(TODAY);
-  await expect(today).toHaveAttribute("data-morning-count", "11");
+  /* Nine quiet roles and Tidewater's reply; Juniper's slipped follow-up is
+     Ready's (W1-INT), so it is counted there and not here. */
+  await expect(today).toHaveAttribute("data-morning-count", "10");
+  await expect(page.locator(READY)).toHaveAttribute("data-morning-count", "1");
   await today.locator('[data-morning-more="needs"]').click();
   for (let i = 0; i < 9; i += 1) {
     await expect(today.locator('[data-morning-owner="needs"]', { hasText: `Quietco ${i}` })).toHaveCount(1);
   }
-  const roles = await page.locator(`${TODAY} [data-morning-card], ${DAWN} [data-morning-card]`)
+  const roles = await page.locator(`${READY} [data-morning-card], ${TODAY} [data-morning-card], ${DAWN} [data-morning-card]`)
     .evaluateAll((els) => els.map((el) => el.getAttribute("data-morning-role")).filter(Boolean));
   expect(roles.length).toBeGreaterThan(9);
   expect(roles.filter((k, i) => roles.indexOf(k) !== i), "no data-morning-role occurs twice").toEqual([]);
