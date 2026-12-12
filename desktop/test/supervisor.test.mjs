@@ -35,7 +35,7 @@ const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "-
  * timer token.
  * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string }} Listener
  */
-function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true } = {}) {
+function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true, workerProves = false } = {}) {
   /** @type {Map<number, Listener>} */
   const ports = new Map();
   /** @type {{ cmd: string, args: string[], opts: any, child: any }[]} */
@@ -117,7 +117,9 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
             // report the dossier service the env mounted.
             build: opts.env.JOBBORED_DESKTOP_BUILD,
             workflow: opts.env.JOBBORED_WORKFLOW === "1" && apiWorkflow,
-            secret: service === "dashboard" ? opts.env.JOBBORED_DESKTOP_LAUNCH_KEY : service === "api" ? opts.env.JOBBORED_AUTOPILOT_TOKEN : undefined,
+            // A worker at the train's head cannot answer the challenge; the r5 worker answers with its token.
+            secret: service === "dashboard" ? opts.env.JOBBORED_DESKTOP_LAUNCH_KEY
+              : service === "api" || (service === "worker" && workerProves) ? opts.env.JOBBORED_AUTOPILOT_TOKEN : undefined,
           });
         }
       }, spawnHealthyAfterMs);
@@ -762,7 +764,7 @@ test("Sol B1, B7: without a launch secret (source-mode drivers, older callers) t
   w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
   const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
   await sup.start();
-  // The worker cannot answer a challenge yet; it is still attached by fingerprint.
+  // A worker build that cannot answer the challenge is still attached by fingerprint (not own: see r5 below).
   assert.equal(sup.snapshot().worker.state, "attached");
   await sup.stop();
 });
@@ -843,5 +845,102 @@ test("WAVE7 item 7: our worker replaced by another same-build worker after a sig
   for (let i = 0; i < 100 && sup.snapshot().worker.state !== "attached"; i += 1) await tick(5);
   assert.equal(sup.snapshot().worker.state, "attached");
   assert.equal(sup.snapshot().worker.own, false, "a process this launch did not start gets no Google token");
+  await sup.stop();
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r5: the worker answers the launch challenge with the per-launch timer token ----
+// Its proof decides only whether an ATTACHED worker is ours for the nightly search. A worker build that cannot
+// answer (the worker at this train's head) is attached exactly as before and stays not own; nothing else moves.
+
+/** Records the launch challenge each worker probe carried. @param {ReturnType<typeof world>} w */
+function watchWorkerChallenges(w) {
+  /** @type {(string | undefined)[]} */
+  const seen = [];
+  const inner = w.fetchImpl;
+  w.fetchImpl = async (url, init = {}) => {
+    if (new URL(url).port === String(PORTS.worker)) seen.push(init.headers?.[LAUNCH_CHALLENGE_HEADER]);
+    return inner(url, init);
+  };
+  return seen;
+}
+
+test("r5: an attached same-build worker that proves this launch's token is own: true", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4400, command: "node", cwd: "/", build: OURS, secret: THIS_LAUNCH_TOKEN });
+  const challenges = watchWorkerChallenges(w);
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "attached");
+  assert.equal(worker.pid, 4400);
+  assert.equal(worker.own, true, "it proved this launch's token, so the nightly search may use it");
+  assert.ok(challenges.length > 0 && challenges.every((c) => typeof c === "string" && /^[A-Za-z0-9_-]{22,128}$/.test(c)), "every worker probe carries a fresh challenge in the worker's nonce shape");
+  assert.equal(new Set(challenges).size, challenges.length, "a challenge is never reused");
+  assert.equal(w.spawned.filter((x) => x.args[0] === "--experimental-strip-types").length, 0);
+  await sup.stop();
+  assert.ok(!w.kills.some((k) => k.pid === 4400), "an attached worker is never signalled");
+});
+
+test("r5: an attached same-build worker that answers with another launch's token stays attached and not own", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4401, command: "node", cwd: "/", build: OURS, secret: EARLIER_TOKEN });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "attached", "no conflict dialog: it is attached as before");
+  assert.equal(worker.detail, "Running from / (pid 4401)");
+  assert.equal(worker.conflict, undefined);
+  assert.equal(worker.own, false, "a wrong proof gets no Google token");
+  assert.equal(w.spawned.filter((x) => x.args[0] === "--experimental-strip-types").length, 0);
+  await sup.stop();
+});
+
+test("r5: a worker that sends no launchProof at all is attached exactly as before and is not own; nothing else changes", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4402, command: "node", cwd: "/", build: OURS });
+  /** @type {string[]} */
+  const lines = [];
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY, log: (/** @type {string} */ l) => lines.push(l) });
+  await sup.start();
+  const snap = sup.snapshot();
+  assert.equal(snap.worker.state, "attached");
+  assert.equal(snap.worker.detail, "Running from / (pid 4402)");
+  assert.equal(snap.worker.conflict, undefined);
+  assert.equal(snap.worker.own, false);
+  assert.deepEqual(lines.filter((l) => l.startsWith("worker:")), ["worker: attached (Running from / (pid 4402))"]);
+  assert.equal(snap.dashboard.state, "running");
+  assert.equal(snap.api.state, "running");
+  assert.equal(snap.api.own, true);
+  assert.equal(w.spawned.length, 2, "the dashboard and API are spawned; the worker is not");
+  await sup.checkNow();
+  assert.equal(sup.snapshot().worker.state, "attached", "the monitor leaves it attached");
+  assert.equal(sup.snapshot().worker.own, false);
+  await sup.stop();
+});
+
+test("r5: a worker child this app spawned is own: true whether or not its build answers the challenge", async () => {
+  for (const workerProves of [false, true]) {
+    const w = world({ workerProves });
+    const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+    await sup.start();
+    const worker = sup.snapshot().worker;
+    assert.equal(worker.state, "running", `workerProves=${workerProves}`);
+    assert.equal(worker.own, true, `workerProves=${workerProves}`);
+    await sup.checkNow();
+    assert.equal(sup.snapshot().worker.state, "running", "the monitor's health check still passes");
+    await sup.stop();
+  }
+});
+
+test("r5: an attached worker that proved, replaced by one that cannot, is no longer own on the next check", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4403, command: "node", build: OURS, secret: THIS_LAUNCH_TOKEN });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  assert.equal(sup.snapshot().worker.own, true);
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4404, command: "node", build: OURS, secret: EARLIER_TOKEN });
+  await sup.checkNow();
+  assert.equal(sup.snapshot().worker.state, "attached");
+  assert.equal(sup.snapshot().worker.own, false);
   await sup.stop();
 });
