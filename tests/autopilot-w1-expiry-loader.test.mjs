@@ -18,7 +18,7 @@
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { gate, roleTextIn, signOutWall } from "./signout-wall-harness.mjs";
+import { SHEET_ID, gate, roleTextIn, signOutWall } from "./signout-wall-harness.mjs";
 
 const GROWTH = "https://example.invalid/jobs/preview-growth-analyst";
 const loadedSince = (h, mark) => h.events.slice(mark).filter((e) => e.type === "jb:data:loaded");
@@ -125,5 +125,49 @@ describe("WAVE8 item 2 · expiry ends the Sheet loader's read in flight", () => 
     assert.equal(h.auth.getAccessToken(), null, "the read's 401 ended the session");
     assert.equal(h.gates.at(-1), "signin", "and the page asks to sign in again instead of waiting on the load");
     assert.ok(h.shown.some((line) => /Your Google session ended/.test(line)), "with the loader's own notice");
+  });
+
+  it("adversary X2d: an older read's own 401 ends the session while a newer read is on its way; the newer read paints nothing", async () => {
+    const h = await signedInA();
+    const google = h.ctx.fetch;
+    const first = gate();
+    const second = gate();
+    h.ctx.fetch = async (value, options) => {
+      const url = decodeURIComponent(String(value));
+      // Read 1 (another Sheet) finds the token dead; read 2 (A's Sheet) is answered 200, late.
+      if (/sheet-other/.test(url) && /Pipeline!A:ZZ/.test(url)) {
+        await first.promise;
+        return { ok: false, status: 401, json: async () => ({}) };
+      }
+      if (url.includes(SHEET_ID) && /Pipeline!A:ZZ/.test(url)) {
+        const answer = await google(value, options);
+        const body = await answer.json();
+        await second.promise;
+        return { ok: answer.ok, status: answer.status, json: async () => body };
+      }
+      return google(value, options);
+    };
+    h.switchSheet("sheet-other");
+    const read1 = h.ctx.JobBoredApp.sheetsRead.loadAllData();
+    await h.settle();
+    h.switchSheet(SHEET_ID);
+    const read2 = h.ctx.JobBoredApp.sheetsRead.loadAllData();
+    await h.settle();
+    first.open();
+    await h.settle();
+    // The silent refresh gets no answer and gives up.
+    for (let round = 0; round < 6 && h.auth.getAccessToken(); round += 1) await h.runTimers(Infinity);
+    await h.settle();
+    assert.equal(h.auth.getAccessToken(), null, "read 1's 401 ended the session");
+    assert.equal(h.jobs().length, 0, "nothing of A's left on the board");
+    const mark = h.events.length;
+    second.open();
+    await read1;
+    assert.equal(await read2, false, "the newer read belonged to the ended session");
+    await h.settle();
+    assert.equal(h.jobs().length, 0, "its late answer paints nothing while signed out");
+    assert.deepEqual(loadedSince(h, mark), [], "and announces nothing");
+    const since = JSON.stringify(h.events.slice(mark).map((e) => e.detail));
+    assert.deepEqual(roleTextIn(since + JSON.stringify(h.inbox().getState()) + JSON.stringify(h.jobs())), []);
   });
 });

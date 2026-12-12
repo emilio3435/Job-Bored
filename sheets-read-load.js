@@ -54,9 +54,12 @@
      answer instead). */
   let loadGeneration = 0;
   let inFlightLoad = null; // { generation, sheetId, promise }
-  /* True while a read that found the token dead ends the session itself:
-     that read has no rows to paint and finishes with the sign-in gate. */
-  let endingOwnRead = false;
+  /* Set while a read that found the token dead ends the session itself:
+     { generation } of the load it belongs to (null when not a load's). */
+  let endingOwnRead = null;
+  /* The load whose own 401 ended the session: it outlives the generation
+     bump only to finish its failure path with the sign-in gate. */
+  let gateGeneration = null;
   // The generation that emitted jb:data:loading and has no outcome yet.
   let openGeneration = null;
   let lastLoadResult = false;
@@ -679,7 +682,7 @@
     );
   }
 
-  async function fetchSheetViaSheetsAPI(sheetName, isRetry) {
+  async function fetchSheetViaSheetsAPI(sheetName, isRetry, generation) {
     const h = host();
     const accessToken = h.getAccessToken();
     const sheetId = normalizeActiveSheetId(h.getActiveSheetId());
@@ -696,7 +699,7 @@
     if (resp.status === 401) {
       if (!isRetry) {
         const ok = await h.refreshAccessTokenSilently();
-        if (ok) return fetchSheetViaSheetsAPI(sheetName, true);
+        if (ok) return fetchSheetViaSheetsAPI(sheetName, true, generation);
       }
       // Mirror updateSheetCell (sheets-writeback.js): the token is dead and
       // could not be refreshed, so surface it honestly instead of letting
@@ -704,11 +707,11 @@
       // reads race here at boot — only the first one clears and toasts.
       lastReadFailure = { status: 401, kind: "session" };
       if (h.getAccessToken()) {
-        endingOwnRead = true;
+        endingOwnRead = { generation: generation ?? null };
         try {
           h.clearSessionAuthState();
         } finally {
-          endingOwnRead = false;
+          endingOwnRead = null;
         }
         h.showToast("Your Google session ended — sign in again", "error", true, {
           label: "Sign in",
@@ -735,7 +738,8 @@
     return data.values != null ? data.values : [];
   }
 
-  async function fetchSheetCSV(sheetName) {
+  /** `generation`: the load this read belongs to, when a load makes it. */
+  async function fetchSheetCSV(sheetName, generation) {
     const fixture = window.JBRoleWorkflowFixture;
     if (fixture?.enabled()) return fixture.rows(sheetName);
     const h = host();
@@ -745,7 +749,7 @@
 
     if (accessToken && !knownMissingSheetsApiScope(h)) {
       try {
-        const apiRows = await fetchSheetViaSheetsAPI(sheetName);
+        const apiRows = await fetchSheetViaSheetsAPI(sheetName, false, generation);
         if (apiRows !== null) {
           usedPublicSheetFallback = false;
           return apiRows;
@@ -970,6 +974,7 @@
     const sheetId = normalizeActiveSheetId(host().getActiveSheetId());
     if (inFlightLoad && inFlightLoad.sheetId === sheetId) return inFlightLoad.promise;
     const entry = { generation: ++loadGeneration, sheetId, promise: null };
+    gateGeneration = null;
     const settle = () => {
       if (inFlightLoad === entry) inFlightLoad = null;
     };
@@ -1000,10 +1005,17 @@
   function endSession() {
     inFlightLoad = null;
     lastLoadResult = false;
-    // The read that found the token dead ends the session from inside the
-    // load: it has no rows, and its own failure path shows the sign-in gate.
-    if (endingOwnRead) return;
+    const own = endingOwnRead;
+    const newest = loadGeneration;
+    // Every read on its way ends with the session, the newest included.
     loadGeneration += 1;
+    // Except the newest load when its own read found the token dead: it has
+    // no rows, and its own failure path shows the sign-in gate. An older
+    // load's 401 must not keep a newer read alive (adversary X2d).
+    if (own && own.generation != null && own.generation === newest) {
+      gateGeneration = own.generation;
+      return;
+    }
     clearLoadBusy();
     closeOpenGeneration(401, "signed_out", "Signed out of Google");
   }
@@ -1013,7 +1025,7 @@
     const fixture = window.JBRoleWorkflowFixture?.enabled();
     // The preview reads its own synthetic Sheet (fetchSheetCSV), not the configured one.
     const readSheetId = fixture ? String(window.JBRoleWorkflowFixture.sheetId || "") : sheetId;
-    const superseded = () => generation !== loadGeneration;
+    const superseded = () => generation !== loadGeneration && generation !== gateGeneration;
     lastReadFailure = null;
     startupLog("sheets-read:load:start", {
       hasOAuthClientId: !!h.getOAuthClientId(),
@@ -1069,7 +1081,7 @@
     emitDataEvent("jb:data:loading", { generation });
 
     try {
-      const pipelineRows = await fetchSheetCSV("Pipeline");
+      const pipelineRows = await fetchSheetCSV("Pipeline", generation);
       if (superseded()) return false;
 
       if (!pipelineRows) {
