@@ -1842,3 +1842,16 @@ test("r6 repair F1: an older worker's sign-in sentence (no code) still reads as 
   for (const w of [mid, start, longer]) w.timer.stop();
 });
 
+test("r6 repair F2: a night whose saves were not confirmed never reads as one that could not start", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.failAtStart = true;
+  w.state.search.startExtra = { message: "x", writeUnconfirmed: true, unconfirmedRowCount: 2 };
+  w.timer.start();
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish. 2 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  assert.doesNotMatch(searchSaid(w), /could not start|search settings/);
+  w.timer.stop();
+});

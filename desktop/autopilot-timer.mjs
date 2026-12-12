@@ -596,7 +596,8 @@ export function createAutopilotTimer({
         const rows = Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
         /* r5: rows whose save was not confirmed but that a re-read found in the Sheet; not counted in `written`. */
         const uncertain = freshUncertainRows(rows, run.uncertainRows);
-        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length);
+        /* A run that wrote rows, or says some saves were not confirmed (r6), started: it never "could not start". */
+        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length && run.writeUnconfirmed !== true);
         /* r6: saves the worker could not confirm change nothing above (no retry, the night is not failed); one sentence more. */
         const note = unconfirmedSentence(run);
         if (rows.length || uncertain.length) return { line, rows, uncertain, state: run.state, note };
