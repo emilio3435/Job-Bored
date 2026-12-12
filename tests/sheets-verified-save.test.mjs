@@ -446,6 +446,20 @@ describe("autopilot-w1-train-B3 · Put back restores the exact earlier values or
     assert.deepEqual(env.sw.listWriteIncidents(), []);
   });
 
+  it("a row inserted above the role before Put back: the message names the row the role is on now", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    const result = await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
+    assert.equal(result.code, "wrong_row");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.landed.row, 2);
+    fake.rows("Pipeline").splice(1, 0, pipelineRow({ title: "Delta Engineer", company: "Umbrella", link: "https://jobs.example.invalid/d-404", status: "New" }));
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true, back.message);
+    assert.equal(rowByLink(fake, B)[COL.notes], NOTE);
+    assert.match(back.message, /^Put back row 3 \(Globex, Beta Engineer\)/, back.message);
+  });
+
   it("the Sheet keeps a different value than the one put back: no success, the incident stays with the Sheet link", async () => {
     let normalise = false;
     // Google re-reads typed text (USER_ENTERED) and can drop the edge spaces: the put-back write is trimmed here.

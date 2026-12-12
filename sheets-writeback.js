@@ -896,6 +896,8 @@ async function putBackOnce(id) {
   }
   const now = await checkRow(ref, {});
   if (!now.ok) return now;
+  /* Rows can move between the incident and the tap; name the row the role is on now, not the one it was on then. */
+  const rowNow = (row) => describeLanded({ ...incident.landed, row: row || now.row || incident.landed.row });
   const set = {};
   const expect = {};
   const kept = [];
@@ -910,7 +912,7 @@ async function putBackOnce(id) {
   }
   const keptText = kept.length ? ` Kept the newer ${kept.join(", ")}.` : "";
   if (!Object.keys(set).length) {
-    const message = `Nothing was put back: ${describeLanded(incident.landed)} changed again since the save.${keptText}`;
+    const message = `Nothing was put back: ${rowNow()} changed again since the save.${keptText}`;
     host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
     return { ok: false, code: "changed", message };
   }
@@ -931,14 +933,14 @@ async function putBackOnce(id) {
     withdrawPutBack(id);
     const which = differs.map((column) =>
       `${COLUMN_NAMES[column] || "column " + column} shows “${cellText(landedCells[columnIndexOf(column)])}”, not “${cellText(set[column])}”`).join(", ");
-    const message = `Put back did not restore ${describeLanded(incident.landed)} exactly: ${which}. Open the Sheet to fix that row.`;
+    const message = `Put back did not restore ${rowNow(result.results[0].row)} exactly: ${which}. Open the Sheet to fix that row.`;
     host().renderPipeline();
     host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
     return { ok: false, code: "put_back_unverified", message };
   }
   settleWriteIncident(id, "put-back");
   host().renderPipeline();
-  const message = `Put back ${describeLanded(incident.landed)}.${keptText}`;
+  const message = `Put back ${rowNow(result.results[0].row)}.${keptText}`;
   host().showToast(message);
   return { ok: true, message, kept: kept.length };
 }
