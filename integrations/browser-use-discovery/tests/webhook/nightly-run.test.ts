@@ -36,6 +36,7 @@ import {
 } from "../../src/webhook/handle-discovery-webhook.ts";
 import {
   createNightlyRunHandler,
+  GOOGLE_SHEET_FORBIDDEN_MESSAGE,
   GOOGLE_SIGN_IN_EXPIRED_MESSAGE,
   isGoogleAccessRejected,
   nightlyRunId,
@@ -2249,4 +2250,40 @@ test("R2 #3: POST replay and GET give the same state for a night Google refused;
   } finally {
     await rig.close();
   }
+});
+
+test("a 403 (the account cannot edit the Sheet) is google_sheet_forbidden, not a sign-in problem", () => {
+  const base = {
+    runId: nightlyRunId(SHEET, NIGHT), status: "write_failed", terminal: true, trigger: "scheduled",
+    request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "2026-12-14T07:00:00.000Z" },
+    acceptedAt: "2026-12-14T07:00:00.000Z", updatedAt: "2026-12-14T07:05:00.000Z", completedAt: "2026-12-14T07:05:00.000Z",
+    warnings: [], sources: [], nightly: { night: NIGHT },
+  };
+  const withError = (httpStatus: number | undefined, message: string) => ({
+    ...base, message,
+    writeResult: {
+      sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+      writeError: { message, ...(httpStatus ? { httpStatus } : {}) },
+    },
+  }) as never;
+
+  // The writer words a 403 as a sign-in problem; the recorded status wins.
+  const forbidden = runStatusContractFields(withError(403, "Google sign-in from the dashboard expired. Sign in again."));
+  assert.equal(forbidden.state, "failed");
+  assert.equal(forbidden.errorCode, "google_sheet_forbidden");
+  assert.equal(forbidden.message, GOOGLE_SHEET_FORBIDDEN_MESSAGE);
+  assert.equal(isGoogleAccessRejected(withError(403, "x")), true, "still ends the night failed");
+
+  const forbiddenText = runStatusContractFields(withError(undefined, "HTTP 403 - PERMISSION_DENIED; reason forbidden"));
+  assert.equal(forbiddenText.errorCode, "google_sheet_forbidden");
+
+  const expired = runStatusContractFields(withError(401, "Google sign-in from the dashboard expired. Sign in again."));
+  assert.equal(expired.errorCode, "google_signin_expired");
+  assert.equal(expired.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+
+  const expiredText = runStatusContractFields(withError(undefined, "HTTP 401 - UNAUTHENTICATED"));
+  assert.equal(expiredText.errorCode, "google_signin_expired");
+
+  const other = runStatusContractFields(withError(503, "HTTP 503 - UNAVAILABLE"));
+  assert.equal(other.errorCode, undefined, "other failures carry no Google code");
 });
