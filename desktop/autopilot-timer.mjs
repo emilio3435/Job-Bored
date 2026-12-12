@@ -611,16 +611,18 @@ export function createAutopilotTimer({
 
   /**
    * The run log's sentence for a search that ended. A failed run Google refused (r6 `errorCode`) gets the
-   * timer's own sign-in sentence and nothing of the worker's text; a failed run without that code (an older
-   * worker, or another failure) reads as it did before r6, except that a message carrying the Google access
-   * token sent tonight or this app's key is never repeated.
+   * timer's own sign-in sentence and nothing of the worker's text; so does any run that says some saves were
+   * not confirmed (r6 `writeUnconfirmed`: the real worker then ends the run failed with its write error, which
+   * is not the owner's to read). A failed run with neither (an older worker, or another failure) reads as it
+   * did before r6, except that a message carrying the Google access token sent tonight or this app's key is
+   * never repeated.
    * @param {any} run @param {boolean} failedAtStart @param {string} googleAccessToken
    */
   function searchSentence(run, failedAtStart, googleAccessToken) {
     if (run.state === "failed" && run.errorCode === GOOGLE_SIGNIN_EXPIRED_CODE) return SIGN_IN_EXPIRED;
     const raw = typeof run.message === "string" ? run.message.trim() : "";
     const secret = (googleAccessToken && raw.includes(googleAccessToken)) || (token && raw.includes(token));
-    const message = secret ? "" : raw;
+    const message = secret || run.writeUnconfirmed === true ? "" : raw;
     if (run.state === "failed") {
       if (failedAtStart) {
         return `Nightly search could not start${message ? `: ${message.replace(/\.$/, "")}` : ""}. Fix your search settings, then use Find jobs to search now; tonight will not search again.`;
