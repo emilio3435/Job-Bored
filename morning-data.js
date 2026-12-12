@@ -266,7 +266,9 @@
     if (!o.provider) {
       if (o.required) {
         base.state = "failed";
-        base.line = "Approvals did not load.";
+        /* The app ships the provider; without it nothing can be prepared
+           or approved here, and the owner must be able to see that. */
+        base.line = "Approvals did not load. Nothing was approved or sent. Quit and reopen JobBored to try again.";
         return base;
       }
       base.hidden = true;

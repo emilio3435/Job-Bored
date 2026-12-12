@@ -207,7 +207,7 @@
     var summary;
     if (model.summary.jumps.length) {
       summary = el("p", { class: "morning-head__summary", "data-morning-summary": true },
-        model.summary.jumps.map(function (j) { return jumpButton(j.section, j.label, "morning-head__jump"); }));
+        model.summary.jumps.map(function (j) { return jumpButton(j.section, j.label, "morning-head__jump jb-btn jb-btn--secondary jb-btn--sm"); }));
     } else {
       summary = el("p", { class: "morning-head__summary", "data-morning-summary": true, text: model.summary.text });
     }
@@ -229,7 +229,7 @@
       body = el("ul", { class: "morning-changed__list" }, c.lines.map(function (line) {
         var attrs = { class: "morning-changed__item", "data-morning-change": line.id };
         if (line.tone) attrs["data-tone"] = line.tone;
-        if (line.jump) return el("li", attrs, jumpButton(line.jump, line.text, "morning-changed__jump"));
+        if (line.jump) return el("li", attrs, jumpButton(line.jump, line.text, "morning-changed__jump jb-btn jb-btn--ghost jb-btn--sm"));
         attrs.text = line.text;
         return el("li", attrs);
       }));
