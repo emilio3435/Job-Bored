@@ -1,0 +1,47 @@
+/* desktop-handoff.html (W3-S4): one card on the page background, built from
+   the .jb-card / .jb-btn kit and tokens-v2.css semantic tokens. */
+.jb-desktop-handoff {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: var(--jb-space-4, 24px);
+  background: var(--jb-paper-2, Canvas);
+  color: var(--jb-ink, CanvasText);
+  font-family: var(--jb-font-body, -apple-system, BlinkMacSystemFont, sans-serif);
+}
+.jb-desktop-handoff__card {
+  max-width: 34rem;
+  width: 100%;
+  display: grid;
+  gap: var(--jb-space-2, 12px);
+}
+.jb-desktop-handoff__title {
+  margin: 0;
+  font-size: var(--jb-type-title, 1.4rem);
+}
+.jb-desktop-handoff__status,
+.jb-desktop-handoff__hint {
+  margin: 0;
+  line-height: 1.5;
+}
+.jb-desktop-handoff__hint:empty,
+.jb-desktop-handoff__link:empty {
+  display: none;
+}
+.jb-desktop-handoff__found {
+  margin: 0;
+  padding-left: 1.2em;
+  color: var(--jb-ink-2, inherit);
+}
+.jb-desktop-handoff__link {
+  margin: 0;
+  font-family: var(--jb-font-mono, ui-monospace, monospace);
+  font-size: 0.9em;
+  word-break: break-all;
+  user-select: all;
+}
+.jb-desktop-handoff__actions {
+  display: flex;
+  gap: var(--jb-space-2, 12px);
+}

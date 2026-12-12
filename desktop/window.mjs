@@ -6,7 +6,7 @@
  * other web or mail link opens in the system browser; everything else is
  * blocked. No child windows, no <webview>, no permissions beyond copying to
  * the clipboard, and Google's embedded sign-in script never loads (sign-in
- * moves to the browser until W3-S3).
+ * runs in the system browser through the bridge, google-auth.mjs).
  *
  * The security settings are identical in smoke and normal runs: the release
  * check is only meaningful if it exercises the shipped configuration.
@@ -17,6 +17,14 @@ import { classifyUrl, createRateLimit, schemeOf } from "./nav-policy.mjs";
 import { DEFAULT_SIZE, MIN_SIZE } from "./window-state.mjs";
 
 export const GOOGLE_SIGN_IN_SCRIPT_URLS = Object.freeze(["https://accounts.google.com/gsi/*"]);
+/* A smoke window is signed in with a sample token (google-auth.mjs, PLAN
+   4.4). It must never carry that token to Google: every Google address is
+   cancelled in the smoke profile. */
+export const SMOKE_BLOCKED_GOOGLE_URLS = Object.freeze([
+  "https://accounts.google.com/*",
+  "https://*.googleapis.com/*",
+  "https://*.google.com/*",
+]);
 const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write"]);
 
 /**
@@ -82,9 +90,9 @@ export function lockContents(contents, { appOrigin, openExternal, log }) {
 /**
  * The window session's permission and request rules.
  * @param {any} session Electron.Session
- * @param {{ appOrigin: string, log: (line: string) => void }} deps
+ * @param {{ appOrigin: string, log: (line: string) => void, smoke?: boolean }} deps
  */
-export function lockSession(session, { appOrigin, log }) {
+export function lockSession(session, { appOrigin, log, smoke = false }) {
   /** @param {string} permission @param {string} origin */
   const allowed = (permission, origin) => ALLOWED_PERMISSIONS.has(permission) && origin === appOrigin;
   session.setPermissionRequestHandler(
@@ -100,7 +108,7 @@ export function lockSession(session, { appOrigin, log }) {
       allowed(permission, originOf(requestingOrigin)),
   );
   session.webRequest.onBeforeRequest(
-    { urls: [...GOOGLE_SIGN_IN_SCRIPT_URLS] },
+    { urls: smoke ? [...GOOGLE_SIGN_IN_SCRIPT_URLS, ...SMOKE_BLOCKED_GOOGLE_URLS] : [...GOOGLE_SIGN_IN_SCRIPT_URLS] },
     (/** @type {any} */ _details, /** @type {(r: { cancel: boolean }) => void} */ callback) => callback({ cancel: true }),
   );
   session.on("will-download", (/** @type {any} */ _event, /** @type {any} */ item) => {
@@ -141,7 +149,7 @@ export function createMainWindow({ BrowserWindow, appOrigin, bounds, smoke, isPa
     webPreferences: windowPreferences({ preloadPath, isPackaged, smoke, info }),
   });
   lockContents(win.webContents, { appOrigin, openExternal, log });
-  lockSession(win.webContents.session, { appOrigin, log });
+  lockSession(win.webContents.session, { appOrigin, log, smoke });
   win.webContents.on("console-message", (/** @type {any} */ details) => {
     if (details.level !== "warning" && details.level !== "error") return;
     log(`page ${details.level}: ${String(details.message || "").slice(0, 500)}`);

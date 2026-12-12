@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Bring your setup into JobBored</title>
+    <link rel="stylesheet" href="vendor/fonts/fonts.css" />
+    <link rel="stylesheet" href="tokens-v2.css" />
+    <link rel="stylesheet" href="jb-ui.css" />
+    <link rel="stylesheet" href="desktop-handoff.css" />
+  </head>
+  <body class="jb-desktop-handoff">
+    <main class="jb-card jb-desktop-handoff__card" data-jb-handoff data-jb-handoff-state="checking" aria-live="polite">
+      <h1 class="jb-desktop-handoff__title">Bring your setup into JobBored</h1>
+      <p class="jb-desktop-handoff__status" data-jb-handoff-slot="status">Looking for your JobBored setup in this browser…</p>
+      <ul class="jb-desktop-handoff__found" data-jb-handoff-slot="found" hidden></ul>
+      <p class="jb-desktop-handoff__hint" data-jb-handoff-slot="hint"></p>
+      <p class="jb-desktop-handoff__link" data-jb-handoff-slot="link"></p>
+      <p class="jb-desktop-handoff__link" data-jb-handoff-slot="alt-link"></p>
+      <div class="jb-desktop-handoff__actions">
+        <button type="button" class="jb-btn jb-btn--primary" data-jb-handoff-action="send" hidden>Send to the JobBored app</button>
+        <button type="button" class="jb-btn jb-btn--secondary" data-jb-handoff-action="cancel" hidden>Cancel</button>
+      </div>
+    </main>
+    <script src="user-content-store.js"></script>
+    <script src="desktop-handoff-keys.js"></script>
+    <script src="desktop-handoff.js"></script>
+  </body>
+</html>

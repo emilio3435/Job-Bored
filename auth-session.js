@@ -48,6 +48,8 @@ let grantedOauthScopes = "";
 /** Epoch ms when accessToken is expected to expire (Google typically ~1h). */
 let tokenExpiresAt = null;
 let tokenClient = null;
+/** W3-S3: tokenClient is the app bridge's adapter (no Google script in the app window). */
+let desktopTokenClientInUse = false;
 let gisLoaded = false;
 let gisInitStartedAt = 0;
 let gisInitWatchdogTimer = null;
@@ -588,6 +590,23 @@ function refreshAccessTokenSilently() {
   return promise;
 }
 
+/** Asks the app whether it is signed in; if so, restores silently through it. */
+function restoreFromDesktopApp() {
+  const google = desktopGoogle();
+  Promise.resolve(google ? google.status() : null)
+    .catch(() => null)
+    .then((status) => {
+      if (accessToken || oauthPendingOp) return;
+      if (status && status.signedIn) {
+        const op = { kind: "silent-restore" };
+        oauthPendingOp = op;
+        requestOAuthToken(op, { prompt: "none" });
+        return;
+      }
+      if (host().getOAuthClientId()) host().showSheetAccessGate("signin");
+    });
+}
+
 function restoreOAuthSession() {
   const runtimeSession = loadPersistedRuntimeOAuthSession();
   if (runtimeSession) {
@@ -613,6 +632,11 @@ function restoreOAuthSession() {
     return;
   }
   const persisted = loadPersistedOAuthSession();
+  if (!persisted && desktopTokenClientInUse && tokenClient) {
+    // A new app launch: the page kept nothing, the app may still be signed in.
+    restoreFromDesktopApp();
+    return;
+  }
   if (!persisted || !tokenClient) {
     // No runtime token AND no restorable metadata → user is truly signed out.
     // Open the gate now so the dashboard never renders in a broken state.
@@ -912,7 +936,159 @@ function sendSignInToBrowser() {
   showToast(DESKTOP_BROWSER_SIGN_IN_GATE.detail, "info", true);
 }
 
+/*
+ * W3-S3: in the app window, sign-in goes through the bridge. The app opens
+ * Google in the owner's browser, catches the answer on its own loopback
+ * listener and keeps the long-lived sign-in; the page only ever receives an
+ * access token, through an adapter shaped like Google's token client, so
+ * every existing piece here (pending ops, 401 retry, proactive refresh, the
+ * gate) keeps working and only the token source changes.
+ */
+const DESKTOP_WAITING_GATE = {
+  title: "Finish signing in in your browser",
+  detail: "This window updates by itself when you're done.",
+  repair: false,
+  signInLabel: "Open the sign-in page again",
+};
+const DESKTOP_CLIENT_STEPS_GATE = {
+  title: "Connect JobBored to Google",
+  detail:
+    "1. Open Google Cloud and create an OAuth client of type \"Desktop app\". " +
+    "2. Download its JSON file. " +
+    "3. Choose that file here.",
+  repair: false,
+  signInLabel: "Choose file…",
+};
+const DESKTOP_SIGN_IN_ERRORS = {
+  cancelled: "Sign-in was cancelled. Sign in again when you're ready.",
+  timeout: "Sign-in took too long. Sign in again when you're ready.",
+  denied: "Google didn't give JobBored access. Sign in again and allow access to your sheets.",
+  scope_missing: "JobBored needs access to your Google Sheets. Sign in again and leave the Sheets box ticked.",
+  network: "JobBored couldn't reach Google. Check your connection, then sign in again.",
+  busy: "A sign-in is already open in your browser. Finish it there.",
+  no_client: "Choose your Google client file first.",
+};
+const DESKTOP_CLIENT_FILE_ERRORS = {
+  not_desktop_client:
+    "That file is for a web app. In Google Cloud, create an OAuth client of type \"Desktop app\" and choose its file.",
+  unreadable: "That isn't a Google client file. Download the JSON file of your \"Desktop app\" client and choose it.",
+};
+/** The bridge's sign-in, when this window can sign in itself (W3-S3). */
+function desktopGoogle() {
+  const bridge =
+    typeof window !== "undefined" && window.jobboredDesktop && typeof window.jobboredDesktop === "object"
+      ? window.jobboredDesktop
+      : null;
+  if (!bridge || !bridge.google) return null;
+  const caps = bridge.info && bridge.info.capabilities;
+  return caps && caps.googleSignIn === true ? bridge.google : null;
+}
+
+function showDesktopClientSteps() {
+  host().showSheetAccessGate("signin", DESKTOP_CLIENT_STEPS_GATE);
+}
+
+/** Choose file…: main validates the file, installs it and reloads the window. */
+function chooseDesktopClientFile(google) {
+  return Promise.resolve(google.chooseClientFile())
+    .then((result) => {
+      if (result && result.ok) return { ok: false, reason: "reloading" };
+      const reason = (result && result.reason) || "unreadable";
+      if (DESKTOP_CLIENT_FILE_ERRORS[reason]) showToast(DESKTOP_CLIENT_FILE_ERRORS[reason], "error", true);
+      return { ok: false, reason };
+    })
+    .catch(() => ({ ok: false, reason: "unreadable" }));
+}
+
+/** An interactive failure from the bridge: a plain message, the gate back. */
+function onDesktopSignInError(err) {
+  const reason = err && typeof err === "object" && err.type ? String(err.type) : "unknown";
+  const hadInteractive = oauthPendingOp?.kind === "interactive";
+  settleInteractiveSignIn(err);
+  oauthPendingOp = null;
+  if (!hadInteractive && accessToken) return;
+  if (reason === "no_client") {
+    showDesktopClientSteps();
+    return;
+  }
+  if (!accessToken) host().showSheetAccessGate("signin");
+  showToast(DESKTOP_SIGN_IN_ERRORS[reason] || "Google sign-in failed. Sign in again.", reason === "cancelled" ? "info" : "error", reason !== "cancelled");
+}
+
+/**
+ * A token client over the bridge. prompt "none" is a silent request (restore
+ * or refresh); anything else is the owner asking, which opens the browser.
+ */
+function createDesktopTokenClient(google) {
+  return {
+    requestAccessToken(request) {
+      const interactive = !(request && request.prompt === "none");
+      if (interactive) {
+        host().showSheetAccessGate("signin", {
+          ...DESKTOP_WAITING_GATE,
+          action: {
+            label: "Cancel",
+            onClick: () => {
+              void Promise.resolve(google.cancelSignIn()).catch(() => {});
+            },
+          },
+        });
+      }
+      Promise.resolve(
+        google.getAccessToken({ interactive, forceConsent: !!(request && request.prompt === "consent") }),
+      )
+        .catch(() => ({ ok: false, reason: "network" }))
+        .then((answer) => {
+          if (answer && answer.ok) {
+            handleTokenResponse({
+              access_token: answer.accessToken,
+              expires_in: answer.expiresIn,
+              scope: answer.scope,
+              token_type: "Bearer",
+            });
+            return;
+          }
+          const reason = (answer && answer.reason) || "network";
+          if (!interactive) {
+            handleTokenResponse({ error: reason });
+            // Google expires sign-ins weekly while the project is in Testing.
+            if (answer && answer.hint && !accessToken && host().getOAuthClientId()) {
+              host().showSheetAccessGate("signin", {
+                title: SESSION_ENDED_GATE.title,
+                detail: `${SESSION_ENDED_GATE.detail} ${answer.hint}`,
+              });
+            }
+            return;
+          }
+          if (typeof oauthErrorHandler === "function") oauthErrorHandler({ type: reason });
+        });
+    },
+  };
+}
+
+/** initAuth in the app window: no Google script, the bridge is the client. */
+function initDesktopAuth(google) {
+  setupAuthUI();
+  if (!host().getOAuthClientId()) {
+    showDesktopClientSteps();
+    return;
+  }
+  tokenClient = createDesktopTokenClient(google);
+  desktopTokenClientInUse = true;
+  // Empty: requestOAuthToken then uses the shared client (the adapter).
+  oauthClientIdInUse = "";
+  oauthErrorHandler = onDesktopSignInError;
+  restoreOAuthSession();
+  host().renderAppsScriptDeployUi();
+  host().maybeSyncSettingsModalModeAfterAuth();
+}
+
 function initAuth() {
+  const desktop = desktopGoogle();
+  if (desktop) {
+    initDesktopAuth(desktop);
+    return;
+  }
   const clientId = host().getOAuthClientId();
   if (!clientId) {
     // No OAuth configured — hide auth section entirely
@@ -1207,6 +1383,8 @@ function signIn(options = {}) {
     sendSignInToBrowser();
     return Promise.resolve({ ok: false, reason: "browser" });
   }
+  const desktop = desktopGoogle();
+  if (desktop && !host().getOAuthClientId()) return chooseDesktopClientFile(desktop);
   if (!tokenClient) {
     showToast(
       "Google sign-in isn't ready yet. Reload the page and press Continue with Google again.",
@@ -1255,7 +1433,15 @@ function signIn(options = {}) {
 
 function signOut() {
   closeAuthUserMenu();
-  if (accessToken) {
+  const desktop = desktopGoogle();
+  if (desktop) {
+    // The app revokes and forgets its long-lived sign-in; the page never held it.
+    try {
+      void Promise.resolve(desktop.signOut()).catch(() => {});
+    } catch (_) {
+      /* signed out here regardless */
+    }
+  } else if (accessToken) {
     try {
       google.accounts.oauth2.revoke(accessToken, () => {
         console.log("[JobBored] Token revoked");

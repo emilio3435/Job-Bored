@@ -163,6 +163,20 @@
   }
 
   function getOAuthClientId() {
+    // W3-S3: in the app window that signs in itself, the client is the
+    // app's "Desktop app" client (null until the owner chooses its file);
+    // a browser's Web client ID in config.js would not work there.
+    const bridge = window.jobboredDesktop;
+    if (
+      bridge &&
+      typeof bridge === "object" &&
+      bridge.info &&
+      bridge.info.capabilities &&
+      bridge.info.capabilities.googleSignIn === true
+    ) {
+      const desktopId = bridge.info.googleClientId;
+      return typeof desktopId === "string" && desktopId.trim() ? desktopId.trim() : null;
+    }
     const cfg = window.COMMAND_CENTER_CONFIG || {};
     const id = String(cfg.oauthClientId || "").trim();
     if (!id || id === "YOUR_CLIENT_ID_HERE.apps.googleusercontent.com") {
