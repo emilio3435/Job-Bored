@@ -92,3 +92,21 @@ The worker holds **no** Google credential of its own on a Mac install, and this 
 
 - Worker: same `sheetId` + `night` twice returns one run (also across a worker restart); a POST with an Origin is refused; a POST without the app token is refused; a POST without a Google token gets `google_access_missing` and creates no run; a rejected Google token ends the run `failed` with the sign-in message; the Google token appears in no log line and no run record.
 - Caller: weekday filter (no run on Saturday or Sunday mornings); one search per night across sleep and relaunch; a failed or slow search still leads to the prepare run; the app token header is sent; the Google access token is minted in the main process, sent once, and never logged; with nobody signed in no search is posted and the run log says so; nothing is posted when the worker is not this build's own (`snapshot().worker.own`).
+
+## Worker as built (discovery session, branch `feat/nightly-search-worker` at `f21140c4`, 2026-12-11)
+
+Built against this contract at `4df5d394`; pushed, no pull request, not Sol-reviewed yet, no live run against a real Google token.
+What the caller (slice W1-S6) must handle:
+
+- **Gate order:** Origin present → `403 origin_not_allowed`; hosted / non-loopback / tunnel Host / forwarding headers → `403 loopback_only`;
+  app token → `401 token_required`; body → `422 invalid_request`; same night → `reused: true` (checked before Google and busy);
+  no `googleAccessToken` → `409 google_access_missing`; any active run → `409 busy` with that run's `runId` (the `runId` can be
+  missing in the first instant of a run's preflight: treat a busy without one as "try again in 30 s").
+- **A night that cannot start** (no saved roles or keywords for the Sheet in `worker-config.json`, or the inner webhook refuses)
+  is saved as ONE failed run with a reason, and `POST` answers `{ runId, state: "failed", reused: false }`. The night is
+  idempotent, so fixing the settings does not rerun that night. The run log must say so and point at "Find jobs" for a manual run.
+- **Google rejects the token mid-run:** stored status `write_failed`; `GET` reports `state: "failed"` with the sign-in message.
+  Rows already written stay; `written` can read 0 after a partial append.
+- `startedAt` is absent (not null) on a queued run. `POST` normally answers `running`.
+- `maxLeads` is optional, a whole number from 1 to 1000.
+- `kind` and `night` survive a worker restart.
