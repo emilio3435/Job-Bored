@@ -1268,9 +1268,12 @@ function syncDiscoveryDrawerLiveRun() {
     typeof rt.deriveLiveRunView === "function" &&
     rt.discoveryRunTracker &&
     typeof rt.discoveryRunTracker.getState === "function";
-  const view = canRender
-    ? rt.deriveLiveRunView(rt.discoveryRunTracker.getState() || {}, Date.now())
-    : null;
+  const runState = canRender ? rt.discoveryRunTracker.getState() || {} : null;
+  // Run privacy: only the run's owner, on its Sheet, sees its live card.
+  const view =
+    canRender && typeof rt.canPresentRun === "function" && rt.canPresentRun(runState)
+      ? rt.deriveLiveRunView(runState, Date.now())
+      : null;
   const live = !!view && view.mode !== "hidden";
   let mount = drawerEl.querySelector("[data-discovery-live-run]");
   if (!live) {
@@ -1934,6 +1937,9 @@ function initDiscoveryDrawer() {
   if (addInstead) addInstead.addEventListener("click", openAddJobInstead);
 
   document.addEventListener("jobbored:job-discovery-run-updated", () => {
+    if (isDiscoveryDrawerOpen()) syncDiscoveryDrawerLiveRun();
+  });
+  document.addEventListener("jobbored:run-viewer-changed", () => {
     if (isDiscoveryDrawerOpen()) syncDiscoveryDrawerLiveRun();
   });
 

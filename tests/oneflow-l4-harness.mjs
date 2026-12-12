@@ -227,7 +227,9 @@ export function loadPayoff(stubs = {}) {
   const doc = upgradeDocument(makeFakeDocument());
   doc.register("oneFlowMount");
   doc.register("discoverySetupWizardMount");
-  const win = {};
+  // Run privacy: the payoff's run belongs to this viewer (the gate itself
+  // is pinned in find-jobs-run-privacy.test.mjs).
+  const win = { JobBoredDiscovery: { runTracker: { canPresentRun: () => true } } };
   const ctx = baseSandbox(doc, win);
   ctx.indexedDB = makeFakeIndexedDb();
   ctx.crypto = {

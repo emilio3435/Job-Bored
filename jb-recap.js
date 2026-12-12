@@ -6,14 +6,20 @@
 //
 // Where the data comes from (keep this working when the morning page
 // is rebuilt):
-//   - found / applied only: window.JobBoredApp.brief.getBriefStats(rows)
-//     (daily-brief.js) -> discRecent / appRecent over
-//     window.JobBored.getPipelineJobs(). The brief's own window runs from
-//     local midnight seven days ago to the end of today, eight calendar
-//     dates; rows dated on the oldest of those are dropped before its
-//     counter runs, so both figures cover exactly the seven dates the card
-//     prints. Without both figures, or when both are zero, nothing renders.
-//   - No replies or offers: the toy cannot see a reliable, dated history.
+//   - found / applied only, counted here over window.JobBored.getPipelineJobs()
+//     from each row's dateFound / appliedDate by local calendar date
+//     (localDay below: a date-only "2026-12-05" is Dec 5 in every time zone;
+//     cells that are not dates are ignored). The window is the seven local
+//     dates ending today, inclusive, exactly the range the card prints.
+//     Without a row list, or when both figures are zero (and no covered
+//     stage move, STEP F), nothing renders.
+//   - STEP A: a third figure, "moved to a screen or interview": distinct
+//     roles moved forward into phone screen or interviewing in this browser
+//     inside the same seven dates (jb-history.js movedInto). Shown only when
+//     the history covers the whole window (coversSince(local midnight of the
+//     first date)); otherwise the card stays at found and applied. Never
+//     called replies: a manual move is not a reply. The picture exports the
+//     model that painted the card (STEP F).
 //   - Shown only while the app is signed in (body.jb-authed, kept by
 //     app-bootstrap.js); emptied the moment that ends.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
@@ -52,38 +58,77 @@
   }
 
   /** Seven local calendar dates ending today: [today - 6 days 00:00, tomorrow 00:00).
-   *  `eighth` is the brief's extra oldest date, [today - 7, today - 6). */
+   *  `startKey` / `todayKey` are the first and last dates as "YYYY-MM-DD". */
   function weekWindow(nowMs) {
     var today = new Date(nowMs);
     today.setHours(0, 0, 0, 0);
     var y = today.getFullYear();
     var mo = today.getMonth();
     var d = today.getDate();
+    var start = new Date(y, mo, d - 6).getTime();
     return {
-      start: new Date(y, mo, d - 6).getTime(),
+      start: start,
       end: new Date(y, mo, d + 1).getTime(),
       today: today.getTime(),
-      eighth: new Date(y, mo, d - 7).getTime(),
+      startKey: localDate(start),
+      todayKey: localDate(today.getTime()),
     };
   }
 
-  /**
-   * found / applied over the seven printed dates, counted by the brief's own
-   * getBriefStats(rows). Rows dated on the brief's eighth (oldest) date are
-   * left out per field, parsed the way the brief parses (new Date(str)).
-   */
-  function weekStats(getStats, jobs, nowMs) {
-    if (typeof getStats !== "function" || !Array.isArray(jobs)) return null;
-    var w = weekWindow(nowMs);
-    function onEighth(v) {
-      if (!v) return false;
-      var t = new Date(v).getTime();
-      return isFinite(t) && t >= w.eighth && t < w.start;
+  /** Local calendar date "YYYY-MM-DD" of a Sheet date cell, or null when the
+   *  cell is not a date. A date-only value ("2026-12-05") is that calendar date
+   *  as written, never UTC midnight. Other shapes the app accepts (Date objects,
+   *  ISO date-times, "12/5/2026", "Dec 5, 2026") land on their local date.
+   *  Bare numbers and words ("TBD") are not dates. */
+  function localDay(value) {
+    var d = null;
+    if (Object.prototype.toString.call(value) === "[object Date]") {
+      d = value;
+    } else if (typeof value === "string") {
+      var s = value.trim();
+      var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+      if (m) {
+        d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        if (d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+      } else if (/\d/.test(s) && !/^\d+$/.test(s)) {
+        d = new Date(s);
+      }
     }
-    var found = getStats(jobs.filter(function (j) { return !(j && onEighth(j.dateFound)); }));
-    var applied = getStats(jobs.filter(function (j) { return !(j && onEighth(j.appliedDate)); }));
-    if (!found || !applied) return null;
-    return { discRecent: found.discRecent, appRecent: applied.appRecent };
+    if (!d || !isFinite(d.getTime())) return null;
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  /**
+   * found / applied over the seven printed dates, counted here from the rows'
+   * own Date Found / Applied Date by local calendar date. Cells that are not
+   * dates are ignored. Null without a row list.
+   */
+  function weekStats(jobs, nowMs, history) {
+    if (!Array.isArray(jobs)) return null;
+    var w = weekWindow(nowMs);
+    var moved = null;
+    try {
+      if (history && typeof history.coversSince === "function" && typeof history.movedInto === "function" &&
+          history.coversSince(w.start) === true) {
+        var keys = history.movedInto(["phone-screen", "interviewing"], w.start, w.end);
+        if (Array.isArray(keys)) moved = keys.length;
+      }
+    } catch (_) { moved = null; }
+    function inWeek(v) {
+      var k = localDay(v);
+      return k !== null && k >= w.startKey && k <= w.todayKey;
+    }
+    var found = 0;
+    var applied = 0;
+    jobs.forEach(function (j) {
+      if (!j) return;
+      if (inWeek(j.dateFound)) found += 1;
+      if (inWeek(j.appliedDate)) applied += 1;
+    });
+    var out = { discRecent: found, appRecent: applied };
+    if (moved !== null) out.moved = moved;
+    return out;
   }
 
   function fmtDay(ms) { var d = new Date(ms); return MONTHS[d.getMonth()] + " " + d.getDate(); }
@@ -99,12 +144,14 @@
   /** Card model, or null when found and applied are not both known. */
   function model(stats, nowMs) {
     if (!stats || !isCount(stats.discRecent) || !isCount(stats.appRecent)) return null;
-    if (stats.discRecent === 0 && stats.appRecent === 0) return null;
+    // STEP F: a covered week with stage moves still has something to show.
+    if (stats.discRecent === 0 && stats.appRecent === 0 && !(isCount(stats.moved) && stats.moved > 0)) return null;
     var w = weekWindow(nowMs);
     var items = [
       { id: "found", value: stats.discRecent, label: "found" },
       { id: "applied", value: stats.appRecent, label: "applied" },
     ];
+    if (isCount(stats.moved)) items.push({ id: "moved", value: stats.moved, label: "moved to a screen or interview" });
     return {
       title: "Your week",
       range: fmtDay(w.start) + " to " + fmtDay(w.today),
@@ -156,8 +203,10 @@
     var c = colors || {};
     var f = fonts || {};
     var n = m.items.length;
-    var colW = 116;
-    var W = Math.max(480, 48 + n * colW + 170);
+    /* Each column is as wide as its label needs (15px body text), at least 116. */
+    var cols = m.items.map(function (it) { return Math.max(116, Math.ceil(String(it.label).length * 7.6) + 28); });
+    var total = cols.reduce(function (a, b) { return a + b; }, 0);
+    var W = Math.max(480, 48 + total + 170);
     var H = 260;
     var out = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">' +
       '<rect width="' + W + '" height="' + H + '" fill="' + xml(c.page || c.bg) + '"/>' +
@@ -165,8 +214,7 @@
       '<rect x="20" y="20" width="' + (W - 48) + '" height="' + (H - 48) + '" rx="18" fill="' + xml(c.bg) + '" stroke="' + xml(c.edge) + '" stroke-width="2"/>' +
       '<text x="48" y="76" font-family="' + xml(f.display) + '" font-size="40" font-weight="700" fill="' + xml(c.accent) + '">' + xml(m.title) + "</text>" +
       '<text x="48" y="102" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.range) + "</text>";
-    for (var i = 0; i < n; i += 1) {
-      var x = 48 + i * colW;
+    for (var i = 0, x = 48; i < n; x += cols[i], i += 1) {
       out += '<text x="' + x + '" y="172" font-family="' + xml(f.body) + '" font-size="44" font-weight="800" fill="' + xml(c.ink) + '">' + xml(m.items[i].value) + "</text>" +
         '<text x="' + x + '" y="198" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.items[i].label) + "</text>";
     }
@@ -183,7 +231,8 @@
 
   var save = safe(function (host) {
     if (!authed()) return;
-    var m = model(stats(), Date.now());
+    // STEP F: the picture is the card on screen, not a fresh recompute.
+    var m = host && host._jbRecapModel;
     if (!m) return;
     var card = host.querySelector(".jb-recap__card");
     var title = host.querySelector(".jb-recap__title");
@@ -233,14 +282,23 @@
   /* ---------- mount ---------- */
 
   function stats() {
-    var app = root.JobBoredApp;
-    var brief = app && app.brief;
     var api = root.JobBored;
     try {
-      if (!brief || typeof brief.getBriefStats !== "function") return null;
       var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      return weekStats(function (rows) { return brief.getBriefStats(rows); }, jobs, Date.now());
+      return weekStats(jobs, Date.now(), root.JobBoredHistory || null);
     } catch (_) { return null; }
+  }
+
+  /** STEP F: a write pinned to another Sheet (detail.sheetId) is not the open Sheet's. */
+  function foreign(e) {
+    try {
+      var d = e && e.detail;
+      var pinned = d && typeof d.sheetId === "string" ? d.sheetId.trim() : "";
+      if (!pinned) return false;
+      var api = root.JobBored;
+      var id = api && typeof api.getSheetId === "function" ? api.getSheetId() : "";
+      return pinned !== (typeof id === "string" ? id.trim() : "");
+    } catch (_) { return false; }
   }
 
   function hostEl() {
@@ -250,8 +308,10 @@
   var render = safe(function () {
     var host = hostEl();
     if (!host) return;
-    var markup = authed() ? html(model(stats(), Date.now())) : "";
+    var m = authed() ? model(stats(), Date.now()) : null;
+    var markup = html(m);
     if (host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
+    host._jbRecapModel = m;
     host.innerHTML = markup;
     host._jbToyMarkup = markup;
     if (!host._jbToyBound && typeof host.addEventListener === "function") {
@@ -274,14 +334,15 @@
   var clear = safe(function () {
     if (pending) { root.clearTimeout(pending); pending = null; }
     var host = hostEl();
-    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; }
+    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; host._jbRecapModel = null; }
   });
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
-    ["jb:data:loaded", "jb:pipeline:rendered", "jb:write:succeeded", "jb:themechange"].forEach(function (name) {
+    ["jb:data:loaded", "jb:pipeline:rendered", "jb:themechange"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
+    doc.addEventListener("jb:write:succeeded", function (e) { if (!foreign(e)) schedule(); });
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(safe(function () { if (authed()) render(); else clear(); }))
         .observe(doc.body, { attributes: true, attributeFilter: ["class"] });
@@ -294,6 +355,7 @@
     ready: true,
     weekWindow: weekWindow,
     weekStats: weekStats,
+    localDay: localDay,
     model: model,
     html: html,
     buildSvg: buildSvg,

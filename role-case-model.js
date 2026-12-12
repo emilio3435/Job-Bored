@@ -466,6 +466,15 @@
       var kept = dueDay != null && contactDay != null && contactDay >= dueDay;
       ev.push({ at: job.followUpDate, ms: f, label: "Follow-up due", detail: "", state: kept ? "done" : "due" });
     }
+    /* STEP A: the role's dated stage moves recorded in this browser
+       (jb-history.js forRole), placed by date among the Sheet's entries. No
+       moves recorded: the record is exactly as before. */
+    (Array.isArray(deps.stageMoves) ? deps.stageMoves : []).forEach(function (mv) {
+      if (!mv || !mv.to || !Number.isFinite(mv.at)) return;
+      var label = deps.stages && typeof deps.stages.toLabel === "function" ? deps.stages.toLabel(mv.to) : null;
+      if (!label) label = String(mv.to).charAt(0).toUpperCase() + String(mv.to).slice(1).replace(/-/g, " ");
+      ev.push({ at: String(mv.day || ""), ms: mv.at, label: "Moved to " + label, detail: "", state: "done" });
+    });
     if (job.appliedAt) ev.push({ at: job.appliedAt, ms: deps.parseDate(job.appliedAt), label: "Applied", detail: "", state: "done" });
     else ev.push({ at: "", ms: null, label: "Applied", detail: "Not yet", state: "future" });
     ev.sort(function (a, b) {
@@ -834,6 +843,13 @@
     var providerId = cfg && cfg.provider ? String(cfg.provider).toLowerCase() : "";
     var stages = root.JobBoredStages;
     var sheetPointCounts = countSheetPoints(app);
+    var stageMoves = [];
+    try {
+      var hist = root.JobBoredHistory;
+      var sw = app.sheetsWrite;
+      var roleKey = rawJob && sw && typeof sw.historyKeyOf === "function" ? sw.historyKeyOf(rawJob) : "";
+      if (roleKey && hist && typeof hist.forRole === "function") stageMoves = hist.forRole(roleKey) || [];
+    } catch (e) { stageMoves = []; warn("history forRole failed", e); }
     return {
       vm: vm || { job: {} }, job: rawJob, keywords: keywords, scorecard: scorecard,
       manifest: mat && String(mat.jobKey) === String(jobKey) ? mat.manifest : null, materialsError: "",
@@ -841,6 +857,7 @@
       workflow: workflowView,
       postingSource: pe && typeof pe.getDossierPostingSource === "function" ? pe.getDossierPostingSource(rawJob) : null,
       sheetPointCounts: sheetPointCounts,
+      stageMoves: stageMoves,
       providerLabel: providerId ? (PROVIDER_CASING[providerId] || providerId.charAt(0).toUpperCase() + providerId.slice(1)) : "",
       nowMs: Date.now(),
       parseDate: function (s) { var t = Date.parse(String(s || "")); return Number.isFinite(t) ? t : null; },

@@ -35,7 +35,8 @@ export function assembleIndex(repoRoot, options = {}) {
 //
 // A Pages revision must never pair new HTML with a cached older script. The
 // `--write` output therefore rewrites each local `<script src>`,
-// `<link rel="stylesheet" href>` and script/style preload hint to
+// `<link rel="stylesheet" href>`, script/style preload hint and (STEP B)
+// `<link rel="icon" | "apple-touch-icon" | "manifest" href>` to
 // `path?v=<sha256(bytes)[0..10]>`, so a
 // changed file changes its URL. The digest is a pure function of repo content
 // (no clock, no git sha), so two builds of the same tree stay byte-identical.
@@ -90,8 +91,14 @@ function isLocalAssetUrl(url) {
   return true;
 }
 
+// STEP F: `rel` is read unquoted too (`<link rel=manifest href="m.json">` is
+// valid HTML); a quoted-only reader left such an install link unstamped.
 function relTokens(tag) {
-  const rel = tagAttribute(tag, "rel");
+  let rel = tagAttribute(tag, "rel");
+  if (rel == null) {
+    const bare = /\srel\s*=\s*([^\s"'=<>`]+)/i.exec(tag);
+    rel = bare ? bare[1].replace(/\/$/, "") : null;
+  }
   if (!rel) return [];
   return rel.split(/\s+/).filter(Boolean).map((token) => token.toLowerCase());
 }
@@ -99,6 +106,17 @@ function relTokens(tag) {
 // A `rel="stylesheet"` link loads a file this HTML owns.
 function linkIsStylesheet(tag) {
   return relTokens(tag).includes("stylesheet");
+}
+
+// STEP B: the install surface. An icon, the home-screen icon and the web
+// manifest are files this HTML owns too; a Pages revision that pairs a new
+// manifest with a cached old one installs the wrong app. Stamp and verify
+// them like stylesheets. An inline `data:` icon is not local and stays as
+// written (the tab badge reads and restores it).
+const INSTALL_LINK_RELS = ["icon", "apple-touch-icon", "manifest"];
+
+function linkIsInstallAsset(tag) {
+  return relTokens(tag).some((token) => INSTALL_LINK_RELS.includes(token));
 }
 
 // A `preload`/`modulepreload` hint for a script or a style names the very file
@@ -130,7 +148,7 @@ function stampableAssetRef(tag) {
   }
   if (
     name === "link" &&
-    (linkIsStylesheet(tag) || linkIsScriptOrStylePreload(tag))
+    (linkIsStylesheet(tag) || linkIsScriptOrStylePreload(tag) || linkIsInstallAsset(tag))
   ) {
     const href = matchAttribute(tag, "href");
     return href && isLocalAssetUrl(href.value) ? href : null;

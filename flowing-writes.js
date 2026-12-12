@@ -472,6 +472,30 @@
   // Write actions
   // ---------------------------------------------------------------------------
 
+  /* STEP A move contract (see jb-history.js): the Sheet, the role key
+     (sheets-writeback.js historyKeyOf) and the stage it left, read before any
+     await so a reload mid-write cannot change them. */
+  function pinMove(jobKey) {
+    var pin = { sheetId: "", roleKey: "", status: undefined };
+    try {
+      var jb = window.JobBored;
+      if (jb && typeof jb.getSheetId === "function") pin.sheetId = String(jb.getSheetId() || "");
+      var jobs = jb && typeof jb.getPipelineJobs === "function" ? jb.getPipelineJobs() : null;
+      var job = jobs && !isMissingKey(jobKey) ? jobs[Number(jobKey)] : null;
+      var sw = window.JobBoredApp && window.JobBoredApp.sheetsWrite;
+      if (job && sw && typeof sw.historyKeyOf === "function") pin.roleKey = String(sw.historyKeyOf(job) || "");
+      else if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
+      if (job && job.status) pin.status = job.status;
+    } catch (_) { /* not recorded */ }
+    return pin;
+  }
+
+  function moveContract(pin, from, to) {
+    var h = window.JobBoredHistory;
+    if (!h || typeof h.moveFields !== "function") return {};
+    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to }) || {}; } catch (_) { return {}; }
+  }
+
   /**
    * Write a status (column M) for the given jobKey.
    * @param {{jobKey:any, fromStage:string, toStage:string}} payload
@@ -479,6 +503,7 @@
   async function moveStage(payload) {
     var detail = payload || {};
     var jobKey = detail.jobKey;
+    var pin = pinMove(jobKey);
     var workflow = window.JBRoleWorkflow;
     var useWorkflow = workflow && workflow.enabled();
     var label = stageLabel(detail.toStage) || (useWorkflow && workflow.stageOf(detail.toStage));
@@ -527,13 +552,13 @@
       var range = "Pipeline!" + STATUS_COLUMN + row;
       await sheetsValuesUpdate(range, [[label]]);
       syncStageToApp(jobKey, label);
-      emitResult("succeeded", {
+      emitResult("succeeded", Object.assign({
         jobKey: jobKey,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      });
+      }, moveContract(pin, detail.fromStage != null ? detail.fromStage : pin.status, detail.toStage)));
     } catch (err) {
       var msg = (err && err.message) || String(err);
       emitResult("failed", { jobKey: jobKey, kind: "pipeline:move", error: msg });
