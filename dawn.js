@@ -204,11 +204,14 @@
   var WEEK_TITLE = 'Your goals this week';
 
   /* Pass and Start researching, keyed by the role (refId of its job ref),
-     never by its index: { action, sentKey, ref } while the stage move is in
-     flight; that role's card is busy and offers nothing else. Rows can
+     never by its index: { action, sentKey, ref, opId } while the stage move
+     is in flight; that role's card is busy and offers nothing else. Rows can
      reorder before the move settles, and an index would then mark another
-     role busy for good (Sol B4). The last failure, same key. */
+     role busy for good (Sol B4). The answer finds its move by the operation
+     id made at the click, which the writer echoes (Sol round 2, B4). The
+     last failure, same key. */
   var leadPending = Object.create(null);
+  var leadOpSeq = 0;
   var leadErrors = Object.create(null);
   var leadRefs = Object.create(null);    // lead key -> job ref captured at render
   function leadIdOf(key) { return refId(leadRefs[String(key)], key); }
@@ -1000,10 +1003,12 @@
       return;
     }
     var move = LEAD_MOVES[action];
-    leadPending[id] = { action: action, sentKey: sent, ref: ref };
+    leadOpSeq += 1;
+    var opId = "brief:" + leadOpSeq;
+    leadPending[id] = { action: action, sentKey: sent, ref: ref, opId: opId };
     delete leadErrors[id];
     scheduleRender();
-    var detail = { jobKey: sent, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
+    var detail = { jobKey: sent, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief", opId: opId };
     if (ref) detail.jobRef = ref;
     try {
       document.dispatchEvent(new CustomEvent("jb:pipeline:move", { detail: detail, bubbles: true, cancelable: true }));
@@ -1014,22 +1019,15 @@
     }
   }
 
-  /** The pending move a jb:write:* answer is about. The transition adapter
-   *  reports the role where it sits when the move lands (jobKey) and the key
-   *  it was sent with (originalJobKey); other writers report the sent key. */
+  /** The pending move a jb:write:* answer is about: the one whose operation
+   *  id it echoes. Never by key: two moves can be sent under one key on
+   *  either side of a reorder, and the key a failure names may be another
+   *  role's by then. An answer with no id, or one this page never made,
+   *  is not the Brief's. */
   function pendingMoveFor(d) {
-    var sent = String(d.originalJobKey != null ? d.originalJobKey : d.jobKey);
-    var now = String(d.jobKey);
-    var ids = Object.keys(leadPending).filter(function (id) { return leadPending[id].sentKey === sent; });
-    if (ids.length > 1) {
-      /* Two moves sent under one key (the rows moved between them): the
-         one whose role sits at the answered index now. */
-      var here = ids.filter(function (id) {
-        var ref = leadPending[id].ref;
-        return !!ref && keyOfRef(ref, null) === now;
-      });
-      if (here.length) ids = here;
-    }
+    var op = d.opId != null ? String(d.opId) : "";
+    if (!op) return null;
+    var ids = Object.keys(leadPending).filter(function (id) { return leadPending[id].opId === op; });
     return ids.length ? ids[0] : null;
   }
 
@@ -1037,7 +1035,7 @@
      local row (wherever it sits now); this page only frees its card. */
   function onLeadMoveSettled(ok, e) {
     var d = (e && e.detail) || {};
-    if (d.kind !== "pipeline:move" || d.jobKey == null) return;
+    if (d.kind !== "pipeline:move") return;
     var id = pendingMoveFor(d);
     if (id == null) return;
     delete leadPending[id];

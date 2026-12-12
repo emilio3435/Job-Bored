@@ -300,7 +300,7 @@ describe("Sol autopilot-w2-train-B2 · a stale Open acts on the role that was dr
 describe("Sol autopilot-w2-train-B3 · Snooze and Done carry the drawn role", () => {
   function writes(t) {
     const out = [];
-    t.document.addEventListener("jb:role:writeback", (e) => out.push({ jobKey: e.detail.jobKey, field: e.detail.field, value: e.detail.value, job: e.detail.jobRef ? e.detail.jobRef.job : null }));
+    t.document.addEventListener("jb:role:writeback", (e) => out.push({ jobKey: e.detail.jobKey, field: e.detail.field, value: e.detail.value, opId: e.detail.opId, job: e.detail.jobRef ? e.detail.jobRef.job : null }));
     return out;
   }
 
@@ -328,7 +328,8 @@ describe("Sol autopilot-w2-train-B3 · Snooze and Done carry the drawn role", ()
     emit(t, "jb:pipeline:rendered");
     assert.equal(t.q('[data-region="today"] article[data-today-key="0"]').getAttribute("aria-busy") === null, true, "B, now first, is not marked saving");
     assert.equal(t.q('[data-region="today"] article[data-today-key="1"]').getAttribute("aria-busy"), "true", "A is still saving");
-    emit(t, "jb:write:succeeded", { jobKey: "0", kind: "followupAt" });
+    /* The writer echoes the write's operation id (Sol round 2, WAVE6). */
+    emit(t, "jb:write:succeeded", { jobKey: "0", kind: "followupAt", opId: sent[0].opId });
     assert.equal(b.followUpDate, bDate, "B's follow-up date is unchanged");
     assert.equal(a.followUpDate, sent[0].value, "A took the snoozed date");
     assert.equal(t.q('[data-region="today"] [aria-busy="true"]') === null, true, "nothing is left saving");
@@ -381,7 +382,7 @@ describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder f
     t.document.addEventListener("jb:write:succeeded", (e) => events.push(plain({ jobKey: e.detail.jobKey, originalJobKey: e.detail.originalJobKey })));
     t.document.addEventListener("jb:pipeline:move", (e) => {
       const d = e.detail;
-      adapter.move({ jobKey: d.jobKey, jobRef: d.jobRef, fromStage: d.fromStage, toStage: d.toStage, source: d.source, handOff: false });
+      adapter.move({ jobKey: d.jobKey, jobRef: d.jobRef, fromStage: d.fromStage, toStage: d.toStage, source: d.source, handOff: false, opId: d.opId });
     });
     return { answers, events };
   }
@@ -412,11 +413,13 @@ describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder f
 
   it("should free A's card and say so when the move fails after a reorder", async () => {
     const t = mountPage({ rows: twoFresh, writer: true });
+    const moves = [];
+    t.document.addEventListener("jb:pipeline:move", (e) => moves.push(e.detail));
     const [a, b] = t.box.rows;
     t.q('[data-region="dawn"] [data-lead-key="0"] [data-lead-action="pass"]').click();
     t.flush();
     t.reorder([b, a]);
-    emit(t, "jb:write:failed", { jobKey: 1, originalJobKey: "0", kind: "pipeline:move" });
+    emit(t, "jb:write:failed", { jobKey: 1, originalJobKey: "0", kind: "pipeline:move", opId: moves[0].opId });
     emit(t, "jb:pipeline:rendered");
     assert.equal(t.q('[data-region="dawn"] [aria-busy="true"]') === null, true);
     const aCard = t.q('[data-region="dawn"] [data-lead-key="1"]');

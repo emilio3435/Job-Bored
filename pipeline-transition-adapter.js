@@ -73,6 +73,14 @@
     }
   }
 
+  /* WAVE6 "Operation ids": a move a drawn card started carries an id made
+     at the click; every answer to it, success or failure, echoes that id so
+     the page frees the card that asked, never the one now at its index. */
+  function withOpId(detail, payload) {
+    if (payload && payload.opId != null && payload.opId !== "") detail.opId = payload.opId;
+    return detail;
+  }
+
   /** Outcome 2: flowing-writes owns this move. */
   function handOff(payload, code) {
     dispatch(MOVE_EVENT, payload);
@@ -85,16 +93,21 @@
    *  `announced` on the event tells the board not to stack a second toast. */
   function reportFailure(payload, code, message) {
     var announced = payload.announce !== false && code !== "cancelled";
-    dispatch(FAILED_EVENT, {
-      jobKey: payload.jobKey,
+    /* Where the role sits now, as on success: rows can reorder while the
+       write is out, and the key it was sent with may name another role by
+       then (Sol round 2, B4). */
+    var now = payload.jobRef ? currentKey(payload.jobRef, payload.jobKey) : payload.jobKey;
+    dispatch(FAILED_EVENT, withOpId({
+      jobKey: now == null ? payload.jobKey : now,
       kind: MOVE_KIND,
       reason: code,
       error: message || code,
       announced: announced,
       originalJobKey: payload.originalJobKey,
       roleId: roleIdFor(payload.jobRef),
-    });
-    if (announced) announceFailure(payload, code, message);
+    }, payload));
+    /* The toast names the role that did not move, where it sits now. */
+    if (announced) announceFailure(now == null ? payload : { ...payload, jobKey: now }, code, message);
     return { ok: false, handled: true, code: code, message: message || "", payload: payload };
   }
 
@@ -133,6 +146,9 @@
     for (var k in payload) {
       if (Object.prototype.hasOwnProperty.call(payload, k)) retryPayload[k] = payload[k];
     }
+    /* A Retry is a new move; the page that started this one has already
+       heard its answer. */
+    delete retryPayload.opId;
     var content = message && (workflow() || code === "stale_role")
       ? message
       :
@@ -361,7 +377,7 @@
     if (key != null && Object.prototype.hasOwnProperty.call(planned, "currentStatus")) {
       syncLocal(key, [{ column: "M", value: planned.currentStatus }]);
     }
-    dispatch(SUCCEEDED_EVENT, {
+    dispatch(SUCCEEDED_EVENT, withOpId({
       jobKey: key == null ? payload.jobKey : key,
       originalJobKey: payload.originalJobKey,
       kind: MOVE_KIND,
@@ -371,7 +387,7 @@
       source: payload.source || "",
       roleId: planned.roleId || roleIdFor(ref),
       local: !!planned.local,
-    });
+    }, payload));
     if (planned.rollback && planned.rollback.patches.length) planned.undo = function () { return undo(payload, planned); };
     if (payload.announce !== false && from && from !== to) {
       var who = describeJob(key == null ? payload.jobKey : key);
