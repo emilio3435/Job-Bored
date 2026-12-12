@@ -259,6 +259,17 @@ test("packaging: the preload and starting page ship; the starting page runs no s
   assert.equal(/<script|<a\s|href=/i.test(html), false);
 });
 
+test("packaging: with the file-protocol fuse off, the starting page ships unpacked and the window loads it from there", () => {
+  /* Chromium's file:// loader cannot read inside app.asar once
+     grantFileProtocolExtraPrivileges is off: the packaged window got
+     ERR_FILE_NOT_FOUND and sat on chrome-error:// (wave 5 packaged RC-9). */
+  const yml = readFileSync(join(DESKTOP, "electron-builder.yml"), "utf8");
+  assert.match(yml, /^\s*grantFileProtocolExtraPrivileges:\s*false\s*$/m);
+  assert.match(yml, /^asarUnpack:\s*\n\s*- starting\.html\s*$/m);
+  const main = readFileSync(join(DESKTOP, "main.mjs"), "utf8");
+  assert.ok(main.includes('const STARTING_PAGE = join(DESKTOP_DIR.replace(/app\\.asar$/, "app.asar.unpacked"), "starting.html");'));
+});
+
 test("W3-S3: with googleSignIn the bridge gains google.*, which passes only two booleans and never a URL or token", async () => {
   const info = { ...INFO, googleClientId: "123-desktop.apps.googleusercontent.com", capabilities: { googleSignIn: true, handoff: false } };
   const { exposed, invoked } = runPreload(APP, info);
