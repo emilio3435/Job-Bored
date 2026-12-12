@@ -18,11 +18,9 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { NO_NIGHTLY_ROUTE, TOKEN_HEADER, createAutopilotTimer } from "../desktop/autopilot-timer.mjs";
 
@@ -47,22 +45,47 @@ const WRITTEN = [
     source: "Nightly search", salary: "", fitScore: 9, status: "New", dateFound: NIGHT, summary: "" },
 ];
 
-/** @param {number} port */
-function portIsFree(port) {
-  return new Promise((done) => {
-    const probe = createServer();
-    probe.once("error", () => done(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
+/** The variable that names the worker's ports for this run, e.g. `19910,19911` (WAVE7 item 8). */
+const WORKER_PORTS_VAR = "JOBBORED_TEST_WORKER_PORTS";
+
+/**
+ * The ports listed in JOBBORED_TEST_WORKER_PORTS, in order; none when it is unset or empty.
+ * @param {Record<string, string | undefined>} env @returns {number[]}
+ */
+function listedWorkerPorts(env) {
+  const raw = String(env[WORKER_PORTS_VAR] ?? "").trim();
+  if (!raw) return [];
+  return raw.split(",").map((part) => {
+    const port = Number(part.trim());
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`${WORKER_PORTS_VAR}: "${part.trim()}" is not a port`);
+    return port;
   });
 }
 
-/* G1's private band (19720-19724). A busy port belongs to another lane: wait, never take it. */
-async function pickWorkerPort(/** @type {number[]} */ taken = []) {
-  for (let round = 0; round < 40; round += 1) {
-    for (let port = 19720; port <= 19724; port += 1) if (!taken.includes(port) && await portIsFree(port)) return port;
-    await sleep(500);
-  }
-  throw new Error("no free port in 19720-19724");
+/**
+ * Serve the worker's router on loopback (WAVE7 item 8: no fixed band). A port listed in
+ * JOBBORED_TEST_WORKER_PORTS and not yet `taken` is used when there is one; a listed port that is busy fails
+ * the test by name and never falls through to another lane's port. Unset, the system picks a free port.
+ * @param {import("node:test").TestContext} t @param {import("node:http").RequestListener} listener
+ * @param {number[]} [taken] ports this test already used (a relaunched worker comes back on another one)
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {Promise<{ server: import("node:http").Server, port: number }>}
+ */
+async function serveWorker(t, listener, taken = [], env = process.env) {
+  const wanted = listedWorkerPorts(env).find((port) => !taken.includes(port)) ?? 0;
+  const server = createHttpServer(listener);
+  await new Promise((done, fail) => {
+    server.once("error", (error) => fail(wanted
+      ? new Error(`${WORKER_PORTS_VAR} names port ${wanted}, and it is busy (${/** @type {any} */ (error).code})`)
+      : error));
+    server.listen(wanted, "127.0.0.1", () => done(undefined));
+  });
+  t.after(() => stop(server));
+  const address = server.address();
+  const port = address && typeof address === "object" ? address.port : 0;
+  assert.ok(port > 0, "the worker is listening");
+  assert.notEqual(port, API_PORT, "the worker never takes the port the API stand-in answers for");
+  return { server, port };
 }
 
 /** Every file under `dir`, as text. @param {string} dir @returns {string} */
@@ -140,14 +163,6 @@ async function plainWorker() {
   });
 }
 
-/** @param {import("node:test").TestContext} t @param {import("node:http").RequestListener} listener */
-async function serve(t, listener, port) {
-  const server = createHttpServer(listener);
-  await new Promise((done) => server.listen(port, "127.0.0.1", () => done(undefined)));
-  t.after(() => stop(server));
-  return server;
-}
-
 /** @param {import("node:http").Server} server */
 function stop(server) {
   if (!server.listening) return Promise.resolve();
@@ -214,13 +229,12 @@ const contractBody = (/** @type {Record<string, unknown>} */ over = {}) =>
   ({ trigger: "nightly", night: NIGHT, sheetId: SHEET, maxLeads: 30, googleAccessToken: GOOGLE, ...over });
 
 test("autopilot-w1-train-B6: the timer's nightly search against the worker's real router", async (t) => {
-  const workerPort = await pickWorkerPort();
   /** @type {string[]} */
   const logs = [];
 
   if (!HAS_NIGHTLY_ROUTE) {
     /* This head's worker predates the nightly route: the honest fallback. */
-    await serve(t, await plainWorker(), workerPort);
+    const { port: workerPort } = await serveWorker(t, await plainWorker());
     const { timer, seen } = appTimer(workerPort, logs);
     await timer.checkNow("contract");
     assert.equal(seen.workerPosts.length, 1, "the timer asked the worker");
@@ -241,7 +255,7 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
 
   // 1. The night's search: accepted, dispatched once with the minted token, and its rows reach the API first.
   const first = await strictWorker(stateDir, logs, dispatched);
-  const firstServer = await serve(t, first.listener, workerPort);
+  const { server: firstServer, port: workerPort } = await serveWorker(t, first.listener);
   const app = appTimer(workerPort, logs);
   await app.timer.checkNow("contract");
   const answer = app.seen.workerPosts[0];
@@ -266,8 +280,7 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
   await stop(firstServer);
   first.store.close?.();
   const second = await strictWorker(stateDir, logs, dispatched);
-  const port2 = await pickWorkerPort([workerPort]);
-  await serve(t, second.listener, port2);
+  const { port: port2 } = await serveWorker(t, second.listener, [workerPort]);
   const relaunched = appTimer(port2, logs);
   await relaunched.timer.checkNow("relaunch");
   assert.ok(relaunched.seen.workerPosts[0], logs.join("\n"));
@@ -323,4 +336,47 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
     assert.ok(!JSON.stringify([...app.seen.claims, ...relaunched.seen.claims, ...wednesday.seen.claims, ...app.seen.appended]).includes(secret),
       "no credential reaches this app's API");
   }
+});
+
+/* ---- WAVE7 item 8: where the worker listens ---- */
+
+/** A port nobody holds right now: the system picks it, then it is let go. */
+async function freePort() {
+  const probe = createHttpServer();
+  await new Promise((done) => probe.listen(0, "127.0.0.1", () => done(undefined)));
+  const address = probe.address();
+  await new Promise((done) => probe.close(() => done(undefined)));
+  return address && typeof address === "object" ? address.port : 0;
+}
+
+const hello = /** @type {import("node:http").RequestListener} */ ((_req, res) => res.end("ok"));
+
+test("WAVE7 item 8: unset, the worker listens on a port the system picks, not a fixed band", async (t) => {
+  const first = await serveWorker(t, hello, [], {});
+  const second = await serveWorker(t, hello, [first.port], {});
+  for (const { port } of [first, second]) {
+    assert.ok(port < 19720 || port > 19724, `outside the old band: ${port}`);
+    assert.ok(![8080, 3847, 8644].includes(port), "never one of the live app's ports");
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/`)).text(), "ok");
+  }
+  assert.notEqual(first.port, second.port, "a relaunched worker comes back on another port");
+});
+
+test("WAVE7 item 8: JOBBORED_TEST_WORKER_PORTS names the ports, in order, skipping one already used", async (t) => {
+  const [a, b] = [await freePort(), await freePort()];
+  const env = { JOBBORED_TEST_WORKER_PORTS: ` ${a}, ${b} ` };
+  const first = await serveWorker(t, hello, [], env);
+  assert.equal(first.port, a);
+  const second = await serveWorker(t, hello, [a], env);
+  assert.equal(second.port, b, "the relaunch takes the next listed port");
+  const third = await serveWorker(t, hello, [a, b], env);
+  assert.ok(third.port !== a && third.port !== b && third.port > 0, "past the list, the system picks one");
+});
+
+test("WAVE7 item 8: a listed port that is busy fails by name and never takes another port", async (t) => {
+  const holder = await serveWorker(t, hello, [], {});
+  const env = { JOBBORED_TEST_WORKER_PORTS: String(holder.port) };
+  await assert.rejects(serveWorker(t, hello, [], env), new RegExp(`JOBBORED_TEST_WORKER_PORTS names port ${holder.port}, and it is busy`));
+  assert.throws(() => listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "19910,abc" }), /"abc" is not a port/);
+  assert.deepEqual(listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "" }), []);
 });
