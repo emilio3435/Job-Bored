@@ -33,20 +33,20 @@ Three user-facing steps on top of the repaint (#185), asked for as "implement A-
 
 ## Verification
 
-Final floor on the M1 Pro (pinned Playwright Chromium), head `4be636c1`:
+Final floor on the M1 Pro (pinned Playwright Chromium), head `e804db57` (includes main through #190):
 
 | Check | Result |
 |---|---|
 | `npm run lint:repo` | pass |
 | `npm run typecheck:repo` | pass |
-| `npm test` | 8,913 tests, 8,903 pass, 0 fail (3 skipped, 7 todo) |
+| `npm test` | 8,981 tests, 8,971 pass, 0 fail (3 skipped, 7 todo) |
 | `npm run test:contract:all` | pass |
 | `test:e2e-smoke` / `-journey` / `-onboarding` / `-visual` | 33 / 140 / 23 / 148 passed, strict screenshot comparison, no baseline moved |
 | `gitleaks` over the branch | no leaks |
 
 Review (Sol, read-only): plan check FIX-THEN-PASS (6 findings folded into the spec before any lane started). Diff review FIX-THEN-PASS with four blockers, all in the history plumbing, all fixed with tests that were red first (`tests/step-F.test.mjs`): a late move could trigger a milestone under the wrong Sheet; two link-less roles with the same title and company shared history; a role promoted to a workflow ID lost its history; an exception while building the new event fields could suppress the existing success event. Nine smaller review items were closed in the same pass. The reviewer confirmed the peer-owned files are untouched and `scripts/assemble-index.mjs` is the only change under `scripts/`.
 
-CI note: two jobs on GitHub's runners are flaky independent of this branch: the Scribe visual spec's "no unexpected host requests" check and the materials unit test "service SSE emits blocked shape and Stop retains validated partial ops". Both pass on the M1 and neither touches files changed here.
+CI on this head: 19 of 19 checks pass. CI note: on an earlier push two jobs failed and passed on the next run; both are flaky on GitHub's runners independent of this branch: the Scribe visual spec's "no unexpected host requests" check and the materials unit test "service SSE emits blocked shape and Stop retains validated partial ops". Both pass on the M1 and neither touches files changed here.
 
 ## Follow-ups (not in this PR)
 
