@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
-  appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
+  SIGN_IN_EXPIRED, appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice, unconfirmedSentence,
 } from "../autopilot-timer.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1370,5 +1370,370 @@ test("r5: more than 200 rows across both lists go over in a second request, neve
   await settle();
   assert.deepEqual(w.state.appended.map((b) => b.rows.length), [200, 30]);
   assert.match(searchSaid(w), /80 more roles were found already in your Sheet after a save JobBored could not confirm\.$/);
+  w.timer.stop();
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (a): Google refused the sign-in, said by a stable code -------------------------
+// The worker adds `errorCode: "google_signin_expired"` next to its sign-in message. The timer keys its own
+// sign-in sentence on that code and never repeats the worker's text; a failed run without the code (an older
+// worker) reads as it did before r6.
+
+const SIGNIN_CODE = "google_signin_expired";
+/** Text the timer must never repeat: a marker and a token-shaped string inside the worker's message. */
+const MARKER = "WORKER-FREE-TEXT-7f3c9a";
+const FAKE_LEAKED = "ya29.fake-leaked-provider-token-0000";
+const NOISY_MESSAGE = `${MARKER}: Sheets said 401 for Bearer ${FAKE_LEAKED}`;
+
+/** Everything the timer wrote: its log lines, every request body it sent to the API, and what it announced. */
+function everythingWritten(/** @type {ReturnType<typeof world>} */ w) {
+  const toApi = w.state.requests.filter((r) => Number(new URL(r.url).port) !== WORKER_PORT).map((r) => r.init.body ?? "");
+  return [...w.logs, ...toApi, JSON.stringify(w.finished), JSON.stringify([...w.state.runs.values()])].join("\n");
+}
+
+test("r6: a failed search with the sign-in code says the timer's own sign-in sentence; the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, errorCode: SIGNIN_CODE };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(SIGN_IN_EXPIRED, "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  w.timer.stop();
+});
+
+test("r6: with the sign-in code the sentence is the same whatever the worker's message says, or with none", async () => {
+  for (const message of [undefined, "", "Something else entirely.", NOISY_MESSAGE]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 1, written: 0, errorCode: SIGNIN_CODE, ...(message === undefined ? {} : { message }) };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.", String(message));
+    w.timer.stop();
+  }
+});
+
+test("r6: a failed search with the sign-in code that wrote rows hands them over and says to sign in again", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 2, message: EXPIRED, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.");
+  w.timer.stop();
+});
+
+test("r6: a night that could not start because Google refused the sign-in says to sign in again, not to fix the settings", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.failAtStart = true;
+  const realRuns = w.state.search.runs;
+  const set = realRuns.set.bind(realRuns);
+  realRuns.set = (key, run) => set(key, Object.assign(run, { message: EXPIRED, errorCode: SIGNIN_CODE }));
+  w.timer.start();
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  w.timer.stop();
+});
+
+test("r6: a failed search without the code (an older worker) reads exactly as before r6", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: "The search stopped early." };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.");
+  const bare = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  bare.state.search.final = { state: "failed", found: 4, written: 0, message: "" };
+  bare.timer.start();
+  await settle();
+  await bare.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(bare), "Nightly search did not finish.");
+  w.timer.stop();
+  bare.timer.stop();
+});
+
+test("r6: an unknown code, a code in the wrong case or a code that is not text is ignored", async () => {
+  for (const errorCode of ["google_quota_exceeded", "GOOGLE_SIGNIN_EXPIRED", true, 401, { code: SIGNIN_CODE }]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 4, written: 0, message: "The search stopped early.", errorCode };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.", JSON.stringify(errorCode));
+    w.timer.stop();
+  }
+});
+
+test("r6: a done search carrying the sign-in code still reads as done (the code only names why a run failed)", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: the worker's message text and a token in it reach no log line, no request to the API and no stored record", async () => {
+  const answers = [
+    { state: "failed", found: 4, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS },
+    { state: "failed", found: 4, written: 0, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writeUnconfirmed: true, unconfirmedRowCount: 3 },
+    { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW] },
+    { state: "done", found: 3, written: 0, message: NOISY_MESSAGE, writeUnconfirmed: true, unconfirmedRowCount: 200 },
+    { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE },
+  ];
+  for (const final of answers) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = final;
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    // The prepare run ends too, so the announcement is part of what is checked.
+    Object.assign(w.state.runs.get("night-2026-12-14"), { state: "done", ready: 1, message: "1 ready." });
+    await w.advance(RUN_POLL_MS);
+    await settle();
+    assert.equal(w.finished.length, 1, "the prepare run was announced");
+    const written = everythingWritten(w);
+    assert.ok(written.length > 0);
+    assert.ok(!written.includes(MARKER), `the worker's text was repeated: ${JSON.stringify(final)}\n${written}`);
+    assert.ok(!written.includes(FAKE_LEAKED), `a token was repeated: ${JSON.stringify(final)}`);
+    assert.ok(!written.includes(GOOGLE), "the Google access token sent tonight is not repeated");
+    assert.ok(!written.includes(TOKEN), "the app's key is not repeated");
+    w.timer.stop();
+  }
+});
+
+test("r6: a failed run without the code never repeats a message carrying tonight's Google token or the app's key", async () => {
+  for (const message of [`Sheets refused ${GOOGLE}.`, `Bad key ${TOKEN}.`]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 4, written: 0, message };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish.");
+    const written = everythingWritten(w);
+    assert.ok(!written.includes(GOOGLE) && !written.includes(TOKEN));
+    w.timer.stop();
+  }
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (b): saves the worker could not confirm ------------------------------------------
+// `writeUnconfirmed: true` (with `unconfirmedRowCount`, at most 200) says a confirming read failed: some rows may be
+// in the Sheet without being listed. The rows that are listed go over as before, nothing is searched again, the
+// night is not failed, and the run log adds one plain sentence.
+
+const UNSURE_SOME = "Some roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.";
+const unsure = (/** @type {string} */ who, them = "them") =>
+  `${who} may have been saved to your Sheet without confirmation; JobBored will pick ${them} up the next time it reads your Sheet.`;
+
+/** One night with the given search answer, read through to the prepare run. */
+async function nightWith(/** @type {any} */ final) {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = final;
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  await w.advance(6 * SEARCH_POLL_MS);
+  await settle();
+  return w;
+}
+
+test("r6: unconfirmedSentence gives the count, 200 or more at the worker's cap, and no number for a bad count", () => {
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 1 }),
+    "1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 3 }),
+    "3 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 199 }), unsure("199 roles"));
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 200 }),
+    "200 or more roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  for (const bad of [undefined, null, 0, -3, 2.5, "3", "200", 201, 1e9, Number.MAX_SAFE_INTEGER + 2, Infinity, NaN, true, [3], { n: 3 }]) {
+    assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: bad }), UNSURE_SOME, String(bad));
+  }
+  for (const flag of [undefined, false, "true", 1, "yes", {}, [true], null]) {
+    assert.equal(unconfirmedSentence({ writeUnconfirmed: flag, unconfirmedRowCount: 3 }), "", String(flag));
+  }
+});
+
+test("r6: a done search with unconfirmed saves hands its rows over, is not searched again, is not failed, and says so once", async () => {
+  const w = await nightWith({
+    state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW],
+    writeUnconfirmed: true, unconfirmedRowCount: 3,
+  });
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: [...WRITTEN_ROWS, UNCERTAIN_ROW] }], "written and uncertain rows go over exactly as before");
+  assert.equal(w.workerPosts().length, 1, "the search is not asked again");
+  assert.equal(w.workerReads().length, 2, "read until it ended (the second read), then never again");
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added 2 new ones to your Sheet. 1 more role was found already in your Sheet after a save JobBored could not confirm. "
+    + "3 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  assert.doesNotMatch(searchSaid(w), /did not finish|could not start|stopped/, "the night is not failed");
+  assert.equal(searchSaid(w).split("without confirmation").length, 2, "one sentence, once");
+  assert.ok(w.logs.some((l) => l.includes("handed 3 rows (2 added, 1 found after an unconfirmed save) from the finished search")), w.logs.join("\n"));
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves on a done search that listed no rows: nothing handed over, the sentence still added", async () => {
+  const w = await nightWith({ state: "done", found: 3, written: 0, message: "Done.", writtenRows: [], writeUnconfirmed: true, unconfirmedRowCount: 1 });
+  assert.equal(w.state.appended.length, 0);
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added no new ones to your Sheet. 1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves at the worker's cap of 200 say 200 or more", async () => {
+  const w = await nightWith({ state: "done", found: 250, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true, unconfirmedRowCount: 200 });
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 250 roles and added 2 new ones to your Sheet. 200 or more roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+for (const [label, count] of /** @type {Array<[string, unknown]>} */ ([
+  ["negative", -41], ["fractional", 2.75], ["text", "37"], ["huge", 987654321], ["above the cap", 201], ["zero", 0], ["absent", undefined],
+])) {
+  test(`r6: an unconfirmed count that is ${label} never reaches the log; the sentence has no number`, async () => {
+    const w = await nightWith({
+      state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true,
+      ...(count === undefined ? {} : { unconfirmedRowCount: count }),
+    });
+    assert.equal(searchSaid(w),
+      "Nightly search looked at 3 roles and added 2 new ones to your Sheet. Some roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+    if (count !== undefined && count !== 0) {
+      const written = everythingWritten(w);
+      assert.ok(!written.includes(String(count)), `${String(count)} never written`);
+    }
+    w.timer.stop();
+  });
+}
+
+for (const [label, flag] of /** @type {Array<[string, unknown]>} */ ([["absent", undefined], ["false", false], ["the text \"true\"", "true"], ["1", 1]])) {
+  test(`r6: writeUnconfirmed ${label} changes nothing`, async () => {
+    const w = await nightWith({
+      state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS,
+      ...(flag === undefined ? {} : { writeUnconfirmed: flag }), unconfirmedRowCount: 3,
+    });
+    assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+    assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
+    assert.ok(!w.logs.some((l) => /without confirmation/.test(l)));
+    w.timer.stop();
+  });
+}
+
+test("r6: a failed search with unconfirmed saves keeps its failed sentence and hand-over, then adds the one sentence", async () => {
+  const w = await nightWith({
+    state: "failed", found: 4, written: 2, message: EXPIRED, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS,
+    writeUnconfirmed: true, unconfirmedRowCount: 2,
+  });
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight. "
+    + "2 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves when the API refuses the rows: the later-preparation sentence, then the unconfirmed one", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true, unconfirmedRowCount: 5 };
+  w.state.appendStatus = 500;
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored. "
+    + "5 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (c): a replayed POST /runs answers the GET's state -----------------------------
+// The timer never took a replay to mean "running": it reads GET /runs/:id at once after any accepted POST and
+// follows that state. These tests pin it.
+
+/** A worker that already has tonight's run, as after a relaunch. */
+function replayWorld(/** @type {any} */ run) {
+  const w = world({ at: local("2026-12-14T03:10:00"), worker: OWN_WORKER });
+  w.state.search.runs.set(`${SHEET_ID}|2026-12-14`, { runId: "nightly_replayed", trigger: "scheduled", kind: "nightly", night: "2026-12-14", reads: 0, ...run });
+  return w;
+}
+
+for (const [state, final, said] of /** @type {Array<[string, any, string]>} */ ([
+  ["done", { found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS }, "Nightly search looked at 3 roles and added 2 new ones to your Sheet."],
+  ["failed", { found: 4, written: 0, message: EXPIRED, errorCode: SIGNIN_CODE }, "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again."],
+])) {
+  test(`r6: a replayed POST that answers ${state} is settled by one read at once, never a 40-minute wait`, async () => {
+    const w = replayWorld({ state, ...final });
+    const start = w.now().getTime();
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerPosts().length, 1);
+    const answer = w.state.search.runs.get(`${SHEET_ID}|2026-12-14`);
+    assert.equal(answer.state, state, "the worker kept the ended run");
+    assert.equal(w.workerReads().length, 1, "read once, straight after the POST");
+    assert.equal(w.workerReads()[0].at, start, "with no wait before it");
+    assert.equal(w.posts().length, 1, "the prepare run starts at once");
+    assert.equal(w.posts()[0].at, start);
+    assert.equal(w.state.search.searches, 0, "nothing searched again");
+    assert.equal(searchSaid(w), said);
+    if (state === "done") assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+    w.timer.stop();
+  });
+}
+
+test("r6: a replayed POST that answers running is read every 30 s until the GET says it ended", async () => {
+  const w = replayWorld({ state: "running", found: 0, written: 0, message: "Searching." });
+  w.state.search.readsToFinish = 3;
+  w.timer.start();
+  await settle();
+  assert.equal(w.workerReads().length, 1);
+  assert.equal(w.posts().length, 0, "the prepare run waits while the GET says running");
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 0);
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.workerReads().length, 3);
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  w.timer.stop();
+});
+
+test("r6: the GET decides, not the POST: a POST that says done while the GET still says running is waited for", async () => {
+  const w = replayWorld({ state: "running", found: 0, written: 0, message: "Searching." });
+  w.state.search.readsToFinish = 2;
+  const realGet = w.state.search.runs.get.bind(w.state.search.runs);
+  // The POST's replay reads the stored run; make only that answer claim "done".
+  let first = true;
+  w.state.search.runs.get = (key) => {
+    const run = realGet(key);
+    if (first && run) {
+      first = false;
+      return { ...run, state: "done" };
+    }
+    return run;
+  };
+  w.timer.start();
+  await settle();
+  assert.equal(w.workerReads().length, 1);
+  assert.equal(w.posts().length, 0, "still running by the GET");
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.match(searchSaid(w), /looked at 3 roles and added 2 new ones/);
   w.timer.stop();
 });
