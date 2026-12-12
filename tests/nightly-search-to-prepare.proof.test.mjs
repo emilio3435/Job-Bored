@@ -8,7 +8,11 @@
    worker preflights, and the prepare run's research and drafting (no model). Nothing leaves loopback: any
    other host the worker asks for fails the test.
 
-   Ports: lane P's private band, API 19810-19814 and worker 19815-19819. A busy port is waited on, never taken. */
+   Ports: this lane's private band, API 20410-20414, worker 20415-20419, launch-proof worker 20420-20424. A busy
+   port is waited on, never taken. r5 (worker ba6f0602): the nightly handler passes the run's identity in process
+   (trustedRun), GET /runs/:id gives rows only to the app (loopback + app token, which the timer sends), rows from
+   an append whose answer was lost come back as uncertainRows, and /health answers the app's launch challenge under
+   the worker's own label. */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
@@ -22,6 +26,9 @@ import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { createAutopilotStore } from "../server/autopilot-store.mjs";
 import { createAutopilotTimer } from "../desktop/autopilot-timer.mjs";
+import { createSupervisor } from "../desktop/supervisor.mjs";
+import { LAUNCH_CHALLENGE_HEADER, LAUNCH_PROOF_LABEL, LAUNCH_PROOF_LABEL_WORKER, expectedLaunchProof, launchProofMatches, newLaunchChallenge } from "../desktop/launch-proof.mjs";
+import * as runtimeEnv from "../scripts/lib/runtime-env.mjs";
 import { fakeOperations } from "./autopilot-fixtures.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -42,6 +49,8 @@ const ROLE_Y = { title: "Senior Performance Marketing Lead, AI Ads", url: "https
 const ROLE_Z = { title: "Senior Paid Media Manager, AI", url: "https://northwind-studio.com/careers/paid-media-ai" };
 /** Already in the Sheet and in the page's rows before the night; its posting reads differently tonight. */
 const ROLE_OLD = { title: "Marketing Analyst", url: "https://northwind-studio.com/careers/marketing-analyst" };
+/** The build fingerprint the worker echoes on /health (server.ts adds JOBBORED_DESKTOP_BUILD). */
+const BUILD = "0.1.0+nightlyproof01-r5";
 
 /** @param {number} port */
 function portIsFree(port) {
@@ -112,9 +121,12 @@ function fakeOutsideWorld(t, sheet) {
  * The worker as server.ts wires it on a Mac: no Google credential of its own, the app token from the app,
  * the real settings loader on a worker-config.json for the Sheet, the real runDiscovery with fake providers,
  * and a request-scoped Pipeline writer over the fake Sheet.
+ * `sheetFetch` replaces the writer's transport (a lossy Google for the uncertain-row case); `writerRetries` is the
+ * writer's retry count; `appToken` is the token the worker holds; `ports` the band it listens in.
  * @param {import("node:test").TestContext} t @param {any} sheet @param {Array<{ title: string, url: string }>} postings @param {string[]} logs
+ * @param {{ sheetFetch?: typeof fetch, writerRetries?: number, appToken?: string, ports?: [number, number] }} [options]
  */
-async function startWorker(t, sheet, postings, logs) {
+async function startWorker(t, sheet, postings, logs, { sheetFetch = sheet.fetchImpl, writerRetries = 0, appToken = APP_TOKEN, ports = [20415, 20419] } = {}) {
   const [{ createWorkerRequestListener }, { createNightlyRunHandler }, webhook, { runDiscovery }, config, store, { createPipelineWriter }, { createRunCancelRegistry }] =
     await Promise.all([
       load("src/webhook/worker-router.ts"), load("src/webhook/handle-nightly-run.ts"), load("src/webhook/handle-discovery-webhook.ts"),
@@ -188,26 +200,29 @@ async function startWorker(t, sheet, postings, logs) {
     maxRunDurationMs: 60_000,
     log: record,
   };
-  const handleDiscovery = (/** @type {any} */ request, forceAsync = false) => webhook.handleDiscoveryWebhook(request, {
+  const handleDiscovery = (/** @type {any} */ request, forceAsync = false, /** @type {any} */ trusted = undefined) => webhook.handleDiscoveryWebhook(request, {
+    /* As server.ts passes it: only the in-process nightly handler sets the run's identity (r5, Sol nightly-worker-B1). */
+    ...(trusted ? { trustedRun: trusted } : {}),
     runSynchronously: forceAsync ? false : !runtimeConfig.asyncAckByDefault,
     runStatusStore, runDiscovery, runDependencies, cancelRegistry, admission, log: record,
     maxRunDurationMs: runtimeConfig.maxRunDurationMs, includeRunStatusToken: false,
     /* As server.ts builds it, with the fake Sheet's transport in place of Google's. */
     createPipelineWriterForRequest: (/** @type {any} */ override) =>
-      createPipelineWriter(override, { requestScopedGoogleAccessToken: true, fetchImpl: sheet.fetchImpl, retries: 0, retryBaseMs: 1 }),
+      createPipelineWriter(override, { requestScopedGoogleAccessToken: true, fetchImpl: sheetFetch, retries: writerRetries, retryBaseMs: 1 }),
   });
   const nightlyRuns = createNightlyRunHandler({
-    runMode: "local", webhookSecret: SECRET, readAutopilotToken: () => APP_TOKEN, runStatusStore,
-    handleDiscovery: (/** @type {any} */ request) => handleDiscovery(request, true),
+    runMode: "local", webhookSecret: SECRET, readAutopilotToken: () => appToken, runStatusStore,
+    handleDiscovery: (/** @type {any} */ request, /** @type {any} */ trusted) => handleDiscovery(request, true, trusted),
     loadStoredWorkerConfig: runDependencies.loadStoredWorkerConfig, isRunActive, activeRunId, now: () => new Date(), log: record,
   });
   const reply = async () => ({ status: 200, headers: {}, body: "{}" });
   const listener = createWorkerRequestListener({
-    runtimeConfig, runStatusStore, cancelRegistry, buildHealthPayload: async () => ({ status: "ok" }), nightlyRuns,
+    runtimeConfig, runStatusStore, cancelRegistry, nightlyRuns,
+    buildHealthPayload: async () => ({ status: "ok", service: "browser-use-discovery-worker", desktopBuild: BUILD }),
     handlers: { discovery: (/** @type {any} */ request) => handleDiscovery(request), discoveryProfile: reply, pipelineUpdate: reply, ingestUrl: reply, cleanupExpired: reply },
     logEvent: record,
   });
-  const port = await pickPort(19815, 19819);
+  const port = await pickPort(ports[0], ports[1]);
   const server = createHttpServer(listener);
   await new Promise((done) => server.listen(port, "127.0.0.1", () => done(undefined)));
   t.after(() => stop(server));
@@ -217,7 +232,7 @@ async function startWorker(t, sheet, postings, logs) {
 /** This app's API (server/), in this process, on a temp workflow folder. @param {import("node:test").TestContext} t @param {string[]} logs */
 async function startApi(t, logs) {
   const directory = mkdtempSync(join(tmpdir(), "jobbored-nightly-proof-api-"));
-  const port = await pickPort(19810, 19814);
+  const port = await pickPort(20410, 20414);
   const app = express();
   app.use(express.json());
   const service = /** @type {any} */ (await registerWorkflowApi(app, {
@@ -331,7 +346,8 @@ test("nightly proof: a role the search finds tonight is written by the worker, h
   assert.ok(detail, "tonight's prepare run exists");
   const chosen = detail.roles.map((/** @type {any} */ entry) => entry.roleId);
   assert.ok(chosen.includes(`posting:${ROLE_X.url}`), `tonight's plan chose X: ${chosen.join(", ")}`);
-  assert.match(String(detail.run?.search ?? detail.search ?? JSON.stringify(detail)), /Nightly search found \d+ new roles? and added 1 to your Sheet\./);
+  /* WAVE7 item 5 wording (the train's timer): `found` is every role looked at; only `written` are new. */
+  assert.match(String(detail.run?.search ?? detail.search ?? JSON.stringify(detail)), /Nightly search looked at \d+ roles? and added 1 new one to your Sheet\./);
 
   /* Nothing left loopback except the fake Google, and the run used the request's token, not a worker credential. */
   assert.deepEqual(world.strangers, []);
@@ -402,4 +418,139 @@ test("nightly proof r4.1: Google answers 401 during the run, two rows land, the 
   assert.ok(kinds.indexOf("values.batchUpdate") < kinds.lastIndexOf("values.append"), kinds.join(", "));
   t.diagnostic(`fake Sheets calls (the first values.batchUpdate answered 401): ${kinds.join(", ")}`);
   t.diagnostic(`worker run ${failed.runId}: state ${failed.state}, written ${failed.written}, writtenRows ${failed.writtenRows.length}; plan chose: ${chosen.join(", ")}`);
+});
+
+test("nightly proof r5 uncertainRows: an append whose answer is lost and a re-read finds the row reaches tonight's prepare plan", async (t) => {
+  const { HEADER, createFakeSheets, pipelineRow } = await load("tests/sheets/fake-sheets.ts");
+  const sheet = createFakeSheets({ Pipeline: [HEADER, pipelineRow({ title: ROLE_OLD.title, company: COMPANY, link: ROLE_OLD.url })] });
+  /* Google applies the Pipeline append, then the answer is lost on the way back (a dropped socket). The writer
+     re-reads the links before its retry, finds the row, and cannot prove this run wrote it. */
+  let dropped = 0;
+  const lossy = /** @type {typeof fetch} */ (async (input, init) => {
+    const response = await sheet.fetchImpl(input, init);
+    const url = decodeURIComponent(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (!dropped && url.includes(":append") && url.includes("Pipeline!")) {
+      dropped += 1;
+      throw new TypeError("fetch failed (socket hang up)");
+    }
+    return response;
+  });
+  const world = fakeOutsideWorld(t, sheet);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, sheet, [ROLE_OLD, ROLE_X], workerLogs, { sheetFetch: lossy, writerRetries: 1 });
+  const api = await startApi(t, apiLogs);
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+
+  /* Thursday 03:00 local: the night of 2026-12-17. */
+  const app = macTimer(api.port, worker.port, () => new Date(2026, 11, 17, 3, 0), appLogs);
+  await app.timer.checkNow("proof r5 uncertain");
+
+  const done = app.workerReads.at(-1);
+  assert.equal(dropped, 1, "one append answer was lost");
+  assert.equal(done?.state, "done", `the search finished: ${JSON.stringify(done)}\n${workerLogs.join("\n")}`);
+  const links = linksOf(sheet.tabs.get("Pipeline"));
+  assert.equal(links.filter((link) => link === ROLE_X.url).length, 1, `X is in the Sheet once: ${links.join(", ")}`);
+  assert.deepEqual(done.writtenRows, [], "the worker cannot prove it wrote X");
+  assert.deepEqual((done.uncertainRows || []).map((/** @type {any} */ row) => row.link), [ROLE_X.url], "X is listed as uncertain (r5)");
+  assert.equal(done.written, 0, "uncertain rows are not counted in written");
+  assert.ok(appLogs.some((line) => line.includes("handed 1 row (0 added, 1 found after an unconfirmed save) from the finished search to tonight's prepare run")), appLogs.join("\n"));
+  assert.ok(api.stored().some((/** @type {any} */ row) => row.url === ROLE_X.url), "the API stored X");
+  const detail = api.service.autopilot.detail("night-2026-12-17");
+  assert.ok(detail, "tonight's prepare run exists");
+  const chosen = detail.roles.map((/** @type {any} */ entry) => entry.roleId);
+  assert.ok(chosen.includes(`posting:${ROLE_X.url}`), `tonight's plan chose X: ${chosen.join(", ")}`);
+  assert.match(String(detail.run?.search ?? detail.search ?? JSON.stringify(detail)), /1 role was found already in your Sheet after a save JobBored could not confirm\./);
+  assert.deepEqual(world.strangers, []);
+
+  const records = allText(worker.home) + allText(api.directory);
+  const served = await (await fetch(`http://127.0.0.1:${worker.port}/runs/${encodeURIComponent(done.runId)}`)).text();
+  assert.ok(!served.includes("uncertainRows"), "a caller without the app token gets no rows");
+  for (const secret of [GOOGLE, APP_TOKEN, SECRET]) {
+    for (const line of [...workerLogs, ...appLogs, ...apiLogs]) assert.ok(!line.includes(secret), `no credential in a log line: ${line}`);
+    assert.ok(!records.includes(secret), "no credential in a stored run record");
+    assert.ok(!served.includes(secret), "no credential in the run as served");
+  }
+  t.diagnostic(`worker run ${done.runId}: written ${done.written}, writtenRows ${done.writtenRows.length}, uncertainRows ${done.uncertainRows.length}; plan chose: ${chosen.join(", ")}`);
+});
+
+/**
+ * The Mac app's supervisor on a worker port only: the dashboard and API ports answer nothing and their children
+ * never come up (they end `failed`), so the worker's state is decided by the supervisor's own probe of the real
+ * worker. `relay` rewrites the worker's answer before the supervisor reads it.
+ * @param {number} workerPort @param {string} token @param {(challenge: string, body: any) => any} [relay]
+ */
+async function superviseWorker(workerPort, token, relay) {
+  /** @type {Array<{ challenge: string, answer: unknown }>} */
+  const probes = [];
+  const fetchImpl = /** @type {typeof fetch} */ (async (input, init) => {
+    const url = new URL(String(input));
+    if (Number(url.port) !== workerPort) throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    const headers = /** @type {Record<string, string>} */ (init?.headers ?? {});
+    const challenge = headers[LAUNCH_CHALLENGE_HEADER];
+    const res = await fetch(input, init);
+    const body = JSON.parse(await res.text());
+    const shown = relay ? relay(challenge, body) : body;
+    probes.push({ challenge, answer: shown.launchProof });
+    return new Response(JSON.stringify(shown), { status: res.status });
+  });
+  const home = mkdtempSync(join(tmpdir(), "jobbored-nightly-proof-sup-"));
+  const { EventEmitter } = await import("node:events");
+  const sup = createSupervisor({
+    appRoot: ROOT, home, execPath: process.execPath, desktopVersion: "0.1.0", desktopBuild: BUILD,
+    autopilotToken: token, launchKey: "proof-launch-key-0123456789abcdefghij",
+    ports: { dashboard: 20425, api: 20426, worker: workerPort }, runtimeEnv, baseEnv: { PATH: "/usr/bin:/bin" },
+    spawn: /** @type {any} */ (() => Object.assign(new EventEmitter(), { pid: 0, exitCode: null, signalCode: null, stdout: new EventEmitter(), stderr: new EventEmitter() })),
+    fetch: fetchImpl, lsof: async () => [],
+    killChild: (/** @type {any} */ child) => { child.exitCode = 0; setImmediate(() => child.emit("exit", 0, null)); },
+    timing: { pollMs: 5, healthTimeoutMs: 60, attachRetryMs: 5, monitorIntervalMs: 0, stopTimeoutMs: 50 },
+  });
+  await sup.start();
+  const worker = sup.snapshot().worker;
+  await sup.stop();
+  rmSync(home, { recursive: true, force: true });
+  return { worker, probes };
+}
+
+test("nightly proof launch proof: the real worker's /health answers the supervisor's challenge under the worker label and is accepted; another token or the API label is not", async (t) => {
+  const { HEADER, createFakeSheets } = await load("tests/sheets/fake-sheets.ts");
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+
+  /* A worker holding this launch's token: the supervisor's probe sends a fresh challenge and attaches it as own. */
+  const ours = await startWorker(t, sheet, [], [], { appToken: APP_TOKEN, ports: [20420, 20422] });
+  const accepted = await superviseWorker(ours.port, APP_TOKEN);
+  assert.equal(accepted.worker.state, "attached", JSON.stringify(accepted.worker));
+  assert.equal(accepted.worker.own, true, "the real worker proved this launch's token: the nightly search may use it");
+  const [probe] = accepted.probes;
+  assert.ok(probe && /^[A-Za-z0-9_-]{22,128}$/.test(probe.challenge), "the supervisor sent a challenge in the worker's nonce shape");
+  assert.equal(launchProofMatches(APP_TOKEN, probe.challenge, probe.answer, LAUNCH_PROOF_LABEL_WORKER), true, "signed under the worker label");
+  assert.equal(launchProofMatches(APP_TOKEN, probe.challenge, probe.answer, LAUNCH_PROOF_LABEL), false, "not under the API's label");
+
+  /* The same worker, asked straight: no challenge, no proof; a malformed challenge, no proof. */
+  const bare = await (await fetch(`http://127.0.0.1:${ours.port}/health`)).json();
+  assert.equal(bare.launchProof, undefined);
+  const malformed = await (await fetch(`http://127.0.0.1:${ours.port}/health`, { headers: { [LAUNCH_CHALLENGE_HEADER]: "short" } })).json();
+  assert.equal(malformed.launchProof, undefined);
+
+  /* A worker holding another launch's token answers, but its proof is rejected: attached, not own. */
+  const theirs = await startWorker(t, sheet, [], [], { appToken: "tok_an_earlier_launch_0123456789abcdefghij", ports: [20423, 20424] });
+  const rejected = await superviseWorker(theirs.port, APP_TOKEN);
+  assert.equal(rejected.worker.state, "attached");
+  assert.equal(rejected.worker.own, false, "another token: no Google token goes to it");
+  assert.equal(typeof rejected.probes[0]?.answer, "string", "it did answer, with the wrong token");
+
+  /* The oracle relay: an answer computed with the API label for the same token and nonce is rejected. */
+  const relayed = await superviseWorker(ours.port, APP_TOKEN, (challenge, body) => ({ ...body, launchProof: expectedLaunchProof(APP_TOKEN, challenge, LAUNCH_PROOF_LABEL) }));
+  assert.equal(relayed.worker.state, "attached");
+  assert.equal(relayed.worker.own, false, "the API's proof is no worker proof");
+
+  /* Control: the supervisor would take a fresh worker-label answer computed for its own challenge. */
+  const control = await superviseWorker(ours.port, APP_TOKEN, (challenge, body) => ({ ...body, launchProof: expectedLaunchProof(APP_TOKEN, challenge, LAUNCH_PROOF_LABEL_WORKER) }));
+  assert.equal(control.worker.own, true);
+  t.diagnostic(`worker ports ${ours.port} (this launch's token), ${theirs.port} (an earlier launch's); challenges sent: ${[...accepted.probes, ...rejected.probes, ...relayed.probes].length}; newLaunchChallenge sample length ${newLaunchChallenge().length}`);
 });
