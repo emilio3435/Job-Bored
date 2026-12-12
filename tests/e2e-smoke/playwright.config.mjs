@@ -16,8 +16,8 @@ export default defineConfig({
   // Headroom for slow externals (Google Fonts/GSI) on congested runners;
   // a healthy run finishes each test in well under 10s.
   timeout: 90_000,
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: true,
+  workers: Number(process.env.PW_WORKERS) || (process.env.GITHUB_ACTIONS ? 2 : 4),
   // One retry on CI only, so a single runner-congestion timeout reports the
   // test as "flaky" instead of failing the job. Locally a failure is final.
   // trace retain-on-failure keeps the failed attempt's trace for diagnosis.
