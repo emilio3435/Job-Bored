@@ -370,7 +370,13 @@ describe("PAINT F0 · stubs are linked, parse and do nothing", () => {
       assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }));
       assert.doesNotMatch(read(f), /^\s*(import|export)\s/m, "classic scripts only");
       assert.doesNotThrow(() => load(f, fakeDom()));
-      assert.match(pkg.scripts["typecheck:repo"], new RegExp("node --check " + f.replace(".", "\\.") + "(?![\\w.-])"));
+      const tc = pkg.scripts["typecheck:repo"];
+      const pat = f.replace(/\./g, "\\.");
+      assert.ok(
+        new RegExp("node --check " + pat + "(?![\\w.-])").test(tc)
+          || (tc.includes("scripts/check-syntax-parallel.mjs") && new RegExp("(?:^|\\s)" + pat + "(?![\\w.-])").test(tc)),
+        f + " must be checked by typecheck:repo",
+      );
     });
   }
 
