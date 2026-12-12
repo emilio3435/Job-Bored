@@ -44,6 +44,7 @@ import {
   type FetchLike,
   type RetryOptions,
 } from "./sheets-client.ts";
+import { readRedactedBody, redactCredentials } from "./redact-credentials.ts";
 
 export {
   DEFAULT_SHEET_NAME,
@@ -429,7 +430,7 @@ export async function batchUpdateRows(
     retry,
   );
   if (!response.ok) {
-    const body = (await response.text().catch(() => "")).slice(0, 2048);
+    const body = (await readRedactedBody(response)).slice(0, 2048);
     throw new SheetWriteError({
       phase: "update",
       message: `Sheet write failed during update phase: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -565,7 +566,7 @@ export function createPipelineWriter(
           { retries: 0 },
         );
         if (response.ok) return true;
-        const body = (await response.text().catch(() => "")).slice(0, 300);
+        const body = (await readRedactedBody(response)).slice(0, 300);
         failure = `HTTP ${response.status}${body ? ` - ${body}` : ""}`;
         if (!isRetryableStatus(response.status)) return skip(failure);
       } catch (error) {
@@ -733,7 +734,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await response.text().catch(() => "")).slice(0, 2048);
+        const body = (await readRedactedBody(response)).slice(0, 2048);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -752,7 +753,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await response.text().catch(() => "")).slice(0, 2048);
+        const body = (await readRedactedBody(response)).slice(0, 2048);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during Search Match header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -771,7 +772,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await response.text().catch(() => "")).slice(0, 2048);
+        const body = (await readRedactedBody(response)).slice(0, 2048);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during Work Mode header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -815,7 +816,7 @@ export function createPipelineWriter(
           retry,
         );
         if (!response.ok) {
-          const body = (await response.text().catch(() => "")).slice(0, 300);
+          const body = (await readRedactedBody(response)).slice(0, 300);
           skipMissingExtensions(`HTTP ${response.status}${body ? ` - ${body}` : ""}`);
         }
       }
@@ -884,6 +885,11 @@ export function createPipelineWriter(
     let updatedLinks: string[] = [];
     let appendedLinks: string[] = [];
     let appendedRows: PipelineAppendedRow[] = [];
+    // Sol nightly-worker-B6: rows sent in an append whose response was lost.
+    // A re-read that finds them cannot prove this run wrote them, so they are
+    // reported as uncertain, never as appended (dedup stays intact).
+    const lostAppendRows = new Map<string, PipelineAppendedRow>();
+    const uncertainRows: PipelineAppendedRow[] = [];
     let skippedDuplicates = deduped.skippedDuplicates;
     const warnings: string[] = existingDuplicateCount
       ? [
@@ -1006,7 +1012,7 @@ export function createPipelineWriter(
             retry,
           );
           if (!response.ok) {
-            const body = (await response.text().catch(() => "")).slice(0, 2048);
+            const body = (await readRedactedBody(response)).slice(0, 2048);
             throw new SheetWriteError({
               phase: "update",
               message: `Sheet write failed during update phase: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -1066,6 +1072,7 @@ export function createPipelineWriter(
           warnings: [...warnings],
           writtenLinks: [...updatedLinks],
           skippedLinks: [...skippedLinks],
+          ...(uncertainRows.length ? { uncertainRows: [...uncertainRows] } : {}),
         });
         let present: Set<string>;
         try {
@@ -1103,10 +1110,14 @@ export function createPipelineWriter(
         const fresh = appends.filter((row) => !present.has(row[PIPELINE_COL.link]));
         const already = appends.length - fresh.length;
         for (const row of appends) {
-          if (present.has(row[PIPELINE_COL.link])) {
-            skippedLinks.push({ url: row[PIPELINE_COL.link], reason: "duplicate" });
+          const link = row[PIPELINE_COL.link];
+          if (present.has(link)) {
+            skippedLinks.push({ url: link, reason: "duplicate" });
+            const lost = lostAppendRows.get(link);
+            if (lost && uncertainRows.length < PIPELINE_APPENDED_ROWS_CAP) uncertainRows.push(lost);
           }
         }
+        lostAppendRows.clear();
         if (already) {
           skippedDuplicates += already;
           warnings.push(
@@ -1141,10 +1152,20 @@ export function createPipelineWriter(
         } catch (error) {
           // The request may have reached Google: the rows may be in the Sheet.
           // Re-read links before retrying, so an applied append is not repeated.
+          for (const row of appends) {
+            lostAppendRows.set(
+              row[PIPELINE_COL.link],
+              toAppendedRow(row, summaryOn ? summaryByLink.get(row[PIPELINE_COL.link]) || "" : ""),
+            );
+          }
           if (error instanceof GoogleTransportError && attempt < attempts - 1) {
             await sleep((retry.retryBaseMs ?? 400) * 2 ** attempt);
             continue;
           }
+          for (const lost of lostAppendRows.values()) {
+            if (uncertainRows.length < PIPELINE_APPENDED_ROWS_CAP) uncertainRows.push(lost);
+          }
+          lostAppendRows.clear();
           throw new SheetWriteError({
             phase: "append",
             message: `Sheet write failed during append phase: ${formatError(error)}`,
@@ -1164,7 +1185,7 @@ export function createPipelineWriter(
             .map((row) => toAppendedRow(row, summaryOn ? summaryByLink.get(row[PIPELINE_COL.link]) || "" : ""));
           break;
         }
-        const body = (await response.text().catch(() => "")).slice(0, 2048);
+        const body = (await readRedactedBody(response)).slice(0, 2048);
         if (summaryOn && (response.status === 400 || response.status === 403)) {
           // A definitive rejection (a response, so nothing was written) of
           // the wider row, e.g. a protected AD: drop AD and append A–AC
@@ -1202,6 +1223,7 @@ export function createPipelineWriter(
       writtenLinks: [...updatedLinks, ...appendedLinks],
       skippedLinks,
       ...(appendedRows.length ? { appendedRows } : {}),
+      ...(uncertainRows.length ? { uncertainRows } : {}),
     };
     if (updateError) {
       throw new SheetWriteError({
@@ -1228,23 +1250,31 @@ export function createPipelineWriter(
       now,
       tokenScope,
     );
+    // Sol nightly-worker-B3: provider text can echo the credential. Nothing
+    // this writer returns or throws carries the exact token it used.
+    const credentials = [accessToken, runtimeConfig.googleAccessToken];
+    const redact = (text: string) => redactCredentials(text, credentials);
     try {
-      return await withSheetLock(sheetId, () => writeLocked(sheetId, leads, accessToken));
+      return redactWriteResult(await withSheetLock(sheetId, () => writeLocked(sheetId, leads, accessToken)), redact);
     } catch (error) {
+      scrubErrorChain(error, redact);
       const status = error instanceof SheetsHttpError ? error.status
         : error instanceof SheetWriteError ? error.httpStatus : undefined;
       if (options.requestScopedGoogleAccessToken && runtimeConfig.googleAccessToken &&
           (status === 401 || status === 403)) {
         const message = "The Google sign-in from the dashboard expired during the run; reopen the dashboard and press Retry write.";
-        // Nightly search r4.1: keep the rows Google already accepted.
-        if (error instanceof SheetWriteError && error.partialResult?.appendedRows?.length) {
+        // Nightly search r4.1 / Sol nightly-worker-B4: keep what Google already
+        // accepted (rows and counts) through the sign-in translation.
+        if (error instanceof SheetWriteError) {
+          const transport = findTransportCause(error);
           throw new SheetWriteError({
             phase: error.phase,
             message,
             sheetId,
             httpStatus: status,
-            partialResult: error.partialResult,
-            cause: error,
+            uncertain: error.uncertain,
+            ...(error.partialResult ? { partialResult: error.partialResult } : {}),
+            ...(transport ? { cause: transport } : {}),
           });
         }
         throw new Error(message);
@@ -1257,3 +1287,39 @@ export function createPipelineWriter(
 }
 
 export type { PipelineWriterOptions };
+
+function redactWriteResult(result: PipelineWriteResult, redact: (text: string) => string): PipelineWriteResult {
+  return { ...result, warnings: result.warnings.map(redact) };
+}
+
+/**
+ * Redacts credential text in place along an error's cause chain (message,
+ * stack, and the provider body a Sheets error keeps), so the error keeps its
+ * class for callers that check it.
+ */
+function scrubErrorChain(error: unknown, redact: (text: string) => string): void {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
+    current.message = redact(current.message);
+    if (typeof current.stack === "string") current.stack = redact(current.stack);
+    if (current instanceof SheetWriteError) {
+      const mutable = current as { detail?: string; partialResult?: PipelineWriteResult };
+      if (mutable.detail !== undefined) mutable.detail = redact(mutable.detail);
+      if (mutable.partialResult) mutable.partialResult = redactWriteResult(mutable.partialResult, redact);
+    }
+    if (current instanceof SheetsHttpError) {
+      (current as { body: string }).body = redact(current.body);
+    }
+    current = current.cause;
+  }
+}
+
+/** The transport failure behind an error, if any (it carries no response body). */
+function findTransportCause(error: unknown): GoogleTransportError | null {
+  let cause: unknown = error;
+  for (let depth = 0; depth < 4 && cause instanceof Error; depth++) {
+    if (cause instanceof GoogleTransportError) return cause;
+    cause = cause.cause;
+  }
+  return null;
+}

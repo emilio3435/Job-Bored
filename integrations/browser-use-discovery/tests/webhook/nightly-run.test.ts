@@ -28,6 +28,7 @@ import {
   createDiscoveryRunAdmission,
   deriveIdempotentRunId,
   handleDiscoveryWebhook,
+  type TrustedRunIdentity,
   type WebhookRequestLike,
 } from "../../src/webhook/handle-discovery-webhook.ts";
 import {
@@ -91,6 +92,9 @@ interface Rig {
   port: number;
   send(path: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }): Promise<{ status: number; body: Record<string, unknown> }>;
   post(body: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }>;
+  /** GET as the Mac app's timer: direct loopback with the app token. */
+  appGet(path: string, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }>;
+  nightlyRuns: ReturnType<typeof createNightlyRunHandler>;
   calls: Array<{ request: DiscoveryWebhookRequestV1; trigger: string; runtimeGoogleToken: string; runId: string }>;
   logs: string[];
   stateDir: string;
@@ -163,8 +167,11 @@ async function boot(options: {
     pipelineWriter: { write: async () => { throw new Error("global writer must not be used"); } },
     log: record,
   };
-  const handleDiscovery = (request: WebhookRequestLike, forceAsync: boolean) =>
+  // As server.ts wires it: the nightly handler's trusted identity goes to
+  // the webhook handler's `trustedRun` dependency, never into a body.
+  const handleDiscovery = (request: WebhookRequestLike, forceAsync: boolean, trustedRun?: TrustedRunIdentity) =>
     handleDiscoveryWebhook(request, {
+      ...(trustedRun ? { trustedRun } : {}),
       runSynchronously: forceAsync ? false : options.asyncAckByDefault === false,
       runStatusStore,
       cancelRegistry,
@@ -190,7 +197,7 @@ async function boot(options: {
     webhookSecret: SECRET,
     readAutopilotToken: options.appToken || (() => APP_TOKEN),
     runStatusStore,
-    handleDiscovery: (request) => handleDiscovery(request, true),
+    handleDiscovery: (request, trusted) => handleDiscovery(request, true, trusted),
     loadStoredWorkerConfig: async () => stored,
     isRunActive,
     activeRunId,
@@ -242,8 +249,10 @@ async function boot(options: {
     });
   const post: Rig["post"] = (body, headers = {}) =>
     send("/runs", { method: "POST", body, headers: { "x-jobbored-autopilot-token": APP_TOKEN, ...headers } });
+  const appGet: Rig["appGet"] = (path, headers = {}) =>
+    send(path, { headers: { "x-jobbored-autopilot-token": APP_TOKEN, ...headers } });
   return {
-    port, send, post, calls, logs, stateDir, writerConfigs,
+    port, send, post, appGet, nightlyRuns, calls, logs, stateDir, writerConfigs,
     async waitForTerminal(runId) {
       for (let i = 0; i < 200; i += 1) {
         const current = runStatusStore.get(runId);
@@ -272,7 +281,9 @@ test("nightly: a POST starts one background run as scheduled-local with the save
     const response = await rig.post(nightlyBody());
     assert.equal(response.status, 200);
     const runId = nightlyRunId(SHEET, NIGHT);
-    assert.equal(runId, deriveIdempotentRunId({ sheetId: SHEET, idempotencyKey: `nightly:${NIGHT}` }));
+    // Sol nightly-worker-B1: a server-only id, never a webhook idempotency id.
+    assert.match(runId, /^nightly_[0-9a-f]{32}$/);
+    assert.notEqual(runId, deriveIdempotentRunId({ sheetId: SHEET, idempotencyKey: `nightly:${NIGHT}` }));
     assert.equal(response.body.runId, runId);
     assert.equal(response.body.reused, false);
     assert.ok(["queued", "running"].includes(String(response.body.state)), `state ${response.body.state}`);
@@ -281,7 +292,8 @@ test("nightly: a POST starts one background run as scheduled-local with the save
     const call = rig.calls[0];
     assert.equal(call.trigger, "scheduled");
     assert.equal(call.request.trigger, "scheduled-local", "dispatched as the existing scheduled-local trigger");
-    assert.equal(call.request.idempotencyKey, `nightly:${NIGHT}`);
+    assert.equal(call.request.idempotencyKey, undefined, "the nightly identity never travels in a body");
+    assert.equal(call.runId, runId);
     assert.equal(call.request.discoveryProfile?.maxLeadsPerRun, "30");
     assert.equal(call.request.discoveryProfile?.targetRoles, "Staff Engineer", "search settings come from worker-config.json");
     assert.equal(call.request.discoveryProfile?.keywordsInclude, "typescript");
@@ -389,7 +401,7 @@ test("nightly: a different night is a new run; a run in progress makes it busy w
   const gate = deferred();
   const rig = await boot({
     script: async (ctx) => {
-      if (ctx.request.idempotencyKey === `nightly:${NIGHT}`) await gate.promise;
+      if (ctx.runId === nightlyRunId(SHEET, NIGHT)) await gate.promise;
       return successResult(ctx, { appended: 1 });
     },
   });
@@ -551,7 +563,7 @@ test("nightly: no Google access token -> 409 google_access_missing and no run", 
       assert.equal(answer.body.code, "google_access_missing");
     }
     assert.equal(rig.calls.length, 0);
-    const got = await rig.send(`/runs/${nightlyRunId(SHEET, NIGHT)}`);
+    const got = await rig.appGet(`/runs/${nightlyRunId(SHEET, NIGHT)}`);
     assert.equal(got.status, 404, "no run record was created");
     assert.deepEqual(readdirSync(rig.stateDir).filter((name) => name.endsWith(".json")), []);
   } finally {
@@ -576,7 +588,7 @@ test("nightly: Google rejects the token mid-run -> failed with the sign-in messa
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.status, 200);
     assert.equal(got.body.state, "failed");
     assert.equal(got.body.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
@@ -602,9 +614,9 @@ test("nightly: the request-scoped Sheets writer's 401 text is recognized as a Go
   assert.match(message, /sign-in/i);
   assert.equal(message.includes(GOOGLE_TOKEN), false);
   const status = {
-    runId: "r", status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
+    runId: nightlyRunId(SHEET, NIGHT), status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
     request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "t" },
-    acceptedAt: "t", updatedAt: "t", warnings: [], sources: [],
+    acceptedAt: "t", updatedAt: "t", warnings: [], sources: [], nightly: { night: NIGHT },
     writeResult: { sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [], writeError: { phase: "read", message } },
   } as never;
   assert.equal(isGoogleAccessRejected(status), true);
@@ -629,7 +641,7 @@ test("nightly: the Google token appears in no run record and no log line", async
     const started = await rig.post(nightlyBody(), { "x-jobbored-autopilot-token": APP_TOKEN });
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.body.state, "failed");
     assert.equal(typeof got.body.message, "string");
     const files = readdirSync(rig.stateDir).filter((name) => name.endsWith(".json"));
@@ -659,7 +671,7 @@ test("nightly: GET /runs/:id adds kind, night and the contract fields; existing 
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.status, 200);
     assert.equal(got.body.ok, true);
     assert.equal(got.body.runId, runId);
@@ -685,7 +697,7 @@ test("nightly: GET /runs/:id adds kind, night and the contract fields; existing 
     });
     const manualId = String(manual.body.runId);
     await rig.waitForTerminal(manualId);
-    const manualGot = await rig.send(`/runs/${manualId}`);
+    const manualGot = await rig.appGet(`/runs/${manualId}`);
     assert.equal(manualGot.body.trigger, "manual");
     assert.equal(manualGot.body.kind, undefined);
     assert.equal(manualGot.body.night, undefined);
@@ -735,7 +747,7 @@ test("nightly: saved settings with no roles or keywords end the night failed wit
     assert.equal(answer.status, 200);
     assert.equal(answer.body.state, "failed");
     assert.equal(answer.body.reused, false);
-    const got = await rig.send(`/runs/${answer.body.runId}`);
+    const got = await rig.appGet(`/runs/${answer.body.runId}`);
     assert.equal(got.body.kind, "nightly");
     assert.equal(got.body.state, "failed");
     assert.match(String(got.body.message), /no saved roles or keywords/);
@@ -812,7 +824,7 @@ test("r4: a nightly run that appended N rows returns exactly those N rows, in ap
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.body.state, "done");
     const writtenRows = got.body.writtenRows as Array<Record<string, unknown>>;
     assert.equal(got.body.written, 3);
@@ -868,7 +880,7 @@ test("r4.1: a failed nightly run where some rows landed returns exactly those ro
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.body.state, "failed");
     assert.deepEqual(got.body.writtenRows, [toRow(1), toRow(2)]);
   } finally {
@@ -881,7 +893,7 @@ test("r4.1: a failed nightly run where no rows landed returns []", async () => {
   try {
     const started = await thrown.post(nightlyBody());
     await thrown.waitForTerminal(String(started.body.runId));
-    const got = await thrown.send(`/runs/${started.body.runId}`);
+    const got = await thrown.appGet(`/runs/${started.body.runId}`);
     assert.equal(got.body.state, "failed");
     assert.deepEqual(got.body.writtenRows, []);
   } finally {
@@ -896,7 +908,7 @@ test("r4.1: a failed nightly run where no rows landed returns []", async () => {
   try {
     const started = await rejected.post(nightlyBody());
     await rejected.waitForTerminal(String(started.body.runId));
-    const got = await rejected.send(`/runs/${started.body.runId}`);
+    const got = await rejected.appGet(`/runs/${started.body.runId}`);
     assert.equal(got.body.state, "failed");
     assert.equal(got.body.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
     assert.deepEqual(got.body.writtenRows, []);
@@ -906,7 +918,7 @@ test("r4.1: a failed nightly run where no rows landed returns []", async () => {
   const refused = await boot({ stored: { targetRoles: [], includeKeywords: [], atsCompanies: [] } });
   try {
     const answer = await refused.post(nightlyBody());
-    const got = await refused.send(`/runs/${answer.body.runId}`);
+    const got = await refused.appGet(`/runs/${answer.body.runId}`);
     assert.equal(got.body.state, "failed");
     assert.deepEqual(got.body.writtenRows, [], "a night that never started reports an empty list");
   } finally {
@@ -947,10 +959,12 @@ test("r4.1: Google rejects the update after the append landed: the real writer a
   assert.equal((status.writeResult as Record<string, unknown>).appendedRows, undefined, "kept privately");
   const nightly = {
     ...status,
+    runId: nightlyRunId(SHEET, NIGHT),
     trigger: "scheduled" as const,
     request: { ...status.request, variationKey: `autopilot-nightly-${NIGHT}` },
+    nightly: { night: NIGHT },
   };
-  const fields = runStatusContractFields(nightly);
+  const fields = runStatusContractFields(nightly, { includeRows: true });
   assert.equal(fields.state, "failed");
   assert.equal(fields.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
   const rerunRows = rerunSheet.tabs.get("Pipeline")!.slice(2);
@@ -969,7 +983,7 @@ test("r4: writtenRows holds at most 200 rows, the first 200 appended", async () 
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     assert.equal(got.body.written, 205);
     assert.equal(sheet.tabs.get("Pipeline")!.length, 206);
     const writtenRows = got.body.writtenRows as Array<Record<string, unknown>>;
@@ -992,7 +1006,7 @@ test("r4: writtenRows carries no token, contact or other private field; a manual
     const started = await rig.post(nightlyBody());
     const runId = String(started.body.runId);
     await rig.waitForTerminal(runId);
-    const got = await rig.send(`/runs/${runId}`);
+    const got = await rig.appGet(`/runs/${runId}`);
     const text = JSON.stringify(got.body);
     for (const secret of [GOOGLE_TOKEN, APP_TOKEN, "recruiter@example.com", "private note", "discovery says fit", "tp from discovery"]) {
       assert.equal(text.includes(secret), false, secret);
@@ -1012,7 +1026,7 @@ test("r4: writtenRows carries no token, contact or other private field; a manual
       },
     });
     await rig.waitForTerminal(String(manual.body.runId));
-    const manualGot = await rig.send(`/runs/${manual.body.runId}`);
+    const manualGot = await rig.appGet(`/runs/${manual.body.runId}`);
     assert.equal(manualGot.body.written, 0, "the fake Sheet already holds these links");
     assert.equal(manualGot.body.writtenRows, undefined, "the dashboard's GET payload does not grow");
     assert.equal(manualGot.body.appendedRows, undefined);
@@ -1050,7 +1064,16 @@ test("r4: a manual run's completed_sync outcome and its replay omit the private 
  * The real runDiscovery over the fake sources of run-discovery.test.ts
  * ("captures write error with update phase"), with the given Pipeline writer.
  */
-async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> }) {
+async function runDiscoveryWithWriter(
+  writer: { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> },
+  opts: {
+    /** The postings the fake listing page returns (default: one). */
+    jobs?: unknown[];
+    log?: (event: string, details: Record<string, unknown>) => void;
+    discoveryRunsLogger?: unknown;
+    googleAccessToken?: string;
+  } = {},
+) {
   let selectedSnapshot: { sheetId: string; leads: any[] } | null = null;
   let writeLog: Record<string, unknown> | null = null;
   const dependencies = {
@@ -1064,7 +1087,7 @@ async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: No
       groundedSearchMaxPagesPerCompany: 2,
       googleServiceAccountJson: "",
       googleServiceAccountFile: "",
-      googleAccessToken: "",
+      googleAccessToken: opts.googleAccessToken || "",
       googleOAuthTokenJson: "",
       googleOAuthTokenFile: "",
       webhookSecret: "",
@@ -1085,7 +1108,7 @@ async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: No
         url,
         text: JSON.stringify({
           pageType: "listings",
-          jobs: [
+          jobs: opts.jobs ?? [
             {
               title: "Senior Backend Engineer",
               company: "Acme Corp",
@@ -1138,7 +1161,9 @@ async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: No
       effectiveSources: ["grounded_web"],
       companies: request.companies || [],
     }),
+    ...(opts.discoveryRunsLogger ? { discoveryRunsLogger: opts.discoveryRunsLogger } : {}),
     log: (event: string, details: Record<string, unknown>) => {
+      opts.log?.(event, details);
       // Capture log for verification
       if (event === "discovery.run.write_failed") {
         writeLog = details;
@@ -1194,3 +1219,515 @@ async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: No
     globalThis.fetch = originalFetch;
   }
 }
+
+// ---------------------------------------------------------------- Sol round 1 (nightly-worker-B1..B6, #7, #10, launch proof)
+
+const CANARY = "canary-7f3a91c2-e5b0-4d6e-a8c1-zz";
+
+function webhookBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "manual-x",
+    requestedAt: new Date().toISOString(), discoveryProfile: { targetRoles: "Engineer" },
+    googleAccessToken: "manual-token", ...overrides,
+  };
+}
+
+test("B1: an ordinary /webhook request cannot pre-claim the night or fake a nightly label", async () => {
+  const rig = await boot();
+  try {
+    // The attacker knows the old derivation and sends the old nightly key:
+    // the nightly namespace is reserved, so the webhook refuses it.
+    const claim = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: webhookBody({
+        trigger: "scheduled-local", variationKey: `autopilot-nightly-${NIGHT}`, idempotencyKey: `nightly:${NIGHT}`,
+      }),
+    });
+    assert.equal(claim.status, 400, "the nightly idempotency namespace is reserved");
+    // The scheduled trigger and the nightly variation key, without the key,
+    // start an ordinary run that is never labelled nightly.
+    const pre = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: webhookBody({
+        trigger: "scheduled-local", variationKey: `autopilot-nightly-${NIGHT}`, idempotencyKey: `slot-${NIGHT}`,
+      }),
+    });
+    const preId = String(pre.body.runId);
+    assert.ok(preId, "the webhook run started");
+    await rig.waitForTerminal(preId);
+    const preGot = await rig.appGet(`/runs/${preId}`);
+    assert.equal(preGot.body.kind, undefined, "a webhook run is never labelled nightly");
+    assert.equal(preGot.body.night, undefined);
+    assert.equal(preGot.body.writtenRows, undefined);
+
+    const night = await rig.post(nightlyBody());
+    assert.equal(night.status, 200);
+    assert.equal(night.body.reused, false, "the timer's night was not pre-claimed");
+    assert.notEqual(night.body.runId, preId);
+    assert.equal(night.body.runId, nightlyRunId(SHEET, NIGHT));
+    assert.match(String(night.body.runId), /^nightly_[0-9a-f]{32}$/);
+    await rig.waitForTerminal(String(night.body.runId));
+    const got = await rig.appGet(`/runs/${night.body.runId}`);
+    assert.equal(got.body.kind, "nightly");
+    assert.equal(got.body.night, NIGHT);
+    assert.equal(rig.calls.length, 2, "the night ran its own search");
+    // The nightly run id never travels in a body a webhook caller could copy.
+    assert.equal(rig.calls[1].request.idempotencyKey, undefined);
+    // Persisted metadata, written after the app-token gate, survives on disk.
+    const file = readdirSync(rig.stateDir).find((name) => readFileSync(join(rig.stateDir, name), "utf8").includes(String(night.body.runId)));
+    assert.ok(file);
+    assert.deepEqual(JSON.parse(readFileSync(join(rig.stateDir, file!), "utf8")).status.nightly, { night: NIGHT });
+  } finally {
+    await rig.close();
+  }
+});
+
+test("B1: the webhook refuses an idempotency key in the nightly namespace and ignores a body-supplied nightly field", async () => {
+  const rig = await boot();
+  try {
+    const answer = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: webhookBody({ idempotencyKey: nightlyRunId(SHEET, NIGHT), nightly: { night: NIGHT } }),
+    });
+    assert.equal(answer.status, 400);
+    const ok = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: webhookBody({ nightly: { night: NIGHT }, kind: "nightly" }),
+    });
+    await rig.waitForTerminal(String(ok.body.runId));
+    const got = await rig.appGet(`/runs/${ok.body.runId}`);
+    assert.equal(got.body.kind, undefined);
+    assert.equal(got.body.nightly, undefined);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("B2: writtenRows reach only a direct loopback caller with the app token", async () => {
+  const leads = [sheetLead(1, { summary: "Own the billing API." }), sheetLead(3)];
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  const rig = await boot({
+    allowedHosts: ["*.ts.net"],
+    writerFor: (config) => createPipelineWriter(config as never, {
+      fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+    }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      return successResult(ctx, await writer.write(ctx.request.sheetId, leads), leads.length);
+    },
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const trusted = await rig.appGet(`/runs/${runId}`);
+    assert.equal((trusted.body.writtenRows as unknown[]).length, 2);
+
+    const refused: Array<[string, Record<string, string>]> = [
+      ["no token", { "x-jobbored-autopilot-token": "" }],
+      ["wrong token", { "x-jobbored-autopilot-token": "not-the-app-token-000000" }],
+      ["tunnel Host", { host: "mac.tail1234.ts.net" }],
+      ["x-forwarded-for", { "x-forwarded-for": "203.0.113.9" }],
+      ["forwarded", { forwarded: "for=203.0.113.9" }],
+      ["cf-connecting-ip", { "cf-connecting-ip": "203.0.113.9" }],
+    ];
+    for (const [label, headers] of refused) {
+      const got = await rig.appGet(`/runs/${runId}`, headers);
+      assert.equal(got.status, 200, label);
+      const text = JSON.stringify(got.body);
+      assert.equal(got.body.writtenRows, undefined, label);
+      assert.equal(got.body.uncertainRows, undefined, label);
+      assert.equal(got.body.nightly, undefined, label);
+      assert.equal(text.includes("Own the billing API."), false, label);
+      assert.equal(text.includes("Engineer 3"), false, label);
+      assert.equal(got.body.status, "completed", `${label}: legacy status shape`);
+    }
+    const anonymous = await rig.send(`/runs/${runId}`, { headers: { host: "mac.tail1234.ts.net" } });
+    assert.equal(anonymous.body.writtenRows, undefined);
+    for (const headers of [{}, { host: "mac.tail1234.ts.net" }]) {
+      const list = await rig.send("/runs", { headers });
+      const text = JSON.stringify(list.body);
+      assert.equal(text.includes("Own the billing API."), false);
+      assert.equal(text.includes("Engineer 3"), false);
+    }
+
+    // A non-loopback peer with the right token and a loopback Host.
+    const lan = {
+      headers: { host: `127.0.0.1:${rig.port}`, "x-jobbored-autopilot-token": APP_TOKEN },
+      socket: { localAddress: "192.168.1.20", localPort: rig.port, remoteAddress: "192.168.1.44" },
+    };
+    assert.equal(rig.nightlyRuns.mayReadRunRows(lan), false, "non-loopback");
+    assert.equal(rig.nightlyRuns.mayReadRunRows({ ...lan, socket: { ...lan.socket, localAddress: "127.0.0.1", remoteAddress: "127.0.0.1" } }), true);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("B3: a Sheets error that echoes the access token reaches no log, run record or response", async () => {
+  const captured: string[] = [];
+  const originals = { log: console.log, error: console.error, warn: console.warn };
+  const capture = (...args: unknown[]) => { captured.push(args.map(String).join(" ")); };
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  sheet.hooks.failNext.push({
+    kind: "values.append", status: 400,
+    body: JSON.stringify({ error: { message: `Bad request for token ${CANARY}; Authorization: Bearer ${CANARY}` } }),
+  });
+  const rig = await boot({
+    writerFor: (config) => createPipelineWriter(config as never, {
+      fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+    }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      return successResult(ctx, await writer.write(ctx.request.sheetId, [sheetLead(1)]), 1);
+    },
+  });
+  console.log = capture;
+  console.error = capture;
+  console.warn = capture;
+  try {
+    const started = await rig.post(nightlyBody({ googleAccessToken: CANARY }));
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.appGet(`/runs/${runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.match(JSON.stringify(got.body), /HTTP 400/, "the provider error is still reported");
+    assert.equal(JSON.stringify(got.body).includes(CANARY), false, "GET");
+    for (const name of readdirSync(rig.stateDir).filter((file) => file.endsWith(".json"))) {
+      assert.equal(readFileSync(join(rig.stateDir, name), "utf8").includes(CANARY), false, `record ${name}`);
+    }
+    for (const line of [...rig.logs, ...captured]) assert.equal(line.includes(CANARY), false, line);
+  } finally {
+    console.log = originals.log;
+    console.error = originals.error;
+    console.warn = originals.warn;
+    await rig.close();
+  }
+});
+
+test("B3: runDiscovery and the DiscoveryRuns writer redact an echoed credential", async () => {
+  const { SheetWriteError } = await import("../../src/sheets/pipeline-writer.ts") as unknown as {
+    SheetWriteError: new (input: Record<string, unknown>) => Error;
+  };
+  const logs: string[] = [];
+  const result = await runDiscoveryWithWriter({
+    write: async (sheetId) => {
+      throw new SheetWriteError({
+        phase: "append", sheetId, httpStatus: 400,
+        message: `Sheet write failed during append phase: HTTP 400 - echo ${CANARY} Bearer ya29.other-secret-token`,
+        detail: `echo ${CANARY}`,
+      });
+    },
+  }, { googleAccessToken: CANARY, log: (event, details) => logs.push(JSON.stringify({ event, ...details })) });
+  const text = JSON.stringify(result.writeResult);
+  assert.match(text, /HTTP 400/);
+  assert.equal(text.includes(CANARY), false, "writeResult");
+  assert.equal(text.includes("ya29.other-secret-token"), false, "bearer pattern");
+  for (const line of logs) {
+    assert.equal(line.includes(CANARY), false, line);
+    assert.equal(line.includes("ya29.other-secret-token"), false, line);
+  }
+
+  const { appendDiscoveryRunRow } = await import("../../src/sheets/discovery-runs-writer.ts");
+  const { DISCOVERY_RUNS_HEADER_ROW } = await import("../../src/contracts.ts") as unknown as { DISCOVERY_RUNS_HEADER_ROW: string[] };
+  const runsLogs: string[] = [];
+  for (const failAt of ["read", "append"] as const) {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const isAppend = String(input).includes(":append");
+      if ((failAt === "read" && !isAppend) || (failAt === "append" && isAppend)) {
+        return new Response(`{"error":"bad ${CANARY}","h":"Bearer ${CANARY}"}`, { status: 500 });
+      }
+      if (!isAppend) return new Response(JSON.stringify({ values: [[...DISCOVERY_RUNS_HEADER_ROW]] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+    const appended = await appendDiscoveryRunRow(SHEET, {
+      runId: "r1", runAt: "2026-12-14T07:00:00.000Z", trigger: "scheduled-local", status: "success",
+      durationS: 1, companiesSeen: 0, leadsWritten: 0, leadsUpdated: 0, source: "worker", variationKey: "v", error: "",
+    } as never, {
+      runtimeConfig: { googleAccessToken: CANARY } as never,
+      fetchImpl, retryBaseMs: 1,
+      log: (event, details) => runsLogs.push(JSON.stringify({ event, ...details })),
+    });
+    assert.equal(appended.ok, false, failAt);
+    assert.match(JSON.stringify(appended), /HTTP 500/, failAt);
+    assert.equal(JSON.stringify(appended).includes(CANARY), false, `${failAt}: reason`);
+  }
+  for (const line of runsLogs) assert.equal(line.includes(CANARY), false, line);
+});
+
+test("B4: a 503 update error after the append landed keeps the rows through runDiscovery to a failed nightly GET", async () => {
+  const existing = pipelineRow({ title: "Engineer 2", company: "Co 2", link: "https://boards.greenhouse.io/co2/jobs/2" });
+  const sheet = createFakeSheets({ Pipeline: [HEADER, existing] });
+  sheet.hooks.failNext.push({ kind: "values.batchUpdate", status: 503, body: "backend unavailable" });
+  const leads = [sheetLead(1), sheetLead(2, { title: "Engineer 2 (renamed)" }), sheetLead(3)];
+  const rig = await boot({
+    writerFor: (config) => createPipelineWriter(config as never, {
+      fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+    }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      // runDiscovery's own write-error handling, as the worker runs it.
+      const result = await runDiscoveryWithWriter({ write: (sheetId) => writer.write(sheetId, leads) });
+      return { ...result, run: { ...result.run, runId: ctx.runId, trigger: ctx.trigger, request: ctx.request, config: { sheetId: ctx.request.sheetId } } } as never;
+    },
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.appGet(`/runs/${runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.written, 2);
+    assert.deepEqual(
+      (got.body.writtenRows as Array<Record<string, unknown>>).map((row) => row.title),
+      ["Engineer 1", "Engineer 3"],
+    );
+  } finally {
+    await rig.close();
+  }
+});
+
+test("B4: a 403 translated to the sign-in message keeps the partial counts, rows or not", async () => {
+  const existing = pipelineRow({ title: "Engineer 2", company: "Co 2", link: "https://boards.greenhouse.io/co2/jobs/2" });
+  const sheet = createFakeSheets({ Pipeline: [HEADER, existing] });
+  // The update lands; the append is refused.
+  sheet.hooks.failNext.push({ kind: "values.append", status: 403, body: "PERMISSION_DENIED" });
+  const writer = createPipelineWriter({ googleAccessToken: GOOGLE_TOKEN } as never, {
+    fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+  });
+  const thrown = await writer.write(SHEET, [sheetLead(1), sheetLead(2, { title: "Engineer 2 (renamed)", fitScore: 9 })])
+    .then(() => null, (error: unknown) => error) as { message: string; partialResult?: PipelineWriteResult; httpStatus?: number } | null;
+  assert.ok(thrown);
+  assert.match(thrown!.message, /sign-in/);
+  assert.equal(thrown!.httpStatus, 403);
+  assert.equal(thrown!.partialResult?.updated, 1, "the accepted update is still counted");
+});
+
+test("B4: a retried write keeps the rows the first attempt appended", async () => {
+  const store = createDiscoveryRunStatusStore(":memory:");
+  const runId = nightlyRunId(SHEET, NIGHT);
+  store.put({
+    runId, status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
+    request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "2026-12-14T07:00:00.000Z" },
+    acceptedAt: "2026-12-14T07:00:00.000Z", updatedAt: "2026-12-14T07:00:00.000Z", warnings: [], sources: [],
+    nightly: { night: NIGHT },
+    selectedLeads: [lead(1), lead(2)],
+    appendedRows: [toRow(1)],
+    writeResult: {
+      sheetId: SHEET, appended: 1, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+      writeError: { phase: "update", message: "HTTP 503", httpStatus: 503 },
+    },
+  } as never);
+  const server = createServer(createWorkerRequestListener({
+    runtimeConfig: { runMode: "local", webhookSecret: SECRET, allowedOrigins: [], allowedHosts: [] } as never,
+    runStatusStore: store,
+    buildHealthPayload: async () => ({ status: "ok" }),
+    retryWrite: async () => ({
+      sheetId: SHEET, appended: 1, updated: 0, skippedDuplicates: 1, skippedBlacklist: 0, warnings: [],
+      appendedRows: [toRow(2)],
+    }),
+    handlers: {} as never,
+    logEvent: () => {},
+  } as never));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const answer = await fetch(`http://127.0.0.1:${port}/runs/${runId}/retry-write`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-discovery-secret": SECRET },
+      body: JSON.stringify({ googleAccessToken: "retry-token" }),
+    });
+    assert.equal(answer.status, 200, await answer.clone().text());
+    const status = store.get(runId)!;
+    assert.deepEqual(status.appendedRows?.map((row) => row.link), [toRow(1).link, toRow(2).link]);
+    assert.equal(runStatusContractFields(status, { includeRows: true }).written, 2);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("B5: a zero-lead nightly run whose DiscoveryRuns write got 401 ends failed with the sign-in message", async () => {
+  const { createDiscoveryRunsLogger } = await import("../../src/sheets/discovery-runs-writer.ts");
+  for (const [status, expectFailed] of [[401, true], [500, false]] as const) {
+    const historySheet = (async () => new Response(`{"error":{"code":${status}}}`, { status })) as unknown as typeof fetch;
+    const logger = createDiscoveryRunsLogger({ runtimeConfig: { googleAccessToken: GOOGLE_TOKEN } as never, fetchImpl: historySheet, retryBaseMs: 1 });
+    let wrote = false;
+    const result = await runDiscoveryWithWriter(
+      { write: async () => { wrote = true; throw new Error("no leads, no write"); } },
+      { jobs: [], discoveryRunsLogger: logger },
+    );
+    assert.equal(wrote, false, "zero leads skip the Pipeline writer");
+    const built = buildCompletedRunStatus(result, { acceptedAt: "a", startedAt: "s" });
+    const nightly = { ...built, runId: nightlyRunId(SHEET, NIGHT), trigger: "scheduled" as const, nightly: { night: NIGHT } };
+    const fields = runStatusContractFields(nightly as never, { includeRows: true });
+    if (expectFailed) {
+      assert.equal(fields.state, "failed", `history ${status}`);
+      assert.equal(fields.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+    } else {
+      assert.equal(fields.state, "done", `history ${status} stays best-effort`);
+      assert.equal(fields.message, undefined);
+    }
+  }
+});
+
+test("B6: a lost append response is reported as an uncertain write the caller can see; dedup holds", async () => {
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  let dropped = false;
+  const lossy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const response = await sheet.fetchImpl(input, init);
+    if (String(input).includes(":append") && !dropped) {
+      dropped = true;
+      throw new TypeError("fetch failed (socket hang up)");
+    }
+    return response;
+  }) as typeof fetch;
+  const rig = await boot({
+    writerFor: (config) => createPipelineWriter(config as never, {
+      fetchImpl: lossy, requestScopedGoogleAccessToken: true, retries: 1, retryBaseMs: 1,
+    }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      return successResult(ctx, await writer.write(ctx.request.sheetId, [sheetLead(1)]), 1);
+    },
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    assert.equal(sheet.tabs.get("Pipeline")!.length, 2, "one row, not appended twice");
+    const got = await rig.appGet(`/runs/${runId}`);
+    assert.equal(got.body.state, "done");
+    assert.equal(got.body.written, 0, "dedup: the writer cannot prove this run appended it");
+    assert.deepEqual(got.body.writtenRows, []);
+    const uncertain = got.body.uncertainRows as Array<Record<string, unknown>>;
+    assert.ok(Array.isArray(uncertain), "uncertainRows is reported");
+    assert.equal(uncertain.length, 1);
+    assert.equal(uncertain[0].link, sheetLead(1).url);
+    assert.equal(uncertain[0].title, "Engineer 1");
+    const outsider = await rig.send(`/runs/${runId}`);
+    assert.equal(outsider.body.uncertainRows, undefined);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("#7: a nightly POST with an Origin is origin_not_allowed even with an unlisted or tunnel Host", async () => {
+  const rig = await boot({ allowedHosts: ["*.ts.net"] });
+  try {
+    for (const host of ["evil.example", "mac.tail1234.ts.net"]) {
+      const answer = await rig.post(nightlyBody(), { origin: "https://evil.example", host });
+      assert.equal(answer.status, 403, host);
+      assert.equal(answer.body.code, "origin_not_allowed", host);
+    }
+    const unlisted = await rig.post(nightlyBody(), { host: "evil.example" });
+    assert.equal(unlisted.status, 403);
+    assert.equal(unlisted.body.code, "loopback_only");
+    assert.equal(rig.calls.length, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("#7: a repeat waiting on a pending start that created no record resumes the normal gates", async () => {
+  const configGate = deferred();
+  let active = false;
+  const handler = createNightlyRunHandler({
+    runMode: "local",
+    webhookSecret: SECRET,
+    readAutopilotToken: () => APP_TOKEN,
+    runStatusStore: createDiscoveryRunStatusStore(":memory:"),
+    handleDiscovery: async () => { throw new Error("must not start"); },
+    loadStoredWorkerConfig: async () => { await configGate.promise; return { targetRoles: ["X"] } as never; },
+    isRunActive: () => active,
+    activeRunId: () => (active ? "run_manual" : null),
+    now: () => new Date(),
+  });
+  const request = (body: Record<string, unknown>) => ({
+    headers: { host: "127.0.0.1:8644", "x-jobbored-autopilot-token": APP_TOKEN },
+    socket: { localAddress: "127.0.0.1", localPort: 8644, remoteAddress: "127.0.0.1" },
+    readBody: async () => JSON.stringify(body),
+  });
+  const first = handler(request(nightlyBody()));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const repeat = handler(request(nightlyBody({ googleAccessToken: undefined })));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  active = true; // a manual run wins while the first loads its settings
+  configGate.resolve();
+  assert.equal((await first).body.code, "busy");
+  const second = await repeat;
+  assert.equal(second.status, 409);
+  assert.equal(second.body.code, "google_access_missing", "the repeat's own gates decide");
+});
+
+test("#10: a manual run's record keeps no appended row copies; a nightly run's does", async () => {
+  const rig = await boot({ script: async (ctx) => successResult(ctx, { appended: 1, appendedRows: [toRow(1)] } as never) });
+  try {
+    const manual = await rig.send("/webhook", { method: "POST", headers: { "x-discovery-secret": SECRET }, body: webhookBody() });
+    await rig.waitForTerminal(String(manual.body.runId));
+    const night = await rig.post(nightlyBody());
+    await rig.waitForTerminal(String(night.body.runId));
+    let seen = 0;
+    for (const name of readdirSync(rig.stateDir).filter((file) => file.endsWith(".json"))) {
+      const record = JSON.parse(readFileSync(join(rig.stateDir, name), "utf8")).status;
+      seen += 1;
+      if (record.runId === night.body.runId) assert.equal(record.appendedRows.length, 1);
+      else assert.equal(record.appendedRows, undefined, `manual record ${record.runId}`);
+    }
+    assert.equal(seen, 2);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("launch proof: /health answers the app's challenge with the HMAC of the app token", async () => {
+  const { createHmac } = await import("node:crypto");
+  const nonce = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi";
+  const expected = createHmac("sha256", APP_TOKEN).update(`jobbored-worker-launch-proof:${nonce}`).digest("base64url");
+  const rig = await boot({ allowedHosts: ["*.ts.net"] });
+  try {
+    const answer = await rig.send("/health", { headers: { "x-jobbored-launch-challenge": nonce } });
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.launchProof, expected);
+    const apiProof = createHmac("sha256", APP_TOKEN).update(`jobbored-launch-proof:${nonce}`).digest("base64url");
+    assert.notEqual(answer.body.launchProof, apiProof, "the worker is not a proof oracle for the app's API label");
+    assert.equal(answer.body.status, "ok", "the health payload is unchanged");
+    const none = await rig.send("/health");
+    assert.equal("launchProof" in none.body, false, "no challenge, no proof");
+    for (const bad of ["short", "x".repeat(129), "has space in it 0123456789", "../../etc/passwd/0123456789"]) {
+      const got = await rig.send("/health", { headers: { "x-jobbored-launch-challenge": bad } });
+      assert.equal("launchProof" in got.body, false, `malformed nonce ${bad.length}`);
+    }
+    const tunnel = await rig.send("/health", { headers: { "x-jobbored-launch-challenge": nonce, host: "mac.tail1234.ts.net" } });
+    assert.equal("launchProof" in tunnel.body, false, "a tunnel caller cannot use the worker as a proof oracle");
+    for (const line of rig.logs) {
+      assert.equal(line.includes(APP_TOKEN), false, line);
+      assert.equal(line.includes(expected), false, line);
+    }
+  } finally {
+    await rig.close();
+  }
+  const unset = await boot({ appToken: () => "" });
+  try {
+    const answer = await unset.send("/health", { headers: { "x-jobbored-launch-challenge": nonce } });
+    assert.equal("launchProof" in answer.body, false, "no token, no proof");
+  } finally {
+    await unset.close();
+  }
+});
+
+test("redactCredentials: exact values (raw and URL-encoded), bearer tokens and Google token shapes", async () => {
+  const { redactCredentials } = await import("../../src/sheets/redact-credentials.ts");
+  const secret = "s3cr3t/with+chars=";
+  const out = redactCredentials(
+    `a ${secret} b ${encodeURIComponent(secret)} c Bearer abc.DEF-123 d ya29.A0Zz_x e "access_token":"tok123456" f 1//0abcdefghijkLMN`,
+    [secret, "", "short"],
+  );
+  for (const leaked of [secret, encodeURIComponent(secret), "abc.DEF-123", "ya29.A0Zz_x", "tok123456", "1//0abcdefghijkLMN"]) {
+    assert.equal(out.includes(leaked), false, leaked);
+  }
+  assert.match(out, /Bearer \[redacted\]/);
+  assert.equal(redactCredentials("short words stay", ["short"]), "short words stay");
+});

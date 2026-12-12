@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 
 import type { WorkerRuntimeConfig } from "../config.ts";
 import { PIPELINE_COLUMNS } from "./pipeline-columns.generated.ts";
+import { readRedactedBody, redactCredentials } from "./redact-credentials.ts";
 
 export type FetchLike = typeof fetch;
 
@@ -584,7 +585,7 @@ export async function getSheetValues(
     retry,
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readRedactedBody(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${range}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -620,7 +621,7 @@ export async function getSheetRawValues(
     retry,
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readRedactedBody(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${range}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -658,7 +659,7 @@ export async function batchGetSheetValues(
     retry,
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readRedactedBody(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${ranges.join(",")}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -727,10 +728,11 @@ export async function ensureSheetGridColumns(params: {
   );
   const body = await response.text().catch(() => "");
   if (!response.ok) {
+    const detail = redactCredentials(body, [token]);
     throw new SheetsHttpError(
-      `Failed to read grid properties for ${sheetName}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
+      `Failed to read grid properties for ${sheetName}: HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
       response.status,
-      body,
+      detail,
     );
   }
   let sheets: Array<{
@@ -782,7 +784,7 @@ export async function ensureSheetGridColumns(params: {
     retry,
   );
   if (!updateResponse.ok) {
-    const updateBody = await updateResponse.text().catch(() => "");
+    const updateBody = await readRedactedBody(updateResponse, [token]);
     throw new SheetsHttpError(
       `Failed to grow ${sheetName} grid to ${minColumns} columns: HTTP ${updateResponse.status}${updateBody ? ` - ${updateBody}` : ""}`,
       updateResponse.status,

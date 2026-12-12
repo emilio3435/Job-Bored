@@ -75,7 +75,23 @@ export function createDiscoveryRunAdmission(isRunActive: () => boolean) {
   };
 }
 
+/**
+ * Sol nightly-worker-B1: a run the worker starts for itself (the Mac app's
+ * nightly POST /runs, after its app-token gate). Passed in process only,
+ * never read from a request body: the run id lives in the server-only
+ * `nightly_` namespace and the nightly marker is saved with the run.
+ */
+export type TrustedRunIdentity = {
+  runId: string;
+  nightly: { night: string };
+};
+
+/** Idempotency keys a webhook caller may not use (the nightly namespace). */
+const RESERVED_IDEMPOTENCY_KEY = /^nightly[_:]/i;
+
 export type HandleWebhookDependencies = {
+  /** Sol nightly-worker-B1: set only by the in-process nightly handler. */
+  trustedRun?: TrustedRunIdentity;
   runSynchronously?: boolean;
   asyncPollAfterMs?: number;
   now?(): Date;
@@ -195,7 +211,11 @@ export async function handleDiscoveryWebhook(
   const derivedRunId = dependencies.runStatusStore
     ? deriveIdempotentRunId(parsed.request)
     : null;
+  const trustedRun = dependencies.trustedRun?.runId ? dependencies.trustedRun : null;
+  // A trusted run answers replays by its own id; otherwise the derived one.
+  const replayRunId = trustedRun ? trustedRun.runId : derivedRunId;
   const runId =
+    trustedRun?.runId ||
     dependencies.runDependencies.runId ||
     derivedRunId ||
     createRunId(dependencies.runDependencies.randomId);
@@ -298,7 +318,7 @@ export async function handleDiscoveryWebhook(
   const runMode = dependencies.runSynchronously ? "sync" : "async";
   // Replays of an already registered run cannot start new work. Otherwise
   // reserve admission before preflight awaits, without writing status early.
-  const knownReplay = derivedRunId && runId === derivedRunId && dependencies.runStatusStore?.get(runId);
+  const knownReplay = replayRunId && runId === replayRunId && dependencies.runStatusStore?.get(runId);
   const releaseAdmission = knownReplay || !dependencies.admission
     ? () => {}
     : dependencies.admission.tryAcquire();
@@ -318,6 +338,7 @@ export async function handleDiscoveryWebhook(
       requestedAt: parsed.request.requestedAt,
     },
     acceptedAt,
+    ...(trustedRun ? { nightly: { night: trustedRun.nightly.night } } : {}),
   });
   try {
     const preflight = await validateDiscoveryPreflight(
@@ -355,10 +376,16 @@ export async function handleDiscoveryWebhook(
     // statusPath back, so its poller latches onto the live run instead of a
     // second one; no second run, no second history finalizer, no second Sheet
     // write.
-    if (derivedRunId && runId === derivedRunId) {
+    if (replayRunId && runId === replayRunId) {
       const existing = dependencies.runStatusStore?.get(runId);
       if (existing) {
-        const { selectedLeads: _selectedLeads, appendedRows: _appendedRows, ...publicStatus } = existing;
+        const {
+          selectedLeads: _selectedLeads,
+          appendedRows: _appendedRows,
+          uncertainRows: _uncertainRows,
+          nightly: _nightly,
+          ...publicStatus
+        } = existing;
         dependencies.log?.("discovery.request.duplicate_delivery_ignored", {
           runId,
           mode: runMode,
@@ -467,7 +494,7 @@ export async function handleDiscoveryWebhook(
         runId,
         message: completedStatus.message,
         statusPath,
-        outcome: (({ appendedRows: _appendedRows, ...publicStatus }) => publicStatus)(completedStatus),
+        outcome: (({ appendedRows: _appendedRows, uncertainRows: _uncertainRows, nightly: _nightly, ...publicStatus }) => publicStatus)(completedStatus),
       } satisfies DiscoveryWebhookAck);
     } catch (error) {
       const failedStatus = buildFailedRunStatus(
@@ -1106,6 +1133,13 @@ function parseWebhookRequest(
       return {
         ok: false,
         message: `idempotencyKey must be a non-blank string of at most ${MAX_IDEMPOTENCY_KEY_LENGTH} characters when present.`,
+      };
+    }
+    if (RESERVED_IDEMPOTENCY_KEY.test(raw.trim())) {
+      // Sol nightly-worker-B1: the nightly namespace belongs to the worker.
+      return {
+        ok: false,
+        message: "idempotencyKey must not start with \"nightly_\" or \"nightly:\"; that namespace is reserved for the worker's nightly runs.",
       };
     }
     idempotencyKey = raw.trim();

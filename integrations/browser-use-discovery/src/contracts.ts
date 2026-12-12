@@ -879,6 +879,13 @@ export type PipelineWriteResult = {
    */
   appendedRows?: PipelineAppendedRow[];
   /**
+   * Nightly search (Sol nightly-worker-B6): rows this write sent in an append
+   * whose response was lost, and that a re-read then found in the Sheet. The
+   * worker cannot prove this run wrote them (another writer may have), so
+   * they are not counted in `appended` and not in `appendedRows`.
+   */
+  uncertainRows?: PipelineAppendedRow[];
+  /**
    * Present when a write error occurred. Indicates the phase where the error
    * happened (update or append) and the error details.
    */
@@ -1213,6 +1220,20 @@ export type DiscoveryRunStatusPayload = {
    * nightly run.
    */
   appendedRows?: PipelineAppendedRow[];
+  /** Nightly search B6: private, returned only as `uncertainRows` to the app. */
+  uncertainRows?: PipelineAppendedRow[];
+  /**
+   * Nightly search (Sol nightly-worker-B1): set only by the worker's own
+   * `POST /runs` handler, after the app-token gate, on a run whose id is in
+   * the server-only `nightly_` namespace. Never read from a request body.
+   */
+  nightly?: { night: string };
+  /**
+   * Nightly search (Sol nightly-worker-B5): Google refused the run's access
+   * token somewhere the run status would not otherwise show it (the
+   * DiscoveryRuns history write).
+   */
+  googleAccessRejected?: boolean;
   runStats?: DiscoveryRunStats;
   warnings: string[];
   sources: DiscoverySourceSummary[];

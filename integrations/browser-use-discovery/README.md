@@ -108,10 +108,15 @@ loopback request with no `Origin` and no forwarding headers. A repeat POST for
 the same Sheet and night returns the first run with `reused: true`. The run
 uses this worker's saved settings for the Sheet, runs in the background, shows
 as "Scheduled (local)" in DiscoveryRuns, and is polled with `GET /runs/:runId`
-(`state`, `found`, `written`, `finishedAt`, `kind: "nightly"`, `night`, and on
-a finished run, done or failed, `writtenRows`: up to 200 rows Google accepted,
-`[]` when none landed). Full
-rules: AGENT_CONTRACT.md, "Run status and cancel".
+carrying the same app token from loopback (`state`, `found`, `written`,
+`finishedAt`, `kind: "nightly"`, `night`, and on a finished run, done or
+failed, `writtenRows`: up to 200 rows Google accepted, `[]` when none landed,
+plus `uncertainRows` when an append's response was lost but the rows are in the
+Sheet). Without the token, or through a tunnel, the poll gets the plain run
+status. The run id is server-made (`nightly_…`); take it from the POST answer.
+`GET /health` with `x-jobbored-launch-challenge` answers `launchProof` (HMAC of
+the challenge with the app token) to a loopback caller. Full rules:
+AGENT_CONTRACT.md, "Run status and cancel".
 
 ### POST /cleanup-expired (dashboard helper)
 
