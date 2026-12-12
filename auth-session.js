@@ -1554,6 +1554,13 @@ function endSessionLocally(message) {
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
+  // A Sheet read on its way holds this session's token; its answer must not
+  // fill the board of whoever signs in next.
+  try {
+    window.JobBoredApp?.sheetsRead?.endSession?.();
+  } catch (e) {
+    /* best effort: the loader may not be on this page */
+  }
   try {
     host().renderPipeline();
   } catch (e) {
