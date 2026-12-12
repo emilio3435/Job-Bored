@@ -1,20 +1,25 @@
 /**
  * C4: the browser JobBored starts to print PDFs cannot reach anything but
- * this computer (server/materials-pdf.mjs PDF_BROWSER_WALL).
+ * this computer (server/materials-pdf.mjs PDF_BROWSER_WALL). No product path
+ * loads a URL in it, so the wall shuts loopback too, and this proof expects
+ * nothing to arrive anywhere.
  *
  * The proof does not rest on a proxy the browser may ignore (Chrome on macOS
  * takes its proxy from the system settings, not HTTP_PROXY). It reads the
  * browser's own network log (--log-net-log, written by its network stack),
- * and it listens on this computer's own non-loopback addresses, where a
- * request that got past the wall would arrive.
+ * and it listens on every address of this computer, loopback and LAN, where
+ * a request that got past the wall would arrive. The browser is also given
+ * HTTP_PROXY, HTTPS_PROXY and ALL_PROXY pointing at that listener, as the
+ * release check gives the API (Chrome on Linux reads them), so a browser
+ * that fell back to the environment's proxy is caught too.
  *
  * The browser is the one the product picks, launched by the product's own
  * code (launchPdfBrowser, launchOptions): JOBBORED_CHROMIUM_PATH when set,
  * else Playwright's build, else an installed Chrome, Chromium or Edge. Its
  * name is printed. A real PDF is printed through openPdfSession, then a page
  * with no request routing tries the outside (a name, a literal IPv4 and IPv6
- * address, a WebSocket, WebRTC), then the browser idles with its background
- * features running. The test skips only when this machine has no browser
+ * address, this computer's LAN and loopback addresses, a WebSocket, WebRTC),
+ * then the browser idles with its background features running. The test skips only when this machine has no browser
  * JobBored could print with.
  *
  * The outside addresses are reserved ones (RFC 2606 .example, RFC 5737
@@ -41,7 +46,7 @@ import {
   openPdfSession,
   PDF_BROWSER_WALL,
 } from "../server/materials-pdf.mjs";
-import { isThisComputer, outsideAttempts, outsideProblems, readNetLog } from "./pdf-browser-netlog.mjs";
+import { outsideAttempts, outsideProblems, readNetLog } from "./pdf-browser-netlog.mjs";
 
 const REMOVE_WALL = process.env.JOBBORED_PDF_WALL_PROOF_REMOVE === "1";
 const IDLE_MS = 12_000;
@@ -58,17 +63,20 @@ function lanAddresses() {
 }
 
 /**
- * A TCP listener (HTTP and WebSocket upgrades) on every address and a UDP
- * one, recording every arrival that did not come over loopback.
+ * A TCP listener (HTTP, WebSocket upgrades, proxy requests) and a UDP one on
+ * every address, loopback included, recording every arrival.
  */
 async function startCatchers() {
   /** @type {string[]} */
-  const outside = [];
-  let loopbackHits = 0;
-  const http = createServer((_req, res) => res.end("this computer"));
-  http.on("connection", (socket) => {
-    if (isThisComputer(String(socket.localAddress || "").replace(/^::ffff:/, ""))) loopbackHits += 1;
-    else outside.push(`tcp to ${socket.localAddress}`);
+  const arrivals = [];
+  const http = createServer((req, res) => {
+    arrivals.push(`http ${req.method} ${req.url}`);
+    res.end("this computer");
+  });
+  http.on("connection", (socket) => arrivals.push(`tcp to ${socket.localAddress}`));
+  http.on("connect", (req, socket) => {
+    arrivals.push(`proxy CONNECT ${req.url}`);
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
   });
   http.on("upgrade", (_req, socket) => socket.destroy());
   /* Every address, IPv6 and IPv4; a machine without IPv6 gets IPv4 only. */
@@ -92,13 +100,12 @@ async function startCatchers() {
       });
     });
   const udp = /** @type {import("node:dgram").Socket} */ (await bindUdp("udp6", "::").catch(() => bindUdp("udp4", "0.0.0.0")));
-  udp.on("message", (_msg, from) => outside.push(`udp from ${from.address}`));
+  udp.on("message", (_msg, from) => arrivals.push(`udp from ${from.address}`));
   const udpPort = udp.address().port;
   return {
     tcpPort,
     udpPort,
-    outside,
-    loopbackHits: () => loopbackHits,
+    arrivals,
     close: async () => {
       http.closeAllConnections?.();
       await new Promise((done) => http.close(() => done(undefined)));
@@ -110,11 +117,14 @@ async function startCatchers() {
 /**
  * The product's Playwright, with each launch's options recorded and the
  * browser's network log added. The product's own arguments are untouched,
- * except in the evidence run, which strips the wall here.
+ * except in the evidence run, which strips the wall here. The browser's
+ * environment names a proxy (the catcher), as a runner's might.
  * @param {string} logPath
+ * @param {string} proxyUrl
  * @param {(args: string[]) => string[]} [alter]
  */
-async function loggingPlaywright(logPath, alter = (args) => args) {
+async function loggingPlaywright(logPath, proxyUrl, alter = (args) => args) {
+  const proxyEnv = { HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl, ALL_PROXY: proxyUrl, http_proxy: proxyUrl, https_proxy: proxyUrl, all_proxy: proxyUrl, NO_PROXY: "", no_proxy: "" };
   const real = await importPlaywright();
   /** @type {{ options: any, browser: any, error: unknown }[]} */
   const launches = [];
@@ -124,7 +134,11 @@ async function loggingPlaywright(logPath, alter = (args) => args) {
       const entry = { options: { ...options, args }, browser: /** @type {any} */ (null), error: /** @type {unknown} */ (null) };
       launches.push(entry);
       try {
-        entry.browser = await real.chromium.launch({ ...options, args: [...args, `--log-net-log=${logPath}`, "--net-log-capture-mode=Everything"] });
+        entry.browser = await real.chromium.launch({
+          ...options,
+          env: { ...process.env, ...proxyEnv },
+          args: [...args, `--log-net-log=${logPath}`, "--net-log-capture-mode=Everything"],
+        });
         return entry.browser;
       } catch (error) {
         entry.error = error;
@@ -137,7 +151,7 @@ async function loggingPlaywright(logPath, alter = (args) => args) {
 
 /**
  * Inside a page with no request routing: try the outside every way a page
- * can, and loopback once (which must still load).
+ * can, and this computer's loopback (which no product path loads either).
  * @param {any} page
  * @param {{ tcpPort: number, udpPort: number, lan: { v4: string, v6: string } }} where
  */
@@ -214,7 +228,7 @@ async function walledRun({ alter, idleMs = IDLE_MS, pdf = true } = {}) {
   const logPath = join(dir, "net-log.json");
   const catchers = await startCatchers();
   const lan = lanAddresses();
-  const wrapped = await loggingPlaywright(logPath, alter);
+  const wrapped = await loggingPlaywright(logPath, `http://127.0.0.1:${catchers.tcpPort}`, alter);
   try {
     /* The product's choice of browser, with the product's options. */
     let launched;
@@ -244,7 +258,7 @@ async function walledRun({ alter, idleMs = IDLE_MS, pdf = true } = {}) {
     assert.ok(existsSync(logPath), `the browser wrote no network log at ${logPath}, so this proof would be blind`);
     const log = readNetLog(logPath);
     assert.ok(log.events.length > 0, "the browser's network log is empty, so this proof would be blind");
-    return { missing: false, browserName, args: entry.options.args, printed, inPage, lan, found: outsideAttempts(log), outside: [...catchers.outside], loopbackHits: catchers.loopbackHits(), events: log.events.length };
+    return { missing: false, browserName, args: entry.options.args, printed, inPage, lan, found: outsideAttempts(log), arrivals: [...catchers.arrivals], events: log.events.length };
   } finally {
     await catchers.close();
     rmSync(dir, { recursive: true, force: true });
@@ -274,19 +288,17 @@ test("the PDF browser cannot reach anything but this computer, by its own networ
 
   /* The log saw the page's attempt, so a clean log below is not a blind one. */
   assert.ok(run.found.requests.some((url) => url.includes(OUTSIDE_NAME)), `the net log recorded the page's request to ${OUTSIDE_NAME}`);
-  assert.deepEqual(outsideProblems(run.found), [], "no outside name resolved or was looked up, and no socket was opened to an outside address");
+  assert.deepEqual(outsideProblems(run.found), [], "no outside name resolved or was looked up, no socket was opened to an outside address, no request went to any proxy but the wall's");
   assert.deepEqual(run.found.resolves.filter((r) => r.resolved && !/^\d|:/.test(r.host)).map((r) => r.host), [], "every outside name failed to resolve");
-  assert.deepEqual(run.outside, [], "nothing arrived at this computer's own non-loopback addresses");
+  assert.deepEqual(run.arrivals, [], "nothing arrived at this computer's addresses (LAN, loopback, the environment's proxy)");
 
-  for (const key of ["name", "ipv4", "ipv6", "lanIpv4", "lanIpv6", "websocketName", "websocketLan"]) {
+  for (const key of ["name", "ipv4", "ipv6", "lanIpv4", "lanIpv6", "loopback", "websocketName", "websocketLan"]) {
     if (key in run.inPage) assert.match(run.inPage[key], /^failed/, `the page's ${key} attempt failed`);
   }
   assert.doesNotMatch(run.inPage.webrtc, /srflx|relay|host/, "WebRTC gathered no route out");
-  assert.equal(run.inPage.loopback, "loaded", "a loopback URL still loads");
-  assert.ok(run.loopbackHits >= 1, "the loopback request arrived");
 });
 
-/* Each lock alone keeps the page in: if a future browser ignores one flag, the other still holds. */
+/* Each lock alone keeps the page in, with a proxy named in the environment: if a future browser ignores one flag, the other still holds. */
 for (const [lock, drop] of /** @type {[string, RegExp][]} */ ([
   ["the resolver rule alone", /^--proxy-(server|bypass-list)=/],
   ["the dead proxy alone", /^--host-resolver-rules=/],
@@ -300,7 +312,6 @@ for (const [lock, drop] of /** @type {[string, RegExp][]} */ ([
     t.diagnostic(`PDF browser: ${run.browserName}; in the page: ${JSON.stringify(run.inPage)}`);
     assert.deepEqual(run.found.connects.map((c) => `${c.kind} ${c.address}`), [], "no socket was opened to an outside address");
     assert.deepEqual(run.found.lookups, [], "no outside name was looked up");
-    assert.deepEqual(run.outside, [], "nothing arrived at this computer's own non-loopback addresses");
-    assert.equal(run.inPage.loopback, "loaded", "a loopback URL still loads");
+    assert.deepEqual(run.arrivals, [], "nothing arrived at this computer's addresses (LAN, loopback, the environment's proxy)");
   });
 }

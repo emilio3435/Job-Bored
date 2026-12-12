@@ -44,24 +44,28 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
 }
 
 /**
- * C4: the PDF browser's network wall. Printing needs no network (the HTML is
- * set with page.setContent and its fonts are inlined), so the browser is cut
- * off from everything but this computer, by two locks in its own network
- * stack, each of which stops a request on its own:
+ * C4: the PDF browser's network wall. Printing needs no network: the HTML is
+ * set with page.setContent, its fonts are inlined, openPdfSession aborts every
+ * request that is not data: or about:, and Playwright drives the browser over
+ * a pipe, not a socket. No product path loads a URL in this browser, loopback
+ * included, so the wall shuts the browser's network stack entirely, with two
+ * locks, each of which stops a request on its own:
  *
  *   1. Name resolution: every name and every literal address, IPv4 or IPv6,
- *      resolves to "not found", except the loopback ones. No DNS query is sent
- *      (the rule answers before the resolver, so neither the system resolver
- *      nor DNS over HTTPS is asked), and no socket is opened to an outside
- *      address, whatever asked for it: the page, network time, sign-in,
- *      Safe Browsing, the component updater, variations, a future feature.
- *   2. Proxy: every request but a loopback one goes to a proxy at
- *      127.0.0.1:0, where nothing can listen, and fails there. It replaces
- *      any proxy from the environment (HTTP_PROXY and the rest, which Chrome
- *      reads on Linux) or from the system settings (macOS, Windows), so a
- *      local proxy that forwards cannot carry the browser's requests out.
- *      `<-loopback>` drops Chrome's built-in direct list, which would also let
- *      link-local addresses (a cloud metadata server) go around the proxy.
+ *      loopback included, resolves to "not found". No DNS query is sent (the
+ *      rule answers before the resolver, so neither the system resolver nor
+ *      DNS over HTTPS is asked), and no socket is opened, whatever asked for
+ *      it: the page, network time, sign-in, Safe Browsing, the component
+ *      updater, variations, a future feature. It also stops the browser
+ *      reaching a proxy named by the environment or the system, even one on
+ *      this computer that would forward.
+ *   2. Proxy: every request goes to a proxy at 127.0.0.1:0, where nothing can
+ *      listen, and fails there; Chrome does not fall back to a direct
+ *      connection. It replaces any proxy from the environment (HTTP_PROXY and
+ *      the rest, which Chrome reads on Linux) or from the system settings
+ *      (macOS, Windows). `<-loopback>` drops Chrome's built-in direct list,
+ *      which would let loopback and link-local addresses (a cloud metadata
+ *      server) go around the proxy.
  *
  * WebRTC's UDP does not use the proxy and, to a literal address, not the
  * resolver either. The IP handling policy disable_non_proxied_udp makes it
@@ -76,9 +80,9 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
  * log); `--disable-background-networking` and the rest only make them fewer.
  */
 export const PDF_BROWSER_WALL = Object.freeze([
-  "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1 , EXCLUDE [::1]",
+  "--host-resolver-rules=MAP * ~NOTFOUND",
   "--proxy-server=http://127.0.0.1:0",
-  "--proxy-bypass-list=<-loopback>;localhost;127.0.0.1;[::1]",
+  "--proxy-bypass-list=<-loopback>",
   "--webrtc-ip-handling-policy=disable_non_proxied_udp",
   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ]);
