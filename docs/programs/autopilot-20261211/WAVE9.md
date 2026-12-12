@@ -65,3 +65,24 @@ Run `49003265803`: 19 jobs pass, two fail.
    tests failed once and passed on retry. They passed on the two runs before the wall. Find out whether the wall slows or breaks the
    PDF browser on Linux (reproduce in a Linux container with the browser the CI job installs), fix the cause, and do not add retries
    or longer timeouts.
+
+### C5 as built (train 4 head `73191f4a`)
+
+- Cause of both failures (confirmed on Linux): a page that is reloaded while the Profile tab checks the local worker reads the cancelled
+  check as "worker stopped" and asks to start the worker on its way out. Playwright's routes never see that request. It is the unexpected
+  `POST /__proxy/start-discovery-worker` in scribe-v2, and in the release check it made the dev server probe port 8644, which tripped the fence.
+  It predates the wall: CI retries hid it on `6d80cfb7` (6 flaky) and on an unrelated branch (7 flaky).
+- `181dc9d1` + `04a98850`, `settings-profile-tab.js`: a mark set on `pagehide` and cleared on `pageshow`; the start request waits one task and
+  checks the mark again, because Chromium runs window `pagehide` listeners in the order they were added, capture or not (measured), and a
+  cancelled fetch's rejection runs between two listeners. Stress harness with an earlier listener: 3 of 12 leaks with the mark alone, 0 of 48 with the wait.
+- `6be77927`: the release check's hook sends each new PDF browser one probe to its own listener on 127.0.0.1; RC-8 requires each launch's own
+  network log to show the wall's proxy settings, every request routed to the dead proxy, the resolver answering not-found, and the probe never
+  arriving. The canary needs the tag `[RC-8:pdf-egress]` and the reason "ran without the wall". Ten wall variants (one part removed at a time,
+  Linux and Mac) were all caught. The product's wall is unchanged.
+- `85368e7e`: the driver keeps every failure reason of a check (it cut the combined text at 900 characters).
+- `73191f4a`: the e2e jobs upload traces from `test-results/` at the repository root, where Playwright writes them.
+- Main `90bc9911` (#192, the worker's `google_sheet_forbidden` code) is merged in.
+- Checks on this Mac at the merged head: npm test 9699 / 9688 pass / 0 fail; desktop 359/359; lint, typecheck, contracts 0; release check RC-1..8,
+  canary 5/5; packaged RC-1..9, canary 1/1; e2e-smoke 33, e2e-journey 155, e2e-visual 146 pass + the two Mac-only Leads baselines.
+  On Linux (arm64 container, verifier): release check and canary pass, e2e-visual 62/45/41, e2e-journey 108/0/47, e2e-smoke 33.
+- Not verified: Safari or iOS `pagehide` behaviour; the WebRTC flags from the net log (the offline proof test covers them).
