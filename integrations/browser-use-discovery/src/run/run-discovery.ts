@@ -2055,6 +2055,10 @@ export async function runDiscovery(
           ...(partialResult?.uncertainRows?.length
             ? { uncertainRows: partialResult.uncertainRows }
             : {}),
+          // Nightly search B6 (round 2): rows no successful read confirmed.
+          ...(partialResult?.unconfirmedRows?.length
+            ? { unconfirmedRows: partialResult.unconfirmedRows }
+            : {}),
           warnings: [
             ...(partialResult?.warnings ?? []).map((warning) => redact(warning).slice(0, 2048)),
             `Sheet write failed during ${error.phase} phase: ${message}`.slice(0, 2048),

@@ -44,7 +44,7 @@ import {
   type FetchLike,
   type RetryOptions,
 } from "./sheets-client.ts";
-import { readRedactedBody, redactCredentials } from "./redact-credentials.ts";
+import { readErrorSummary, redactCredentials } from "./redact-credentials.ts";
 
 export {
   DEFAULT_SHEET_NAME,
@@ -78,12 +78,13 @@ export class SheetWriteError extends Error {
     uncertain?: boolean;
     cause?: unknown;
   }) {
-    super(params.message.slice(0, 2048), { cause: params.cause });
+    // Not clipped here: write() redacts the whole text first, then clips (B3).
+    super(params.message, { cause: params.cause });
     this.name = "SheetWriteError";
     this.phase = params.phase;
     this.sheetId = params.sheetId;
     this.httpStatus = params.httpStatus;
-    this.detail = params.detail?.slice(0, 2048);
+    this.detail = params.detail;
     this.partialResult = params.partialResult;
     this.uncertain = params.uncertain === true;
   }
@@ -430,7 +431,7 @@ export async function batchUpdateRows(
     retry,
   );
   if (!response.ok) {
-    const body = (await readRedactedBody(response)).slice(0, 2048);
+    const body = await readErrorSummary(response);
     throw new SheetWriteError({
       phase: "update",
       message: `Sheet write failed during update phase: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -470,6 +471,12 @@ export function createPipelineWriter(
     retries: options.retries ?? 2,
     retryBaseMs: options.retryBaseMs ?? 400,
   };
+  // Sol nightly-worker-B3: every credential this writer has used, so error
+  // text is redacted before it is clipped (never clipped first).
+  const knownCredentials = new Set<string>();
+  if (runtimeConfig.googleAccessToken) knownCredentials.add(runtimeConfig.googleAccessToken);
+  const clipError = (error: unknown): string =>
+    redactCredentials(formatError(error), [...knownCredentials]).slice(0, 300);
 
   async function readIdentitySnapshot(
     sheetId: string,
@@ -530,7 +537,7 @@ export function createPipelineWriter(
           sheetId, `${sheetName}!${SUMMARY_LETTER}1:${SUMMARY_LETTER}`, token, fetchImpl, retry,
         );
       } catch (error) {
-        if (grown || !isGridLimitError(error)) return skip(formatError(error).slice(0, 300));
+        if (grown || !isGridLimitError(error)) return skip(clipError(error));
         try {
           await ensureSheetGridColumns({
             sheetId,
@@ -541,7 +548,7 @@ export function createPipelineWriter(
             retry,
           });
         } catch (growError) {
-          return skip(formatError(growError).slice(0, 300));
+          return skip(clipError(growError));
         }
         grown = true;
         column = [];
@@ -566,13 +573,13 @@ export function createPipelineWriter(
           { retries: 0 },
         );
         if (response.ok) return true;
-        const body = (await readRedactedBody(response)).slice(0, 300);
+        const body = await readErrorSummary(response);
         failure = `HTTP ${response.status}${body ? ` - ${body}` : ""}`;
         if (!isRetryableStatus(response.status)) return skip(failure);
       } catch (error) {
         // A lost response may have landed: the re-read above decides.
-        if (!(error instanceof GoogleTransportError)) return skip(formatError(error).slice(0, 300));
-        failure = formatError(error).slice(0, 300);
+        if (!(error instanceof GoogleTransportError)) return skip(clipError(error));
+        failure = clipError(error);
       }
       if (attempt === attempts - 1) return skip(failure);
       await sleep((retry.retryBaseMs ?? 400) * 2 ** attempt);
@@ -697,7 +704,7 @@ export function createPipelineWriter(
         });
         gridReady = true;
       } catch (error) {
-        skipMissingExtensions(formatError(error).slice(0, 300));
+        skipMissingExtensions(clipError(error));
       }
     }
     if (coreHeaderUpgrade && !gridReady) {
@@ -734,7 +741,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await readRedactedBody(response)).slice(0, 2048);
+        const body = await readErrorSummary(response);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -753,7 +760,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await readRedactedBody(response)).slice(0, 2048);
+        const body = await readErrorSummary(response);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during Search Match header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -772,7 +779,7 @@ export function createPipelineWriter(
         retry,
       );
       if (!response.ok) {
-        const body = (await readRedactedBody(response)).slice(0, 2048);
+        const body = await readErrorSummary(response);
         throw new SheetWriteError({
           phase: "update",
           message: `Sheet write failed during Work Mode header upgrade: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -796,7 +803,7 @@ export function createPipelineWriter(
         );
         fresh = (values[0] || []).map(asText);
       } catch (error) {
-        skipMissingExtensions(formatError(error).slice(0, 300));
+        skipMissingExtensions(clipError(error));
       }
       const writable = fresh
         ? missingExtensions.filter((id) => !fresh[PIPELINE_COL[id] - PIPELINE_COL.scorer])
@@ -816,7 +823,7 @@ export function createPipelineWriter(
           retry,
         );
         if (!response.ok) {
-          const body = (await readRedactedBody(response)).slice(0, 300);
+          const body = await readErrorSummary(response);
           skipMissingExtensions(`HTTP ${response.status}${body ? ` - ${body}` : ""}`);
         }
       }
@@ -890,6 +897,15 @@ export function createPipelineWriter(
     // reported as uncertain, never as appended (dedup stays intact).
     const lostAppendRows = new Map<string, PipelineAppendedRow>();
     const uncertainRows: PipelineAppendedRow[] = [];
+    // B6: rows from a lost append that no successful read has confirmed or
+    // ruled out (the confirming read failed). Never reported as rows.
+    const unconfirmedRows: PipelineAppendedRow[] = [];
+    const keepUnconfirmed = () => {
+      for (const lost of lostAppendRows.values()) {
+        if (unconfirmedRows.length < PIPELINE_APPENDED_ROWS_CAP) unconfirmedRows.push(lost);
+      }
+      lostAppendRows.clear();
+    };
     let skippedDuplicates = deduped.skippedDuplicates;
     const warnings: string[] = existingDuplicateCount
       ? [
@@ -1012,7 +1028,7 @@ export function createPipelineWriter(
             retry,
           );
           if (!response.ok) {
-            const body = (await readRedactedBody(response)).slice(0, 2048);
+            const body = await readErrorSummary(response);
             throw new SheetWriteError({
               phase: "update",
               message: `Sheet write failed during update phase: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
@@ -1062,7 +1078,10 @@ export function createPipelineWriter(
     // independent, and new leads must not wait on a transient update error.
     if (appends.length) {
       const attempts = (retry.retries ?? 2) + 1;
-      for (let attempt = 0; attempt < attempts; attempt += 1) {
+      // B6: set when the last append attempt failed without an answer; the
+      // loop then runs one confirm-only pass (read, no append).
+      let lastAppendFailure: unknown = null;
+      for (let attempt = 0; attempt < attempts || lastAppendFailure !== null; attempt += 1) {
         const partial = (): PipelineWriteResult => ({
           sheetId,
           appended: 0,
@@ -1073,6 +1092,7 @@ export function createPipelineWriter(
           writtenLinks: [...updatedLinks],
           skippedLinks: [...skippedLinks],
           ...(uncertainRows.length ? { uncertainRows: [...uncertainRows] } : {}),
+          ...(unconfirmedRows.length ? { unconfirmedRows: [...unconfirmedRows] } : {}),
         });
         let present: Set<string>;
         try {
@@ -1098,11 +1118,16 @@ export function createPipelineWriter(
                 retry,
               });
         } catch (error) {
+          // B6: the read that would confirm a lost append failed, so those
+          // rows stay unresolved; they are never claimed as present.
+          const hadLostRows = lostAppendRows.size > 0;
+          keepUnconfirmed();
           throw new SheetWriteError({
             phase: "append",
             message: `Sheet write failed during append phase: ${formatError(error)}`,
             sheetId,
             httpStatus: error instanceof SheetsHttpError ? error.status : undefined,
+            uncertain: hadLostRows,
             partialResult: partial(),
             cause: error,
           });
@@ -1126,6 +1151,16 @@ export function createPipelineWriter(
           appends.splice(0, appends.length, ...fresh);
         }
         if (!appends.length) break;
+        if (lastAppendFailure !== null) {
+          // The confirm-only pass: the rows still missing were not written.
+          throw new SheetWriteError({
+            phase: "append",
+            message: `Sheet write failed during append phase: ${formatError(lastAppendFailure)}`,
+            sheetId,
+            cause: lastAppendFailure,
+            partialResult: partial(),
+          });
+        }
 
         let response: Response;
         try {
@@ -1162,18 +1197,13 @@ export function createPipelineWriter(
             await sleep((retry.retryBaseMs ?? 400) * 2 ** attempt);
             continue;
           }
-          for (const lost of lostAppendRows.values()) {
-            if (uncertainRows.length < PIPELINE_APPENDED_ROWS_CAP) uncertainRows.push(lost);
-          }
-          lostAppendRows.clear();
-          throw new SheetWriteError({
-            phase: "append",
-            message: `Sheet write failed during append phase: ${formatError(error)}`,
-            sheetId,
-            uncertain: true,
-            cause: error,
-            partialResult: partial(),
-          });
+          // Sol nightly-worker-B6: no more append attempts. One more pass of
+          // the read at the top of the loop decides: a row it finds is
+          // reported as uncertain, a row it does not find was never written
+          // (the failure is thrown there), and if the read itself fails the
+          // rows stay unresolved. Rows are never claimed without that read.
+          lastAppendFailure = error;
+          continue;
         }
         if (response.ok) {
           appended = appends.length;
@@ -1185,7 +1215,7 @@ export function createPipelineWriter(
             .map((row) => toAppendedRow(row, summaryOn ? summaryByLink.get(row[PIPELINE_COL.link]) || "" : ""));
           break;
         }
-        const body = (await readRedactedBody(response)).slice(0, 2048);
+        const body = await readErrorSummary(response);
         if (summaryOn && (response.status === 400 || response.status === 403)) {
           // A definitive rejection (a response, so nothing was written) of
           // the wider row, e.g. a protected AD: drop AD and append A–AC
@@ -1193,7 +1223,7 @@ export function createPipelineWriter(
           // This extra pass happens at most once: summaryOn is now false.
           summaryOn = false;
           warnings.push(
-            `Pipeline column ${SUMMARY_LETTER} rejected the append (HTTP ${response.status}${body ? ` - ${body.slice(0, 200)}` : ""}); rows were appended without summaries.`,
+            `Pipeline column ${SUMMARY_LETTER} rejected the append (HTTP ${response.status}${body ? ` - ${body}` : ""}); rows were appended without summaries.`,
           );
           attempt -= 1;
           continue;
@@ -1224,6 +1254,7 @@ export function createPipelineWriter(
       skippedLinks,
       ...(appendedRows.length ? { appendedRows } : {}),
       ...(uncertainRows.length ? { uncertainRows } : {}),
+      ...(unconfirmedRows.length ? { unconfirmedRows } : {}),
     };
     if (updateError) {
       throw new SheetWriteError({
@@ -1252,6 +1283,7 @@ export function createPipelineWriter(
     );
     // Sol nightly-worker-B3: provider text can echo the credential. Nothing
     // this writer returns or throws carries the exact token it used.
+    knownCredentials.add(accessToken);
     const credentials = [accessToken, runtimeConfig.googleAccessToken];
     const redact = (text: string) => redactCredentials(text, credentials);
     try {
@@ -1300,11 +1332,11 @@ function redactWriteResult(result: PipelineWriteResult, redact: (text: string) =
 function scrubErrorChain(error: unknown, redact: (text: string) => string): void {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current instanceof Error; depth++) {
-    current.message = redact(current.message);
+    current.message = redact(current.message).slice(0, current instanceof SheetWriteError ? 2048 : undefined);
     if (typeof current.stack === "string") current.stack = redact(current.stack);
     if (current instanceof SheetWriteError) {
       const mutable = current as { detail?: string; partialResult?: PipelineWriteResult };
-      if (mutable.detail !== undefined) mutable.detail = redact(mutable.detail);
+      if (mutable.detail !== undefined) mutable.detail = redact(mutable.detail).slice(0, 2048);
       if (mutable.partialResult) mutable.partialResult = redactWriteResult(mutable.partialResult, redact);
     }
     if (current instanceof SheetsHttpError) {

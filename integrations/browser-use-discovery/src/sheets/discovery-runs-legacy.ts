@@ -10,8 +10,10 @@ import {
   batchUpdateSheetValues,
   columnIndexToLetter,
   getSheetValues,
+  SheetsHttpError,
   type FetchLike,
 } from "./sheets-client.ts";
+import { readErrorSummary } from "./redact-credentials.ts";
 
 const LEGACY_WIDTH = 9;
 const PRE_RUN_ID_WIDTH = 10;
@@ -45,7 +47,7 @@ export async function migrateLegacyDiscoveryRunsTab(
   token: string,
   fetchImpl: FetchLike,
   legacyHeader: unknown[] = [],
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true } | { ok: false; reason: string; httpStatus?: number }> {
   const width = DISCOVERY_RUNS_HEADER_ROW.length;
   const last = columnIndexToLetter(width);
   try {
@@ -75,14 +77,20 @@ export async function migrateLegacyDiscoveryRunsTab(
     }
     const response = await batchUpdateSheetValues(sheetId, data, token, fetchImpl);
     if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      return { ok: false, reason: `legacy header migration HTTP ${response.status}${detail ? ` - ${detail}` : ""}` };
+      const detail = await readErrorSummary(response);
+      // Sol nightly #3: the status travels with the failure (a 401 included).
+      return {
+        ok: false,
+        reason: `legacy header migration HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
+        httpStatus: response.status,
+      };
     }
     return { ok: true };
   } catch (error) {
     return {
       ok: false,
       reason: `legacy header migration failed: ${error instanceof Error ? error.message : String(error)}`,
+      ...(error instanceof SheetsHttpError ? { httpStatus: error.status } : {}),
     };
   }
 }

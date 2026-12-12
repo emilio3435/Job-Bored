@@ -8,6 +8,7 @@ import {
 } from "../contracts.ts";
 import { normalizeLeadUrl } from "../normalize/lead-normalizer.ts";
 import { planStageMove } from "../sheets/pipeline-transitions.ts";
+import { readErrorSummary } from "../sheets/redact-credentials.ts";
 import {
   PIPELINE_COL,
   batchUpdateSheetValues,
@@ -807,7 +808,7 @@ export async function runExpiredJobCleanup(params: {
       if (!data.length) return;
       const response = await batchUpdateSheetValues(sheetId, data, accessToken, fetchImpl);
       if (!response.ok) {
-        const body = await response.text().catch(() => "");
+        const body = await readErrorSummary(response);
         throw new Error(
           `Expired cleanup sheet update failed: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
         );

@@ -29,6 +29,7 @@ import {
   buildFailedRunStatus,
   buildRunningRunStatus,
   buildRunStatusPath,
+  withoutPrivateRunFields,
   type DiscoveryRunStatusStore,
 } from "../state/run-status-store.ts";
 import { buildEffectiveIntent } from "../discovery/effective-intent.ts";
@@ -379,13 +380,7 @@ export async function handleDiscoveryWebhook(
     if (replayRunId && runId === replayRunId) {
       const existing = dependencies.runStatusStore?.get(runId);
       if (existing) {
-        const {
-          selectedLeads: _selectedLeads,
-          appendedRows: _appendedRows,
-          uncertainRows: _uncertainRows,
-          nightly: _nightly,
-          ...publicStatus
-        } = existing;
+        const publicStatus = withoutPrivateRunFields(existing);
         dependencies.log?.("discovery.request.duplicate_delivery_ignored", {
           runId,
           mode: runMode,
@@ -494,7 +489,7 @@ export async function handleDiscoveryWebhook(
         runId,
         message: completedStatus.message,
         statusPath,
-        outcome: (({ appendedRows: _appendedRows, uncertainRows: _uncertainRows, nightly: _nightly, ...publicStatus }) => publicStatus)(completedStatus),
+        outcome: withoutPrivateRunFields(completedStatus),
       } satisfies DiscoveryWebhookAck);
     } catch (error) {
       const failedStatus = buildFailedRunStatus(

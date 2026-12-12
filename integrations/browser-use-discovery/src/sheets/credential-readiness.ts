@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import type { WorkerRuntimeConfig } from "../config.ts";
 import { resolveAccessToken } from "./pipeline-writer.ts";
 import { sendWithRetry } from "./sheets-client.ts";
+import { readErrorSummary } from "./redact-credentials.ts";
 
 const GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token";
 const DEFAULT_TOKEN_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
@@ -144,7 +145,7 @@ async function refreshOAuthAccessToken(
   }, { retryBaseMs });
 
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorSummary(response);
     throw new Error(
       `Failed to refresh Google OAuth token: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
     );
@@ -201,7 +202,7 @@ async function verifyActiveSheetsCredential(
     headers: { Authorization: `Bearer ${token}` },
   }, { retryBaseMs: options.retryBaseMs });
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorSummary(response);
     throw new Error(
       `Google Sheets access check failed for sheetId ${sheetId}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
     );

@@ -17,7 +17,12 @@ import {
   readBody as defaultReadBody,
 } from "../http/body-limit.ts";
 import { buildCorsHeaders, isOriginAllowed } from "../http/origin-guard.ts";
-import type { DiscoveryRunStatusStore, DurableDiscoveryRunStatusPayload } from "../state/run-status-store.ts";
+import {
+  withoutPrivateRunFields,
+  type DiscoveryRunStatusStore,
+  type DurableDiscoveryRunStatusPayload,
+  type PrivateRunStatusField,
+} from "../state/run-status-store.ts";
 import { withApiErrorEnvelope } from "./api-error.ts";
 import {
   hasValidWebhookSecret,
@@ -102,22 +107,12 @@ export const WORKER_POST_ROUTES: Readonly<
 const RUN_CANCEL_PATH = /^\/runs\/([^/]+)\/cancel$/;
 const RUN_RETRY_WRITE_PATH = /^\/runs\/([^/]+)\/retry-write$/;
 
-type PrivateRunStatusField = "selectedLeads" | "appendedRows" | "uncertainRows" | "nightly" | "googleAccessRejected";
-
 /** The legacy run-status shape: no private write payloads, no nightly fields. */
 function publicRunStatus(
   status: DiscoveryRunStatusPayload | null,
 ): Omit<DiscoveryRunStatusPayload, PrivateRunStatusField> | null {
   if (!status) return null;
-  const {
-    selectedLeads: _privateLeads,
-    appendedRows: _privateRows,
-    uncertainRows: _uncertainRows,
-    nightly: _nightly,
-    googleAccessRejected: _googleAccessRejected,
-    ...publicStatus
-  } = status;
-  return publicStatus;
+  return withoutPrivateRunFields(status);
 }
 
 /** The request as the nightly handler's caller checks see it. */
@@ -133,6 +128,12 @@ function nightlyCallerOf(request: IncomingMessage): NightlyRunCaller {
         }
       : null,
   };
+}
+
+/** Appends Google acknowledged before this retry (Sol nightly #4). */
+function priorAppendedTotal(status: DiscoveryRunStatusPayload): number {
+  const total = status.appendedTotal ?? status.writeResult?.appended ?? 0;
+  return Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
 }
 
 /** Rows by link, earlier rows first, capped (Sol nightly-worker-B4 retries). */
@@ -823,7 +824,11 @@ async function handleRunRetryWrite(
   }
   retryingWrites.add(runId);
   try {
-    const { appendedRows, uncertainRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
+    const { appendedRows, uncertainRows, unconfirmedRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
+    // Sol nightly-worker-B6 (round 2): a row the retry appended was not in the
+    // Sheet when the retry read it, so the earlier lost append of that link
+    // never landed; it is no longer unresolved. Other unresolved rows stay.
+    const retryAppended = new Set((appendedRows || []).map((row) => row.link));
     const warnings = current.warnings.filter((entry) => !entry.startsWith("Sheet write failed during"));
     warnings.push(...writeResult.warnings);
     const status = warnings.length ? "partial" : "completed";
@@ -842,6 +847,13 @@ async function handleRunRetryWrite(
       // appended stay, followed by the rows the retry appended.
       appendedRows: mergeAppendedRows(current.appendedRows, appendedRows),
       uncertainRows: mergeAppendedRows(current.uncertainRows, uncertainRows),
+      unconfirmedRows: mergeAppendedRows(
+        current.unconfirmedRows?.filter((row) => !retryAppended.has(row.link)),
+        unconfirmedRows,
+      ),
+      // Sol nightly #4: acknowledged appends add up across attempts,
+      // independent of the 200-row cap on the row copies.
+      appendedTotal: priorAppendedTotal(current) + writeResult.appended,
       ...(current.lifecycle ? { lifecycle: { ...current.lifecycle, state: status, completedAt: updatedAt } } : {}),
       ...(current.runStats?.funnel ? { runStats: {
         ...current.runStats,
@@ -866,6 +878,8 @@ async function handleRunRetryWrite(
       // Sol nightly-worker-B4: rows the failed retry still appended are kept.
       appendedRows: mergeAppendedRows(current.appendedRows, partial?.appendedRows),
       uncertainRows: mergeAppendedRows(current.uncertainRows, partial?.uncertainRows),
+      unconfirmedRows: mergeAppendedRows(current.unconfirmedRows, partial?.unconfirmedRows),
+      appendedTotal: priorAppendedTotal(current) + (partial?.appended ?? 0),
     };
     try { deps.runStatusStore.finishWriteRetry(updated); } catch { /* Original write set stays durable. */ }
     deps.logEvent("discovery.run.write_retry_failed", { runId, error: message });

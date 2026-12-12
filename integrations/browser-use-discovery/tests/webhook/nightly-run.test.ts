@@ -19,7 +19,10 @@ import type {
   PipelineWriteResult,
   StoredWorkerConfig,
 } from "../../src/contracts.ts";
+import { DISCOVERY_RUNS_HEADER_ROW } from "../../src/contracts.ts";
+import { appendDiscoveryRunRow, createDiscoveryRunsLogger } from "../../src/sheets/discovery-runs-writer.ts";
 import { createPipelineWriter } from "../../src/sheets/pipeline-writer.ts";
+import { redactCredentials } from "../../src/sheets/redact-credentials.ts";
 import { PIPELINE_COL } from "../../src/sheets/sheets-client.ts";
 import { HEADER, createFakeSheets, lead as fakeLead, pipelineRow } from "../sheets/fake-sheets.ts";
 import { runDiscovery } from "../../src/run/run-discovery.ts";
@@ -1730,4 +1733,520 @@ test("redactCredentials: exact values (raw and URL-encoded), bearer tokens and G
   }
   assert.match(out, /Bearer \[redacted\]/);
   assert.equal(redactCredentials("short words stay", ["short"]), "short words stay");
+});
+
+// ---------------------------------------------------------------- Sol round 2 (B3 canaries, B6 confirmation, #3, #4)
+
+/** Request credentials Sol's probes used: Google-shaped, opaque with URL-special characters, plain alphanumeric. */
+const R2_CANARIES = {
+  google: "ya29.a0AfB_byQ7mZr4Lk9Tx2Wv6Hn8Jd3Ps5Gc1Yb",
+  opaque: "Op4q+Tok/9xZq7Lm2Vw8Rk3=Ns5Hd1Jc6Fb0Gt",
+  alnum: "Zq7Lm2Vw8Rk3Ns5Hd1Jc6Fb0GtXp4Ue",
+} as const;
+
+/** JSON string escaping as some encoders write it: `\/` for a slash, `\uXXXX` for every other character. */
+function jsonEscaped(token: string): string {
+  return [...token]
+    .map((ch, index) => (ch === "/" ? "\\/" : index % 2 ? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}` : ch))
+    .join("");
+}
+
+/** A Google error body carrying the canary in each form Sol probed. */
+function canaryBodies(token: string): Array<{ form: string; status: number; body: string }> {
+  return [
+    { form: "raw JSON", status: 400, body: JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT", message: `Request had token ${token}` } }) },
+    { form: "JSON-escaped", status: 400, body: `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"echo ${jsonEscaped(token)}"}}` },
+    { form: "URL-encoded", status: 400, body: `{"error":{"code":400,"message":"GET /v4/x?access_token=${encodeURIComponent(token)}&alt=json"}}` },
+    { form: "split at 2048", status: 400, body: `${"x".repeat(2048 - 20)}${token} tail` },
+    { form: "split at 300", status: 400, body: `${"y".repeat(300 - 20)}${token} tail` },
+    { form: "split at 200", status: 400, body: `${"z".repeat(200 - 20)}${token} tail` },
+    { form: "reason code", status: 400, body: JSON.stringify({ error: { code: 400, status: "INVALID_ARGUMENT", errors: [{ reason: token }], details: [{ reason: token }] } }) },
+  ];
+}
+
+/** An independent decoder (JSON escapes, percent-encoding), so an encoded leak is still seen. */
+function decodedViews(text: string): string[] {
+  const views = [text];
+  let current = text;
+  for (let pass = 0; pass < 4; pass += 1) {
+    // Left to right, as a JSON parser reads escapes: `\\u0070` is one escaped
+    // backslash, then text, and decodes to `\u0070` (then `p` on the next pass).
+    let next = current.replace(/\\(u[0-9A-Fa-f]{4}|[/"\\])/g, (_, escape: string) =>
+      escape.length === 5 ? String.fromCharCode(parseInt(escape.slice(1), 16)) : escape);
+    next = next.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => { try { return decodeURIComponent(run); } catch { return run; } });
+    if (next === current) break;
+    views.push(next);
+    current = next;
+  }
+  return views;
+}
+
+/** The canary, and every 12-character piece of it, is absent from the text in any encoding. */
+function assertNoCanary(text: string, token: string, label: string): void {
+  for (const view of decodedViews(text)) {
+    for (let index = 0; index + 12 <= token.length; index += 1) {
+      const piece = token.slice(index, index + 12);
+      assert.equal(view.includes(piece), false, `${label}: leaked "${piece}"`);
+    }
+  }
+}
+
+function recordFilesText(stateDir: string): string[] {
+  return readdirSync(stateDir).filter((file) => file.endsWith(".json")).map((file) => readFileSync(join(stateDir, file), "utf8"));
+}
+
+function captureConsole() {
+  const captured: string[] = [];
+  const originals = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  const capture = (...args: unknown[]) => { captured.push(args.map((arg) => (typeof arg === "string" ? arg : JSON.stringify(arg))).join(" ")); };
+  console.log = capture;
+  console.error = capture;
+  console.warn = capture;
+  console.info = capture;
+  return {
+    captured,
+    restore() { Object.assign(console, originals); },
+  };
+}
+
+/** A DiscoveryRuns history Sheet whose every answer is the canary-bearing error. */
+function canaryHistoryLogger(token: string, body: string, status: number, logs: string[]) {
+  return createDiscoveryRunsLogger({
+    runtimeConfig: { googleAccessToken: token } as never,
+    fetchImpl: (async () => new Response(body, { status })) as unknown as typeof fetch,
+    retryBaseMs: 1,
+    log: (event, details) => logs.push(JSON.stringify({ event, ...details })),
+  });
+}
+
+test("R2 B3: a canary credential in every form reaches no log, record or GET through the writer, runDiscovery and the history writer", async () => {
+  const existing = pipelineRow({ title: "Engineer 2", company: "Co 2", link: "https://boards.greenhouse.io/co2/jobs/2" });
+  const leads = [sheetLead(1), sheetLead(2, { title: "Engineer 2 (renamed)" })];
+  let cases = 0;
+  for (const [name, token] of Object.entries(R2_CANARIES)) {
+    for (const { form, status, body } of canaryBodies(token)) {
+      for (const kind of ["values.append", "values.batchUpdate", "values.get"] as const) {
+        const label = `${name} / ${form} / ${kind}`;
+        const sheet = createFakeSheets({ Pipeline: [HEADER, existing] });
+        sheet.hooks.failNext.push({ kind, status, body });
+        const runLogs: string[] = [];
+        const consoleCapture = captureConsole();
+        const rig = await boot({
+          writerFor: (config) => createPipelineWriter(config as never, {
+            fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+          }),
+          script: async (ctx) => {
+            const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+            const result = await runDiscoveryWithWriter(
+              { write: (sheetId) => writer.write(sheetId, leads) },
+              {
+                googleAccessToken: token,
+                log: (event, details) => runLogs.push(JSON.stringify({ event, ...details })),
+                discoveryRunsLogger: canaryHistoryLogger(token, body, 500, runLogs),
+              },
+            );
+            return { ...result, run: { ...result.run, runId: ctx.runId, trigger: ctx.trigger, request: ctx.request, config: { sheetId: ctx.request.sheetId } } } as never;
+          },
+        });
+        try {
+          const started = await rig.post(nightlyBody({ googleAccessToken: token }));
+          const runId = String(started.body.runId);
+          const terminal = await rig.waitForTerminal(runId);
+          if (kind !== "values.get") {
+            // (The first plain read may be an optional one a 400 does not fail.)
+            assert.equal(terminal.status, "write_failed", `${label}: the failure is still reported`);
+          }
+          const legacy = await rig.send(`/runs/${runId}`);
+          const app = await rig.appGet(`/runs/${runId}`);
+          if (kind !== "values.get") assert.equal(app.body.state, "failed", label);
+          assertNoCanary(JSON.stringify(legacy.body), token, `${label}: legacy GET`);
+          assertNoCanary(JSON.stringify(app.body), token, `${label}: app GET`);
+          for (const text of recordFilesText(rig.stateDir)) assertNoCanary(text, token, `${label}: record`);
+          for (const line of [...rig.logs, ...runLogs, ...consoleCapture.captured]) assertNoCanary(line, token, `${label}: log`);
+          cases += 1;
+        } finally {
+          consoleCapture.restore();
+          await rig.close();
+        }
+      }
+    }
+  }
+  assert.equal(cases, 3 * 7 * 3);
+});
+
+test("R2 B3: the DiscoveryRuns writer keeps a canary out of every step's reason and log", async () => {
+  let cases = 0;
+  for (const [name, token] of Object.entries(R2_CANARIES)) {
+    for (const { form, status, body } of canaryBodies(token)) {
+      for (const failAt of ["header read", "addSheet", "header write", "append", "Run ID read"] as const) {
+        const label = `${name} / ${form} / ${failAt}`;
+        let lostAppend = false;
+        const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input);
+          const method = String(init?.method || "GET").toUpperCase();
+          const fail = () => new Response(body, { status });
+          if (url.includes(":append")) {
+            if (failAt === "append") return fail();
+            if (failAt === "Run ID read" && !lostAppend) { lostAppend = true; throw new TypeError("fetch failed (socket hang up)"); }
+            return new Response("{}", { status: 200 });
+          }
+          if (url.includes(":batchUpdate")) return failAt === "addSheet" ? fail() : new Response("{}", { status: 200 });
+          if (method === "PUT") return failAt === "header write" ? fail() : new Response("{}", { status: 200 });
+          if (url.includes("K2%3AK") || url.includes("K2:K")) return fail();
+          if (failAt === "header read") return fail();
+          // The tab is missing (addSheet path) or holds a wrong header (header write path).
+          if (failAt === "addSheet") return new Response("Unable to parse range: DiscoveryRuns!A1:K1", { status: 400 });
+          if (failAt === "header write") return new Response(JSON.stringify({ values: [["Something else"]] }), { status: 200 });
+          return new Response(JSON.stringify({ values: [[...DISCOVERY_RUNS_HEADER_ROW]] }), { status: 200 });
+        }) as typeof fetch;
+        const logs: string[] = [];
+        const result = await appendDiscoveryRunRow(SHEET, {
+          runId: "r1", runAt: "2026-12-14T07:00:00.000Z", trigger: "scheduled-local", status: "success",
+          durationS: 1, companiesSeen: 0, leadsWritten: 0, leadsUpdated: 0, source: "worker", variationKey: "v", error: "",
+        } as never, {
+          runtimeConfig: { googleAccessToken: token } as never,
+          fetchImpl, retryBaseMs: 1,
+          log: (event, details) => logs.push(JSON.stringify({ event, ...details })),
+        });
+        assert.equal(result.ok, false, label);
+        assert.match(JSON.stringify(result), /HTTP 400/, `${label}: the status is still reported`);
+        assertNoCanary(JSON.stringify(result), token, `${label}: result`);
+        for (const line of logs) assertNoCanary(line, token, `${label}: log`);
+        cases += 1;
+      }
+    }
+  }
+  assert.equal(cases, 3 * 7 * 5);
+});
+
+test("R2 B3: a write retry that fails with a canary body leaks it to no response, record, log or GET", async () => {
+  for (const [name, token] of Object.entries(R2_CANARIES)) {
+    for (const { form, status, body } of canaryBodies(token)) {
+      for (const via of ["writer", "thrown"] as const) {
+        const label = `${name} / ${form} / ${via}`;
+        const stateDir = mkdtempSync(join(tmpdir(), "nightly-r2-retry-"));
+        const store = createDiscoveryRunStatusStore(stateDir);
+        const runId = nightlyRunId(SHEET, NIGHT);
+        store.put({
+          runId, status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
+          request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "2026-12-14T07:00:00.000Z" },
+          acceptedAt: "2026-12-14T07:00:00.000Z", updatedAt: "2026-12-14T07:00:00.000Z", warnings: [], sources: [],
+          nightly: { night: NIGHT }, selectedLeads: [sheetLead(1)],
+          writeResult: {
+            sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+            writeError: { phase: "append", message: "HTTP 503", httpStatus: 503 },
+          },
+        } as never);
+        const sheet = createFakeSheets({ Pipeline: [HEADER] });
+        sheet.hooks.failNext.push({ kind: "values.append", status, body });
+        const logs: string[] = [];
+        const nightlyRuns = createNightlyRunHandler({
+          runMode: "local", webhookSecret: SECRET, readAutopilotToken: () => APP_TOKEN, runStatusStore: store,
+          handleDiscovery: async () => { throw new Error("not used"); },
+          loadStoredWorkerConfig: async () => ({}) as never, isRunActive: () => false, now: () => new Date(),
+        });
+        const server = createServer(createWorkerRequestListener({
+          runtimeConfig: { runMode: "local", webhookSecret: SECRET, allowedOrigins: [], allowedHosts: [] } as never,
+          runStatusStore: store,
+          nightlyRuns,
+          buildHealthPayload: async () => ({ status: "ok" }),
+          retryWrite: async (sheetId: string, selected: NormalizedLead[], googleAccessToken: string) => {
+            if (via === "thrown") throw new Error(`upstream said ${jsonEscaped(googleAccessToken)} / ${encodeURIComponent(googleAccessToken)}`);
+            return createPipelineWriter({ googleAccessToken } as never, {
+              fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+            }).write(sheetId, selected);
+          },
+          handlers: {} as never,
+          logEvent: (event: string, details: Record<string, unknown>) => logs.push(JSON.stringify({ event, ...details })),
+        } as never));
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const { port } = server.address() as AddressInfo;
+        const consoleCapture = captureConsole();
+        try {
+          const answer = await fetch(`http://127.0.0.1:${port}/runs/${runId}/retry-write`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-discovery-secret": SECRET },
+            body: JSON.stringify({ googleAccessToken: token }),
+          });
+          assert.equal(answer.status, 503, label);
+          assertNoCanary(await answer.text(), token, `${label}: retry response`);
+          const legacy = await (await fetch(`http://127.0.0.1:${port}/runs/${runId}`)).text();
+          const app = await (await fetch(`http://127.0.0.1:${port}/runs/${runId}`, { headers: { "x-jobbored-autopilot-token": APP_TOKEN } })).json() as Record<string, unknown>;
+          assert.equal(app.state, "failed", label);
+          assertNoCanary(legacy, token, `${label}: legacy GET`);
+          assertNoCanary(JSON.stringify(app), token, `${label}: app GET`);
+          for (const text of recordFilesText(stateDir)) assertNoCanary(text, token, `${label}: record`);
+          for (const line of [...logs, ...consoleCapture.captured]) assertNoCanary(line, token, `${label}: log`);
+        } finally {
+          consoleCapture.restore();
+          await new Promise<void>((resolve) => server.close(() => resolve()));
+          rmSync(stateDir, { recursive: true, force: true });
+        }
+      }
+    }
+  }
+});
+
+test("R2 B3: redaction covers JSON-escaped, URL-encoded, raw and fragment forms before any clipping", () => {
+  for (const token of Object.values(R2_CANARIES)) {
+    const text = [
+      `raw ${token}`,
+      `json ${jsonEscaped(token)}`,
+      `json in json ${JSON.stringify(jsonEscaped(token))}`,
+      `url ${encodeURIComponent(token)}`,
+      `piece ${token.slice(3, 3 + 14)}`,
+    ].join(" | ");
+    const out = redactCredentials(text, [token]);
+    assertNoCanary(out, token, "redactCredentials");
+    assert.equal(out.includes("raw [redacted]"), true, out);
+  }
+  // Text without a credential keeps its encoding.
+  const link = "https://example.com/jobs/a%20b";
+  assert.equal(redactCredentials(`Possible duplicate: ${link}`, [R2_CANARIES.opaque]), `Possible duplicate: ${link}`);
+});
+
+test("R2 B3: a Google error body becomes a structured summary with no provider text", async () => {
+  const { summarizeGoogleErrorBody } = await import("../../src/sheets/redact-credentials.ts") as unknown as {
+    summarizeGoogleErrorBody(body: string, secrets?: string[]): string;
+  };
+  assert.equal(
+    summarizeGoogleErrorBody(JSON.stringify({ error: { code: 403, status: "PERMISSION_DENIED", message: "The caller does not have permission", errors: [{ reason: "forbidden" }] } })),
+    "PERMISSION_DENIED; reason forbidden",
+  );
+  assert.equal(summarizeGoogleErrorBody(JSON.stringify({ error: "invalid_grant", error_description: "Token has been expired or revoked." })), "reason invalid_grant");
+  assert.equal(summarizeGoogleErrorBody("Unable to parse range: Blacklist!A2:A"), "Unable to parse range");
+  assert.equal(summarizeGoogleErrorBody("Range exceeds grid limits. Max columns: 26"), "exceeds grid limits");
+  assert.equal(summarizeGoogleErrorBody(JSON.stringify({ error: { status: "made up", message: "anything" } })), "");
+  assert.equal(summarizeGoogleErrorBody(JSON.stringify({ error: { errors: [{ reason: R2_CANARIES.alnum }] } }), [R2_CANARIES.alnum]), "reason [redacted]");
+});
+
+/** A rig whose search runs the real runDiscovery over the real writer and the given fetch. */
+async function bootWithLossyWriter(fetchImpl: typeof fetch, leads: NormalizedLead[], retries: number) {
+  return boot({
+    writerFor: (config) => createPipelineWriter(config as never, {
+      fetchImpl, requestScopedGoogleAccessToken: true, retries, retryBaseMs: 1,
+    }),
+    script: async (ctx) => {
+      const writer = ctx.deps.pipelineWriter as { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> };
+      const result = await runDiscoveryWithWriter({ write: (sheetId) => writer.write(sheetId, leads) });
+      return { ...result, run: { ...result.run, runId: ctx.runId, trigger: ctx.trigger, request: ctx.request, config: { sheetId: ctx.request.sheetId } } } as never;
+    },
+  });
+}
+
+test("R2 B6: every append attempt failed before commit: no uncertain row, the Sheet and GET agree on zero", async () => {
+  const sheet = createFakeSheets({ Pipeline: [HEADER] });
+  const neverReaches = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).includes(":append")) throw new TypeError("fetch failed (connect ECONNREFUSED)");
+    return sheet.fetchImpl(input, init);
+  }) as typeof fetch;
+  for (const retries of [0, 1]) {
+    const rig = await bootWithLossyWriter(neverReaches, [sheetLead(1)], retries);
+    try {
+      const started = await rig.post(nightlyBody({ night: retries ? "2026-12-15" : NIGHT }));
+      const runId = String(started.body.runId);
+      await rig.waitForTerminal(runId);
+      assert.equal(sheet.tabs.get("Pipeline")!.length, 1, "the Sheet has no data row");
+      const got = await rig.appGet(`/runs/${runId}`);
+      assert.equal(got.body.state, "failed");
+      assert.deepEqual(got.body.writtenRows, []);
+      assert.equal(got.body.uncertainRows, undefined, `retries=${retries}: no phantom row`);
+      assert.equal(got.body.writeUnconfirmed, undefined, "a successful read ruled the row out");
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+test("R2 B6: a committed append whose confirming read fails is not claimed; the run says writeUnconfirmed", async () => {
+  for (const retries of [0, 1]) {
+    const sheet = createFakeSheets({ Pipeline: [HEADER] });
+    let dropped = false;
+    const lossy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = String(init?.method || "GET").toUpperCase();
+      if (dropped && method === "GET" && url.includes("/values/")) {
+        return new Response(JSON.stringify({ error: { code: 503, status: "UNAVAILABLE" } }), { status: 503 });
+      }
+      const response = await sheet.fetchImpl(input, init);
+      if (url.includes(":append") && !dropped) {
+        dropped = true;
+        throw new TypeError("fetch failed (socket hang up)");
+      }
+      return response;
+    }) as typeof fetch;
+    const rig = await bootWithLossyWriter(lossy, [sheetLead(1)], retries);
+    try {
+      const started = await rig.post(nightlyBody());
+      const runId = String(started.body.runId);
+      await rig.waitForTerminal(runId);
+      assert.equal(sheet.tabs.get("Pipeline")!.length, 2, "the append landed");
+      const got = await rig.appGet(`/runs/${runId}`);
+      assert.deepEqual(got.body.writtenRows, [], `retries=${retries}`);
+      assert.equal(got.body.uncertainRows, undefined, "no read confirmed it");
+      assert.equal(got.body.writeUnconfirmed, true, `retries=${retries}: the handoff may be incomplete`);
+      assert.equal(got.body.unconfirmedRowCount, 1);
+      const legacy = await rig.send(`/runs/${runId}`);
+      assert.equal(legacy.body.writeUnconfirmed, undefined, "app-only field");
+      assert.equal(legacy.body.unconfirmedRows, undefined, "private");
+      assert.equal(JSON.stringify(legacy.body).includes("unconfirmed"), false, "no private field in the legacy shape");
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+test("R2 B6: the caller's path holds: append lands, its answer is lost, the retry dedupes, uncertainRows is [X]", async () => {
+  for (const retries of [0, 1]) {
+    const sheet = createFakeSheets({ Pipeline: [HEADER] });
+    let dropped = false;
+    const lossy = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const response = await sheet.fetchImpl(input, init);
+      if (String(input).includes(":append") && !dropped) {
+        dropped = true;
+        throw new TypeError("fetch failed (socket hang up)");
+      }
+      return response;
+    }) as typeof fetch;
+    const rig = await bootWithLossyWriter(lossy, [sheetLead(1)], retries);
+    try {
+      const started = await rig.post(nightlyBody());
+      const runId = String(started.body.runId);
+      await rig.waitForTerminal(runId);
+      assert.equal(sheet.tabs.get("Pipeline")!.length, 2, "one row, not appended twice");
+      const got = await rig.appGet(`/runs/${runId}`);
+      assert.deepEqual(got.body.writtenRows, []);
+      const uncertain = got.body.uncertainRows as Array<Record<string, unknown>>;
+      assert.equal(uncertain?.length, 1, `retries=${retries}`);
+      assert.equal(uncertain[0].link, sheetLead(1).url);
+      assert.equal(got.body.writeUnconfirmed, undefined);
+    } finally {
+      await rig.close();
+    }
+  }
+});
+
+/** A router over an in-memory store holding one failed nightly write, with the given retry. */
+async function retryRig(record: Record<string, unknown>, retryWrite: () => Promise<PipelineWriteResult>) {
+  const store = createDiscoveryRunStatusStore(":memory:");
+  const runId = nightlyRunId(SHEET, NIGHT);
+  store.put({
+    runId, status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
+    request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "2026-12-14T07:00:00.000Z" },
+    acceptedAt: "2026-12-14T07:00:00.000Z", updatedAt: "2026-12-14T07:00:00.000Z", warnings: [], sources: [],
+    nightly: { night: NIGHT }, selectedLeads: [lead(1), lead(2)],
+    ...record,
+  } as never);
+  const server = createServer(createWorkerRequestListener({
+    runtimeConfig: { runMode: "local", webhookSecret: SECRET, allowedOrigins: [], allowedHosts: [] } as never,
+    runStatusStore: store,
+    buildHealthPayload: async () => ({ status: "ok" }),
+    retryWrite,
+    handlers: {} as never,
+    logEvent: () => {},
+  } as never));
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    store, runId,
+    retry: () => fetch(`http://127.0.0.1:${port}/runs/${runId}/retry-write`, {
+      method: "POST", headers: { "content-type": "application/json", "x-discovery-secret": SECRET }, body: "{}",
+    }),
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+test("R2 B6: a retry that appends an unconfirmed row resolves it; other unconfirmed rows keep the marker", async () => {
+  const rig = await retryRig({
+    unconfirmedRows: [toRow(1), toRow(2)],
+    writeResult: {
+      sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+      writeError: { phase: "append", message: "HTTP 503", httpStatus: 503 },
+    },
+  }, async () => ({
+    sheetId: SHEET, appended: 1, updated: 0, skippedDuplicates: 1, skippedBlacklist: 0, warnings: [],
+    appendedRows: [toRow(1)],
+  }));
+  try {
+    assert.equal((await rig.retry()).status, 200);
+    const fields = runStatusContractFields(rig.store.get(rig.runId)!, { includeRows: true });
+    assert.deepEqual((fields.writtenRows as Array<{ link: string }>).map((row) => row.link), [toRow(1).link]);
+    assert.equal(fields.writeUnconfirmed, true, "row 2 is still unresolved");
+    assert.equal(fields.unconfirmedRowCount, 1);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("R2 #4: a retry keeps the acknowledged append count above the 200-row cap", async () => {
+  const rows = Array.from({ length: 200 }, (_, index) => toRow(index + 1));
+  const rig = await retryRig({
+    appendedRows: rows,
+    writeResult: {
+      sheetId: SHEET, appended: 205, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+      writeError: { phase: "update", message: "HTTP 503", httpStatus: 503 },
+    },
+  }, async () => ({ sheetId: SHEET, appended: 0, updated: 1, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [] }));
+  try {
+    assert.equal(runStatusContractFields(rig.store.get(rig.runId)!, { includeRows: true }).written, 205, "before");
+    assert.equal((await rig.retry()).status, 200);
+    const fields = runStatusContractFields(rig.store.get(rig.runId)!, { includeRows: true });
+    assert.equal(fields.written, 205, "a retry that appended nothing does not lower the count");
+    assert.equal((fields.writtenRows as unknown[]).length, 200, "the row copies stay capped");
+  } finally {
+    await rig.close();
+  }
+});
+
+test("R2 #3: a 401 on the history Run ID read or the legacy migration keeps its status", async () => {
+  const row = {
+    runId: "r1", runAt: "2026-12-14T07:00:00.000Z", trigger: "scheduled-local", status: "success",
+    durationS: 1, companiesSeen: 0, leadsWritten: 0, leadsUpdated: 0, source: "worker", variationKey: "v", error: "",
+  } as never;
+  const unauthorized = () => new Response(JSON.stringify({ error: { code: 401, status: "UNAUTHENTICATED" } }), { status: 401 });
+  // The append's answer is lost, then the Run ID read is refused.
+  const lostThen401 = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes(":append")) throw new TypeError("fetch failed (socket hang up)");
+    if (url.includes("K2")) return unauthorized();
+    return new Response(JSON.stringify({ values: [[...DISCOVERY_RUNS_HEADER_ROW]] }), { status: 200 });
+  }) as typeof fetch;
+  const recovered = await appendDiscoveryRunRow(SHEET, row, { runtimeConfig: { googleAccessToken: GOOGLE_TOKEN } as never, fetchImpl: lostThen401, retryBaseMs: 1 });
+  assert.equal(recovered.ok, false);
+  assert.equal((recovered as { httpStatus?: number }).httpStatus, 401);
+  assert.equal((recovered as { credentialRejected?: boolean }).credentialRejected, true);
+  // A legacy 10-column tab whose migration read is refused.
+  const legacyHeader = DISCOVERY_RUNS_HEADER_ROW.slice(0, 10);
+  const migration401 = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("A1")) return new Response(JSON.stringify({ values: [legacyHeader] }), { status: 200 });
+    return unauthorized();
+  }) as typeof fetch;
+  const migrated = await appendDiscoveryRunRow(SHEET, row, { runtimeConfig: { googleAccessToken: GOOGLE_TOKEN } as never, fetchImpl: migration401, retryBaseMs: 1 });
+  assert.equal(migrated.ok, false);
+  assert.equal((migrated as { httpStatus?: number }).httpStatus, 401);
+  assert.equal((migrated as { credentialRejected?: boolean }).credentialRejected, true);
+});
+
+test("R2 #3: POST replay and GET give the same state for a night Google refused; GET adds errorCode", async () => {
+  const rig = await boot({
+    script: async (ctx) => ({ ...successResult(ctx, { appended: 1 }), historyCredentialRejected: true }),
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    const terminal = await rig.waitForTerminal(runId);
+    assert.equal(terminal.status, "completed", "the run itself finished");
+    const got = await rig.appGet(`/runs/${runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+    assert.equal(got.body.errorCode, "google_signin_expired");
+    const replay = await rig.post(nightlyBody());
+    assert.equal(replay.body.reused, true);
+    assert.equal(replay.body.state, got.body.state, "POST replay and GET agree");
+    const legacy = await rig.send(`/runs/${runId}`);
+    assert.equal(legacy.body.errorCode, undefined, "the legacy shape is unchanged");
+  } finally {
+    await rig.close();
+  }
 });

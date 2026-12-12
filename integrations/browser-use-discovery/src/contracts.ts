@@ -886,6 +886,13 @@ export type PipelineWriteResult = {
    */
   uncertainRows?: PipelineAppendedRow[];
   /**
+   * Sol nightly-worker-B6 (round 2): rows this write sent in an append whose
+   * response was lost, where the read that would confirm them also failed.
+   * They may or may not be in the Sheet; they are never reported as rows.
+   * Run status keeps them privately and reports `writeUnconfirmed`.
+   */
+  unconfirmedRows?: PipelineAppendedRow[];
+  /**
    * Present when a write error occurred. Indicates the phase where the error
    * happened (update or append) and the error details.
    */
@@ -1222,6 +1229,17 @@ export type DiscoveryRunStatusPayload = {
   appendedRows?: PipelineAppendedRow[];
   /** Nightly search B6: private, returned only as `uncertainRows` to the app. */
   uncertainRows?: PipelineAppendedRow[];
+  /**
+   * Nightly search B6 (round 2): private. Rows from a lost append that no
+   * successful read confirmed; the app sees only `writeUnconfirmed`.
+   */
+  unconfirmedRows?: PipelineAppendedRow[];
+  /**
+   * Nightly search (Sol nightly #4): private. Appends Google acknowledged
+   * across the first write and every write retry, independent of the
+   * 200-row cap on `appendedRows`. Set by the write-retry route.
+   */
+  appendedTotal?: number;
   /**
    * Nightly search (Sol nightly-worker-B1): set only by the worker's own
    * `POST /runs` handler, after the app-token gate, on a run whose id is in

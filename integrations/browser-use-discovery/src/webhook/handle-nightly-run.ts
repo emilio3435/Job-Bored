@@ -58,6 +58,11 @@ export const NIGHTLY_TRIGGER = "nightly";
 export const NIGHTLY_DISPATCH_TRIGGER = "scheduled-local";
 export const GOOGLE_SIGN_IN_EXPIRED_MESSAGE =
   "Google sign-in expired. Open JobBored and sign in again.";
+/**
+ * The stable code `GET /runs/:id` gives a nightly run Google refused (401,
+ * expired or revoked sign-in), next to GOOGLE_SIGN_IN_EXPIRED_MESSAGE.
+ */
+export const GOOGLE_SIGN_IN_EXPIRED_CODE = "google_signin_expired";
 
 /** Server-only run id namespace for nightly runs (Sol nightly-worker-B1). */
 export const NIGHTLY_RUN_ID_PREFIX = "nightly_";
@@ -338,11 +343,14 @@ export function runStatusContractFields(
   const found = status.runStats?.funnel?.candidates ?? status.lifecycle?.normalizedLeadCount ?? 0;
   const night = nightOfRun(status);
   const appendedRows = status.appendedRows || [];
-  // A retried write's rows add to the first attempt's (B4); `appended` is
-  // the last attempt's count.
-  const written = Math.max(status.writeResult?.appended ?? 0, night ? appendedRows.length : 0);
+  // Sol nightly #4: appends Google acknowledged across the first write and
+  // every retry (`appendedTotal`, kept by the retry route), never lowered by
+  // the 200-row cap on the row copies; `writeResult.appended` is the last
+  // attempt's count.
+  const acknowledged = status.appendedTotal ?? status.writeResult?.appended ?? 0;
+  const written = Math.max(acknowledged, night ? appendedRows.length : 0);
   const fields: Record<string, unknown> = {
-    state: nightlyStateOf(status.status),
+    state: nightlyRunState(status),
     found,
     written,
     finishedAt: status.completedAt || null,
@@ -352,19 +360,37 @@ export function runStatusContractFields(
     fields.night = night;
     if (isGoogleAccessRejected(status)) {
       fields.message = GOOGLE_SIGN_IN_EXPIRED_MESSAGE;
-      if (status.terminal) fields.state = "failed";
+      fields.errorCode = GOOGLE_SIGN_IN_EXPIRED_CODE;
     }
     // r4/r4.1: a finished nightly run, done or failed, reports the rows
     // Google accepted for its append, as sent and in append order ([] when
     // none landed). B6: rows whose append response was lost, then found in
-    // the Sheet, are listed apart: the worker cannot prove it wrote them.
+    // the Sheet by a successful read, are listed apart: the worker cannot
+    // prove it wrote them. B6 round 2: rows whose confirming read failed are
+    // never listed; `writeUnconfirmed` says the handoff may be incomplete.
     if (options.includeRows && (fields.state === "done" || fields.state === "failed")) {
       fields.writtenRows = appendedRows.slice(0, PIPELINE_APPENDED_ROWS_CAP).map(contractRow);
       const uncertain = (status.uncertainRows || []).slice(0, PIPELINE_APPENDED_ROWS_CAP);
       if (uncertain.length) fields.uncertainRows = uncertain.map(contractRow);
+      const unconfirmed = (status.unconfirmedRows || []).length;
+      if (unconfirmed) {
+        fields.writeUnconfirmed = true;
+        fields.unconfirmedRowCount = Math.min(unconfirmed, PIPELINE_APPENDED_ROWS_CAP);
+      }
     }
   }
   return fields;
+}
+
+/**
+ * The contract `state` of a run, the same for `GET /runs/:id` and a POST
+ * replay (Sol nightly #3): a finished nightly run Google refused is `failed`,
+ * whatever its run status says.
+ */
+export function nightlyRunState(status: DiscoveryRunStatusPayload): NightlyRunState {
+  const state = nightlyStateOf(status.status);
+  if (status.terminal && nightOfRun(status) && isGoogleAccessRejected(status)) return "failed";
+  return state;
 }
 
 /** True for a direct loopback caller presenting the current app token. */
@@ -426,7 +452,7 @@ export function createNightlyRunHandler(deps: NightlyRunDependencies): NightlyRu
   const inFlight = new Map<string, Promise<NightlyRunHttpResponse>>();
 
   function answerExisting(runId: string, existing: DiscoveryRunStatusPayload): NightlyRunHttpResponse {
-    return { status: 200, body: { ok: true, runId, state: nightlyStateOf(existing.status), reused: true } };
+    return { status: 200, body: { ok: true, runId, state: nightlyRunState(existing), reused: true } };
   }
 
   function recordRefusedStart(runId: string, body: NightlyBody, message: string, detail: string): NightlyRunHttpResponse {
@@ -500,7 +526,7 @@ export function createNightlyRunHandler(deps: NightlyRunDependencies): NightlyRu
       deps.log?.("discovery.nightly.started", { runId: ackRunId, night: body.night });
       return {
         status: 200,
-        body: { ok: true, runId: ackRunId, state: status ? nightlyStateOf(status.status) : "queued", reused: false },
+        body: { ok: true, runId: ackRunId, state: status ? nightlyRunState(status) : "queued", reused: false },
       };
     }
     // The discovery handler refused to start (config, credential, intent).
