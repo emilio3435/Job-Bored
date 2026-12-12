@@ -115,6 +115,13 @@
     return p && typeof p.getState === "function" ? p : null;
   }
 
+  /* Registered without act() or refresh(): every button it would draw
+     would do nothing, so the page draws none and gives the roles back to
+     their own sections (Sol B6). */
+  function isBroken(p) {
+    return !!p && (typeof p.act !== "function" || typeof p.refresh !== "function");
+  }
+
   function inboxState(p) {
     if (!p) return null;
     try {
@@ -165,8 +172,9 @@
    *  Today and the Brief read this same getter, so every region agrees. */
   function readyKeys() {
     var d = data();
-    if (!d) return {};
-    return d.readyKeysOf(inboxMatches(inboxState(provider())));
+    var p = provider();
+    if (!d || isBroken(p)) return {};
+    return d.readyKeysOf(inboxMatches(inboxState(p)));
   }
 
   function ownership() {
@@ -191,6 +199,7 @@
     var state = inboxState(p);
     var ready = d.readyOf({
       provider: !!p,
+      broken: isBroken(p),
       inbox: state,
       matches: inboxMatches(state),
       byKey: own ? own.byKey : null,
@@ -375,7 +384,7 @@
       sectionTitle("ready", "Ready for your approval", r.count ? [" ", el("span", { class: "morning-section__n", text: String(r.count) })] : []),
       el("p", { class: "morning-ready__rule", text: "Nothing here is sent to an employer." }),
     ];
-    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.state === "failed" ? "warn" : null, text: r.line }));
+    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.lineTone || (r.state === "failed" ? "warn" : null), text: r.line }));
     if (r.retry) {
       kids.push(el("button", {
         type: "button",
@@ -867,7 +876,7 @@
     if (!d) return empty;
     var p = provider();
     var state = inboxState(p);
-    if (!p || !state || state.status !== "ready") return empty;
+    if (!p || isBroken(p) || !state || state.status !== "ready") return empty;
     /* opts.skipped: also the ones skipped for now, which Ready still holds. */
     var withSkipped = !!(opts && opts.skipped);
     var open = inboxMatches(state).filter(function (m) { return withSkipped || m.item.state !== "skipped"; })

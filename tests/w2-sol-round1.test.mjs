@@ -467,3 +467,84 @@ describe("Sol autopilot-w2-train-B5 · a skipped follow-up stays in Skipped, dra
     assertNoRoleTwice(t);
   });
 });
+
+/* ------------------------------ B6 ------------------------------ */
+
+describe("Sol autopilot-w2-train-B6 · a broken inbox never looks empty or actionable", () => {
+  function rowsWithFollowUp(w) {
+    return [
+      { status: "Applied", title: "Slipped Specialist", company: "Slate", link: "https://x.test/slipped", appliedDate: dayAgo(w, 9), followUpDate: dayAgo(w, 2) },
+      { status: "New", title: "Other Opening", company: "Northwind", link: "https://x.test/other", fitScore: 7, dateFoundRaw: dayAgo(w, 0) },
+    ];
+  }
+  const followUp = () => inboxItem({ id: "fu", kind: "follow-up", roleId: "posting:https://x.test/slipped", title: "Slipped Specialist", company: "Slate", summary: "Follow up today.", approveLabel: "Done", verbs: ["approve", "skip"], editTab: undefined });
+
+  /* A provider that answers exactly `state`, with whatever methods it is given. */
+  function rawProvider(state, methods = {}) {
+    const calls = { refresh: 0, act: 0 };
+    const provider = {
+      version: 1,
+      getState: () => state,
+      refresh: () => { calls.refresh += 1; return Promise.resolve(); },
+      act: () => { calls.act += 1; return Promise.resolve({ ok: true }); },
+      ...methods,
+    };
+    for (const [k, v] of Object.entries(methods)) if (v === undefined) delete provider[k];
+    return { provider, calls };
+  }
+
+  /* W1's provider when the local helper answers HTTP 500 (inbox-data.js loadServer). */
+  const http500 = (items) => ({ status: "ready", applications: "failed", reason: "Prepared applications did not load: The local helper answered 500.", items, updatedAt: "2026-12-11T07:00:00.000Z" });
+
+  it("should show a failed application load in Ready with Try again, never 'Nothing is waiting'", async () => {
+    const inbox = rawProvider(http500([]));
+    const t = mountPage({ rows: rowsWithFollowUp, inbox });
+    const ready = t.ready();
+    assert.doesNotMatch(ready.textContent, /Nothing is waiting/);
+    assert.equal(ready.getAttribute("data-morning-state"), "failed");
+    assert.match(ready.textContent, /Prepared applications did not load: The local helper answered 500\./);
+    const retry = ready.querySelector('[data-morning-action="inbox-retry"]');
+    assert.ok(retry, "Try again is offered");
+    retry.click();
+    await settle(t);
+    assert.equal(inbox.calls.refresh, 1);
+  });
+
+  it("should keep a valid follow-up card actionable beside the application failure", () => {
+    const inbox = rawProvider(http500([followUp()]));
+    const t = mountPage({ rows: rowsWithFollowUp, inbox });
+    const ready = t.ready();
+    assert.match(ready.textContent, /Prepared applications did not load/);
+    const done = ready.querySelector('[data-morning-action="approve"][data-morning-item="fu"]');
+    assert.ok(done, "Done is drawn on the follow-up");
+    done.click();
+    assert.equal(inbox.calls.act, 1, "and it reaches act()");
+    assert.equal(ready.getAttribute("data-morning-count"), "1");
+  });
+
+  it("should treat a ready answer without an items list as failed", () => {
+    const inbox = rawProvider({ status: "ready", applications: "ok" });
+    const t = mountPage({ rows: rowsWithFollowUp, inbox });
+    const ready = t.ready();
+    assert.doesNotMatch(ready.textContent, /Nothing is waiting/);
+    assert.equal(ready.getAttribute("data-morning-state"), "failed");
+    assert.ok(ready.querySelector('[data-morning-action="inbox-retry"]'));
+  });
+
+  it("should draw no button for a provider without act(), say approvals did not load and give the roles back to their sections", () => {
+    const inbox = rawProvider({ status: "ready", applications: "ok", items: [followUp()] }, { act: undefined });
+    const t = mountPage({ rows: rowsWithFollowUp, inbox });
+    const ready = t.ready();
+    assert.equal(ready.querySelector("[data-morning-action]") === null, true, "no button that does nothing");
+    assert.equal(ready.getAttribute("data-morning-state"), "failed");
+    assert.match(ready.textContent, /Approvals did not load\. Nothing was approved or sent\./);
+    assert.ok(t.q('[data-region="today"] [data-today-band="follow-up"] [data-morning-role="0"]'), "the follow-up is back in Needs you today");
+    assertNoRoleTwice(t);
+  });
+
+  it("should not say the same failure twice when the provider's reason already says it", () => {
+    const inbox = rawProvider({ status: "failed", applications: "failed", reason: "Couldn't load what's ready. Try again.", items: [] });
+    const t = mountPage({ rows: rowsWithFollowUp, inbox });
+    assert.equal(countText(t, "Couldn't load what's ready"), 1);
+  });
+});

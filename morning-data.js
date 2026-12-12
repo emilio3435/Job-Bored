@@ -382,6 +382,8 @@
   /**
    * The Ready section, from the provider (or its absence).
    *   provider  bool: window.JobBoredInbox is registered
+   *   broken    bool: it is registered without act() or refresh(), so no
+   *             button it would draw could do anything (Sol B6)
    *   inbox     its getState(), or null when that threw
    *   matches   matchItems(...) of inbox.items
    *   byKey     getOwnership().byKey (a skipped item whose row needs the
@@ -394,7 +396,7 @@
    */
   function readyOf(opts) {
     var o = opts || {};
-    var base = { hidden: false, state: "empty", count: 0, line: "", retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
+    var base = { hidden: false, state: "empty", count: 0, line: "", lineTone: null, retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
     if (!o.provider) {
       if (o.required) {
         base.state = "failed";
@@ -405,6 +407,11 @@
       }
       base.hidden = true;
       base.state = "unavailable";
+      return base;
+    }
+    if (o.broken) {
+      base.state = "failed";
+      base.line = "Approvals did not load. Nothing was approved or sent. Quit and reopen JobBored to try again.";
       return base;
     }
     var inbox = o.inbox;
@@ -425,9 +432,12 @@
       base.line = "Checking what's ready…";
       return base;
     }
-    if (inbox.status !== "ready") {
+    /* "ready" without the list it reports is a broken answer, not an empty
+       one: nothing on it can be called "nothing waiting" (Sol B6). */
+    if (inbox.status !== "ready" || !Array.isArray(inbox.items)) {
       base.state = "failed";
-      base.line = "Couldn't load what's ready." + (reason ? " " + reason : "");
+      base.line = /^couldn.t load what.s ready/i.test(reason) ? reason
+        : "Couldn't load what's ready." + (reason ? " " + reason : "");
       base.retry = true;
       return base;
     }
@@ -476,7 +486,19 @@
     base.byKind = kindCountsOf(base.cards);
     base.count = base.cards.length;
     base.state = base.cards.length ? "ready" : "empty";
-    if (!base.cards.length) base.line = "Nothing is waiting for your approval.";
+    if (inbox.applications === "failed") {
+      /* The helper's part failed (W1 publishes "ready" with the people
+         kinds it could still build): say so in this section, offer Try
+         again, and keep any follow-up or let-go card actionable. */
+      base.line = reason || "Prepared applications did not load.";
+      base.lineTone = "warn";
+      base.retry = true;
+      if (!base.cards.length) base.state = "failed";
+    } else if (!base.cards.length && inbox.applications === "unavailable" && reason) {
+      base.line = reason;
+    } else if (!base.cards.length) {
+      base.line = "Nothing is waiting for your approval.";
+    }
     var run = runLineOf(inbox.lastRun);
     if (run && !base.cards.length) base.runLine = run;
     var updated = Date.parse(inbox.updatedAt);

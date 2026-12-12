@@ -388,7 +388,9 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
   it("should show a failed provider with Try again, which calls refresh(), and never the empty line", async () => {
     const env = createBoardEnv({ html: "" });
     let status = "failed";
-    const p = provider(() => ({ status, reason: "The helper is not running.", applications: "failed", items: [] }), {
+    /* A retry that works brings the helper's part back too: "ready" with
+       applications still "failed" is a failure (Sol B6), not an empty list. */
+    const p = provider(() => ({ status, reason: "The helper is not running.", applications: status === "ready" ? "ok" : "failed", items: [] }), {
       refresh: () => { status = "ready"; return Promise.resolve(); },
     });
     const t = mountPage({ rows: seededRows(env.window), inbox: p });
