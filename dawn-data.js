@@ -875,27 +875,37 @@
     }).filter(Boolean);
   }
 
-  /** Today's queue, built ONCE per view-model from the same rows today.js
-   *  reads, plus the keys of the items Today is showing right now. The
-   *  Brief never repeats one: Today owns what is waiting on you, the Brief
-   *  owns the rest. */
-  function todayQueueFor(records, nowDate, rawRows) {
-    var out = { items: [], visible: Object.create(null) };
+  /** Which surface owns each row, decided ONCE per view-model by
+   *  JobBoredToday.data.getOwnership (today-data.js) from the same rows
+   *  today.js reads. Ownership is by kind, never by Today's display cap, so
+   *  a role is drawn once and a capped list can never make one vanish.
+   *  `owner` maps record key -> "ready" | "needs" | "fresh" | "letgo"; null
+   *  when today-data.js is absent, which means "no exclusions" (the Brief
+   *  then behaves as it did before Today existed). */
+  function ownershipFor(records, nowDate, rawRows, readyKeys) {
+    var out = { items: [], owner: null, totals: null };
     var todayData = root.JobBoredToday && root.JobBoredToday.data;
-    if (!todayData || typeof todayData.getTodayQueue !== "function") return out;
+    if (!todayData || typeof todayData.getOwnership !== "function") return out;
+    var own;
     try {
-      var queue = todayData.getTodayQueue({
+      own = todayData.getOwnership({
         jobs: rawRows || jobsToTodayRecords(records),
         now: nowDate,
+        readyKeys: readyKeys || null,
       });
-      out.items = queue && Array.isArray(queue.items) ? queue.items : [];
     } catch (_) {
       return out;
     }
-    out.items.slice(0, todayData.VISIBLE_ITEMS || 7).forEach(function (item) {
-      if (rawRows) { out.visible[String(item.jobKey)] = true; return; }
-      var rec = records[item.jobKey];
-      if (rec) out.visible[String(rec.key)] = true;
+    if (!own || !own.byKey) return out;
+    out.items = own.needs && Array.isArray(own.needs.items) ? own.needs.items : [];
+    out.totals = own.totals || null;
+    out.owner = Object.create(null);
+    Object.keys(own.byKey).forEach(function (idx) {
+      /* With raw rows the ownership key IS the record key (both are the
+         pipeline index); a fake-doc harness passes records positionally. */
+      if (rawRows) { out.owner[idx] = own.byKey[idx]; return; }
+      var rec = records[Number(idx)];
+      if (rec) out.owner[String(rec.key)] = own.byKey[idx];
     });
     return out;
   }
@@ -960,14 +970,27 @@
     /* The Today queue has exactly one ranking engine: JobBoredToday.data
        (today-data.js). The vm keeps its `today` slot; nothing here
        classifies a row itself. Empty when today-data.js is absent. */
-    var todayQueue = todayQueueFor(records, nowDate, rawRows);
-    var today = todayQueue.items;
-    var notOnToday = live.filter(function (j) { return !todayQueue.visible[String(j.key)]; });
-    var leads = buildLeads(notOnToday, nowDate, 5);
+    var own = ownershipFor(records, nowDate, rawRows, opts && opts.readyKeys);
+    var today = own.items;
+    function ownedBy(owner) {
+      return function (j) { return !own.owner || own.owner[String(j.key)] === owner; };
+    }
+    var freshRows = live.filter(ownedBy("fresh"));
+    /* Every fresh-owned role is drawn somewhere: the carousel shows the top
+       five, "See all in Leads" reaches the rest (freshTotal). */
+    var leads = buildLeads(freshRows, nowDate, 5);
+    var freshTotal = freshRows.filter(function (j) { return FRESH_LEAD_STAGES[j.stage]; }).length;
     var sheet = opts && opts.sheet ? String(opts.sheet) : "";
-    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet, todayQueue.visible);
+    /* Recap chips skip every role another section draws as a card. */
+    var drawnElsewhere = Object.create(null);
+    if (own.owner) {
+      Object.keys(own.owner).forEach(function (k) {
+        if (own.owner[k] === "needs" || own.owner[k] === "ready") drawnElsewhere[k] = true;
+      });
+    }
+    var recap = buildRecap(live, nowDate, opts && opts.seen, sheet, drawnElsewhere);
     var momentum = buildMomentum(records, nowDate, opts && opts.goals);
-    var letGo = buildLetGo(notOnToday, nowDate, 5, records);
+    var letGo = buildLetGo(live.filter(ownedBy("letgo")), nowDate, 5, records);
 
     return {
       date: readDate(doc),
@@ -990,7 +1013,10 @@
       title: "The Daily Brief",
       deckCopy: live.length === 0 ? "An empty pipeline today. Start a discovery run, or add a role to start the day." : buildDeck(recap, momentum, leads),
       leads: leads,
+      freshTotal: freshTotal,
       today: today,
+      /* Section totals from getOwnership; null without today-data.js. */
+      owned: own.totals,
       recap: recap,
       momentum: momentum,
       letGo: letGo,
@@ -1032,6 +1058,8 @@
       title: "The Daily Brief",
       deckCopy: "An empty pipeline today. Start a discovery run, or add a role to start the day.",
       leads: [],
+      freshTotal: 0,
+      owned: null,
       recap: { sinceLabel: "", newCount: 0, strongCount: 0, top: [], replies: [], replyCount: 0, isEmpty: true },
       momentum: buildMomentum([], new Date(), null),
       letGo: { items: [], total: 0, thresholdDays: LET_GO_DAYS },

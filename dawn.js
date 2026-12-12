@@ -64,19 +64,27 @@
     '<path d="M8.5 8.5 L15.5 15.5 M15.5 8.5 L8.5 15.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
     '</svg>';
 
-  /** Per lead-card actions: two primary pill buttons + one icon-only
-   *  Mark Expired affordance. The legacy expire-or-dismiss popover and
-   *  the Dismiss action were removed from the Daily Brief surface; the
-   *  remaining buttons keep their existing `data-lead-action` contracts
-   *  (open-dossier / draft-cover / mark-expired) so the click delegate
-   *  still routes through JobBoredFlowing.openRole.set + jb:role:action +
-   *  markStatusExpired exactly as before. */
+  /** Per lead-card actions. One solid primary (Open dossier) per group, per
+   *  the repaint contract; Draft cover letter is its secondary. Since W2-S2
+   *  the fresh card is the only home-page card for an untouched role, so it
+   *  also carries the two one-tap moves Today's "Worth a look" row had:
+   *  Start researching (New roles only; safe default S-7) and Pass. Both
+   *  are stage moves on the bus with the job ref captured at render, never
+   *  a direct write. Mark expired stays the icon-only affordance. */
   function leadCardActionsHtml(lead) {
     var key = escapeHtml(lead.key || "");
+    var busy = leadPending[String(lead.key)] || null;
+    function move(action, label, cls) {
+      var saving = busy && busy.action === action;
+      return '  <button type="button" class="' + cls + '" data-lead-action="' + action + '" data-key="' + key + '"' +
+        (busy ? ' disabled' : '') + (saving ? ' aria-busy="true"' : '') + '>' + (saving ? 'Saving…' : label) + '</button>';
+    }
     return [
       '<div class="brief-lead__actions-primary">',
       '  <button type="button" class="brief-btn brief-btn--primary" data-lead-action="open-dossier" data-key="', key, '">Open dossier</button>',
-      '  <button type="button" class="brief-btn brief-btn--primary" data-lead-action="draft-cover" data-key="', key, '">Draft cover letter</button>',
+      '  <button type="button" class="brief-btn" data-lead-action="draft-cover" data-key="', key, '">Draft cover letter</button>',
+      lead.stage === "new" ? move("start-research", "Start researching", "brief-btn") : '',
+      move("pass", "Pass", "brief-btn brief-btn--quiet"),
       '</div>',
       '<button type="button" class="brief-lead__mark-expired" data-lead-action="mark-expired" data-key="', key, '" aria-label="Mark expired" title="Mark expired">',
       MARK_EXPIRED_ICON_SVG,
@@ -109,8 +117,12 @@
     var sticker = fit != null
       ? '<div class="brief-lead__sticker" aria-hidden="true"><span class="brief-lead__sticker-num">' + fit + '</span><span class="brief-lead__sticker-suffix">/10</span></div>'
       : '';
+    var leadKey = escapeHtml(lead.key || "");
+    var err = leadErrors[String(lead.key)];
     return [
-      '<article class="brief-card brief-lead" data-lead-key="', escapeHtml(lead.key || ""), '">',
+      '<article class="brief-card brief-lead" data-lead-key="', leadKey, '"',
+      ' data-morning-card data-morning-owner="fresh" data-morning-role="', leadKey, '"',
+      leadPending[String(lead.key)] ? ' aria-busy="true"' : '', '>',
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
@@ -119,6 +131,7 @@
       '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
       '  <div class="brief-lead__actions">', leadCardActionsHtml(lead), '</div>',
+      err ? '  <p class="brief-lead__status">' + escapeHtml(err) + '</p>' : '',
       '</article>',
     ].join("");
   }
@@ -171,28 +184,48 @@
     }
   }
 
-  function leadsStatusHtml(line, hint) {
+  /* W2 3.3: every section root names itself, its state and how many cards
+     it owns in total (not only the ones drawn). */
+  function sectionAttrs(id, state, count) {
+    return ' data-morning-section="' + id + '" data-morning-state="' + state + '"' +
+      (count == null ? '' : ' data-morning-count="' + escapeHtml(String(count)) + '"');
+  }
+
+  /* Pass and Start researching, keyed by lead key: { action, status } while
+     the stage move is in flight; the card is busy and offers nothing else. */
+  var leadPending = Object.create(null);
+  var leadErrors = Object.create(null);
+  var leadRefs = Object.create(null);    // lead key -> job ref captured at render
+  var leadStages = Object.create(null);  // lead key -> stage when drawn
+  var LEAD_MOVES = {
+    "start-research": { toStage: "researching", status: "Researching" },
+    "pass": { toStage: "passed", status: "Passed" },
+  };
+
+  function leadsStatusHtml(line, hint, state) {
     return [
-      '<section class="brief-leads-section brief-leads-section--empty" aria-live="polite">',
+      '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", state, 0), ' aria-live="polite">',
       '  <p class="brief-leads-empty">', escapeHtml(line), '</p>',
       hint ? '  <p class="brief-leads-empty__hint">' + escapeHtml(hint) + '</p>' : '',
       '</section>',
     ].join("");
   }
 
-  function leadsStepperHtml(leads) {
+  function leadsStepperHtml(leads, total) {
+    var owned = Number.isFinite(total) ? total : leads.length;
     if (!leads.length && dataState === "loading") {
-      return leadsStatusHtml("Loading your pipeline…", null);
+      return leadsStatusHtml("Loading your pipeline…", null, "loading");
     }
     if (!leads.length && dataState === "failed" && !pipelineSize()) {
       return leadsStatusHtml(
         "Your pipeline didn't load.",
-        "An empty Brief here is not a sign that nothing is waiting. Retry from the banner above."
+        "An empty Brief here is not a sign that nothing is waiting. Retry from the banner above.",
+        "failed"
       );
     }
     if (!leads.length) {
       return [
-        '<section class="brief-leads-section brief-leads-section--empty">',
+        '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), '>',
         '  <p class="brief-leads-empty">No untouched roles waiting. Everything new has been triaged.</p>',
         '  <div class="brief-leads-empty__acts">',
         '    <button type="button" class="brief-btn brief-btn--primary" data-brief-empty="url">Add a job from a link</button>',
@@ -237,8 +270,13 @@
         + '</button>'
       : '';
 
+    /* The carousel draws the top five; the rest of the fresh roles are one
+       click away, so the count above never points at cards nobody can reach. */
+    var seeAll = owned > leads.length
+      ? '<button type="button" class="morning-more jb-btn jb-btn--ghost" data-morning-more="fresh">See all ' + owned + ' in Leads</button>'
+      : '';
     return [
-      '<section class="brief-leads-section" data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
+      '<section class="brief-leads-section"', sectionAttrs("fresh", "ready", owned), ' data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
       '  <div class="brief-leads-head">',
       '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
@@ -259,6 +297,7 @@
           ].join("")
         : "",
       hiddenHtml,
+      seeAll,
       '</section>',
     ].join("");
   }
@@ -383,7 +422,7 @@
     /* No measured zeroes before the pipeline has loaded. */
     if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
       return [
-        '<div class="brief-card brief-momentum-card">', head,
+        '<div class="brief-card brief-momentum-card"', sectionAttrs("week", dataState === "loading" ? "loading" : "failed"), '>', head,
         '  <p class="brief-momentum__msg">', dataState === "loading" ? "Counting your week once the pipeline loads." : "Your week can't be counted until the pipeline loads.", '</p>',
         '</div>',
       ].join("");
@@ -409,7 +448,7 @@
       ].join("");
     }).join("");
     return [
-      '<div class="brief-card brief-momentum-card">', head,
+      '<div class="brief-card brief-momentum-card"', sectionAttrs("week", rows ? "ready" : "empty"), '>', head,
       rows,
       '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
       '</div>',
@@ -510,6 +549,17 @@
       if (!it.duplicate) next[String(it.key)] = refAt(it.key);
     });
     rowRefs = next;
+    /* Pass and Start researching target the row the owner saw: its ref is
+       taken now, when the card is drawn, not read again at click time. */
+    var refs = Object.create(null);
+    var stages = Object.create(null);
+    ((vm && vm.leads) || []).forEach(function (lead) {
+      var k = String(lead.key);
+      refs[k] = leadRefs[k] && leadPending[k] ? leadRefs[k] : refAt(lead.key);
+      stages[k] = lead.stage;
+    });
+    leadRefs = refs;
+    leadStages = stages;
   }
 
   function entryById(id) {
@@ -683,7 +733,7 @@
           '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
         ].join("");
     return [
-      '<div class="brief-letgo__row">',
+      '<div class="brief-letgo__row" data-morning-card data-morning-owner="letgo" data-morning-role="', key, '">',
       '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
       '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
       '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
@@ -730,8 +780,9 @@
     } else {
       body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
     }
+    var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
     return [
-      '<div class="brief-card brief-letgo-card">',
+      '<div class="brief-card brief-letgo-card"', sectionAttrs("letgo", items.length || letGoEntries.length ? "ready" : "empty", owned), '>',
       '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
@@ -756,6 +807,10 @@
     sessionSeen = null;
     saveArmed = false;
     rowRefs = Object.create(null);
+    leadRefs = Object.create(null);
+    leadStages = Object.create(null);
+    leadPending = Object.create(null);
+    leadErrors = Object.create(null);
     letGoEntries = [];
     waiting = Object.create(null);
     waitErrors = Object.create(null);
@@ -786,7 +841,7 @@
       recapHtml(vm.recap),
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
-      leadsStepperHtml(leads),
+      leadsStepperHtml(leads, vm.freshTotal),
       '  </div>',
       '  <aside class="brief-main__right">',
       momentumHtml(vm.momentum),
@@ -816,6 +871,10 @@
       scrollToRoleRegion();
       return;
     }
+    if (LEAD_MOVES[action]) {
+      moveLead(action, key);
+      return;
+    }
     if (action === "mark-expired") {
       /* Closure is one vocabulary now (stage-registry.js): dismiss/restore and
          expire/unexpire, each with an inverse. Surfaces dispatch the intent and
@@ -835,6 +894,56 @@
     /* (The "dismiss" action and the expire-or-dismiss popover were
        removed from the Daily Brief. Mark Expired is the only
        lifecycle action surfaced here now.) */
+  }
+
+  /** One stage move per lead at a time. The intent rides the existing
+   *  jb:pipeline:move bridge (flowing-writes.js), which prefers detail.jobRef
+   *  over the index, so a Sheet that shifted since the render cannot redirect
+   *  the write to another row. */
+  function moveLead(action, key) {
+    var k = String(key);
+    if (leadPending[k]) return;
+    var move = LEAD_MOVES[action];
+    leadPending[k] = { action: action, status: move.status };
+    delete leadErrors[k];
+    scheduleRender();
+    var detail = { jobKey: k, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
+    if (leadRefs[k]) detail.jobRef = leadRefs[k];
+    try {
+      document.dispatchEvent(new CustomEvent("jb:pipeline:move", { detail: detail, bubbles: true, cancelable: true }));
+    } catch (_) {
+      delete leadPending[k];
+      leadErrors[k] = "That did not save. Nothing changed.";
+      scheduleRender();
+    }
+  }
+
+  /* The move landed: set the local row to what the Sheet now holds so the
+     role leaves the fresh section without waiting for the next full load. */
+  function onLeadMoveSettled(ok, e) {
+    var d = (e && e.detail) || {};
+    if (d.kind !== "pipeline:move" || d.jobKey == null) return;
+    var k = String(d.jobKey);
+    var entry = leadPending[k];
+    if (!entry) return;
+    delete leadPending[k];
+    if (ok) {
+      var api = root.JobBored;
+      var rows = null;
+      try { rows = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null; } catch (_) { rows = null; }
+      var row = rows && rows[Number(k)];
+      if (row) row.status = entry.status;
+    } else {
+      leadErrors[k] = "That did not save. Nothing changed.";
+    }
+    scheduleRender();
+  }
+  document.addEventListener("jb:write:succeeded", function (e) { onLeadMoveSettled(true, e); });
+  document.addEventListener("jb:write:failed", function (e) { onLeadMoveSettled(false, e); });
+
+  function showLeadsView() {
+    var views = root.JobBoredFlowing && root.JobBoredFlowing.views;
+    if (views && typeof views.show === "function") views.show("leads");
   }
 
   function scrollToRoleRegion() {
@@ -898,6 +1007,11 @@
         }
         return;
       }
+      if (e.target.closest('[data-morning-more="fresh"]')) {
+        e.preventDefault();
+        showLeadsView();
+        return;
+      }
       // R5: Show all / Show fewer under the lead queue.
       var showAllBtn = e.target.closest('[data-leads-show-all]');
       if (showAllBtn) {
@@ -952,6 +1066,7 @@
         e.preventDefault();
         var action = actor.getAttribute('data-lead-action');
         var leadKey = actor.getAttribute('data-key') || "";
+        if (actor.disabled) return;
         dispatchLeadAction(action, leadKey);
         return;
       }
@@ -980,6 +1095,13 @@
     return document.querySelector(REGION_SELECTOR);
   }
 
+  /* Same getter today.js reads, so both regions agree on who owns a row. */
+  function readyKeys() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.readyKeys !== "function") return null;
+    try { return morning.readyKeys() || null; } catch (_) { return null; }
+  }
+
   function shouldRun() {
     return !!(document.body && document.body.classList && document.body.classList.contains("jb-v2"));
   }
@@ -987,7 +1109,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
@@ -1068,7 +1190,7 @@
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
         var sheet = "";
         try { sheet = (root.JobBored && typeof root.JobBored.getSheetId === "function" && root.JobBored.getSheetId()) || ""; } catch (_) { sheet = ""; }
-        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet });
+        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet, readyKeys: readyKeys() });
         captureRowRefs(vm);
         /* Only a successful read becomes the next visit's baseline. */
         if (saveArmed && dataState === "loaded" && vm && vm.snapshot) {

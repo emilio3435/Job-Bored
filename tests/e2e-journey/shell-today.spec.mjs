@@ -119,6 +119,7 @@ async function bootSignedIn(page, rows = ROWS) {
 }
 
 const TODAY = '[data-region="today"]';
+const DAWN = '[data-region="dawn"]';
 const PIPELINE = '[data-region="pipeline"]';
 const ROLE = '[data-region="role"]';
 
@@ -236,7 +237,11 @@ test("should band Today and clear a slipped follow-up with one Done, writing eac
   const today = page.locator(TODAY);
   await expect(today.getByRole("heading", { name: "You owe an answer" })).toBeVisible();
   await expect(today.getByRole("heading", { name: "Follow-up slipped" })).toBeVisible();
-  await expect(today.getByRole("heading", { name: "Worth a look" })).toBeVisible();
+  // W2-S2: an untouched role is the Brief's fresh card, not a Today band.
+  await expect(today.getByRole("heading", { name: "Worth a look" })).toHaveCount(0);
+  const fresh = page.locator(DAWN).locator('[data-morning-section="fresh"]');
+  await expect(fresh.getByRole("heading", { name: /Apply while it.s fresh/ })).toBeVisible();
+  await expect(fresh.locator('[data-morning-owner="fresh"]', { hasText: "Lumen" })).toHaveCount(1);
 
   const juniper = today.locator('[data-today-reason="follow-up"]', { hasText: "Juniper" });
   await expect(juniper.getByRole("button", { name: "Snooze" })).toBeVisible();
@@ -253,6 +258,23 @@ test("should band Today and clear a slipped follow-up with one Done, writing eac
   await expect(tidewater.getByRole("button", { name: "Mark answered" })).toBeVisible();
   await tidewater.getByRole("button", { name: "Mark answered" }).click();
   await expect(today.locator('[data-today-reason="reply"]', { hasText: "Tidewater" })).toHaveCount(0);
+});
+
+test("should reach every quiet application from the home page and draw no role twice", async ({ page }) => {
+  const quiet = Array.from({ length: 9 }, (_, i) => row({
+    title: `Quiet role ${i}`, company: `Quietco ${i}`, status: "Applied", applied: localIso(-(10 + i)),
+  }));
+  await bootSignedIn(page, [...quiet, ...ROWS]);
+  const today = page.locator(TODAY);
+  await expect(today).toHaveAttribute("data-morning-count", "11");
+  await today.locator('[data-morning-more="needs"]').click();
+  for (let i = 0; i < 9; i += 1) {
+    await expect(today.locator('[data-morning-owner="needs"]', { hasText: `Quietco ${i}` })).toHaveCount(1);
+  }
+  const roles = await page.locator(`${TODAY} [data-morning-card], ${DAWN} [data-morning-card]`)
+    .evaluateAll((els) => els.map((el) => el.getAttribute("data-morning-role")).filter(Boolean));
+  expect(roles.length).toBeGreaterThan(9);
+  expect(roles.filter((k, i) => roles.indexOf(k) !== i), "no data-morning-role occurs twice").toEqual([]);
 });
 
 test("should keep the bar usable at 375: views on screen, account whole, More menu closes on Escape", async ({ page }) => {

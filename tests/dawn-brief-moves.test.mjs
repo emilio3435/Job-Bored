@@ -125,8 +125,8 @@ describe("BRIEF-MOVES · leads are untouched roles, freshest first", () => {
   });
 });
 
-describe("BRIEF-MOVES · leads do not repeat Today (TR-14 superseded)", () => {
-  it("should not repeat a role Today is showing: the owed reply or the high-fit new role", () => {
+describe("BRIEF-MOVES · leads and Today read one ownership function (W2-S2)", () => {
+  it("should lead with the high-fit New role and leave the owed reply to Today", () => {
     const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
     const cards = [
       card({ key: "0", stage: "new", fit: 10, title: "Shiny", company: "Echo" }),
@@ -134,8 +134,22 @@ describe("BRIEF-MOVES · leads do not repeat Today (TR-14 superseded)", () => {
     ];
     const doc = docOf(cards);
     const v = load(doc, [todaySrc]).getDawnViewModel({ doc, now: NOW });
-    assert.equal(v.leads.length, 0, "both rows are on Today (reply band, then Worth a look)");
-    assert.deepEqual(Array.from(v.today).map((i) => i.company), ["Acme", "Echo"]);
+    assert.deepEqual(Array.from(v.leads).map((l) => l.company), ["Echo"], "an untouched role is the Brief's fresh card");
+    assert.deepEqual(Array.from(v.today).map((i) => i.company), ["Acme"], "Today holds only what needs the owner");
+    assert.deepEqual({ ...v.owned }, { ready: 0, needs: 1, fresh: 1, letgo: 0 });
+    assert.equal(v.freshTotal, 1);
+  });
+
+  it("should hand a role the inbox holds to neither Today nor the leads", () => {
+    const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
+    const cards = [
+      card({ key: "0", stage: "new", fit: 10, title: "Shiny", company: "Echo" }),
+      card({ key: "1", stage: "new", fit: 9, title: "Drafted", company: "Ready Co" }),
+    ];
+    const doc = docOf(cards);
+    const v = load(doc, [todaySrc]).getDawnViewModel({ doc, now: NOW, readyKeys: { 1: true } });
+    assert.deepEqual(Array.from(v.leads).map((l) => l.company), ["Echo"]);
+    assert.equal(v.owned.ready, 1);
   });
 });
 
@@ -377,14 +391,34 @@ describe("BRIEF-MOVES · one owner per role across Today and the Brief", () => {
   it("should never list a role on both surfaces", () => {
     const { api, win } = loadLive(rows, [], [todaySrc]);
     const v = api.getDawnViewModel({ now: NOW });
-    const today = win.JobBoredToday.data.getTodayQueue({ jobs: rows, now: NOW, limit: win.JobBoredToday.data.VISIBLE_ITEMS });
-    const onToday = new Set(Array.from(today.items).map((it) => String(it.jobKey)));
+    const own = win.JobBoredToday.data.getOwnership({ jobs: rows, now: NOW });
+    const onToday = new Set(Array.from(own.needs.items).map((it) => String(it.jobKey)));
     const onBrief = [...Array.from(v.leads).map((l) => l.key), ...Array.from(v.letGo.items).map((l) => l.key)];
     assert.equal(onBrief.filter((k) => onToday.has(k)).length, 0);
+    for (const k of onBrief) assert.ok(own.byKey[k] === "fresh" || own.byKey[k] === "letgo", `${k} is the Brief's by ownership`);
     assert.deepEqual(Array.from(v.letGo.items).map((i) => i.company), ["Cold"]);
     assert.ok(onToday.has("1"), "the slipped follow-up is Today's");
     assert.equal(onToday.has("0"), false, "the cold application left Today's stale band");
-    assert.ok(v.leads.length > 0, "fresh roles Today is not showing still lead the Brief");
+    assert.equal(v.leads.length, 5, "the carousel draws the top five fresh roles");
+    assert.equal(v.freshTotal, 9, "and counts all nine, so See all reaches the rest");
+  });
+
+  it("should keep an 8th needs item on Today and out of the leads (no display cap decides owners)", () => {
+    /* Eight owed replies; the New one ranks last (newest contact). It used
+       to fall outside Today's 7-item slice and show in the carousel too. */
+    const many = [];
+    for (let i = 0; i < 7; i += 1) {
+      many.push(raw({ status: "Applied", company: `Owed ${i}`, appliedDate: "2026-05-01", responseFlag: "Yes", lastHeardFrom: `2026-05-0${i + 1}` }));
+    }
+    many.push(raw({ status: "New", company: "Eighth", responseFlag: "Yes", lastHeardFrom: "2026-05-19", fitScore: 10, dateFoundRaw: "2026-05-19" }));
+    const { api, win } = loadLive(many, [], [todaySrc]);
+    const v = api.getDawnViewModel({ now: NOW });
+    const own = win.JobBoredToday.data.getOwnership({ jobs: many, now: NOW });
+    assert.equal(own.byKey["7"], "needs", "a New row with a reply is needs, not fresh");
+    assert.equal(own.needs.items.length, 8, "no cap on the owned list");
+    assert.equal(String(own.needs.items[7].jobKey), "7", "it is the 8th item");
+    assert.equal(v.leads.some((l) => l.key === "7"), false, "so the carousel does not repeat it");
+    assert.equal(v.today.length, 8);
   });
 });
 

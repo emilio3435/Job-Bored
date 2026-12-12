@@ -34,8 +34,12 @@
   "use strict";
 
   var REGION_SELECTOR = '[data-region="today"]';
-  /* today-data.js owns the count so the Brief skips exactly what Today shows. */
+  /* How many needs items are drawn before "Show more". Display only: which
+     rows Today owns comes from getOwnership, never from this cap. */
   var MAX_ITEMS = (root.JobBoredToday && root.JobBoredToday.data && root.JobBoredToday.data.VISIBLE_ITEMS) || 7;
+  /* "Show more" state for the needs list; survives re-renders until the
+     owner collapses it again. */
+  var showAllNeeds = false;
 
   var scheduled = false;
   var bound = false;
@@ -84,7 +88,6 @@
     "due": "Due in 48 h",
     "offer": "Offer open",
     "stale": "Gone quiet",
-    "fit": "Worth a look",
   };
 
   /* Writes Today started, keyed by jobKey. Each entry lists the write kinds
@@ -173,6 +176,9 @@
     return el("article", {
       class: "brief-card today-item today-item--" + item.reason,
       role: "listitem",
+      "data-morning-card": "",
+      "data-morning-owner": "needs",
+      "data-morning-role": String(item.jobKey),
       "data-today-key": String(item.jobKey),
       "data-today-reason": item.reason,
       "data-today-pending": isPending ? "true" : null,
@@ -274,7 +280,6 @@
     if (counts.due) parts.push(counts.due + " due soon");
     if (counts.offer) parts.push(counts.offer + (counts.offer === 1 ? " offer open" : " offers open"));
     if (counts.stale) parts.push(counts.stale + " gone quiet");
-    if (counts.fit) parts.push(counts.fit + " worth a look");
     return parts.join(" · ");
   }
 
@@ -296,6 +301,36 @@
     }
   }
 
+  /* Keys the inbox holds, from the morning page when it is loaded. The Brief
+     reads the same getter, so both regions agree on who owns a row. */
+  function readyKeys() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.readyKeys !== "function") return null;
+    try { return morning.readyKeys() || null; } catch (_) { return null; }
+  }
+
+  /* Everything that needs the owner, uncapped (W2 ownership): replies, prep,
+     follow-ups, due, offers and quiet applications. Untouched roles belong
+     to the Brief's fresh section and cold ones to its let-go list. */
+  function needsModel(api) {
+    if (typeof api.getOwnership === "function") {
+      var own = api.getOwnership({ readyKeys: readyKeys() });
+      var items = (own && own.needs && own.needs.items) || [];
+      return { items: items, counts: (own && own.needs && own.needs.counts) || {}, empty: items.length === 0 };
+    }
+    return api.getTodayQueue({ bands: ["reply", "prep", "follow-up", "due", "offer", "stale"] });
+  }
+
+  function moreButton(total) {
+    var hiddenCount = total - MAX_ITEMS;
+    return el("button", {
+      type: "button",
+      class: "morning-more",
+      "data-morning-more": "needs",
+      "aria-expanded": showAllNeeds ? "true" : "false",
+    }, showAllNeeds ? "Show fewer" : "Show " + hiddenCount + " more");
+  }
+
   function render() {
     var region = getRegion();
     if (!region) return;
@@ -314,11 +349,12 @@
       var act = ae.getAttribute("data-today-action");
       var emp = ae.getAttribute("data-today-empty");
       var key = ae.getAttribute("data-today-key");
-      if (act) focusSel = '[data-today-action="' + act + '"]' + (key != null ? '[data-today-key="' + key + '"]' : "");
+      if (ae.hasAttribute && ae.hasAttribute("data-morning-more")) focusSel = '[data-morning-more="needs"]';
+      else if (act) focusSel = '[data-today-action="' + act + '"]' + (key != null ? '[data-today-key="' + key + '"]' : "");
       else if (emp) focusSel = '[data-today-empty="' + emp + '"]';
     }
 
-    var model = api.getTodayQueue({ limit: MAX_ITEMS });
+    var model = needsModel(api);
     region.innerHTML = "";
 
     var head = el("div", { class: "today-head" }, [
@@ -329,7 +365,11 @@
     region.appendChild(head);
 
     var size = pipelineSize();
+    var state = "ready";
     if (model.empty) {
+      state = dataState === "loading" ? "loading"
+        : (dataState === "failed" && !size) ? "failed"
+        : "empty";
       if (dataState === "loading") {
         region.appendChild(statusCard("Loading your pipeline…", null));
       } else if (dataState === "failed" && !size) {
@@ -345,8 +385,9 @@
     } else {
       var byBand = {};
       var order = [];
-      for (var i = 0; i < model.items.length; i++) {
-        var it = model.items[i];
+      var shown = showAllNeeds ? model.items : model.items.slice(0, MAX_ITEMS);
+      for (var i = 0; i < shown.length; i++) {
+        var it = shown[i];
         if (!byBand[it.reason]) {
           byBand[it.reason] = [];
           order.push(it.reason);
@@ -356,7 +397,13 @@
       for (var b = 0; b < order.length; b++) {
         region.appendChild(bandSection(order[b], byBand[order[b]]));
       }
+      if (model.items.length > MAX_ITEMS) region.appendChild(moreButton(model.items.length));
     }
+    /* Section contract (W2 3.3): the count is every card this section owns,
+       not only the ones drawn, so a number elsewhere can point here. */
+    region.setAttribute("data-morning-section", "needs");
+    region.setAttribute("data-morning-state", state);
+    region.setAttribute("data-morning-count", String(model.items.length));
 
     bindRegion(region);
     if (focusSel) {
@@ -479,10 +526,11 @@
     }, 0);
   }
 
+  /* Searches the full needs list: a row past "Show more" is still actionable. */
   function findItem(key) {
     var api = data();
     if (!api) return null;
-    var model = api.getTodayQueue({ limit: MAX_ITEMS });
+    var model = needsModel(api);
     for (var i = 0; i < model.items.length; i++) {
       if (String(model.items[i].jobKey) === String(key)) return model.items[i];
     }
@@ -535,6 +583,13 @@
       if (empty) {
         e.preventDefault();
         runEmptyAction(empty.getAttribute("data-today-empty"));
+        return;
+      }
+      var more = t.closest('[data-morning-more="needs"]');
+      if (more) {
+        e.preventDefault();
+        showAllNeeds = !showAllNeeds;
+        render();
         return;
       }
       var preset = t.closest("[data-today-snooze]");

@@ -461,3 +461,204 @@ describe("BRIEF-MOVES · Let these go writes to the job it rendered, settled by 
     assert.match(d.window.localStorage.getItem("jb-brief-seen"), /"a":0/);
   });
 });
+
+/* ---------------------- W2-S2 · renderers read ownership ---------------------- */
+
+describe("W2-S2 · a fresh card's Pass and Start researching move the rendered job", () => {
+  function mountWithRefs(leads, rows) {
+    const d = mountDawn({ leads, jobs: rows });
+    d.window.JobBoredApp = {
+      sheetsWrite: { jobRefAt: (i) => (rows[i] ? { key: `link::${rows[i].link}`, job: rows[i] } : null) },
+    };
+    /* The VM follows the rows, as the real one does: a role whose status
+       moved on is no longer an untouched lead. */
+    d.window.JobBoredDawn.data.getDawnViewModel = () => ({
+      leads: leads.filter((l) => /^(new|researching)$/i.test(rows[Number(l.key)].status)),
+      freshTotal: leads.length,
+    });
+    emit(d, "jb:pipeline:rendered");
+    const moves = [];
+    d.document.addEventListener("jb:pipeline:move", (e) => moves.push(e.detail));
+    return { d, moves };
+  }
+
+  const rowsOf = () => [
+    { status: "New", title: "Role 0", company: "Acme", link: "https://x.test/0" },
+    { status: "Researching", title: "Role 1", company: "Acme", link: "https://x.test/1" },
+  ];
+
+  it("should send one stage move to Passed by the ref captured at render, then drop the card once it lands", () => {
+    const rows = rowsOf();
+    const { d, moves } = mountWithRefs([lead("0", { stage: "new" }), lead("1")], rows);
+    const pass = d.region.querySelector('[data-lead-action="pass"][data-key="0"]');
+    assert.ok(pass, "the fresh card offers Pass");
+    pass.focus();
+    d.fire(pass, "click");
+    d.flush();
+    assert.equal(moves.length, 1, "one intent, never a direct write");
+    assert.equal(moves[0].toStage, "passed");
+    assert.equal(moves[0].fromStage, "new");
+    assert.equal(moves[0].jobKey, "0");
+    assert.equal(moves[0].jobRef.key, "link::https://x.test/0", "the job ref taken when the card was drawn");
+
+    const card = d.region.querySelector('[data-lead-key="0"]');
+    assert.equal(card.getAttribute("aria-busy"), "true", "the card is busy while the write is in flight");
+    const busyPass = d.region.querySelector('[data-lead-action="pass"][data-key="0"]');
+    assert.ok(busyPass.disabled, "Pass cannot be pressed twice");
+    assert.equal(busyPass.textContent, "Saving…");
+    d.fire(busyPass, "click");
+    d.flush();
+    assert.equal(moves.length, 1, "a second click does nothing");
+
+    emit(d, "jb:write:succeeded", { kind: "pipeline:move", jobKey: "0", toStage: "passed" });
+    assert.equal(rows[0].status, "Passed", "the local row matches the Sheet");
+    assert.deepEqual(leadKeys(d), ["1"], "the passed role left the fresh section");
+  });
+
+  it("should give the buttons back with a reason when the move fails", () => {
+    const rows = rowsOf();
+    const { d } = mountWithRefs([lead("0", { stage: "new" })], rows);
+    d.fire(d.region.querySelector('[data-lead-action="pass"][data-key="0"]'), "click");
+    d.flush();
+    emit(d, "jb:write:failed", { kind: "pipeline:move", jobKey: "0", error: "boom" });
+    const pass = d.region.querySelector('[data-lead-action="pass"][data-key="0"]');
+    assert.equal(pass.disabled, false);
+    assert.match(d.region.textContent, /That did not save\. Nothing changed\./);
+    assert.equal(rows[0].status, "New");
+  });
+
+  it("should keep Start researching as a one-tap move for a New role only (safe default S-7)", () => {
+    const rows = rowsOf();
+    const { d, moves } = mountWithRefs([lead("0", { stage: "new" }), lead("1")], rows);
+    assert.equal(d.region.querySelector('[data-lead-action="start-research"][data-key="1"]'), null, "a Researching role is already being researched");
+    const start = d.region.querySelector('[data-lead-action="start-research"][data-key="0"]');
+    assert.ok(start, "a New role offers Start researching");
+    d.fire(start, "click");
+    d.flush();
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0].toStage, "researching");
+    assert.equal(moves[0].jobRef.key, "link::https://x.test/0");
+  });
+
+  it("should draw one solid primary per group: Open dossier, with Draft cover letter as its secondary", () => {
+    const d = mountDawn({ leads: [lead("1", { stage: "new" })] });
+    const group = d.region.querySelector(".brief-lead__actions-primary");
+    const primaries = group.querySelectorAll(".brief-btn--primary");
+    assert.equal(primaries.length, 1);
+    assert.equal(primaries[0].getAttribute("data-lead-action"), "open-dossier");
+    const draft = group.querySelector('[data-lead-action="draft-cover"]');
+    assert.ok(draft.classList.contains("brief-btn"));
+    assert.equal(draft.classList.contains("brief-btn--primary"), false, "Draft cover letter is secondary");
+  });
+});
+
+describe("W2-S2 · the Brief's sections name themselves and count what they own", () => {
+  it("should tag the fresh section and its cards, and link to every fresh role past the carousel", () => {
+    const d = mountDawn({ leads: [lead("1"), lead("2")] });
+    d.window.JobBoredDawn.data.getDawnViewModel = () => ({ leads: [lead("1"), lead("2")], freshTotal: 9 });
+    const shown = [];
+    d.window.JobBoredFlowing = { views: { show: (v) => shown.push(v) } };
+    emit(d, "jb:pipeline:rendered");
+    const section = d.region.querySelector('[data-morning-section="fresh"]');
+    assert.ok(section && section.classList.contains("brief-leads-section"));
+    assert.equal(section.getAttribute("data-morning-state"), "ready");
+    assert.equal(section.getAttribute("data-morning-count"), "9");
+    const cards = d.region.querySelectorAll('[data-morning-card][data-morning-owner="fresh"]');
+    assert.deepEqual(cards.map((c) => c.getAttribute("data-morning-role")), ["1", "2"]);
+    const seeAll = d.region.querySelector('[data-morning-more="fresh"]');
+    assert.equal(seeAll.textContent, "See all 9 in Leads");
+    seeAll.focus();
+    d.fire(seeAll, "click");
+    assert.deepEqual(shown, ["leads"]);
+  });
+
+  it("should not offer See all when the carousel already holds every fresh role", () => {
+    const d = mountDawn({ leads: [lead("1")] });
+    assert.equal(d.region.querySelector('[data-morning-more="fresh"]'), null);
+  });
+
+  it("should tag the let-go card, its rows and the week card", () => {
+    const d = mountDawn({ letGo: { items: [{ key: "4", index: 4, title: "Ops", company: "Acme", days: 41, detail: "Applied 41 days ago · no reply" }], total: 3, thresholdDays: 30 } });
+    d.window.JobBoredDawn.data.getDawnViewModel = () => ({
+      leads: [],
+      letGo: { items: [{ key: "4", index: 4, title: "Ops", company: "Acme", days: 41, detail: "x" }], total: 3, thresholdDays: 30 },
+      momentum: { items: [{ key: "applied", label: "Applications sent", done: 1, goal: 5 }], message: "" },
+    });
+    emit(d, "jb:pipeline:rendered");
+    const letgo = d.region.querySelector('[data-morning-section="letgo"]');
+    assert.equal(letgo.getAttribute("data-morning-count"), "3");
+    assert.equal(letgo.getAttribute("data-morning-state"), "ready");
+    const row = d.region.querySelector('[data-morning-owner="letgo"]');
+    assert.equal(row.getAttribute("data-morning-role"), "4");
+    const week = d.region.querySelector('[data-morning-section="week"]');
+    assert.ok(week && week.classList.contains("brief-momentum-card"));
+    assert.equal(week.hasAttribute("data-morning-count"), false, "the week owns no roles");
+  });
+});
+
+describe("W2-S2 · Today's Show more keeps focus across the re-render", () => {
+  it("should expand in place and leave focus on the same control", () => {
+    const items = Array.from({ length: 9 }, (_, i) => ({
+      jobKey: i, title: `Role ${i}`, company: `Co ${i}`, stage: "applied", stageLabel: "Applied", reason: "stale",
+      headline: "Quiet", detail: "No reply", action: { id: "log-follow-up", label: "Log follow-up" }, more: [],
+    }));
+    const t = mountToday();
+    t.window.JobBoredToday.data.getOwnership = () => ({ needs: { items, counts: { stale: 9 } } });
+    emit(t, "jb:pipeline:rendered");
+    assert.equal(t.region.querySelectorAll("[data-today-key][data-morning-card]").length, 7);
+    const more = t.region.querySelector('[data-morning-more="needs"]');
+    more.focus();
+    t.fire(more, "click");
+    t.flush();
+    const after = t.region.querySelector('[data-morning-more="needs"]');
+    assert.ok(after !== more, "the re-render replaced the node");
+    assert.ok(t.document.activeElement === after, "focus is on the new Show fewer");
+    assert.equal(after.getAttribute("aria-expanded"), "true");
+    assert.equal(t.region.querySelectorAll("[data-today-key][data-morning-card]").length, 9);
+  });
+});
+
+describe("W2-S2 · no role is drawn in both regions (real data engines)", () => {
+  it("should give every role key at most one card across Today and the Brief", () => {
+    const env = createBoardEnv({ bodyClass: "jb-v2", html: '<section data-region="today"></section><section data-region="dawn"></section>' });
+    const w = env.window;
+    const day = 86400000;
+    // The fake window runs on its own fixed clock; dates are relative to it.
+    const ago = (n) => {
+      const d = new w.Date(w.Date.now() - n * day);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    };
+    const rows = [];
+    // Eight owed replies, the last one on a New role: it used to fall past
+    // Today's 7-item slice and show again in the carousel.
+    for (let i = 0; i < 7; i += 1) {
+      rows.push({ status: "Applied", title: `Owed ${i}`, company: `O${i}`, link: `https://x.test/o${i}`, appliedDate: ago(20), responseFlag: "Yes", lastHeardFrom: ago(10 - i) });
+    }
+    rows.push({ status: "New", title: "Eighth", company: "E", link: "https://x.test/e", responseFlag: "Yes", lastHeardFrom: ago(1), fitScore: 10, dateFoundRaw: ago(1) });
+    for (let i = 0; i < 9; i += 1) {
+      rows.push({ status: "Applied", title: `Quiet ${i}`, company: `Q${i}`, link: `https://x.test/q${i}`, appliedDate: ago(12 + i) });
+    }
+    rows.push({ status: "New", title: "Fresh", company: "F", link: "https://x.test/f", fitScore: 8, dateFoundRaw: ago(1) });
+    rows.push({ status: "Applied", title: "Cold", company: "C", link: "https://x.test/c", appliedDate: ago(60) });
+    w.JobBored = { getPipelineJobs: () => rows };
+    vm.runInNewContext(read("dawn-data.js"), w, { filename: "dawn-data.js" });
+    vm.runInNewContext(read("today-data.js"), w, { filename: "today-data.js" });
+    vm.runInNewContext(todayJs, w, { filename: "today.js" });
+    vm.runInNewContext(dawnJs, w, { filename: "dawn.js" });
+    env.flush();
+    emit(env, "jb:pipeline:rendered");
+
+    const today = env.document.querySelector('[data-region="today"]');
+    today.querySelector('[data-morning-more="needs"]').click();
+    env.flush();
+    const roles = env.document.querySelectorAll("[data-morning-card]").map((n) => n.getAttribute("data-morning-role"));
+    const dupes = roles.filter((k, i) => k && roles.indexOf(k) !== i);
+    assert.deepEqual(dupes, [], "no data-morning-role value occurs twice");
+    assert.equal(today.querySelectorAll('[data-morning-owner="needs"]').length, 17, "all 17 needs rows are reachable from the home page");
+    assert.equal(today.getAttribute("data-morning-count"), "17");
+    const owners = Object.fromEntries(env.document.querySelectorAll("[data-morning-card]").map((n) => [n.getAttribute("data-morning-role"), n.getAttribute("data-morning-owner")]));
+    assert.equal(owners["7"], "needs", "the New role with a reply is Today's");
+    assert.equal(owners["17"], "fresh");
+    assert.equal(owners["18"], "letgo");
+  });
+});

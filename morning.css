@@ -22,3 +22,21 @@ body.jb-v2 .page-nav__pill[data-nav-rank="primary"] + .page-nav__pill--secondary
     margin-inline-start: 0;
   }
 }
+
+/* ---- "Show more" and "See all in Leads" (W2-S2) ----
+   A capped list ends in one quiet full-width control, at least 44px tall
+   so it is an easy tap on a phone. Look comes from the .jb-btn kit. */
+body.jb-v2 [data-region="today"] .morning-more,
+body.jb-v2 [data-region="dawn"] .morning-more {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  margin-block-start: var(--jb-space-3);
+}
+
+/* A fresh card's Pass or Start researching that did not save says so under
+   its buttons; the buttons come back. */
+body.jb-v2 [data-region="dawn"] .brief-lead__status {
+  margin-block-start: var(--jb-space-2);
+}
