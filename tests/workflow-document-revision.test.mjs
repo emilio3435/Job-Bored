@@ -344,8 +344,8 @@ test("B34 (r4): a retried revision keeps its binding", async () => {
 
 });
 
-/* A one-page PDF with Helvetica text at fixed baselines; Poppler reads it
-   the way it reads the printed documents. */
+/* A one-page PDF with Helvetica text at fixed baselines; the fact check's
+   PDF reader reads it the way it reads the printed documents. */
 function tinyPdf(lines) {
   const text = lines.map(([x, y, words]) => `BT /F1 11 Tf ${x} ${y} Td (${words}) Tj ET`).join("\n");
   const objects = [
@@ -376,6 +376,7 @@ test("B41/B43 (s3 r2): PDF text keeps every printed hyphen where it was printed,
 test("B49-B53: PDFs keep every line, so a number anywhere must be approved text", async () => {
   const { extractWorkflowArtifact, textTokens } = await import("../server/workflow-office-audit.mjs");
   const read = async (lines) => textTokens((await extractWorkflowArtifact(tinyPdf(lines), "pdf")).lines.join(" ")).join(" ");
-  // Body numbers low on the page, a footer-like "1", "1 of 2" and a header "Page 1 of 3" are all kept.
-  assert.equal(await read([[72, 700, "Regions"], [72, 46, "2"], [72, 40, "23"], [72, 34, "1 of 2"], [560, 20, "1"], [560, 770, "Page 1 of 3"]]), "page 1 of 3 regions 2 23 1 of 2 1");
+  // Body numbers low on the page, a footer-like "1", "1 of 2" and a header "Page 1 of 3" are all kept,
+  // in the order the page paints them (the header is painted last here).
+  assert.equal(await read([[72, 700, "Regions"], [72, 46, "2"], [72, 40, "23"], [72, 34, "1 of 2"], [560, 20, "1"], [560, 770, "Page 1 of 3"]]), "regions 2 23 1 of 2 1 page 1 of 3");
 });

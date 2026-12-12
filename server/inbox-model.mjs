@@ -23,6 +23,17 @@ const WORKABLE_STAGES = new Set(["New", "Researching"]);
 /** @param {string} code @param {string} message @param {NonNullable<ServerItem["problem"]>["step"]} step */
 const problem = (code, message, step) => ({ code, message, step });
 
+/**
+ * What a failed fact check says. When every problem is a reader missing from this computer, nothing was read, so
+ * the owner is told what to install; any other problem is wording the check could not back up.
+ * @param {{ issues?: unknown[] } | null | undefined} audit
+ */
+export function auditFailureMessage(audit) {
+  const issues = /** @type {{ code?: unknown, message?: unknown }[]} */ (Array.isArray(audit?.issues) ? audit.issues : []);
+  const missing = issues.length > 0 && issues.every((issue) => issue?.code === "reader_missing") ? issues[0] : null;
+  return missing && typeof missing.message === "string" && missing.message ? missing.message : "The fact check found wording it could not back up.";
+}
+
 /** @param {StoredRole} role */
 function fitOf(role) {
   const dossier = role.dossier;
@@ -58,7 +69,7 @@ function problemOf(role, { intact, evidenceVersion }) {
   const audit = role.applying && role.applying.status !== "superseded" ? role.applying.audit : null;
   if (!audit) return problem("checks_missing", "These documents have not been checked yet. Open the role to prepare the application.", "check");
   if (audit.status !== "verified" || !Number.isInteger(audit.ownerWording)) {
-    return problem("audit_not_passed", "The fact check found wording it could not back up.", "check");
+    return problem("audit_not_passed", auditFailureMessage(audit), "check");
   }
   return null;
 }

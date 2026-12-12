@@ -111,6 +111,15 @@ test("failed: audit not verified, or no checks yet", () => {
   const audit = one(role({ applying: { status: "blocked", form: { status: "verified" }, audit: { status: "needs-evidence", ownerWording: 0 }, handoff: { ...handoff, status: "blocked" }, approval: null } }));
   assert.equal(audit.state, "failed");
   assert.equal(audit.problem.code, "audit_not_passed");
+  assert.equal(audit.problem.message, "The fact check found wording it could not back up.");
+  // Wave 9 C2: a computer without a reader read nothing, which is not a wording failure; still failed.
+  const unread = { code: "reader_missing", message: "This computer is missing Python 3, which the fact check uses to read Word files, so the Word files were not checked. Install Python 3, then check the documents again." };
+  const noReader = one(role({ applying: { status: "blocked", form: { status: "verified" }, audit: { status: "needs-evidence", ownerWording: 0, issues: [unread, { ...unread }] }, handoff: { ...handoff, status: "blocked" }, approval: null } }));
+  assert.equal(noReader.state, "failed");
+  assert.equal(noReader.problem.code, "audit_not_passed");
+  assert.equal(noReader.problem.message, unread.message);
+  const mixed = one(role({ applying: { status: "blocked", form: { status: "verified" }, audit: { status: "conflicts-with-source", ownerWording: 0, issues: [unread, { code: "unmapped_rendered_text", message: "x" }] }, handoff: { ...handoff, status: "blocked" }, approval: null } }));
+  assert.equal(mixed.problem.message, "The fact check found wording it could not back up.", "any wording problem is still reported as one");
   const legacy = one(role({ applying: { status: "ready-for-review", form: { status: "verified" }, audit: { status: "verified" }, handoff, approval: null } }));
   assert.equal(legacy.state, "failed", "an audit without owner wording cannot back an approval");
   const unchecked = one(role({ applying: null }));
