@@ -578,6 +578,9 @@
 
   function onRunUpdate(runState) {
     if (!firstResultsArmed) return;
+    // Run privacy: only the run's owner, on its Sheet, sees its counts.
+    const rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
+    if (!rt || typeof rt.canPresentRun !== "function" || !rt.canPresentRun(runState)) return;
     const written = Number(runState && runState.leadsWritten) || 0;
     const updated = Number(runState && runState.leadsUpdated) || 0;
     const count = written + updated;
