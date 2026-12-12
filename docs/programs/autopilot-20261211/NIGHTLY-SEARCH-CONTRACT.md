@@ -156,3 +156,15 @@ Reported by the discovery session; this program's proof branch re-runs against i
   many of each.
 - The supervisor checks the worker's launch proof (`proofKey.worker`), so a worker left by an earlier launch that still holds this
   launch's token can be attached as this app's own; a worker that cannot prove it stays "not this app's" for the nightly path.
+
+### r5.1 (2026-12-12): the worker's launch proof has its own label
+
+A security review found that the API and the worker answering the same proof (same key, same label) makes each an oracle for the
+other: a foreign local process on one port can relay the app's challenge to the real service on the other port and be accepted,
+and an accepted worker receives the Google access token.
+
+- The worker answers `launchProof = HMAC-SHA256(JOBBORED_AUTOPILOT_TOKEN, "jobbored-worker-launch-proof:" + nonce)`, base64url.
+  The API keeps `"jobbored-launch-proof:"`. Nothing else changes.
+- The app checks an attached worker only with the worker label, and the API only with the API label. A worker that answers with the
+  API label (as `a2ae775e` does) is not accepted. Asked of the discovery session; until its branch changes, an attached worker is
+  never treated as this app's own.
