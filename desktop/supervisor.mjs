@@ -24,7 +24,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { classifyHolder, isHealthyBody, readBuildFingerprint, reportedVersion } from "./identity.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, LAUNCH_PROOF_LABEL, LAUNCH_PROOF_LABEL_WORKER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
 import { runFile } from "./run-file.mjs";
 
 export { isHealthyBody };
@@ -53,9 +53,10 @@ export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker:
 /**
  * `own` is true only for this build's server: our running child, or an
  * attached server that echoed this build's fingerprint (and proved this
- * launch's secret when one is asked). An attached worker is never own: it
- * cannot prove which launch started it, and the nightly search hands it a
- * Google access token (WAVE7 item 7). Callers that act on a service (the
+ * launch's secret when one is asked). An attached worker is own only when it
+ * answered the launch challenge with this launch's token: the nightly search
+ * hands it a Google access token (WAVE7 item 7, NIGHTLY-SEARCH-CONTRACT r5);
+ * one that cannot answer stays not own. Callers that act on a service (the
  * nightly timer) check it rather than `state`.
  * @typedef {{ state: ServiceState, detail: string, port: number, pid: number | null, restarts: number, own: boolean, conflict?: ServiceConflict }} ServiceSnapshot
  */
@@ -270,8 +271,18 @@ export function createSupervisor({
   const proofKey = /** @type {Record<ServiceName, string>} */ ({
     dashboard: launchKey || "",
     api: autopilotToken || "",
-    // The discovery worker cannot answer a challenge yet (another session's code).
-    worker: "",
+    /* The worker holds the same per-launch token as the API (NIGHTLY-SEARCH-CONTRACT r5) and proves it under
+       its own label (proofLabel below). Its proof decides
+       only `own` for an attached worker: a worker build that cannot answer is still attached by fingerprint,
+       exactly as before, and a child this launch spawned is ours whatever it answers. */
+    worker: autopilotToken || "",
+  });
+  /* Domain separation: the worker and the API hold the same token, so each proves under its own label and
+     neither's answer is accepted for the other (no relaying a challenge to the other port). */
+  const proofLabel = /** @type {Record<ServiceName, string>} */ ({
+    dashboard: LAUNCH_PROOF_LABEL,
+    api: LAUNCH_PROOF_LABEL,
+    worker: LAUNCH_PROOF_LABEL_WORKER,
   });
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
@@ -395,10 +406,12 @@ export function createSupervisor({
       } catch {
         body = null;
       }
-      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof) };
-      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild, proof), body };
+      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof, proofLabel[/** @type {ServiceName} */ (s.name)]) };
+      // The worker's proof is not a condition of attaching (older worker builds cannot answer); see attach().
+      const asked = s.name === "worker" ? { required: false, ok: false } : proof;
+      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild, asked), body, proven: proof.ok };
     } catch {
-      return { kind: /** @type {const} */ ("none"), body: null };
+      return { kind: /** @type {const} */ ("none"), body: null, proven: false };
     }
   }
 
@@ -412,17 +425,19 @@ export function createSupervisor({
   }
 
   /**
-   * Only ever called for a holder that classified as "own". The worker cannot
-   * answer a launch challenge, so a same-build worker may be an earlier
-   * launch's leftover: it is attached (never double-spawned, never signalled)
-   * but not own, and the nightly search is not sent to it (WAVE7 item 7).
-   * @param {Service} s
+   * Only ever called for a holder that classified as "own". A same-build
+   * worker may be an earlier launch's leftover: it is attached (never
+   * double-spawned, never signalled) and is own only when it proved this
+   * launch's token on the challenge (`proven`). A worker that answers wrongly,
+   * or a build that cannot answer at all, stays not own, and the nightly
+   * search is not sent to it (WAVE7 item 7, NIGHTLY-SEARCH-CONTRACT r5).
+   * @param {Service} s @param {boolean} [proven]
    */
-  async function attach(s) {
+  async function attach(s, proven = false) {
     const [owner] = await owners(s);
     s.attachedPid = owner?.pid ?? null;
     const where = owner ? `${tildify(owner.cwd) || owner.command} (pid ${owner.pid})` : "this JobBored";
-    setState(s, "attached", `Running from ${where}`, s.name !== "worker");
+    setState(s, "attached", `Running from ${where}`, s.name !== "worker" || proven);
   }
 
   /**
@@ -465,14 +480,14 @@ export function createSupervisor({
     if (stopping) return;
     if (s.child) return;
     let seen = await probe(s);
-    if (seen.kind === "own") return attach(s);
+    if (seen.kind === "own") return attach(s, seen.proven);
     if (seen.kind !== "none") return conflict(s, await owners(s), "other-jobbored", seen.body);
     let found = await owners(s);
     if (found.length) {
       // A JobBored may still be booting on it: look once more.
       await sleep(timing.attachRetryMs);
       seen = await probe(s);
-      if (seen.kind === "own") return attach(s);
+      if (seen.kind === "own") return attach(s, seen.proven);
       found = await owners(s);
       if (seen.kind !== "none") return conflict(s, found, "other-jobbored", seen.body);
       if (found.length) return conflict(s, found, "other-app");
@@ -569,7 +584,7 @@ export function createSupervisor({
     // A signal we did not send usually means the dashboard's full-boot is
     // replacing the worker: give a replacement a moment to come up.
     /** @type {Awaited<ReturnType<typeof probe>>} */
-    let seen = { kind: "none", body: null };
+    let seen = { kind: "none", body: null, proven: false };
     const graceUntil = Date.now() + (signal ? timing.replacementGraceMs : 0);
     do {
       seen = await probe(s);
@@ -586,7 +601,7 @@ export function createSupervisor({
       foreignOwner: found.length > 0 || otherJobBored,
       budgetLeft: budgetLeft(s),
     });
-    if (action === "attach") return attach(s);
+    if (action === "attach") return attach(s, seen.proven);
     if (action === "conflict") return conflict(s, found, otherJobBored ? "other-jobbored" : "other-app", seen.body);
     if (action === "give_up") {
       setState(s, "failed", `stopped after ${s.restarts} restarts (last: ${why}); use Restart services`);

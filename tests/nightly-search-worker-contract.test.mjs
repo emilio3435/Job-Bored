@@ -17,7 +17,7 @@
    ends it). The Google token is a sample; nothing reaches Google, a Sheet or a model. */
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -44,6 +44,16 @@ const WRITTEN = [
   { title: "Growth Analyst", company: "Northwind Studio", link: "https://example.invalid/jobs/growth", location: "Remote",
     source: "Nightly search", salary: "", fitScore: 9, status: "New", dateFound: NIGHT, summary: "" },
 ];
+
+/** Nights whose append answer was lost and a re-read found the row (r5 `uncertainRows`). */
+const UNCERTAIN_NIGHTS = new Set(["2026-12-17"]);
+/** A row from an append whose answer was lost, found in the Sheet by the re-read; one more listed in both lists. */
+const UNCERTAIN = [
+  { ...WRITTEN[0], title: "Ops Analyst", link: "https://example.invalid/jobs/ops", fitScore: 7 },
+  { ...WRITTEN[0], link: "https://example.invalid/jobs/growth/?utm_source=nightly" },
+];
+/** A tunnel host the worker lists (allowedHosts): the nightly route still refuses it (r5). */
+const TUNNEL_HOST = "jobbored-tunnel.example.test";
 
 /** The variable that names the worker's ports for this run, e.g. `19910,19911` (WAVE7 item 8). */
 const WORKER_PORTS_VAR = "JOBBORED_TEST_WORKER_PORTS";
@@ -113,18 +123,22 @@ async function strictWorker(stateDir, logs, dispatched) {
     runMode: "local", webhookSecret: SECRET, readAutopilotToken: () => APP_TOKEN,
     runStatusStore: store,
     /* The search: the real webhook strips the Google token before it records the run, then writes the Sheet
-       with it. Here the run is recorded the same way and ends at once, listing the rows it wrote. */
-    handleDiscovery: async (/** @type {any} */ request) => {
+       with it. Here the run is recorded the same way and ends at once, listing the rows it wrote. Since r5 the
+       nightly handler passes the run's identity in process (`trusted`: the server-only `nightly_` id and the
+       nightly marker), never in the body; an older worker named the night in `idempotencyKey`. */
+    handleDiscovery: async (/** @type {any} */ request, /** @type {any} */ trusted) => {
       const body = JSON.parse(request.bodyText);
       dispatched.push(body);
-      const night = String(body.idempotencyKey).replace(/^nightly:/, "");
-      const runId = nightlyRunId(body.sheetId, night);
+      const night = trusted?.nightly?.night ?? String(body.idempotencyKey).replace(/^nightly:/, "");
+      const runId = trusted?.runId ?? nightlyRunId(body.sheetId, night);
       const at = new Date().toISOString();
       const accepted = buildAcceptedRunStatus({
         runId, trigger: "scheduled",
         request: { sheetId: body.sheetId, variationKey: body.variationKey, requestedAt: body.requestedAt }, acceptedAt: at,
+        ...(trusted?.nightly ? { nightly: trusted.nightly } : {}),
       });
       const ended = { ...accepted, terminal: true, startedAt: at, completedAt: at, updatedAt: at, appendedRows: WRITTEN,
+        ...(UNCERTAIN_NIGHTS.has(night) ? { uncertainRows: UNCERTAIN } : {}),
         runStats: { schemaVersion: 1, funnel: { candidates: 2 } } };
       store.put({ ...accepted, status: "running", startedAt: at, updatedAt: at });
       /* The real webhook answers at once and searches in the background. */
@@ -141,7 +155,7 @@ async function strictWorker(stateDir, logs, dispatched) {
   });
   const reply = async () => ({ status: 200, body: JSON.stringify({ ok: true }) });
   const listener = createWorkerRequestListener({
-    runtimeConfig: { runMode: "local", allowedOrigins: ["http://127.0.0.1:8080"], allowedHosts: [], webhookSecret: SECRET },
+    runtimeConfig: { runMode: "local", allowedOrigins: ["http://127.0.0.1:8080"], allowedHosts: [TUNNEL_HOST], webhookSecret: SECRET },
     runStatusStore: store,
     buildHealthPayload: async () => ({ ok: true }),
     handlers: { discovery: reply, discoveryProfile: reply, pipelineUpdate: reply, ingestUrl: reply, cleanupExpired: reply },
@@ -226,6 +240,26 @@ async function postRuns(/** @type {number} */ port, /** @type {Record<string, st
   return { status: res.status, body: text ? JSON.parse(text) : null };
 }
 
+/**
+ * A request with a chosen Host header (fetch cannot set one), as a tunnel or a page on another name would send it.
+ * @param {number} port @param {string} method @param {string} path @param {Record<string, string>} headers @param {any} [body]
+ * @returns {Promise<{ status: number, body: any }>}
+ */
+function rawRequest(port, method, path, headers, body) {
+  return new Promise((done, fail) => {
+    const text = body === undefined ? "" : JSON.stringify(body);
+    const req = httpRequest({ host: "127.0.0.1", port, method, path,
+      headers: { ...(text ? { "content-type": "application/json", "content-length": String(Buffer.byteLength(text)) } : {}), ...headers } }, (res) => {
+      let out = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => (out += chunk));
+      res.on("end", () => done({ status: res.statusCode ?? 0, body: out ? JSON.parse(out) : null }));
+    });
+    req.on("error", fail);
+    req.end(text);
+  });
+}
+
 const contractBody = (/** @type {Record<string, unknown>} */ over = {}) =>
   ({ trigger: "nightly", night: NIGHT, sheetId: SHEET, maxLeads: 30, googleAccessToken: GOOGLE, ...over });
 
@@ -306,6 +340,16 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
     assert.equal(fromPage.status, 403, origin);
     assert.equal(fromPage.body.code, "origin_not_allowed", origin);
   }
+  /* r5: a tunnel or unlisted Host is refused on the nightly route even when the worker lists it as a tunnel:
+     with an Origin as origin_not_allowed (the Origin is checked first), without one as loopback_only. */
+  for (const host of [TUNNEL_HOST, "unlisted.example.test"]) {
+    const withOrigin = await rawRequest(port2, "POST", "/runs", { host, origin: `https://${host}`, [TOKEN_HEADER]: APP_TOKEN }, contractBody({ night: otherNight }));
+    assert.equal(withOrigin.status, 403, `${host} with an Origin`);
+    assert.equal(withOrigin.body.code, "origin_not_allowed", `${host} with an Origin`);
+    const noOrigin = await rawRequest(port2, "POST", "/runs", { host, [TOKEN_HEADER]: APP_TOKEN }, contractBody({ night: otherNight }));
+    assert.equal(noOrigin.status, 403, `${host} without an Origin`);
+    assert.equal(noOrigin.body.code, "loopback_only", `${host} without an Origin`);
+  }
   const noGoogle = await postRuns(port2, { [TOKEN_HEADER]: APP_TOKEN }, contractBody({ night: otherNight, googleAccessToken: undefined }));
   assert.equal(noGoogle.status, 409);
   assert.equal(noGoogle.body.code, "google_access_missing");
@@ -326,7 +370,32 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
   assert.equal(wednesday.seen.claims[0].search,
     "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 1 role to your Sheet before it stopped; JobBored is preparing it tonight.");
 
-  // 5. No credential in any log line (the app's and the worker's) or run record (on disk and as served).
+  // 5. r5 uncertainRows: rows from an append whose answer was lost, found by a re-read, go to the API with the
+  //    written rows, each role once by the append route's identity, before the prepare run.
+  const thursday = appTimer(port2, logs, () => new Date(2026, 11, 17, 3, 0));
+  await thursday.timer.checkNow("r5 uncertain");
+  const uncertainRead = thursday.seen.workerReads.at(-1);
+  assert.equal(uncertainRead.state, "done");
+  assert.deepEqual(uncertainRead.uncertainRows, UNCERTAIN, "the run lists the rows found after an unconfirmed save (r5)");
+  assert.deepEqual(thursday.seen.appended, [{ sheetId: SHEET, rows: [...WRITTEN, UNCERTAIN[0]] }], "one request; the row in both lists once");
+  assert.deepEqual(thursday.seen.order, ["append", "claim"]);
+  assert.equal(thursday.seen.claims[0].search,
+    "Nightly search looked at 2 roles and added 1 new one to your Sheet. 1 more role was found already in your Sheet after a save JobBored could not confirm.");
+
+  // 6. r5: the contract fields and the rows go only to the app itself (direct loopback, app token).
+  const asApp = await rawRequest(port2, "GET", `/runs/${encodeURIComponent(answer.body.runId)}`, { [TOKEN_HEADER]: APP_TOKEN });
+  assert.equal(asApp.body.state, "done");
+  assert.deepEqual(asApp.body.writtenRows, WRITTEN);
+  for (const [label, headers] of /** @type {Array<[string, Record<string, string>]>} */ ([
+    ["no app token", {}], ["a wrong app token", { [TOKEN_HEADER]: "not-the-app" }],
+    ["a page Origin", { [TOKEN_HEADER]: APP_TOKEN, origin: "http://127.0.0.1:8080" }],
+  ])) {
+    const other = await rawRequest(port2, "GET", `/runs/${encodeURIComponent(answer.body.runId)}`, headers);
+    assert.equal(other.body?.writtenRows, undefined, `${label}: no rows`);
+    assert.equal(other.body?.kind, undefined, `${label}: no contract fields`);
+  }
+
+  // 7. No credential in any log line (the app's and the worker's) or run record (on disk and as served).
   const served = await (await fetch(`http://127.0.0.1:${port2}/runs/${encodeURIComponent(answer.body.runId)}`)).text();
   const records = allText(stateDir);
   assert.ok(records.includes(answer.body.runId) || records.length > 0, "the run record is on disk");
@@ -334,7 +403,8 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
     for (const line of logs) assert.ok(!line.includes(secret), `no credential in the log: ${line}`);
     assert.ok(!records.includes(secret), "no credential in the run record on disk");
     assert.ok(!served.includes(secret), "no credential in the run as served");
-    assert.ok(!JSON.stringify([...app.seen.claims, ...relaunched.seen.claims, ...wednesday.seen.claims, ...app.seen.appended]).includes(secret),
+    assert.ok(!JSON.stringify([...app.seen.claims, ...relaunched.seen.claims, ...wednesday.seen.claims, ...thursday.seen.claims,
+      ...app.seen.appended, ...thursday.seen.appended]).includes(secret),
       "no credential reaches this app's API");
   }
 });
