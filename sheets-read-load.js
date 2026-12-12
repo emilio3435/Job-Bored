@@ -848,9 +848,33 @@
     return "";
   }
 
+  /* Column AD "Summary" (docs/DISCOVERY-JOB-SUMMARY-SPEC.md) sits outside
+     the A–AC machinery: the discovery worker writes it only on append, and
+     only once AD1 reads "Summary". Read it on the same terms, by its header
+     and never by position alone, so a user's own column AD is never shown
+     as a job summary. */
+  const SUMMARY_COLUMN_INDEX = 29;
+  const SUMMARY_HEADER = "Summary";
+
+  function summaryColumnIndex(headerRow) {
+    if (!Array.isArray(headerRow)) return -1;
+    const label = headerRow[SUMMARY_COLUMN_INDEX];
+    if (typeof label !== "string") return -1;
+    return label.trim() === SUMMARY_HEADER ? SUMMARY_COLUMN_INDEX : -1;
+  }
+
+  function readSummaryCell(row, index) {
+    if (index < 0 || !row) return null;
+    const text = String(row[index] == null ? "" : row[index])
+      .replace(/\s+/g, " ")
+      .trim();
+    return text || null;
+  }
+
   function parsePipelineCSV(rows) {
     if (!rows || rows.length < 2) return [];
 
+    const summaryIndex = summaryColumnIndex(rows[0]);
     const dataRows = rows.slice(1);
     const results = [];
 
@@ -919,6 +943,7 @@
         favorite: row[21] === "★",
         dismissedAt: row[22] ? String(row[22]).trim() || null : null,
         _editLock: row[24] != null ? String(row[24]).trim() : "",
+        summary: readSummaryCell(row, summaryIndex),
       });
     }
 

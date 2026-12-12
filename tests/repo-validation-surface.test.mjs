@@ -129,9 +129,10 @@ describe("repo validation surface", () => {
       "npm run lint:js && npm run lint:skills && npm run lint:tokens",
     );
     assert.equal(pkg.scripts["lint:tokens"], "node tools/lint-tokens.mjs");
-    assert.match(pkg.scripts["typecheck:repo"], /node --check app\.js/);
-    assert.match(pkg.scripts["typecheck:repo"], /node --check scripts\/setup\.mjs/);
-    assert.match(pkg.scripts["typecheck:repo"], /node --check discovery-coach\.js/);
+    assert.match(pkg.scripts["typecheck:repo"], /scripts\/check-syntax-parallel\.mjs/);
+    assert.match(pkg.scripts["typecheck:repo"], /(?:^|\s)app\.js(?:\s|$)/);
+    assert.match(pkg.scripts["typecheck:repo"], /(?:^|\s)scripts\/setup\.mjs(?:\s|$)/);
+    assert.match(pkg.scripts["typecheck:repo"], /(?:^|\s)discovery-coach\.js(?:\s|$)/);
     assert.match(pkg.scripts["typecheck:repo"], /npm run typecheck:server/);
     assert.equal(
       pkg.scripts["typecheck:server"],

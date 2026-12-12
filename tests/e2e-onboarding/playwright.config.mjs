@@ -10,8 +10,8 @@ export default defineConfig({
   ),
   timeout: 90_000,
   expect: { timeout: 15_000 },
-  fullyParallel: false,
-  workers: 1,
+  fullyParallel: true,
+  workers: Number(process.env.PW_WORKERS) || (process.env.GITHUB_ACTIONS ? 2 : 4),
   reporter: [["list"]],
   use: {
     headless: true,

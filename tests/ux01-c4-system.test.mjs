@@ -65,7 +65,8 @@ describe("C4 · dead modules are gone (DS-09, DS-20, TR-20, TA-25, FD-24)", () =
   it("should drop the deleted modules from the typecheck:repo script", () => {
     const script = JSON.parse(read("package.json")).scripts["typecheck:repo"];
     for (const file of DEAD_FILES.filter((f) => f.endsWith(".js"))) {
-      assert.ok(!script.includes(`node --check ${file}`), `typecheck:repo still checks ${file}`);
+      const present = script.includes(`node --check ${file}`) || new RegExp(`(?:^|\\s)${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(script);
+      assert.ok(!present, `typecheck:repo still checks ${file}`);
     }
   });
 
