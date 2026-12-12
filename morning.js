@@ -49,6 +49,9 @@
   /* W1's run controls live in this node; it is moved, never rebuilt, so
      what inbox-controls.js drew survives every re-render. */
   var controlsSlot = null;
+  /* Bumped when the session ends: an answer from before then belongs to a
+     signed-out session and is dropped, never drawn or announced. */
+  var session = 0;
 
   function data() {
     return (root.JobBoredMorning && root.JobBoredMorning.data) || null;
@@ -535,7 +538,9 @@
     if (!p || typeof p.refresh !== "function" || retrying) return;
     retrying = true;
     scheduleRender();
+    var started = session;
     var done = function () {
+      if (started !== session) return;
       retrying = false;
       scheduleRender();
     };
@@ -575,7 +580,9 @@
     acts[id] = { phase: "saving", verb: verb, line: "", undo: null };
     if (lastUndo && lastUndo.id === id) lastUndo = null;
     render();
+    var started = session;
     var settle = function (result) {
+      if (started !== session) return;
       var r = result && typeof result === "object" ? result : { ok: false };
       var line = data().resultLineOf(verb, r);
       acts[id] = {
@@ -607,7 +614,9 @@
     if (onCard) acts[id] = { phase: "saving", verb: "undo", line: "", undo: null };
     else lastUndo.saving = true;
     render();
+    var started = session;
     var settle = function (result) {
+      if (started !== session) return;
       var r = result && typeof result === "object" ? result : { ok: false };
       var line = data().resultLineOf("undo", r);
       if (onCard) {
@@ -751,8 +760,28 @@
     bodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
 
+  /** Sign-out (auth-session.js): forget every answer, Undo and match this
+   *  page holds about the ended session's roles, and empty the region now
+   *  rather than at the next frame. W1's run controls keep their node. */
+  function clearPrivateState() {
+    session += 1;
+    acts = Object.create(null);
+    lastUndo = null;
+    lastModel = null;
+    showAllReady = false;
+    retrying = false;
+    matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
+    var region = getRegion();
+    if (region) {
+      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      region.innerHTML = "";
+    }
+    if (shouldRun()) scheduleRender();
+  }
+
   root.JobBoredMorning = root.JobBoredMorning || {};
   root.JobBoredMorning.version = 1;
+  root.JobBoredMorning.clearPrivateState = clearPrivateState;
   root.JobBoredMorning.readyKeys = readyKeys;
   root.JobBoredMorning.jumpTo = jumpTo;
   /** C-4: open cards per kind in Ready, read the same way readyKeys is, so

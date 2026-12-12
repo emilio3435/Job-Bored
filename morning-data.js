@@ -434,6 +434,9 @@
     var urgent = o.urgent || {};
     var rows = Array.isArray(o.rows) ? o.rows : [];
     (o.matches || []).forEach(function (m) {
+      /* With no rows held (signed out, or the Sheet not read yet) there is
+         no row an item could still be about; its title is not shown. */
+      if (m.key == null && !rows.length) return;
       var owned = m.key != null && byKey[m.key] === "ready";
       var it = m.item;
       /* Sol F16: the reason the row also needs the owner is drawn once, on
