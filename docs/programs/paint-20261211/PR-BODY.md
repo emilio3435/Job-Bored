@@ -41,7 +41,27 @@ All 30 surfaces at 1440 and 390, in both themes: `docs/programs/paint-20261211/c
 
 ## Verification
 
-FLOOR_PLACEHOLDER
+Final floor on the M1 Pro (pinned Playwright Chromium), code head `6ea46965`:
+
+| Check | Result |
+|---|---|
+| `npm run lint:repo` (eslint, skills, `lint:tokens`) | pass |
+| `npm run typecheck:repo` | pass |
+| `npm test` | 8,783 tests, 8,773 pass, 0 fail (3 skipped, 7 todo) |
+| `npm run test:contract:all` | pass |
+| `test:e2e-smoke` / `-journey` / `-onboarding` / `-visual` | 32 / 140 / 23 / 148 passed, with real screenshot comparison |
+| Screenshot baselines | 17 regenerated on the M1 (leads, Scribe), committed |
+| `gitleaks` over every lane range | no leaks |
+
+Same commands on the pre-repaint base (`aa10f055`): 32 / 140 / 148 / 23 browser tests passed; the unit suite had 2 failures that this branch no longer has.
+
+Review (Sol, read-only, two rounds):
+- Plan check before any lane started: FIX-THEN-PASS, 8 findings folded into the spec.
+- Round 1 on the integrated branch: 3 blockers, all in the new toys, none in the repaint. Round 2: **B1 fixed** (job details stayed on screen after sign-out in the milestone card; all toys now require a live session and clear on sign-out), **B2 fixed** (the card no longer claims a "first" interview it cannot know).
+- **Known issue, shipped by the owner's decision (B3):** the weekly recap card can undercount in US time zones, because date-only Sheet values are parsed as UTC and an entry on the first day of the window can be dropped. The milestone card's "N roles applied" sentence can also count a non-date cell such as "TBD". A follow-up fix is being added to this PR.
+- Round 1 also confirmed: the peer-owned files are untouched, the Pages build and CSP accept the new assets, job text is escaped everywhere it is inserted, and the new scripts make no Sheet writes or network calls.
+
+Two things found along the way that predate this branch and are owned elsewhere: the legacy Daily Brief feed keeps a signed-out role in hidden DOM, and `getBriefStats()` counts eight dates as "last 7 days". Both are queued on the morning-page program.
 
 ## Follow-ups (not in this PR)
 

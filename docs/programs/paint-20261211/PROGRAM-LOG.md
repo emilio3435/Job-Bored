@@ -25,3 +25,8 @@ rounds=0 handoffs=0 build_h=0 review_h=? runner_queue_h=0 owner_wait_h=~0.1 ci_h
 - 17:55 CT Sol diff review r1 on 04d13607: BLOCK blocking=3 ship-later=4 nit=1 (PAINT-B1 privacy: milestone card survives sign-out; B2 false 'first interview'; B3 recap totals). All accepted. Fix lane V launched. Ledger: B1 open, B2 open, B3 open.
 - 18:03 CT final floor on the M1 at 04d13607: lint, typecheck, contract exit 0; unit 8766 tests / 8756 pass / 0 fail; e2e smoke 32, journey 140, onboarding 23, visual 148 (17 baselines regenerated, committed).
 - 18:35 CT lane V DONE and merged: PAINT-B1, B2, B3 fixed with named tests; 4 ship-later items closed; V's M1 floor at d6c3808b green (unit 8783/8773/0 fail; e2e 32/140/23/148). Per-lane capture sets removed from the tree (before/ and integrated/ kept); the lane sets remain in branch history.
+- 18:45 CT strict floor on the M1 at 6ea46965 (no snapshot update): lint, typecheck, contract exit 0; unit 8783 / 8773 pass / 0 fail; e2e smoke 32, journey 140, onboarding 23, visual 148.
+- 18:50 CT Sol round 2 on 6ea72e6a: BLOCK blocking=1 ship-later=1. Ledger: PAINT-B1 fixed; PAINT-B2 fixed; PAINT-B3 open (new-from-fix: recap drops date-only entries on the first window day in US time zones). Two-round cap reached; decision card to Emilio.
+- 18:55 CT Emilio's decision: defer the recap fix to a later round, ship as is, start the follow-up in the PR right away. PAINT-B3 dispositioned (non-security; ships with the known issue listed in the PR; follow-up lane W on the PR branch).
+
+rounds=2 handoffs=12 build_h=~3.6 review_h=~0.6 runner_queue_h=~0.3 owner_wait_h=~0.2 ci_h=? merge_h=~0.6 deploy_h=0 findings raised=20 fixed=17 rejected=0 escaped_defects=0 rework_rounds=4 stalls=tooling:4,runner_queue:1
