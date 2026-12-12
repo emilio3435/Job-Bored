@@ -541,6 +541,9 @@ export function loadCutover(options = {}) {
   const acknowledged = [];
   const TERMINAL = ["completed", "empty", "partial", "failed"];
   win.JobBoredDiscovery.runTracker = {
+    // Run privacy: this test is about copy, so the viewer owns the run
+    // (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
     discoveryRunTracker: {
       getState: () => ({ ...trackerState }),
       isActive: () =>

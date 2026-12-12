@@ -561,6 +561,152 @@
     return parts.join("");
   }
 
+  /* ---- Run ownership (privacy gate) ----
+     A run's details are shown only to the account that started it, on the
+     Sheet it was sent to. The owner is stamped at dispatch; the viewer is
+     read live. Anything that cannot be matched stays private. */
+
+  function cleanId(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  // FNV-1a, twice with different seeds: a stable key for the signed-in
+  // account, so the raw email never lands in run storage.
+  function fnv1a(text, seed) {
+    let h = seed >>> 0;
+    for (let i = 0; i < text.length; i += 1) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    return h.toString(16).padStart(8, "0");
+  }
+
+  function runAccountKey(email) {
+    const normalized = cleanId(email).toLowerCase();
+    if (!normalized) return "";
+    return "acct-" + fnv1a(normalized, 2166136261) + fnv1a(normalized, 33554467);
+  }
+
+  /** Who is looking right now: signed in, which Sheet, which account. */
+  function readRunViewer() {
+    const g = typeof window !== "undefined" ? window : {};
+    const jb = g.JobBored || {};
+    const auth = (g.JobBoredApp && g.JobBoredApp.auth) || null;
+    let token = "";
+    let email = "";
+    let sheet = "";
+    try {
+      if (auth && typeof auth.getAccessToken === "function") token = auth.getAccessToken();
+      else if (typeof jb.getAccessToken === "function") token = jb.getAccessToken();
+    } catch (_) {
+      token = "";
+    }
+    try {
+      if (auth && typeof auth.getUserEmail === "function") email = auth.getUserEmail();
+    } catch (_) {
+      email = "";
+    }
+    try {
+      if (typeof jb.getSheetId === "function") sheet = jb.getSheetId();
+    } catch (_) {
+      sheet = "";
+    }
+    const signedIn = !!token;
+    return {
+      signedIn,
+      sheetId: signedIn ? cleanId(sheet) : "",
+      account: signedIn ? runAccountKey(email) : "",
+    };
+  }
+
+  function normalizeRunOwner(owner) {
+    const sheetId = cleanId(owner && owner.sheetId);
+    const account = cleanId(owner && owner.account);
+    return sheetId && account ? { sheetId, account } : { sheetId: "", account: "" };
+  }
+
+  /**
+   * The owner to stamp on a dispatch, read before the request goes out.
+   * sheetId, when given, is the exact Sheet the payload targets.
+   */
+  function captureRunOwner(sheetId) {
+    const viewer = readRunViewer();
+    if (!viewer.signedIn) return { sheetId: "", account: "" };
+    return normalizeRunOwner({
+      sheetId: cleanId(sheetId) || viewer.sheetId,
+      account: viewer.account,
+    });
+  }
+
+  /**
+   * The one privacy gate: may this run's details be shown here, now?
+   * True only when signed in, the run carries a dispatch stamp, the viewer's
+   * Sheet and account both match it, and the worker (when it reports a
+   * Sheet) agrees with the stamp.
+   */
+  function canPresentRun(run, viewer) {
+    if (!run || typeof run !== "object") return false;
+    const v = viewer || readRunViewer();
+    if (!v.signedIn || !v.sheetId || !v.account) return false;
+    const ownerSheetId = cleanId(run.ownerSheetId);
+    const ownerAccount = cleanId(run.ownerAccount);
+    if (!ownerSheetId || !ownerAccount) return false;
+    if (ownerSheetId !== v.sheetId || ownerAccount !== v.account) return false;
+    const reported = cleanId(run.sheetId);
+    if (reported && reported !== ownerSheetId) return false;
+    return true;
+  }
+
+  let lastViewerKey = null;
+  // What run surfaces last put in the shared live regions (jb-a11y.js), so a
+  // viewer change can blank it: the regions keep their last sentence.
+  const runAnnouncements = new Set();
+
+  function noteRunAnnouncement(text) {
+    const t = String(text || "").trim();
+    if (!t) return;
+    runAnnouncements.add(t);
+    if (runAnnouncements.size > 50) runAnnouncements.delete(runAnnouncements.values().next().value);
+  }
+
+  function clearRunAnnouncements() {
+    try {
+      if (typeof document !== "undefined" && document && typeof document.querySelectorAll === "function") {
+        for (const node of Array.from(document.querySelectorAll("[data-jb-a11y-live]") || [])) {
+          if (node && runAnnouncements.has(String(node.textContent || "").trim())) node.textContent = "";
+        }
+      }
+    } catch (_) {
+      /* best-effort */
+    }
+    runAnnouncements.clear();
+  }
+
+  /**
+   * Sheet switch, sign-in, sign-out or account change: tell every run
+   * surface to re-check the gate now, and blank what the live regions still
+   * hold about the run. Fires only when the viewer changed.
+   */
+  function noteRunViewerChanged() {
+    const v = readRunViewer();
+    const key = [v.signedIn ? "1" : "0", v.sheetId, v.account].join("|");
+    if (key === lastViewerKey) return false;
+    lastViewerKey = key;
+    clearRunAnnouncements();
+    try {
+      if (typeof document !== "undefined" && typeof CustomEvent === "function") {
+        document.dispatchEvent(
+          new CustomEvent("jobbored:run-viewer-changed", {
+            detail: { signedIn: v.signedIn },
+          }),
+        );
+      }
+    } catch (_) {
+      /* best-effort UI bridge */
+    }
+    return true;
+  }
+
   function dispatchDiscoveryRunTrackerEvent(state) {
     try {
       if (typeof document === "undefined") return;
@@ -652,6 +798,11 @@
           // request.sheetId, so a run is only ever shown on its own Sheet.
           writeResultReported: !!parsed.writeResultReported,
           sheetId: typeof parsed.sheetId === "string" ? parsed.sheetId : "",
+          // Who started the run: the Sheet it was sent to and a hash of the
+          // signed-in account, stamped at dispatch. A run without both is
+          // never presented (canPresentRun).
+          ownerSheetId: typeof parsed.ownerSheetId === "string" ? parsed.ownerSheetId : "",
+          ownerAccount: typeof parsed.ownerAccount === "string" ? parsed.ownerAccount : "",
           statusUnavailable: !!parsed.statusUnavailable,
           statusEndpointTerminal: !!parsed.statusEndpointTerminal,
           terminalAcknowledged: !!parsed.terminalAcknowledged,
@@ -765,6 +916,8 @@
         leadsUpdated: 0,
         writeResultReported: false,
         sheetId: "",
+        ownerSheetId: "",
+        ownerAccount: "",
         statusUnavailable: false,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -791,6 +944,9 @@
      * @param {string} [options.statusPath]  e.g. "/runs/run_abc123"
      * @param {number} [options.pollAfterMs] polling interval in ms (default 2000)
      * @param {string} [options.webhookUrl]  the webhook URL for status polling
+     * @param {{sheetId: string, account: string}} [options.owner] the Sheet
+     *   and account the dispatch was sent for, captured before the request
+     *   went out (captureRunOwner). Without it the run stays private.
      */
     beginTracking({
       runId,
@@ -802,7 +958,9 @@
       requestedAt = "",
       statusUnavailable = false,
       maxRunDurationMs = DEFAULT_MAX_RUN_DURATION_MS,
+      owner = null,
     }) {
+      const runOwner = normalizeRunOwner(owner);
       if (this._pollSession) this._pollSession.abortAll();
       const pollGeneration = this._pollSession
         ? this._pollSession.bumpGeneration()
@@ -830,6 +988,8 @@
         leadsUpdated: 0,
         writeResultReported: false,
         sheetId: "",
+        ownerSheetId: runOwner.sheetId,
+        ownerAccount: runOwner.account,
         statusUnavailable: !!statusUnavailable,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -852,8 +1012,22 @@
      * a Google token) so the next attempt re-sends it and the worker answers
      * with the original run instead of starting a second one.
      */
-    markDispatchUnconfirmed({ webhookUrl = "", trigger = "manual", variationKey = "", requestedAt = "" }) {
-      this.beginTracking({ runId: "", webhookUrl, trigger, variationKey, requestedAt, statusUnavailable: true });
+    markDispatchUnconfirmed({
+      webhookUrl = "",
+      trigger = "manual",
+      variationKey = "",
+      requestedAt = "",
+      owner = null,
+    }) {
+      this.beginTracking({
+        runId: "",
+        webhookUrl,
+        trigger,
+        variationKey,
+        requestedAt,
+        statusUnavailable: true,
+        owner,
+      });
       const requestedMs = Date.parse(this._state.requestedAt);
       if (Number.isFinite(requestedMs)) {
         this._state.initiatedAt = new Date(requestedMs).toISOString();
@@ -1260,5 +1434,11 @@
     deriveLiveRunView,
     renderLiveRunProgressHtml,
     formatRunDuration,
+    runAccountKey,
+    readRunViewer,
+    captureRunOwner,
+    canPresentRun,
+    noteRunViewerChanged,
+    noteRunAnnouncement,
   });
 })();

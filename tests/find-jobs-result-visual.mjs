@@ -27,6 +27,9 @@ import {
 const EVIDENCE = join(REPO_ROOT, "evidence", "find-jobs-result");
 const SHEET_A = "fixture-sheet-a";
 const SHEET_B = "fixture-sheet-b";
+const OWNER = "owner-a@example.test";
+const OTHER = "someone-b@example.test";
+const PRIVATE = "Sheet A private fixture detail";
 const CARD = '[data-jb-host="run-moment"] .jb-run-moment';
 
 function row(title, company, extra = {}) {
@@ -101,7 +104,6 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
       // A fresh tab once; a reload keeps the tab storage (run state, flags).
       if (!sessionStorage.getItem("__rmFixtureBooted")) {
         localStorage.removeItem("command_center_discovery_run_state");
-        localStorage.removeItem("jb-run-moment:owners");
         sessionStorage.clear();
         sessionStorage.setItem("__rmFixtureBooted", "1");
       }
@@ -112,10 +114,8 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
   }, theme);
   await page.goto(`${app.baseUrl}/?greenfield=1`, { waitUntil: "load" });
   await page.waitForFunction(() => !!(window.JobBoredApp && window.JobBoredApp.core && window.JobBoredApp.core.setPipelineData && window.JobBoredRunMoment));
-  await page.evaluate(({ rows, sheet }) => {
-    // The fixture's open Sheet (fictional). switchSheet() changes it.
-    window.__fixtureSheet = sheet;
-    window.JobBored.getSheetId = () => window.__fixtureSheet;
+  await signInFixture(page, { sheet: SHEET_A, email: OWNER });
+  await page.evaluate(({ rows }) => {
     const core = window.JobBoredApp.core;
     core.setPipelineData(rows);
     const render = window.JobBoredApp.pipelineRender;
@@ -125,17 +125,61 @@ async function boot({ width, theme = "paper", reducedMotion = "reduce" }) {
     document.body.classList.add("jb-authed");
     window.JobBoredFlowing.views.show("pipeline", { focus: false });
     window.JobBoredPipeline.scheduleRender();
-  }, { rows: BOARD, sheet: SHEET_A });
+  }, { rows: BOARD });
   await page.locator('[data-region="pipeline"] .pipe-sticker').first().waitFor({ timeout: 15_000 });
   return { page, fence };
+}
+
+/**
+ * The fixture's signed-in session (fictional): the account the auth module
+ * reports, and the open Sheet set through the app's own setSHEET_ID, so a
+ * change goes through the same hooks a real switch does.
+ */
+async function signInFixture(page, { sheet, email }) {
+  await page.evaluate(({ sheet, email }) => {
+    const auth = window.JobBoredApp.auth;
+    window.__fixtureToken = "fixture-token";
+    window.__fixtureEmail = email;
+    auth.getAccessToken = () => window.__fixtureToken;
+    auth.getUserEmail = () => window.__fixtureEmail;
+    window.JobBoredApp.core.host.setSHEET_ID(sheet);
+  }, { sheet, email });
+}
+
+/** An in-place Sheet switch, through the app's own setter. */
+async function switchSheet(page, sheet) {
+  await page.evaluate((sheet) => window.JobBoredApp.core.host.setSHEET_ID(sheet), sheet);
+}
+
+/** An account change (or sign-out with email: null), through updateAuthUI. */
+async function switchAccount(page, email) {
+  await page.evaluate((email) => {
+    window.__fixtureEmail = email;
+    if (!email) window.__fixtureToken = null;
+    window.JobBoredApp.auth.updateAuthUI();
+  }, email);
+}
+
+/** Everything a run could leave on the page: text, the button's label and title. */
+async function pageSays(page) {
+  return page.evaluate(() => {
+    const btn = document.getElementById("discoveryBtn");
+    return [
+      document.body.innerText,
+      btn ? btn.getAttribute("aria-label") || "" : "",
+      btn ? btn.getAttribute("title") || "" : "",
+    ].join("\n");
+  });
 }
 
 /** Start a run and report live progress, as a poll would. */
 async function startRun(page, runId, { progress = PROGRESS } = {}) {
   await page.evaluate(
     ({ runId, progress, sheet }) => {
-      const t = window.JobBoredDiscovery.runTracker.discoveryRunTracker;
-      t.beginTracking({ runId, statusPath: `/runs/${runId}` });
+      const rt = window.JobBoredDiscovery.runTracker;
+      const t = rt.discoveryRunTracker;
+      // As a dispatch does: the owner is read before the run is tracked.
+      t.beginTracking({ runId, statusPath: `/runs/${runId}`, owner: rt.captureRunOwner() });
       t.updateFromStatusResponse({
         runId,
         status: "running",
@@ -272,29 +316,48 @@ describe("Find jobs run moment in the app", () => {
     }
   }
 
-  it("a Sheet A outcome shows nothing on Sheet B, before and after a reload", async () => {
+  it("an in-place Sheet switch unmounts a Sheet A outcome at once; a reload on B stays quiet", async () => {
     const { page } = await boot({ width: 1440 });
     await startRun(page, "run_sheet_a");
-    await endRun(page, "run_sheet_a", { status: "failed", error: "Sheet A private fixture detail" });
+    await endRun(page, "run_sheet_a", { status: "failed", error: PRIVATE });
     await loadBoard(page, null);
     await page.locator(`${CARD}[data-kind="failed"]`).waitFor();
-    await page.evaluate((b) => { window.__fixtureSheet = b; window.JobBoredRunMoment.render(); }, SHEET_B);
-    assert.equal(await page.locator(CARD).count(), 0);
+    await switchSheet(page, SHEET_B); // the app's setter, nothing else
+    assert.equal(await page.locator(CARD).count(), 0, "unmounted without any run event");
+    assert.doesNotMatch(await pageSays(page), new RegExp(PRIVATE), "no card, toast, label or announcement on B");
+    await capture(page, "sheet-switch-in-place-B");
     await page.evaluate(() => window.JobBoredDiscovery.status.renderDiscoveryRunStatus());
     assert.equal(await toastCount(page), 0, "no toast about Sheet A on Sheet B");
     await page.reload({ waitUntil: "load" });
-    await page.waitForFunction(() => !!window.JobBoredRunMoment);
-    await page.evaluate((b) => {
-      window.__fixtureSheet = b;
-      window.JobBored.getSheetId = () => window.__fixtureSheet;
+    await page.waitForFunction(() => !!(window.JobBoredRunMoment && window.JobBoredApp && window.JobBoredApp.auth));
+    await signInFixture(page, { sheet: SHEET_B, email: OWNER });
+    await page.evaluate(() => {
       document.body.classList.add("jb-v2", "jb-authed");
-      window.JobBoredRunMoment.render();
+      window.JobBoredDiscovery.status.resumeDiscoveryStatusPollingIfNeeded();
       window.JobBoredDiscovery.status.renderDiscoveryRunStatus();
-    }, SHEET_B);
+    });
     assert.equal(await page.locator(CARD).count(), 0);
-    assert.doesNotMatch(await page.locator("body").innerText(), /Sheet A private fixture detail/, "no card, toast or announcement on Sheet B");
-    await page.evaluate((a) => { window.__fixtureSheet = a; window.JobBoredRunMoment.render(); }, SHEET_A);
+    assert.doesNotMatch(await pageSays(page), new RegExp(PRIVATE));
+    await switchSheet(page, SHEET_A);
     assert.equal(await page.locator(CARD).count(), 1, "the reload kept the run: back on Sheet A it shows");
+    await page.close();
+  });
+
+  it("another account on the same Sheet, and a sign-out, see nothing of the run", async () => {
+    const { page } = await boot({ width: 1440 });
+    await startRun(page, "run_account_a");
+    await endRun(page, "run_account_a", { status: "failed", error: PRIVATE });
+    await loadBoard(page, null);
+    await page.locator(`${CARD}[data-kind="failed"]`).waitFor();
+    await switchAccount(page, OTHER);
+    assert.equal(await page.locator(CARD).count(), 0, "account B: no card");
+    assert.doesNotMatch(await pageSays(page), new RegExp(PRIVATE), "account B: nothing said");
+    await capture(page, "account-switch-B");
+    await switchAccount(page, OWNER);
+    assert.equal(await page.locator(CARD).count(), 1, "the owner gets it back");
+    await switchAccount(page, null);
+    assert.equal(await page.locator(CARD).count(), 0, "signed out: no card");
+    assert.doesNotMatch(await pageSays(page), new RegExp(PRIVATE));
     await page.close();
   });
 

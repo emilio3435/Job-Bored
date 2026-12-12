@@ -1820,6 +1820,13 @@ function setAuthAvatarDisplay() {
 }
 
 function updateAuthUI() {
+  // Run privacy: sign-in, sign-out and account changes all pass here, so
+  // discovery run surfaces re-check who may see the run (canPresentRun).
+  try {
+    window.JobBoredDiscovery?.runTracker?.noteRunViewerChanged?.();
+  } catch (_) {
+    /* best-effort: the tracker may not be on this page */
+  }
   const signInBtn = document.getElementById("signInBtn");
   const authUser = document.getElementById("authUser");
 

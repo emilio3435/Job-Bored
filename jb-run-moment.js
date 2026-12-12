@@ -19,13 +19,15 @@
 //     toasts use. ownsRunStatus() tells the status toasts when this card is
 //     showing that state, so the same message is not said twice.
 //
-// Whose run it is: a run belongs to one Sheet — the worker's
-// request.sheetId (tracker state.sheetId), or, before the first poll, the
-// Sheet that was open when this page first saw the run (stored in
-// localStorage "jb-run-moment:owners"). The card renders, announces and
-// claims toasts only when that Sheet is the one open now, and only while
-// signed in. Its own flags (seen, dismissed) live in sessionStorage keyed
-// by Sheet and dispatch, and are cleared on sign-out.
+// Whose run it is: the tracker stamps every dispatch with the Sheet it was
+// sent to and the signed-in account (a hash), before the request goes out.
+// runTracker.canPresentRun(state) is the one gate: signed in, same Sheet,
+// same account, and the worker's reported Sheet (if any) agrees. A run
+// without a stamp stays private. The card renders, announces and claims
+// toasts only through that gate, and re-checks it the moment the Sheet,
+// the sign-in or the account changes ("jobbored:run-viewer-changed").
+// Its own flags (seen, dismissed) live in sessionStorage keyed by Sheet and
+// dispatch, and are cleared on sign-out.
 //
 // Classic script, off-by-failure, no network, no Sheet writes. Exposes
 // window.JobBoredRunMoment.
@@ -34,10 +36,8 @@
   if (!root) return;
   var doc = root.document;
 
-  var OWNERS_KEY = "jb-run-moment:owners";
   var SEEN_KEY = "jb-run-moment:seen";
   var DISMISSED_KEY = "jb-run-moment:dismissed";
-  var MAX_OWNERS = 20;
   var ACTIVE = ["pending", "running", "polling_error"];
   var TERMINAL = ["completed", "empty", "partial", "failed", "write_failed"];
   var CANCELLED = /^cancelled by user\.?$/i;
@@ -97,15 +97,6 @@
     return at ? "dispatch@" + at : "";
   }
 
-  /** The Sheet a run belongs to: the worker's word first, then the stamp. */
-  function runSheetId(state, owners) {
-    var s = state || {};
-    var reported = String(s.sheetId || "").trim();
-    if (reported) return reported;
-    var id = dispatchId(s);
-    var stamped = id && owners && typeof owners[id] === "string" ? owners[id] : "";
-    return stamped;
-  }
 
   /* ---------------------- pure: progress mapping ---------------------- */
 
@@ -410,7 +401,11 @@
    */
   function openPipeline() {
     var flowing = root.JobBoredFlowing && root.JobBoredFlowing.views;
-    if (flowing && typeof flowing.show === "function") flowing.show("pipeline", { focus: true });
+    if (flowing && typeof flowing.show === "function") {
+      // The page scrolls smoothly (html { scroll-behavior: smooth }), and the
+      // view switch's "auto" jump follows it. Reduced motion jumps instantly.
+      withInstantScroll(function () { flowing.show("pipeline", { focus: true }); });
+    }
     var region = doc && doc.querySelector('[data-region="pipeline"]');
     if (!region) return false;
     if (doc.activeElement !== region) {
@@ -422,6 +417,14 @@
       }
     }
     return doc.activeElement === region || !!(region.contains && region.contains(doc.activeElement));
+  }
+
+  function withInstantScroll(fn) {
+    var html = doc && doc.documentElement;
+    if (!prefersReducedMotion() || !html || !html.style) { fn(); return; }
+    var previous = html.style.scrollBehavior;
+    html.style.scrollBehavior = "auto";
+    try { fn(); } finally { html.style.scrollBehavior = previous; }
   }
 
   /* ------------------------- the live card ------------------------- */
@@ -460,6 +463,14 @@
   var terminalSeq = Object.create(null);
   var wasAuthed = false;
 
+  function signedIn() {
+    var rt = tracker();
+    if (rt && typeof rt.readRunViewer === "function") {
+      try { return !!rt.readRunViewer().signedIn; } catch (_) { return false; }
+    }
+    return bodyHas("jb-authed");
+  }
+
   function flagKey(sheet, view) { return sheet + "|" + view.dispatch; }
   function isSeen(sheet, view) { return !!(readJson("session", SEEN_KEY) || {})[flagKey(sheet, view)]; }
   function markSeen(sheet, view) {
@@ -477,36 +488,28 @@
     writeJson("session", DISMISSED_KEY, m);
   }
 
-  /** Stamp the open Sheet on a run the worker hasn't named a Sheet for yet. */
-  function stampOwner(state, sheet) {
-    var id = dispatchId(state);
-    if (!id || !sheet || String(state.sheetId || "").trim()) return;
-    var owners = readJson("local", OWNERS_KEY) || {};
-    if (owners[id]) return;
-    owners[id] = sheet;
-    var keys = Object.keys(owners);
-    while (keys.length > MAX_OWNERS) delete owners[keys.shift()];
-    writeJson("local", OWNERS_KEY, owners);
-  }
-
-  /** The tracker state and whose Sheet it is, or null without a tracker. */
+  /** The tracker state and whether this viewer may see it, or null. */
   function context() {
     var rt = tracker();
     if (!rt) return null;
     var t = rt.discoveryRunTracker;
     var state = t.getState() || {};
     var status = String(state.status || "idle");
-    var current = sheetId();
-    if (ACTIVE.indexOf(status) !== -1 && current) stampOwner(state, current);
+    var presentable = false;
+    try {
+      presentable = typeof rt.canPresentRun === "function" && !!rt.canPresentRun(state);
+    } catch (_) { presentable = false; }
     var id = dispatchId(state);
-    if (TERMINAL.indexOf(status) !== -1 && id && terminalSeq[id] === undefined) terminalSeq[id] = dataLoadSeq;
+    if (presentable && TERMINAL.indexOf(status) !== -1 && id && terminalSeq[id] === undefined) {
+      terminalSeq[id] = dataLoadSeq;
+    }
     return {
       rt: rt,
       t: t,
       state: state,
       status: status,
-      current: current,
-      runSheet: runSheetId(state, readJson("local", OWNERS_KEY)),
+      current: sheetId(),
+      presentable: presentable,
     };
   }
 
@@ -520,7 +523,8 @@
     if (!ctx || !canShow()) return hidden;
     var state = ctx.state;
     if (!dispatchId(state)) return hidden;
-    if (!ctx.runSheet || ctx.runSheet !== ctx.current) return hidden;
+    // Run privacy: the one gate (runTracker.canPresentRun). Fails closed.
+    if (!ctx.presentable) return hidden;
     var api = statusApi();
     var described = api && typeof api.describeDiscoveryRunStatus === "function" ? api.describeDiscoveryRunStatus(state) : null;
     var id = dispatchId(state);
@@ -548,12 +552,16 @@
 
   function announce(text) {
     var a11y = root.JobBoredA11y;
-    if (text && a11y && a11y.live && typeof a11y.live.announce === "function") a11y.live.announce(text);
+    if (!text || !a11y || !a11y.live || typeof a11y.live.announce !== "function") return;
+    // Recorded so a Sheet or account change can blank the live region.
+    var rt = tracker();
+    if (rt && typeof rt.noteRunAnnouncement === "function") rt.noteRunAnnouncement(text);
+    a11y.live.announce(text);
   }
 
   /** Sign-out (or any loss of the signed-in dashboard) forgets the card's flags. */
   function syncSession() {
-    var authed = bodyHas("jb-authed");
+    var authed = signedIn() && bodyHas("jb-authed");
     if (wasAuthed && !authed) {
       removeKey("session", SEEN_KEY);
       removeKey("session", DISMISSED_KEY);
@@ -638,17 +646,15 @@
    * For discovery-status-handoff.js, before it toasts the tracker's state:
    *   - true when this card shows that state now (same message, same fix
    *     action), so the toast would only repeat it;
-   *   - true when the run belongs to a different Sheet than the one open,
-   *     so nothing about it is said on this Sheet;
-   *   - false otherwise (dismissed, signed out, no card): the toast speaks.
+   *   - false otherwise (dismissed, no card, or a run this viewer may not
+   *     see — the handoff's own canPresentRun gate keeps that one quiet).
    */
   function ownsRunStatus() {
     try {
       syncSession();
       if (!canShow()) return false;
       var ctx = context();
-      if (!ctx || !dispatchId(ctx.state)) return false;
-      if (ctx.runSheet && ctx.runSheet !== ctx.current) return true;
+      if (!ctx || !ctx.presentable || !dispatchId(ctx.state)) return false;
       return currentView(ctx, Date.now(), true).kind !== "hidden";
     } catch (_) { return false; }
   }
@@ -656,6 +662,8 @@
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
     doc.addEventListener("jobbored:job-discovery-run-updated", render);
+    // Sheet switch, sign-out or account change: re-check the gate now.
+    doc.addEventListener("jobbored:run-viewer-changed", render);
     doc.addEventListener("jb:data:loaded", function () { dataLoadSeq += 1; render(); });
     var host = hostEl();
     if (host && typeof host.addEventListener === "function") host.addEventListener("click", onAction);
@@ -670,7 +678,6 @@
   root.JobBoredRunMoment = {
     ready: true,
     dispatchId: dispatchId,
-    runSheetId: runSheetId,
     progressFromLiveView: progressFromLiveView,
     deriveMoment: deriveMoment,
     announcement: announcement,

@@ -91,7 +91,12 @@ function loadStatus({ fetchImpl, trackerState = TRACKER_STATE } = {}) {
     markStatusEndpointTerminal: (message) => endpointTerminal.push(message),
     updateFromStatusResponse: () => {},
   };
-  window.JobBoredDiscovery.runTracker = { discoveryRunTracker: tracker };
+  window.JobBoredDiscovery.runTracker = {
+    discoveryRunTracker: tracker,
+    // Run privacy: a copy test, so the viewer owns the run (gate pinned in
+    // find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
+  };
   window.JobBoredDiscovery.status.host = {
     showToast: (message, tone, sticky, action) =>
       toasts.push({ message, tone, sticky, action }),
@@ -397,7 +402,12 @@ function loadRealLoop({ fetchImpl, runId = "run_abc12345" } = {}) {
   vm.runInContext(statusHandoffJs, ctx, {
     filename: "discovery-status-handoff.js",
   });
-  window.JobBoredDiscovery.runTracker = { discoveryRunTracker: tracker };
+  window.JobBoredDiscovery.runTracker = {
+    discoveryRunTracker: tracker,
+    // Run privacy: a copy test, so the viewer owns the run (gate pinned in
+    // find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
+  };
   window.JobBoredDiscovery.status.host = {
     showToast: (message, tone, sticky, action) =>
       toasts.push({ message, tone, sticky, action }),

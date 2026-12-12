@@ -1,8 +1,10 @@
 /* Find jobs run moment (jb-run-moment.js).
  *
  * Pins: live progress uses only what the worker reported; result counts
- * come only from the run's own write report; a run shows only on its own
- * Sheet and only while signed in; dismissals are per dispatch and state;
+ * come only from the run's own write report; a run shows only to the
+ * account that started it, on its own Sheet, while signed in (the full
+ * cross-surface probes live in find-jobs-run-privacy.test.mjs); dismissals
+ * are per dispatch and state;
  * a write failure keeps its saved count and recovery action; Open Pipeline
  * appears once the board has reloaded and moves focus without a smooth
  * scroll under reduced motion; and the status toasts stay quiet only
@@ -57,6 +59,8 @@ function loadHandoff(trackerState, opts = {}) {
   vm.runInContext(handoffJs, ctx, { filename: "discovery-status-handoff.js" });
   const status = window.JobBoredDiscovery.status;
   window.JobBoredDiscovery.runTracker = {
+    // Copy tests: the viewer owns the run (gate pinned in find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
     discoveryRunTracker: {
       getState: () => ({ ...trackerState }),
       isActive: () => ["pending", "running", "polling_error"].includes(trackerState.status),
@@ -87,10 +91,25 @@ function loadPure(extra = {}) {
 }
 const M = loadPure();
 
+const OWNER_EMAIL = "owner-a@example.test";
+const OWNER_ACCOUNT = RT.runAccountKey(OWNER_EMAIL);
+
+/**
+ * A run as the tracker stamps it at dispatch: sent to `sheet` by the
+ * signed-in owner. A state that already says who owns it (or that the test
+ * marks unstamped with ownerSheetId: "") is left as it is.
+ */
+function owned(state, sheet = "sheet-A") {
+  if (!state || state.status === "idle" || "ownerSheetId" in state) return state;
+  return { ...state, ownerSheetId: sheet, ownerAccount: OWNER_ACCOUNT };
+}
+
 /**
  * The module mounted on a small fake page: a host, body classes, the open
- * Sheet, a tracker whose state the test sets, and a recording live region.
- * `shared` lets two "tabs" share localStorage (a mirrored tab).
+ * Sheet and signed-in account, a tracker whose state the test sets (stamped
+ * as the owner's dispatch on sheet-A unless it says otherwise), the real
+ * canPresentRun gate, and a recording live region. `shared` lets two
+ * "tabs" share localStorage (a mirrored tab).
  */
 function mount({ sheet = "sheet-A", state = { status: "idle" }, shared = memStorage(), session = memStorage() } = {}) {
   const listeners = {};
@@ -104,7 +123,12 @@ function mount({ sheet = "sheet-A", state = { status: "idle" }, shared = memStor
     querySelector: () => null,
     addEventListener: (t, fn) => { host.click = fn; },
   };
-  const env = { sheet, state, settled: false, acked: false };
+  const env = { sheet, state: owned(state), settled: false, acked: false, token: "tok", email: OWNER_EMAIL };
+  const viewer = () => ({
+    signedIn: !!env.token,
+    sheetId: env.token ? env.sheet : "",
+    account: env.token ? RT.runAccountKey(env.email) : "",
+  });
   const tracker = {
     getState: () => ({ ...env.state }),
     isSettled: () => env.settled,
@@ -126,10 +150,15 @@ function mount({ sheet = "sheet-A", state = { status: "idle" }, shared = memStor
     clearTimeout,
     setInterval: () => 1,
     clearInterval: () => {},
-    JobBored: { getSheetId: () => env.sheet },
+    JobBored: { getSheetId: () => env.sheet, getAccessToken: () => env.token },
     JobBoredA11y: { live: { announce: (t) => announced.push(t) } },
     JobBoredDiscovery: {
-      runTracker: { discoveryRunTracker: tracker, deriveLiveRunView: (s, n) => RT.deriveLiveRunView(s, n || NOW) },
+      runTracker: {
+        discoveryRunTracker: tracker,
+        deriveLiveRunView: (s, n) => RT.deriveLiveRunView(s, n || NOW),
+        readRunViewer: viewer,
+        canPresentRun: (s) => RT.canPresentRun(s, viewer()),
+      },
       status: { describeDiscoveryRunStatus: describeStatus, retryDiscoveryStatusConnection() { env.retried = true; } },
     },
   };
@@ -142,7 +171,7 @@ function mount({ sheet = "sheet-A", state = { status: "idle" }, shared = memStor
     classes,
     announced,
     runsBtn,
-    set(state) { env.state = state; api.render(); },
+    set(state) { env.state = owned(state); api.render(); },
     fire(type) { (listeners[type] || []).forEach((fn) => fn({ type })); },
     clickAction(action) {
       host.click({ target: { closest: () => ({ getAttribute: () => action }) } });
@@ -165,17 +194,17 @@ const FAILED_A = { status: "failed", runId: "run_a", sheetId: "sheet-A", errorMe
 
 /* ------------------------------------------------------------------ */
 
-describe("B1 — a run shows only on its own Sheet, while signed in", () => {
-  it("a Sheet A failure renders, announces and claims nothing on Sheet B (and the toast stays quiet there)", () => {
+describe("B1 — a run shows only to its owner, on its own Sheet, while signed in", () => {
+  it("a Sheet A failure renders on A; on Sheet B nothing renders, is announced or claimed", () => {
     const page = mount({ sheet: "sheet-A", state: FAILED_A });
     assert.match(page.text(), /Sheet A private fixture detail/);
     assert.equal(page.announced.length, 1);
 
     page.env.sheet = "sheet-B";
-    page.api.render();
-    assert.equal(page.host.html, "");
+    page.fire("jobbored:run-viewer-changed");
+    assert.equal(page.host.html, "", "an in-place Sheet switch unmounts the card at once");
     assert.equal(page.announced.length, 1, "nothing announced on Sheet B");
-    assert.equal(page.api.ownsRunStatus(), true, "another Sheet's run is not toasted here either");
+    assert.equal(page.api.ownsRunStatus(), false, "the handoff's own gate keeps the toast quiet");
   });
 
   it("a reload on Sheet B with the same tab storage stays silent", () => {
@@ -187,34 +216,34 @@ describe("B1 — a run shows only on its own Sheet, while signed in", () => {
     assert.deepEqual(reloaded.announced, []);
   });
 
-  it("a run the worker hasn't named a Sheet for belongs to the Sheet that saw it start (mirrored tab)", () => {
-    const shared = memStorage();
-    const pending = { status: "pending", runId: "run_m", statusPath: "/runs/run_m", initiatedAt: STARTED };
-    const tabA = mount({ sheet: "sheet-A", state: pending, shared });
-    assert.match(tabA.text(), /Searching for new roles|Starting/);
-    const tabB = mount({ sheet: "sheet-B", state: pending, shared });
-    assert.equal(tabB.host.html, "");
-    assert.deepEqual(tabB.announced, []);
-  });
-
-  it("a run with no known Sheet is never shown, and its toast is not claimed", () => {
-    const page = mount({ sheet: "sheet-A", state: { status: "failed", runId: "run_old", errorMessage: "old" } });
+  it("a run with no dispatch stamp is never shown, even on the Sheet open when it started", () => {
+    const pending = { status: "pending", runId: "run_m", statusPath: "/runs/run_m", initiatedAt: STARTED, ownerSheetId: "" };
+    const page = mount({ sheet: "sheet-A", state: pending });
     assert.equal(page.host.html, "");
+    assert.deepEqual(page.announced, []);
     assert.equal(page.api.ownsRunStatus(), false);
   });
 
-  it("sign-out hides the card and forgets it; signing back in does not replay a shown outcome", () => {
+  it("another account on the same Sheet sees nothing", () => {
+    const page = mount({ sheet: "sheet-A", state: FAILED_A });
+    page.env.email = "someone-else@example.test";
+    page.fire("jobbored:run-viewer-changed");
+    assert.equal(page.host.html, "");
+    assert.equal(page.announced.length, 1);
+  });
+
+  it("sign-out hides the card and forgets it, even while the dashboard class lingers", () => {
     const session = memStorage();
     const page = mount({ sheet: "sheet-A", state: FAILED_A, session });
     assert.notEqual(page.host.html, "");
-    page.env.state = { ...FAILED_A, terminalAcknowledged: true };
-    page.classes.delete("jb-authed");
-    page.api.render();
+    page.env.state = { ...page.env.state, terminalAcknowledged: true };
+    page.env.token = null;
+    page.fire("jobbored:run-viewer-changed");
     assert.equal(page.host.html, "");
     assert.equal(session.map.size, 0, "seen and dismissed flags are cleared on sign-out");
-    page.classes.add("jb-authed");
+    page.env.token = "tok";
     page.api.render();
-    assert.equal(page.host.html, "");
+    assert.equal(page.host.html, "", "signing back in does not replay a shown outcome");
     assert.equal(page.announced.length, 1);
   });
 });
@@ -399,7 +428,7 @@ describe("#7 — missing measurements stay unknown", () => {
 describe("#9 — Open Pipeline moves focus and honours reduced motion", () => {
   function navEnv({ reduced, flowing }) {
     const calls = [];
-    const doc = { activeElement: null };
+    const doc = { activeElement: null, documentElement: { style: { scrollBehavior: "" } } };
     const region = {
       scrollIntoView: (o) => calls.push(["scroll", o]),
       focus: (o) => { calls.push(["focus", o]); doc.activeElement = region; },
@@ -412,17 +441,33 @@ describe("#9 — Open Pipeline moves focus and honours reduced motion", () => {
       document: doc,
       matchMedia: (q) => ({ matches: reduced && /reduce/.test(q) }),
       ...(flowing
-        ? { JobBoredFlowing: { views: { show: (id, o) => { calls.push(["show", id, o]); region.focus({ preventScroll: true }); } } } }
+        ? {
+            JobBoredFlowing: {
+              views: {
+                show: (id, o) => {
+                  calls.push(["show", id, o, doc.documentElement.style.scrollBehavior]);
+                  region.focus({ preventScroll: true });
+                },
+              },
+            },
+          }
         : {}),
     };
     new Function("window", momentJs)(win);
-    return { M: win.JobBoredRunMoment, calls };
+    return { M: win.JobBoredRunMoment, calls, doc };
   }
 
-  it("with the view API: shows the Pipeline with focus, and starts no scroll", () => {
+  it("with the view API: shows the Pipeline with focus, and starts no scroll of its own", () => {
     const env = navEnv({ reduced: false, flowing: true });
     assert.equal(env.M.openPipeline(), true);
-    assert.deepEqual(plain(env.calls), [["show", "pipeline", { focus: true }], ["focus", { preventScroll: true }]]);
+    assert.deepEqual(plain(env.calls), [["show", "pipeline", { focus: true }, ""], ["focus", { preventScroll: true }]]);
+  });
+
+  it("Sol #8: under reduced motion the view switch jumps instantly, overriding the page's smooth scroll", () => {
+    const env = navEnv({ reduced: true, flowing: true });
+    assert.equal(env.M.openPipeline(), true);
+    assert.deepEqual(plain(env.calls[0]), ["show", "pipeline", { focus: true }, "auto"]);
+    assert.equal(env.doc.documentElement.style.scrollBehavior, "", "the page's own setting comes back");
   });
 
   it("without it, reduced motion jumps (auto) and focuses; otherwise it scrolls smoothly", () => {

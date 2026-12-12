@@ -11,6 +11,9 @@ function loadHandoff({ webhookUrl = "http://127.0.0.1:18644/webhook", secret = "
   const window = {
     JobBoredDiscovery: {
       runTracker: {
+        // Run privacy: this test is about copy, so the viewer owns the run
+        // (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+        canPresentRun: () => true,
         discoveryRunTracker: { getState: () => ({ runId: "run_a" }) },
       },
       status: {},

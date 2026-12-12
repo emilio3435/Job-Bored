@@ -331,11 +331,35 @@ export function loadDiscoveryTab(options = {}) {
   };
   ctx.window = ctx;
   ctx.globalThis = ctx;
+  // Run privacy (discovery-run-tracker.js canPresentRun): the tab has a
+  // signed-in viewer on a Sheet. Tests switch it through `tab.viewer`.
+  const viewer = {
+    token: "test-token",
+    email: "owner@example.test",
+    sheetId: "sheet-1",
+    ...(options.viewer || {}),
+  };
+  ctx.JobBored = {
+    getSheetId: () => viewer.sheetId,
+    getAccessToken: () => viewer.token,
+  };
+  ctx.JobBoredApp = {
+    auth: { getAccessToken: () => viewer.token, getUserEmail: () => viewer.email },
+  };
+  Object.assign(ctx, options.globals || {});
   vm.createContext(ctx);
   for (const file of options.files || RUN_FILES) {
     vm.runInContext(readRepoFile(file), ctx, { filename: file });
   }
   const discovery = ctx.JobBoredDiscovery;
+  // Runs these tests start straight on the tracker belong to the tab's
+  // viewer, as a dispatch from this tab would (autoOwner: false opts out).
+  const realTracker = discovery.runTracker.discoveryRunTracker;
+  if (options.autoOwner !== false && typeof discovery.runTracker.captureRunOwner === "function") {
+    const begin = realTracker.beginTracking.bind(realTracker);
+    realTracker.beginTracking = (opts = {}) =>
+      begin({ ...opts, owner: opts.owner || discovery.runTracker.captureRunOwner() });
+  }
   const webhookUrl = options.webhookUrl || "https://worker.example.com/webhook";
   discovery.status.host = {
     getConfigCore: () => ({ getDiscoveryWebhookSecret: () => "test-secret" }),
@@ -363,6 +387,7 @@ export function loadDiscoveryTab(options = {}) {
     loads,
     webhookUrl,
     discovery,
+    viewer,
     tracker: discovery.runTracker.discoveryRunTracker,
     runTracker: discovery.runTracker,
     status: discovery.status,

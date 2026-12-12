@@ -18,6 +18,49 @@
     return window.JobBoredDiscovery.runTracker.discoveryRunTracker;
   }
 
+  /**
+   * Run privacy: the one gate every run-specific word on this page passes
+   * (discovery-run-tracker.js canPresentRun). Fails closed.
+   */
+  function canPresentRun(state) {
+    const rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
+    if (!rt || typeof rt.canPresentRun !== "function") return false;
+    try {
+      return rt.canPresentRun(state);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // Run-status toasts still on screen, so a Sheet switch or sign-out can
+  // take them down with the rest of the run's UI.
+  const runToastDismissers = new Set();
+
+  /** The toast mirrors into the live region; a viewer change blanks it there. */
+  function noteRunAnnouncement(message) {
+    const rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
+    if (rt && typeof rt.noteRunAnnouncement === "function") rt.noteRunAnnouncement(message);
+  }
+
+  function showRunToast(message, tone, sticky, action) {
+    if (typeof host().showToast !== "function") return false;
+    noteRunAnnouncement(message);
+    const dismiss = host().showToast(message, tone, sticky, action);
+    if (typeof dismiss === "function") runToastDismissers.add(dismiss);
+    return true;
+  }
+
+  function dropRunToasts() {
+    for (const dismiss of runToastDismissers) {
+      try {
+        dismiss();
+      } catch (_) {
+        /* already gone */
+      }
+    }
+    runToastDismissers.clear();
+  }
+
   function configCore() {
     return host().getConfigCore();
   }
@@ -1052,6 +1095,8 @@ function collectRunRejectionCounts(statusData) {
  */
 function surfacePreFilterRejectionsFromStatus(statusData) {
   if (!statusData || typeof statusData !== "object") return;
+  // Run privacy: these counts belong to the run's owner, on its Sheet.
+  if (!canPresentRun(runTracker().getState())) return;
   const counts = {};
   for (const [reason, count] of Object.entries(collectRunRejectionCounts(statusData))) {
     if (reason in PRE_FILTER_REASON_LABELS) counts[reason] = count;
@@ -1079,9 +1124,7 @@ function surfacePreFilterRejectionsFromStatus(statusData) {
     .map((r) => `${counts[r]} by ${PRE_FILTER_REASON_LABELS[r]}`)
     .join(", ");
   const message = `${total} listings filtered by your Fit Profile: ${parts}`;
-  if (typeof host().showToast === "function") {
-    host().showToast(message, "info", true);
-  } else {
+  if (!showRunToast(message, "info", true)) {
     console.info("[JobBored] " + message);
   }
 }
@@ -1317,7 +1360,12 @@ async function startDiscoveryStatusPolling(webhookUrl) {
       renderDiscoveryRunStatus();
       // The user saw the terminal toast live — don't re-toast it on the
       // next reload (resumeDiscoveryStatusPollingIfNeeded checks this).
-      if (typeof tracker.acknowledgeTerminalOutcome === "function") {
+      // Run privacy: only when it was shown to its owner; otherwise it
+      // waits for them (onRunViewerChanged, or the next reload).
+      if (
+        canPresentRun(tracker.getState()) &&
+        typeof tracker.acknowledgeTerminalOutcome === "function"
+      ) {
         tracker.acknowledgeTerminalOutcome();
       }
       return;
@@ -1405,9 +1453,12 @@ function describeRunYield(state) {
  * user who reloads (or whose tab was closed when the run finished) gets
  * zero feedback even though the outcome is sitting in localStorage.
  */
-function surfaceStoredTerminalRunOutcomeOnce(state) {
+function surfaceStoredTerminalRunOutcomeOnce(state, options) {
   if (!state || !TERMINAL_RUN_STATUSES.includes(state.status)) return false;
   if (state.terminalAcknowledged) return false;
+  // Run privacy: a run this viewer may not see is neither shown nor
+  // consumed — it stays waiting for its owner on its own Sheet.
+  if (!canPresentRun(state)) return false;
 
   let message = "";
   let tone = "info";
@@ -1415,11 +1466,12 @@ function surfaceStoredTerminalRunOutcomeOnce(state) {
   switch (state.status) {
     case "completed": {
       const runYield = describeRunYield(state);
-      message =
-        "Last discovery run finished — " +
-        (runYield.written ? runYield.newRoles : "no new roles") +
-        runYield.updatedSuffix +
-        ".";
+      message = isUnreportedYield(state, runYield)
+        ? "Last discovery run finished."
+        : "Last discovery run finished — " +
+          (runYield.written ? runYield.newRoles : "no new roles") +
+          runYield.updatedSuffix +
+          ".";
       tone = "success";
       break;
     }
@@ -1451,22 +1503,28 @@ function surfaceStoredTerminalRunOutcomeOnce(state) {
   }
 
   // The run moment card shows a stored outcome itself after a reload.
-  if (typeof host().showToast === "function" && !runMomentOwnsRunStatus()) {
-    host().showToast(message, tone, sticky, {
-      label: "Open runs",
-      onClick: () => {
-        document.getElementById("runsBtn")?.click();
-      },
-    });
-  }
+  const delivered = runMomentOwnsRunStatus()
+    ? true
+    : showRunToast(message, tone, sticky, {
+        label: "Open runs",
+        onClick: () => {
+          document.getElementById("runsBtn")?.click();
+        },
+      });
   // Lead-bearing outcomes (gated inside the helper) reload the board so the
   // pipeline isn't stale at 0 after a run that finished while we were away.
-  void refreshPipelineAfterDiscoveryRun(state);
+  if (!(options && options.refresh === false)) void refreshPipelineAfterDiscoveryRun(state);
+  if (!delivered) return false;
   const tracker = runTracker();
   if (typeof tracker.acknowledgeTerminalOutcome === "function") {
     tracker.acknowledgeTerminalOutcome();
   }
   return true;
+}
+
+/** #6: a completed run that sent no write count says so, never "no new roles". */
+function isUnreportedYield(state, runYield) {
+  return !(state && state.writeResultReported) && !runYield.written && !runYield.updated;
 }
 
 function resumeDiscoveryStatusPollingIfNeeded() {
@@ -1605,7 +1663,9 @@ function describeDiscoveryRunStatus(state) {
         ? `Found ${runYield.newRoles}${runYield.updatedSuffix}.`
         : runYield.updated
           ? `No new roles this run${runYield.updatedSuffix}.`
-          : "Discovery finished — no new roles this run.";
+          : isUnreportedYield(s, runYield)
+            ? "Discovery finished. This run didn't report how many roles it added."
+            : "Discovery finished — no new roles this run.";
       statusTone = "success";
       break;
     case "empty":
@@ -1722,11 +1782,13 @@ function renderDiscoveryRunStatus(options) {
   const state = runTracker().getState();
   const openBtn = document.getElementById("discoveryBtn");
 
-  if (state.status === "idle") {
+  // Run privacy: a run this viewer may not see leaves the button neutral.
+  if (state.status === "idle" || !canPresentRun(state)) {
     if (openBtn) {
       openBtn.classList.remove("loading", ...RUN_STATUS_BUTTON_CLASSES);
       openBtn.removeAttribute("aria-label");
     }
+    syncDiscoveryLiveProgress();
     return;
   }
 
@@ -1748,7 +1810,7 @@ function renderDiscoveryRunStatus(options) {
     // is on the page: it carries the same message and fix action, so a
     // toast would only repeat it.
     if (state.status !== "idle" && !quiet && !runMomentOwnsRunStatus()) {
-      host().showToast(
+      showRunToast(
         statusMessage,
         described.tone,
         described.sticky,
@@ -1771,6 +1833,7 @@ let liveProgressAnnounced = { runId: "", phase: "", stalled: false };
 function announceLiveProgress(message) {
   const a11y = window.JobBoredA11y;
   if (a11y && a11y.live && typeof a11y.live.announce === "function") {
+    noteRunAnnouncement(message);
     a11y.live.announce(message);
   }
 }
@@ -1779,10 +1842,16 @@ function syncDiscoveryLiveProgress() {
   const rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
   if (!rt || typeof rt.deriveLiveRunView !== "function") return;
   const state = runTracker().getState() || {};
-  const view = rt.deriveLiveRunView(state, Date.now());
+  // Run privacy: another Sheet's or account's run reads as no run at all.
+  const presentable = canPresentRun(state);
+  const view = presentable ? rt.deriveLiveRunView(state, Date.now()) : { mode: "hidden" };
   const openBtn = document.getElementById("discoveryBtn");
   if (view.mode === "hidden") {
     if (openBtn) {
+      if (!presentable) {
+        openBtn.classList.remove("loading", ...RUN_STATUS_BUTTON_CLASSES);
+        openBtn.removeAttribute("aria-label");
+      }
       openBtn.removeAttribute("data-run-health");
       const idleTitle = openBtn.getAttribute("data-idle-title");
       if (idleTitle !== null) {
@@ -2074,6 +2143,23 @@ async function startOneFlowIfNeeded() {
 var postAccessBootstrapDone = false;
 var postAccessBootstrapPromise = Promise.resolve();
 
+/**
+ * Run privacy: the Sheet, the account or the sign-in changed. A run this
+ * viewer may not see loses its toasts and button state at once; a run that
+ * is theirs again gets its unseen outcome delivered (and only then
+ * acknowledged), or its live state back on the button without a toast.
+ */
+function onRunViewerChanged() {
+  const state = runTracker().getState();
+  if (!canPresentRun(state)) {
+    dropRunToasts();
+  } else if (TERMINAL_RUN_STATUSES.includes(state.status) && !state.terminalAcknowledged) {
+    // The sign-in or Sheet switch that got here reloads the board itself.
+    surfaceStoredTerminalRunOutcomeOnce(state, { refresh: false });
+  }
+  renderDiscoveryRunStatus({ quiet: true });
+}
+
 function runPostAccessBootstrapOnce() {
   if (postAccessBootstrapDone) return postAccessBootstrapPromise;
   postAccessBootstrapDone = true;
@@ -2147,11 +2233,14 @@ function resetPostAccessBootstrap() {
     startOneFlowIfNeeded: startOneFlowIfNeeded,
     runPostAccessBootstrapOnce: runPostAccessBootstrapOnce,
     resetPostAccessBootstrap: resetPostAccessBootstrap,
+    canPresentRun: canPresentRun,
+    onRunViewerChanged: onRunViewerChanged,
   });
 
   // D13: share the run with other tabs, and pause polling while hidden.
   bindRunChannel();
   if (typeof document !== "undefined" && document && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", onDiscoveryVisibilityChange);
+    document.addEventListener("jobbored:run-viewer-changed", onRunViewerChanged);
   }
 })();

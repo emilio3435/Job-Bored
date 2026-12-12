@@ -655,7 +655,14 @@
   }
 
   // §3.7: follow a run-now the way triggerDiscoveryRun follows its dispatch.
-  function trackStartedRun(res) {
+  // Run privacy: who clicked Run now, on which Sheet, read before the
+  // request goes out (discovery-run-tracker.js canPresentRun).
+  function captureRunOwner() {
+    var rt = root && root.JobBoredDiscovery && root.JobBoredDiscovery.runTracker;
+    return rt && typeof rt.captureRunOwner === "function" ? rt.captureRunOwner() : null;
+  }
+
+  function trackStartedRun(res, owner) {
     var discovery = root && root.JobBoredDiscovery;
     var tracker = discovery && discovery.runTracker && discovery.runTracker.discoveryRunTracker;
     var status = discovery && discovery.status;
@@ -676,6 +683,7 @@
       webhookUrl: webhookUrl,
       trigger: "hunt",
       statusUnavailable: !statusPath,
+      owner: owner || null,
     });
     if (typeof status.renderDiscoveryRunStatus === "function") status.renderDiscoveryRunStatus();
     if (statusPath && typeof status.startDiscoveryStatusPolling === "function") {
@@ -1068,10 +1076,11 @@
         var refocusRun = function () {
           focusControl(["run"], "data-hunt-id", id);
         };
+        var runOwner = captureRunOwner();
         withBusy(id, function () {
           return store.runHunt(id);
         }).then(function (res) {
-          if (res.ok && res.kind === "accepted_async") trackStartedRun(res);
+          if (res.ok && res.kind === "accepted_async") trackStartedRun(res, runOwner);
           refocusRun();
           if (!res.ok) return;
           announce(

@@ -437,10 +437,21 @@ const DISCOVERY_RUN_DISPATCH_TIMEOUT_MS = 60 * 1000;
  * run. Re-sending the same requestedAt + variationKey lets the worker answer
  * with that run (LIFECYCLE-1 dedupe) instead of starting a second one.
  */
-function getPendingRedeliveryIdentity() {
+function getPendingRedeliveryIdentity(runOwner) {
   if (typeof discoveryRunTracker.getState !== "function") return null;
   const state = discoveryRunTracker.getState();
   if (!state.dispatchUnconfirmed || !state.variationKey || !state.requestedAt) return null;
+  // Run privacy: only the same owner, on the same Sheet, re-sends that
+  // identity — otherwise the worker would answer with someone else's run.
+  // Without an owner (the drawer's preview), the viewer right now is it.
+  if (runOwner === undefined) runOwner = captureDispatchViewer();
+  if (
+    !runOwner ||
+    state.ownerSheetId !== runOwner.sheetId ||
+    state.ownerAccount !== runOwner.account
+  ) {
+    return null;
+  }
   if (
     typeof discoveryRunTracker.isPastDeadline === "function" &&
     discoveryRunTracker.isPastDeadline(Date.now())
@@ -450,7 +461,27 @@ function getPendingRedeliveryIdentity() {
   return { variationKey: state.variationKey, requestedAt: state.requestedAt };
 }
 
+/**
+ * Run privacy: the account that clicked, read before anything is awaited,
+ * so a Sheet switch or sign-out while the request is out can't re-own it.
+ */
+function captureDispatchViewer() {
+  const rt = window.JobBoredDiscovery.runTracker;
+  return rt && typeof rt.captureRunOwner === "function" ? rt.captureRunOwner() : null;
+}
+
+/** The dispatch's owner: the Sheet its payload targets, and who clicked. */
+function dispatchRunOwner(viewer, payload) {
+  if (!viewer || !viewer.account) return null;
+  const sheetId =
+    payload && typeof payload.sheetId === "string" && payload.sheetId.trim()
+      ? payload.sheetId.trim()
+      : viewer.sheetId;
+  return sheetId ? { sheetId, account: viewer.account } : null;
+}
+
 async function dispatchDiscoveryRun(runOptions, runTrigger) {
+  const dispatchViewer = captureDispatchViewer();
   if (h("isLocalDashboardOrigin")) {
     await ensureLocalDiscoveryAutoSetupForRun();
     await h("warnDiscoverySourceReadinessBeforeRun");
@@ -476,7 +507,8 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
         trigger: runTrigger,
         hunt: runOptions.hunt,
       }));
-    const redelivery = getPendingRedeliveryIdentity();
+    const runOwner = dispatchRunOwner(dispatchViewer, builtPayload);
+    const redelivery = getPendingRedeliveryIdentity(runOwner);
     const payload =
       redelivery && builtPayload ? { ...builtPayload, ...redelivery } : builtPayload;
     // Guardrail: verify intent is present before sending the webhook request.
@@ -530,6 +562,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
           variationKey: payload.variationKey || "",
           requestedAt: payload.requestedAt || "",
           statusUnavailable: !statusPath,
+          owner: runOwner,
         });
         // Show initial pending feedback immediately
         statusApi.renderDiscoveryRunStatus();
@@ -558,6 +591,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
           trigger: runTrigger,
           variationKey: (payload && payload.variationKey) || "",
           requestedAt: (payload && payload.requestedAt) || "",
+          owner: runOwner,
         });
         statusApi.renderDiscoveryRunStatus();
       }

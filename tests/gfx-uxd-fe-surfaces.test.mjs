@@ -49,7 +49,11 @@ function loadTrackerApi() {
   };
   vm.createContext(ctx);
   vm.runInContext(runTrackerJs, ctx, { filename: "discovery-run-tracker.js" });
-  return ctx.window.JobBoredDiscovery.runTracker;
+  const api = ctx.window.JobBoredDiscovery.runTracker;
+  // Run privacy: these surface tests are about the live view, so the viewer
+  // owns the run (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+  api.canPresentRun = () => true;
+  return api;
 }
 
 function trackerState(overrides = {}) {

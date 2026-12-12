@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+// Run privacy: these tests are about the Runs log, so the viewer owns the
+// live run (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+const OWNED_RUN_TRACKER = { canPresentRun: () => true };
+
 async function loadRunsTab() {
   const source = await readFile(join(repoRoot, "runs-tab.js"), "utf8");
   const storage = new Map();
@@ -31,7 +35,7 @@ async function loadRunsTab() {
       return { style: {}, setAttribute() {}, appendChild() {} };
     },
   };
-  const window = {};
+  const window = { JobBoredDiscovery: { runTracker: OWNED_RUN_TRACKER } };
   const context = {
     window,
     document,
@@ -256,6 +260,10 @@ async function bootInitRunsTab({
       getAccessToken: () => accessToken,
     },
     ...extraWindow,
+    JobBoredDiscovery: {
+      runTracker: OWNED_RUN_TRACKER,
+      ...(extraWindow.JobBoredDiscovery || {}),
+    },
   };
   const timers = [];
   const context = {
