@@ -62,6 +62,7 @@ const HELPER_USERS = [
   "role-materials.js",
   "sheets-writeback.js",
   "discovery-wizard-ui.js",
+  "auth-session.js",
   "discovery-run-orchestration.js",
   "discovery-drawer.js",
   "discovery-wizard-probes.js",
@@ -412,6 +413,71 @@ describe("discovery-wizard-ui.js on a page that is leaving", () => {
     r.cancelProbe();
     await run;
     assert.ok(r.sent.some((s) => s.startsWith("POST /__proxy/full-boot")), r.sent.join("\n"));
+  });
+});
+
+/* ---------------- the account check (auth-session.js) ---------------- */
+
+/* Google's userinfo did not answer: auth-session.js tells owner-records.js
+   (failed), which deletes every record no session of this account kept:
+   queued moves, skips, recents, write incidents. A reload cancels userinfo
+   too, and the leaving page must not delete what the next load would keep. */
+const OWNER_A = "a:104200000000000000001";
+const SKIP_KEY = "jobBored:inbox:skip:v1:probe";
+
+async function signInWithHeldUserinfo({ earlier = false } = {}) {
+  const { signOutWall, gate } = await import("./signout-wall-harness.mjs");
+  const held = gate();
+  let cancel = () => {};
+  const h = signOutWall({
+    controls: false,
+    before: ["page-leaving.js"],
+    // Another script's pagehide listener, added before page-leaving.js's;
+    // the reload cancels userinfo while it runs.
+    prelude: earlier
+      ? (ctx) => ctx.addEventListener("pagehide", () => cancel())
+      : null,
+  });
+  // A record the account kept in an earlier session.
+  h.localStorage.setItem(SKIP_KEY, JSON.stringify({ owner: OWNER_A, skips: ["x"] }));
+  h.net.holdUserinfo = held.promise;
+  const attempt = h.auth.signIn();
+  h.gis.config.callback({ access_token: "tok-a", expires_in: 3600, scope: "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email" });
+  await drainMicrotasks();
+  // userinfo is out and held; failing it is what a cancelled request does.
+  const fail = () => { h.net.userinfo = "down"; held.open(); };
+  cancel = fail;
+  return { h, attempt, fail };
+}
+
+async function leaveSignOutWall(h, cancel) {
+  const listeners = [...(h.windowListeners.pagehide || [])];
+  for (let i = 0; i < listeners.length; i += 1) {
+    listeners[i]({ type: "pagehide", persisted: false });
+    if (i === 0 && cancel) cancel();
+    await drainMicrotasks();
+  }
+}
+
+describe("auth-session.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`keeps the account's records when a reload cancels userinfo${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = await signInWithHeldUserinfo({ earlier });
+      assert.equal(r.h.net.userinfoReads, 1, "userinfo was asked");
+      await leaveSignOutWall(r.h, earlier ? null : r.fail);
+      await r.h.runTimers(0);
+      await r.h.settle();
+      assert.ok(r.h.localStorage.getItem(SKIP_KEY), "a leaving page deleted the account's records");
+    });
+  }
+
+  it("still deletes an earlier session's records when userinfo really fails on a page that stays", async () => {
+    const r = await signInWithHeldUserinfo();
+    r.fail();
+    await r.h.settle();
+    await r.h.runTimers(0);
+    await r.h.settle();
+    assert.equal(r.h.localStorage.getItem(SKIP_KEY), null);
   });
 });
 
