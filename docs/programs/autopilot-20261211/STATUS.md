@@ -75,3 +75,18 @@ merges main and wires the other in. This program's side when STEP is on main:
 - When a write promotes a role to a new identity (`manual:` id), emit the post-write identity and the pinned Sheet.
 - This program's operation id and STEP's move id are independent and ride in the same detail.
 - `index.html`: keep both sets of script tags (`jb-history.js` before `jb-momentum.js`; `owner-records.js` before `stage-registry.js`).
+
+### Agreed with the repaint session (PR #189, head `388d321c`, trial merge 2026-12-12)
+
+Six conflict hunks in four files, all keep-both; `index.html` and `pipeline.js` merge cleanly. Whoever merges main second applies them:
+
+1. `flowing-writes.js`, moveStage fallback success emit: keep this program's live-row re-read and `tagged(withMoveHistory(...))`
+   wrapper, and spread STEP's `moveContract(...)` fields into the same detail.
+2. `pipeline-transition-adapter.js`, `settleSuccess`: keep STEP's `promotedPin` and `contractFields` lines, and dispatch
+   `withOpId(Object.assign({...}, contract), payload)`.
+3. `sheets-writeback.js`, export object: export `jobKeyOf` and `historyKeyOf`; keep `getWorkflowSheetId: workflowSheetId` (the
+   signed-out gate) and `endWorkflowSession`.
+4. `package.json`: union of the two `typecheck:repo` file lists; keep the four release-check scripts.
+
+Undo: `undoOf` carries the `moveId` of the move being undone, read from that move's `jb:write:succeeded` detail (`detail.moveId`).
+When the original move had no `moveId`, leave `undoOf` out.
