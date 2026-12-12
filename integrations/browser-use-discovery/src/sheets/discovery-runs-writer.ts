@@ -22,8 +22,8 @@ import {
 } from "../contracts.ts";
 import type { DiscoveryRunStatusPayload } from "../contracts.ts";
 import { resolveAccessToken } from "./pipeline-writer.ts";
-import { getSheetValues, sendWithRetry, type RetryOptions } from "./sheets-client.ts";
-import { redactCredentials } from "./redact-credentials.ts";
+import { getSheetValues, sendWithRetry, SheetsHttpError, type RetryOptions } from "./sheets-client.ts";
+import { readErrorSummary, redactCredentials } from "./redact-credentials.ts";
 import {
   isLegacyDiscoveryRunsHeader,
   migrateLegacyDiscoveryRunsTab,
@@ -445,12 +445,19 @@ async function appendDiscoveryRunRowUnredacted(
     } catch (retryError) {
       const message = formatError(retryError);
       dependencies.log?.("discovery.runs_log.append_failed", { message });
-      return { ok: false, reason: `append request failed: ${message}` };
+      // Sol nightly #3: a 401 on the Run ID read keeps its status, so the
+      // run still learns Google refused the token.
+      return {
+        ok: false,
+        reason: `append request failed: ${message}`,
+        ...(retryError instanceof SheetsHttpError ? { httpStatus: retryError.status } : {}),
+      };
     }
   }
 
   if (!appendResponse.ok) {
-    const detail = await appendResponse.text().catch(() => "");
+    // Sol nightly-worker-B3: a structured summary, never the provider's body.
+    const detail = await readErrorSummary(appendResponse);
     const message = `HTTP ${appendResponse.status}${detail ? ` - ${detail}` : ""}`;
     dependencies.log?.("discovery.runs_log.append_failed", { message });
     return { ok: false, reason: message, httpStatus: appendResponse.status };
@@ -536,7 +543,7 @@ async function ensureTabExists(
   // BEAUDIT D13: only 400 "Unable to parse range" means the tab is missing;
   // 401/403/429 are auth or quota answers and must not create a tab.
   const missingTabDetail =
-    headerResponse.status === 400 ? await headerResponse.clone().text().catch(() => "") : "";
+    headerResponse.status === 400 ? await readErrorSummary(headerResponse.clone()) : "";
   // 4xx typically means the tab doesn't exist yet — create it then write header.
   if (headerResponse.status === 400 && /Unable to parse range/i.test(missingTabDetail)) {
     const created = await addSheetTab(sheetId, token, fetchImpl, retry);
@@ -550,7 +557,7 @@ async function ensureTabExists(
     return { ok: true, created: true };
   }
 
-  const detail = await headerResponse.text().catch(() => "");
+  const detail = await readErrorSummary(headerResponse);
   return {
     ok: false,
     reason: `header read HTTP ${headerResponse.status}${detail ? ` - ${detail}` : ""}`,
@@ -592,11 +599,11 @@ async function addSheetTab(
   // If the tab already exists (race with a concurrent writer), Sheets returns
   // 400 — treat as success since the subsequent header write will correct state.
   if (response.status === 400) {
-    const detail = await response.text().catch(() => "");
+    const detail = await readErrorSummary(response);
     if (detail.toLowerCase().includes("already exists")) return { ok: true };
     return { ok: false, reason: `addSheet HTTP 400 - ${detail}`, httpStatus: 400 };
   }
-  const detail = await response.text().catch(() => "");
+  const detail = await readErrorSummary(response);
   return {
     ok: false,
     reason: `addSheet HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
@@ -636,7 +643,7 @@ async function writeHeaderRow(
     return { ok: false, reason: `header write failed: ${formatError(error)}` };
   }
   if (response.ok) return { ok: true };
-  const detail = await response.text().catch(() => "");
+  const detail = await readErrorSummary(response);
   return {
     ok: false,
     reason: `header write HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,

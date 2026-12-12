@@ -173,7 +173,7 @@ export function buildCompletedRunStatus(
   });
   // Nightly search r4: the appended rows live in a private field, not in the
   // public writeResult (B6: so do the rows whose append outcome is unknown).
-  const { appendedRows, uncertainRows, ...writeResult } = result.writeResult;
+  const { appendedRows, uncertainRows, unconfirmedRows, ...writeResult } = result.writeResult;
   return {
     runId: result.run.runId,
     status: result.writeResult.writeError ? "write_failed" : result.lifecycle.state,
@@ -198,6 +198,7 @@ export function buildCompletedRunStatus(
     writeResult,
     ...(appendedRows?.length ? { appendedRows: appendedRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
     ...(uncertainRows?.length ? { uncertainRows: uncertainRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
+    ...(unconfirmedRows?.length ? { unconfirmedRows: unconfirmedRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
     // Sol nightly-worker-B5: Google refused the token on the history write.
     ...(result.historyCredentialRejected ? { googleAccessRejected: true } : {}),
     ...(result.runStats ? { runStats: result.runStats } : {}),
@@ -374,9 +375,49 @@ function keepRowCopiesForNightlyOnly(
   payload: DurableDiscoveryRunStatusPayload,
 ): DurableDiscoveryRunStatusPayload {
   if (payload.nightly) return payload;
-  if (payload.appendedRows === undefined && payload.uncertainRows === undefined) return payload;
-  const { appendedRows: _appendedRows, uncertainRows: _uncertainRows, ...rest } = payload;
+  if (
+    payload.appendedRows === undefined &&
+    payload.uncertainRows === undefined &&
+    payload.unconfirmedRows === undefined
+  ) return payload;
+  const {
+    appendedRows: _appendedRows,
+    uncertainRows: _uncertainRows,
+    unconfirmedRows: _unconfirmedRows,
+    ...rest
+  } = payload;
   return rest;
+}
+
+/** Run status fields no HTTP response carries as they are stored. */
+export type PrivateRunStatusField =
+  | "selectedLeads"
+  | "appendedRows"
+  | "uncertainRows"
+  | "unconfirmedRows"
+  | "appendedTotal"
+  | "nightly"
+  | "googleAccessRejected";
+
+/**
+ * The run status without its private fields: the shape every HTTP response
+ * (legacy `GET /runs/:id`, a replay, a sync outcome, a retry answer) starts
+ * from. One list, so a new private field cannot be missed on one route.
+ */
+export function withoutPrivateRunFields<T extends DiscoveryRunStatusPayload>(
+  status: T,
+): Omit<T, PrivateRunStatusField> {
+  const {
+    selectedLeads: _selectedLeads,
+    appendedRows: _appendedRows,
+    uncertainRows: _uncertainRows,
+    unconfirmedRows: _unconfirmedRows,
+    appendedTotal: _appendedTotal,
+    nightly: _nightly,
+    googleAccessRejected: _googleAccessRejected,
+    ...publicStatus
+  } = status;
+  return publicStatus;
 }
 
 export function summarizeRun(status: DurableDiscoveryRunStatusPayload): DiscoveryRunListSummary {

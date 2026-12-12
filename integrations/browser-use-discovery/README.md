@@ -111,8 +111,15 @@ as "Scheduled (local)" in DiscoveryRuns, and is polled with `GET /runs/:runId`
 carrying the same app token from loopback (`state`, `found`, `written`,
 `finishedAt`, `kind: "nightly"`, `night`, and on a finished run, done or
 failed, `writtenRows`: up to 200 rows Google accepted, `[]` when none landed,
-plus `uncertainRows` when an append's response was lost but the rows are in the
-Sheet). Without the token, or through a tunnel, the poll gets the plain run
+plus `uncertainRows` when an append's response was lost and a successful read
+then found the rows in the Sheet). When that confirming read also failed, the
+rows are listed nowhere and the poll says `writeUnconfirmed: true` with
+`unconfirmedRowCount`: the handoff may be incomplete (informational; the
+run's `state` does not change). A night Google refused carries
+`errorCode: "google_signin_expired"` with the sign-in message, and a repeat
+POST answers the same `state` as the poll. Google error bodies never reach
+logs, run records or responses: only the HTTP status, Google's status and
+reason codes, and a few fixed phrases are kept. Without the token, or through a tunnel, the poll gets the plain run
 status. The run id is server-made (`nightly_…`); take it from the POST answer.
 `GET /health` with `x-jobbored-launch-challenge` answers `launchProof` (HMAC of
 the challenge with the app token) to a loopback caller. Full rules:

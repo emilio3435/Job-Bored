@@ -17,7 +17,7 @@ import { readFile } from "node:fs/promises";
 
 import type { WorkerRuntimeConfig } from "../config.ts";
 import { PIPELINE_COLUMNS } from "./pipeline-columns.generated.ts";
-import { readRedactedBody, redactCredentials } from "./redact-credentials.ts";
+import { readErrorSummary, summarizeGoogleErrorBody } from "./redact-credentials.ts";
 
 export type FetchLike = typeof fetch;
 
@@ -231,9 +231,12 @@ function asText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+/** The OAuth endpoint's `error` code (e.g. `invalid_grant`), only when it is code-shaped. */
 function googleErrorCode(body: string): string {
-  try { return asText((JSON.parse(body) as { error?: unknown }).error); }
+  let code = "";
+  try { code = asText((JSON.parse(body) as { error?: unknown }).error); }
   catch { return ""; }
+  return /^[A-Za-z][A-Za-z0-9_]{1,47}$/.test(code) ? code : "";
 }
 
 function toBase64Url(input: string | Buffer): string {
@@ -472,6 +475,10 @@ export type RetryOptions = {
 
 export class SheetsHttpError extends Error {
   readonly status: number;
+  /**
+   * Sol nightly-worker-B3: the structured summary of Google's answer
+   * (canonical status, reason code, fixed phrase), never the provider's body.
+   */
   readonly body: string;
 
   constructor(message: string, status: number, body: string) {
@@ -585,7 +592,7 @@ export async function getSheetValues(
     retry,
   );
   if (!response.ok) {
-    const body = await readRedactedBody(response, [token]);
+    const body = await readErrorSummary(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${range}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -621,7 +628,7 @@ export async function getSheetRawValues(
     retry,
   );
   if (!response.ok) {
-    const body = await readRedactedBody(response, [token]);
+    const body = await readErrorSummary(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${range}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -659,7 +666,7 @@ export async function batchGetSheetValues(
     retry,
   );
   if (!response.ok) {
-    const body = await readRedactedBody(response, [token]);
+    const body = await readErrorSummary(response, [token]);
     throw new SheetsHttpError(
       `Failed to read ${ranges.join(",")}: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
       response.status,
@@ -704,7 +711,7 @@ export async function batchUpdateSheetValues(
  * to a column past the tab's grid (e.g. Z1 on a 25-column grid) with HTTP
  * 400, so header upgrades call this before writing their widest column.
  * Only grows, never shrinks. Failures throw SheetsHttpError with the
- * response status and body.
+ * response status and a structured summary of Google's answer.
  */
 export async function ensureSheetGridColumns(params: {
   sheetId: string;
@@ -728,7 +735,8 @@ export async function ensureSheetGridColumns(params: {
   );
   const body = await response.text().catch(() => "");
   if (!response.ok) {
-    const detail = redactCredentials(body, [token]);
+    // Sol nightly-worker-B3: a structured summary, never the provider's body.
+    const detail = summarizeGoogleErrorBody(body, [token]);
     throw new SheetsHttpError(
       `Failed to read grid properties for ${sheetName}: HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
       response.status,
@@ -748,9 +756,9 @@ export async function ensureSheetGridColumns(params: {
   const tabId = match?.properties?.sheetId;
   if (typeof tabId !== "number") {
     throw new SheetsHttpError(
-      `Tab "${sheetName}" not found while ensuring grid width: HTTP ${response.status}${body ? ` - ${body}` : ""}`,
+      `Tab "${sheetName}" not found while ensuring grid width: HTTP ${response.status}`,
       response.status,
-      body,
+      "",
     );
   }
   const columnCount = match?.properties?.gridProperties?.columnCount;
@@ -758,7 +766,7 @@ export async function ensureSheetGridColumns(params: {
     throw new SheetsHttpError(
       `Missing or invalid gridProperties.columnCount for ${sheetName}; expected a positive integer`,
       response.status,
-      body,
+      "",
     );
   }
   if (columnCount >= minColumns) return;
@@ -784,7 +792,7 @@ export async function ensureSheetGridColumns(params: {
     retry,
   );
   if (!updateResponse.ok) {
-    const updateBody = await readRedactedBody(updateResponse, [token]);
+    const updateBody = await readErrorSummary(updateResponse, [token]);
     throw new SheetsHttpError(
       `Failed to grow ${sheetName} grid to ${minColumns} columns: HTTP ${updateResponse.status}${updateBody ? ` - ${updateBody}` : ""}`,
       updateResponse.status,
