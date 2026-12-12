@@ -217,6 +217,7 @@
     var sw = sheetsWrite();
     var list = jobs();
     var byRole = new Map();
+    var roleCount = Object.create(null);
     var identityCount = Object.create(null);
     var rows = list.map(function (job, index) {
       var ref = null;
@@ -233,13 +234,23 @@
       var roleId = wf && wf.enabled() ? postingId : "";
       var identity = ref && ref.key ? ref.key : "";
       if (identity) identityCount[identity] = (identityCount[identity] || 0) + 1;
+      if (roleId) roleCount[roleId] = (roleCount[roleId] || 0) + 1;
       return { job: job, index: index, ref: ref, roleId: roleId, postingId: postingId, identity: identity };
     });
+    /* W1 B4: a role id comes from the posting link, so two rows that share a
+       link share one id. Such an id names no single row: it is never paired
+       with one, so no card can hold one row and act for another. */
+    var ambiguous = new Map();
     rows.forEach(function (row) {
-      if (row.roleId && !byRole.has(row.roleId)) byRole.set(row.roleId, row);
+      if (row.roleId && roleCount[row.roleId] > 1) {
+        if (!ambiguous.has(row.roleId)) ambiguous.set(row.roleId, []);
+        ambiguous.get(row.roleId).push(row);
+      } else if (row.roleId) {
+        byRole.set(row.roleId, row);
+      }
       row.duplicate = !!row.identity && identityCount[row.identity] > 1;
     });
-    return { rows: rows, byRole: byRole };
+    return { rows: rows, byRole: byRole, ambiguous: ambiguous };
   }
 
   function liveIndexOf(ref) {
@@ -310,9 +321,9 @@
   }
 
   function applicationItem(s, row, sid) {
+    /* The card names the Sheet row it acts on (W1 B4): its title and company
+       are that row's, so what the owner approves is what the request posts. */
     var item = base(s.itemId, "application", row, sid, s.roleId);
-    item.title = text(s.title, item.title);
-    item.company = text(s.company, item.company);
     item.state = s.state;
     var detail = fitLine(s.fit);
     if (detail) item.detail = detail;
@@ -371,6 +382,24 @@
     }
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, mark);
+    return item;
+  }
+
+  /** A prepared role whose posting link is on more than one row: JobBored
+   *  cannot tell which row it is, so the card offers nothing that acts on a
+   *  row and says how to fix it (W1 B4). */
+  function ambiguousItem(s, rows, sid) {
+    var item = base(s.itemId, "application", rows[0], sid, s.roleId);
+    delete item.jobRef;
+    item.title = text(s.title, item.title);
+    item.company = text(s.company, item.company);
+    item.state = "failed";
+    item.summary = "This role needs you before it can be approved.";
+    item.failure = rows.length + " rows in your Sheet share this posting link, so JobBored cannot tell which one this is. Remove or fix the extra row in your Sheet, then refresh.";
+    item.verbs = s.state === "skipped" ? ["restore"] : ["skip"];
+    item.approveEffect = "Nothing to approve until only one row has this link. " + NOTHING_SENT;
+    item.createdAt = stamp(item.id, s.preparedAt);
+    meta.set(item.id, { kind: "application", server: s, ambiguous: true });
     return item;
   }
 
@@ -457,6 +486,15 @@
 
     if (server && serverFor === sid) {
       (server.items || []).forEach(function (s) {
+        var shared = s && index.ambiguous.get(s.roleId);
+        if (shared) {
+          var open = shared.filter(function (r) {
+            var key = stageKey(r.job && r.job.status);
+            return r.job && !r.job.dismissedAt && (key === "new" || key === "researching");
+          });
+          if (open.length) items.push(ambiguousItem(s, shared, sid));
+          return;
+        }
         var row = s && index.byRole.get(s.roleId);
         if (!row || !row.job || row.job.dismissedAt) return;
         var stage = stageKey(row.job.status);
@@ -741,6 +779,9 @@
   }
 
   async function actApplication(item, verb, mark, payload) {
+    if (mark.ambiguous && verb !== "skip" && verb !== "restore") {
+      return fail("Two rows in your Sheet share this posting link. Fix that in your Sheet, then refresh.");
+    }
     if (verb === "skip" || verb === "restore") {
       await api("POST", "/inbox/decisions", {
         sheetId: item.sheetId,
@@ -811,6 +852,13 @@
   async function recordApproval(item, approve, index) {
     var wf = workflow();
     if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
+    /* The request posts the snapshot of the row at `index`: it must be the
+       role this card showed, whose handoff version it carries (W1 B4). */
+    var job = jobs()[index];
+    if (!job || text(job.title, "Untitled role") !== item.title || text(job.company, "Unknown company") !== item.company ||
+        (typeof wf.roleIdFor === "function" && wf.roleIdFor(job) !== item.roleId)) {
+      return fail("This role changed in your Sheet. Refresh, then try again. Nothing was recorded.");
+    }
     var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version);
     var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
     if (!result || !result.ok) {

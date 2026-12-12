@@ -598,3 +598,48 @@ describe("W1-N · decision D-1: one-tap Approve on a form with no open questions
     assert.deepEqual(h.windowOpens, []);
   });
 });
+
+describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is that row's", () => {
+  /** Alpha and Beta: two Researching rows that share Northwind's posting link. */
+  function sharedLink(rows) {
+    rows[1][1] = "Alpha Analyst";
+    rows[1][12] = "Researching";
+    const beta = rows[1].slice();
+    beta[1] = "Beta Analyst";
+    beta[2] = "Beta Company";
+    rows.push(beta);
+  }
+
+  it("two rows sharing a link: no one-tap action, the card says why, and nothing is posted", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Beta Analyst", company: "Beta Company" })] });
+    await h.load(sharedLink);
+    assertInboxState(h.inbox().getState());
+    const app = h.item("application:");
+    assert.ok(app, "the prepared role is still listed");
+    assert.ok(!app.verbs.includes("approve"), `no one-tap approval: ${app.verbs.join(", ")}`);
+    assert.equal(app.state, "failed");
+    assert.match(app.failure, /share this posting link/);
+    assert.equal(app.jobRef, undefined, "the card holds no row it cannot tell apart");
+    const result = await h.inbox().act(app.id, "approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval" || a.type === "transition"), [], "nothing reached the helper");
+    assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
+  });
+
+  it("a unique row shows its own Sheet identity, and Approve posts that row's snapshot with the shown handoff", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Old Title", company: "Old Company" })] });
+    await h.load();
+    const app = h.item("application:");
+    assert.equal(app.title, "Growth Analyst", "the card names the row it acts on");
+    assert.equal(app.company, "Northwind Studio");
+    const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(result.ok, true, result.reason);
+    await h.window.JBRoleWorkflow.sync();
+    const [approval] = h.net.posted.filter((a) => a.type === "approval");
+    assert.ok(approval, "the approval reached the helper");
+    assert.equal(approval.role.title, "Growth Analyst");
+    assert.equal(approval.role.company, "Northwind Studio");
+    assert.equal(approval.input.version, "h-1");
+  });
+});
