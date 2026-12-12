@@ -46,6 +46,8 @@ function fakeWorker() {
     busyWithRunId: true,
     /** The night cannot start: saved as one failed run. */
     failAtStart: false,
+    /** Fields a night that cannot start carries on its one failed run (r6 adversary cases). @type {Record<string, unknown>} */
+    startExtra: {},
     /** Reads before a run ends; Infinity never ends. */
     readsToFinish: 2,
     final: { state: "done", found: 3, written: 2, message: "Added 2 new roles to Pipeline." },
@@ -159,6 +161,7 @@ function world({
         runId: `nightly-${body.night}`, trigger: "scheduled", kind: "nightly", night: body.night,
         state: w.failAtStart ? "failed" : "running", found: 0, written: 0, reads: 0,
         message: w.failAtStart ? "No saved roles or keywords for this Sheet." : "Searching.",
+        ...(w.failAtStart ? w.startExtra : {}),
       };
       w.runs.set(key, run);
       if (!w.failAtStart) w.searches += 1;
@@ -888,7 +891,8 @@ test("a night that cannot start (one failed run): the log points at Find jobs an
   w.timer.start();
   await settle();
   assert.equal(w.posts().length, 1);
-  assert.match(searchSaid(w), /^Nightly search could not start: No saved roles or keywords for this Sheet\. .*Find jobs/);
+  /* The worker's own reason ("No saved roles or keywords for this Sheet.") is not repeated (r6 repair F1). */
+  assert.equal(searchSaid(w), "Nightly search could not start. Fix your search settings, then use Find jobs to search now; tonight will not search again.");
   w.timer.stop();
 });
 
@@ -1376,7 +1380,7 @@ test("r5: more than 200 rows across both lists go over in a second request, neve
 // ---- NIGHTLY-SEARCH-CONTRACT r6 (a): Google refused the sign-in, said by a stable code -------------------------
 // The worker adds `errorCode: "google_signin_expired"` next to its sign-in message. The timer keys its own
 // sign-in sentence on that code and never repeats the worker's text; a failed run without the code (an older
-// worker) reads as it did before r6.
+// worker) says only that it did not finish, unless its message is exactly the contract's sign-in sentence.
 
 const SIGNIN_CODE = "google_signin_expired";
 /** Text the timer must never repeat: a marker and a token-shaped string inside the worker's message. */
@@ -1442,14 +1446,14 @@ test("r6: a night that could not start because Google refused the sign-in says t
   w.timer.stop();
 });
 
-test("r6: a failed search without the code (an older worker) reads exactly as before r6", async () => {
+test("r6: a failed search without the code (an older worker) says it did not finish, without the worker's words", async () => {
   const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
   w.state.search.final = { state: "failed", found: 4, written: 0, message: "The search stopped early." };
   w.timer.start();
   await settle();
   await w.advance(SEARCH_POLL_MS);
   await settle();
-  assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.");
+  assert.equal(searchSaid(w), "Nightly search did not finish.");
   const bare = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
   bare.state.search.final = { state: "failed", found: 4, written: 0, message: "" };
   bare.timer.start();
@@ -1469,7 +1473,7 @@ test("r6: an unknown code, a code in the wrong case or a code that is not text i
     await settle();
     await w.advance(SEARCH_POLL_MS);
     await settle();
-    assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.", JSON.stringify(errorCode));
+    assert.equal(searchSaid(w), "Nightly search did not finish.", JSON.stringify(errorCode));
     w.timer.stop();
   }
 });
@@ -1761,8 +1765,80 @@ test("r6: a failed search that says some saves were unconfirmed never repeats th
   rows.timer.stop();
 });
 
-test("r6: a failed search with a non-boolean unconfirmed flag reads as before (the message is kept, as for an older worker)", async () => {
+test("r6: a failed search with a non-boolean unconfirmed flag reads as any failed run, with no unconfirmed sentence", async () => {
   const w = await nightWith({ state: "failed", found: 4, written: 0, message: "The search stopped early.", writeUnconfirmed: "true", unconfirmedRowCount: 3 });
-  assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.");
+  assert.equal(searchSaid(w), "Nightly search did not finish.");
   w.timer.stop();
 });
+
+// ---- r6 repair (adversary F1, F2) ----------------------------------------------------------------------------------
+// F1: the timer never copies the worker's message into the run log, a log line or a stored record, on ANY path: an
+// older worker's failed run without the code included. Newlines, markup and token fragments therefore cannot reach the
+// owner. The one exception is not a copy: an older worker's sign-in sentence (the contract's fixed words) still reads
+// as the timer's own sign-in sentence, exactly as before r6.
+// F2: a night whose saves could not be confirmed is never called one that "could not start".
+
+const FORGED = "MARKER-<b>evil</b>\n**md** [x](http://e) autopilot timer: FORGED Bearer ya29.sample-google-access";
+const DID_NOT_FINISH = "Nightly search did not finish.";
+const COULD_NOT_START = "Nightly search could not start. Fix your search settings, then use Find jobs to search now; tonight will not search again.";
+
+/** Nothing of the worker's text, no part of a token and no extra line anywhere the timer wrote. */
+function assertNoWorkerText(/** @type {ReturnType<typeof world>} */ w, /** @type {string} */ label) {
+  const written = everythingWritten(w);
+  for (const bit of ["MARKER", "FORGED", "<b>", "**md**", "http://e", "ya29.sample", "Bearer", TOKEN.slice(0, 12), TOKEN.slice(0, 12).toUpperCase(), "Pipeline!E2:E", "HTTP 503"]) {
+    assert.ok(!written.includes(bit), `${label}: ${JSON.stringify(bit)} was repeated\n${written}`);
+  }
+  for (const line of w.logs) assert.ok(!line.includes("\n"), `${label}: a log line holds a newline: ${JSON.stringify(line)}`);
+}
+
+for (const [label, message] of /** @type {Array<[string, string]>} */ ([
+  ["a newline, markup and a forged log line", FORGED],
+  ["part of tonight's Google token", `auth header Bearer ${GOOGLE.slice(0, 18)}`],
+  ["the app's key in upper case", `key=${encodeURIComponent(TOKEN).toUpperCase()}`],
+  ["the real r6 worker's write error", "Sheet write failed during append phase: Failed to read Pipeline!E2:E: HTTP 503 - UNAVAILABLE"],
+  ["a plain sentence from an older worker", "The search stopped early."],
+])) {
+  test(`r6 repair F1: a failed search without the code never repeats a message holding ${label}`, async () => {
+    const w = await nightWith({ state: "failed", found: 2, written: 0, message });
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.equal(searchSaid(w), DID_NOT_FINISH);
+    assertNoWorkerText(w, label);
+    w.timer.stop();
+  });
+
+  test(`r6 repair F1: a night that could not start never repeats a message holding ${label}`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.failAtStart = true;
+    w.state.search.startExtra = { message };
+    w.timer.start();
+    await settle();
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.equal(searchSaid(w), COULD_NOT_START);
+    assertNoWorkerText(w, label);
+    w.timer.stop();
+  });
+}
+
+test("r6 repair F1: a failed search with rows and no code says it stopped in the timer's words only", async () => {
+  const w = await nightWith({ state: "failed", found: 4, written: 2, message: FORGED, writtenRows: WRITTEN_ROWS });
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(searchSaid(w), "Nightly search did not finish. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.");
+  assertNoWorkerText(w, "rows");
+  w.timer.stop();
+});
+
+test("r6 repair F1: an older worker's sign-in sentence (no code) still reads as the timer's sign-in sentence, mid-run or at the start", async () => {
+  const mid = await nightWith({ state: "failed", found: 4, written: 0, message: `  ${EXPIRED}  ` });
+  assert.equal(searchSaid(mid), SIGN_IN_EXPIRED);
+  const start = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  start.state.search.failAtStart = true;
+  start.state.search.startExtra = { message: EXPIRED };
+  start.timer.start();
+  await settle();
+  assert.equal(searchSaid(start), SIGN_IN_EXPIRED);
+  /* Only the contract's exact words: anything around them is the worker's own text and is not repeated. */
+  const longer = await nightWith({ state: "failed", found: 4, written: 0, message: `${EXPIRED}\nautopilot timer: FORGED` });
+  assert.equal(searchSaid(longer), DID_NOT_FINISH);
+  for (const w of [mid, start, longer]) w.timer.stop();
+});
+

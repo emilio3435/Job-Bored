@@ -98,10 +98,12 @@ export function freshUncertainRows(written, uncertain) {
 export const PREPARED_LATER = "The new roles will be prepared the next night, or after you open JobBored.";
 /**
  * What the run log says when Google refused the search's sign-in (NIGHTLY-SEARCH-CONTRACT r6: the worker's
- * `errorCode: "google_signin_expired"`). The same sentence the timer already wrote for an expired sign-in before
- * r6, as the timer's own words: the worker's message text is not copied.
+ * `errorCode: "google_signin_expired"`, or an older worker's exact sign-in sentence). The same sentence the timer
+ * already wrote for an expired sign-in before r6, as the timer's own words: the worker's message text is not copied.
  */
 export const SIGN_IN_EXPIRED = "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.";
+/** The contract's fixed sign-in sentence an older worker (before r6, no `errorCode`) ends a refused run with. */
+const WORKER_SIGN_IN_MESSAGE = "Google sign-in expired. Open JobBored and sign in again.";
 /** The worker's stable code for a sign-in Google refused (r6). Any other code is ignored. */
 const GOOGLE_SIGNIN_EXPIRED_CODE = "google_signin_expired";
 /**
@@ -594,7 +596,7 @@ export function createAutopilotTimer({
         const rows = Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
         /* r5: rows whose save was not confirmed but that a re-read found in the Sheet; not counted in `written`. */
         const uncertain = freshUncertainRows(rows, run.uncertainRows);
-        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length, googleAccessToken);
+        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length);
         /* r6: saves the worker could not confirm change nothing above (no retry, the night is not failed); one sentence more. */
         const note = unconfirmedSentence(run);
         if (rows.length || uncertain.length) return { line, rows, uncertain, state: run.state, note };
@@ -610,24 +612,20 @@ export function createAutopilotTimer({
   }
 
   /**
-   * The run log's sentence for a search that ended. A failed run Google refused (r6 `errorCode`) gets the
-   * timer's own sign-in sentence and nothing of the worker's text; so does any run that says some saves were
-   * not confirmed (r6 `writeUnconfirmed`: the real worker then ends the run failed with its write error, which
-   * is not the owner's to read). A failed run with neither (an older worker, or another failure) reads as it
-   * did before r6, except that a message carrying the Google access token sent tonight or this app's key is
-   * never repeated.
-   * @param {any} run @param {boolean} failedAtStart @param {string} googleAccessToken
+   * The run log's sentence for a search that ended, always in the timer's own words: the worker's `message` (or any
+   * other free text in its answer) is never copied into the run log, a log line or a stored record (contract r6
+   * caller follow-ups). A failed run Google refused (r6 `errorCode`) gets the timer's sign-in sentence; so does an
+   * older worker's failed run whose message is exactly the contract's sign-in sentence (recognized, not copied), so
+   * that worker reads as it did before r6. Any other failed run says only that it could not start or did not finish.
+   * @param {any} run @param {boolean} failedAtStart
    */
-  function searchSentence(run, failedAtStart, googleAccessToken) {
-    if (run.state === "failed" && run.errorCode === GOOGLE_SIGNIN_EXPIRED_CODE) return SIGN_IN_EXPIRED;
-    const raw = typeof run.message === "string" ? run.message.trim() : "";
-    const secret = (googleAccessToken && raw.includes(googleAccessToken)) || (token && raw.includes(token));
-    const message = secret || run.writeUnconfirmed === true ? "" : raw;
+  function searchSentence(run, failedAtStart) {
     if (run.state === "failed") {
-      if (failedAtStart) {
-        return `Nightly search could not start${message ? `: ${message.replace(/\.$/, "")}` : ""}. Fix your search settings, then use Find jobs to search now; tonight will not search again.`;
-      }
-      return `Nightly search did not finish${message ? `: ${message}` : "."}`;
+      const signInRefused = run.errorCode === GOOGLE_SIGNIN_EXPIRED_CODE
+        || (typeof run.message === "string" && run.message.trim() === WORKER_SIGN_IN_MESSAGE);
+      if (signInRefused) return SIGN_IN_EXPIRED;
+      if (failedAtStart) return "Nightly search could not start. Fix your search settings, then use Find jobs to search now; tonight will not search again.";
+      return "Nightly search did not finish.";
     }
     const count = (/** @type {unknown} */ n) => (Number.isInteger(n) && /** @type {number} */ (n) > 0 ? /** @type {number} */ (n) : 0);
     /* The worker's `found` is every role it looked at, ones already in the Sheet included; only
