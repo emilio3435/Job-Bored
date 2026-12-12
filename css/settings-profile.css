@@ -52,9 +52,10 @@
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text);
-  background: transparent;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
 }
 
@@ -63,15 +64,15 @@
 }
 
 #settingsProfileResumeStatus[data-kind="error"] {
-  color: #b91c1c;
+  color: var(--jb-err);
 }
 
 #settingsProfileResumeStatus[data-kind="warn"] {
-  color: #b45309;
+  color: var(--jb-warn);
 }
 
 #settingsProfileResumeStatus[data-kind="ok"] {
-  color: #047857;
+  color: var(--jb-ok);
 }
 
 .settings-profile-actions {
@@ -185,9 +186,9 @@
 }
 
 .settings-profile-badge--ok {
-  color: #047857;
-  background: rgba(16, 185, 129, 0.08);
-  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--jb-ok);
+  background: var(--jb-ok-tint);
+  border-color: var(--jb-ok);
 }
 
 .settings-profile-profile {
@@ -240,9 +241,9 @@
 
 .settings-profile-skip-btn {
   background: transparent;
-  border: 1px solid var(--border, #d0d7de);
-  border-radius: 6px;
-  color: var(--text-muted, #57606a);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-xs);
+  color: var(--jb-ink-2);
   font-size: var(--text-xs);
   padding: 2px 8px;
   cursor: pointer;
@@ -250,9 +251,9 @@
 }
 
 .settings-profile-skip-btn:hover:not(:disabled) {
-  background: var(--danger-surface, #fdecea);
-  border-color: var(--danger, #d0362c);
-  color: var(--danger, #d0362c);
+  background: var(--jb-err-tint);
+  border-color: var(--jb-err);
+  color: var(--jb-err);
 }
 
 .settings-profile-skip-btn:disabled {
@@ -372,9 +373,9 @@
 }
 
 #settingsProfileScheduleLocalBadge[data-state="installed"] {
-  color: #047857;
-  background: rgba(16, 185, 129, 0.08);
-  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--jb-ok);
+  background: var(--jb-ok-tint);
+  border-color: var(--jb-ok);
 }
 
 #settingsProfileScheduleLocalBadge[data-state="not_installed"],
@@ -383,7 +384,7 @@
 }
 
 #settingsProfileScheduleCloudBadge[data-state="advisory"] {
-  color: #b45309;
-  background: rgba(234, 179, 8, 0.08);
-  border-color: rgba(234, 179, 8, 0.3);
+  color: var(--jb-warn);
+  background: var(--jb-warn-tint);
+  border-color: var(--jb-warn);
 }

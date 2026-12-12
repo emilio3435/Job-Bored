@@ -387,7 +387,8 @@
   }
 
   function showSheetAccessGate(mode) {
-    // Optional second argument { title, detail } (UX01 SS-25).
+    // Optional second argument { title, detail, repair } (UX01 SS-25);
+    // repair: false hides "Fix sign-in" when there is nothing to fix here.
     const gateOpts =
       arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
     releaseAuthPrepaintGuard("show-gate");
@@ -536,7 +537,9 @@
     // A signin gate that names its failure (expired session, dead restore)
     // is a repair moment: offer the guided fix, not just the bare popup.
     renderSignInRepairAction(
-      mode === "signin" && !!(gateOpts.title || gateOpts.detail),
+      mode === "signin" &&
+        !!(gateOpts.title || gateOpts.detail) &&
+        gateOpts.repair !== false,
     );
     if (signInBtn) signInBtn.hidden = !showSignIn;
     if (settingsBtn) settingsBtn.hidden = false;

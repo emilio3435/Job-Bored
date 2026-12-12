@@ -1,6 +1,7 @@
-/* JobBored for Mac: the app ships the mascot icon, and opening the app shows
-   something. It is a menu-bar app with no window, so a launch with nothing
-   on screen read as "the app doesn't open". */
+/* JobBored for Mac: the app ships the mascot icon and is a windowed Mac
+   app. As a menu-bar app with no window, a launch with nothing on screen
+   read as "the app doesn't open". The lifecycle rules themselves are
+   behavior tests in launch-policy.test.mjs; these pin the wiring. */
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -23,21 +24,34 @@ describe("app icon", () => {
   });
 });
 
-describe("opening the app", () => {
+describe("a windowed Mac app (W3-S2)", () => {
   const main = read("main.mjs").toString();
 
-  it("should open exactly one target at startup: a queued deep link, else the dashboard unless it was a login launch", () => {
-    assert.match(main, /const target = pendingTarget \|\| \(openedAtLogin\(\) \? null : DASHBOARD_URL\);\s*pendingTarget = null;\s*startupSettled = true;/);
-    assert.match(main, /app\.getLoginItemSettings\(\)\.wasOpenedAtLogin/);
+  it("should not be menu-bar-only: no LSUIElement, so the Dock icon and Cmd-Tab entry exist", () => {
+    assert.equal(/LSUIElement/.test(read("electron-builder.yml").toString()), false);
   });
 
-  it("should queue deep links and second launches until startup has opened its target", () => {
-    assert.match(main, /if \(!ready \|\| !startupSettled\) \{\s*pendingTarget = parsed\.target;/);
-    assert.match(main, /if \(!startupSettled\) \{\s*pendingTarget = pendingTarget \|\| DASHBOARD_URL;/);
+  it("should hide the Dock icon only in a smoke run", () => {
+    const hides = main.split("\n").filter((line) => line.includes("dock?.hide"));
+    assert.equal(hides.length, 1);
+    assert.match(hides[0], /dockDecision\(\{ smoke: true \}\)/);
   });
 
-  it("should open the dashboard when the running app is opened again, and only after startup", () => {
-    assert.match(main, /app\.on\("activate", \(\) => \{\s*if \(startupSettled\) void openTarget\(DASHBOARD_URL\)/);
+  it("should never hand the dashboard to the browser except through the Open in My Browser helper", () => {
+    assert.equal(main.includes("shell.openExternal(DASHBOARD_URL"), false);
+    assert.equal(main.split("openExternal(DASHBOARD_URL)").length - 1, 1, "one helper");
+    assert.match(main, /function openInBrowser\(\) \{\s*openExternal\(DASHBOARD_URL\);/);
+  });
+
+  it("should load every target into the window through openTarget, after the fingerprint check", () => {
+    const loads = main.match(/\.loadURL\(/g) || [];
+    assert.equal(loads.length, 2, "openTarget and the smoke window only");
+    const body = main.slice(main.indexOf("async function openTarget"), main.indexOf("const STATE_TEXT"));
+    assert.ok(body.indexOf("dashboardIsOurs()") < body.indexOf(".loadURL("), "fingerprint before loadURL");
+  });
+
+  it("should tell the servers the app has a window and give the API its timer secret", () => {
+    assert.match(main, /desktopWindow: true,\s*autopilotToken,\s*ports: DEFAULT_PORTS/);
   });
 
   it("should show one conflict warning at a time", () => {

@@ -28,6 +28,10 @@
  *   `desktopBuild`, so the app attaches only to its own servers.
  * @property {boolean} [desktopWindow] Desktop mode: the app shows the
  *   dashboard in its own window. The ping answers `desktopWindow: true`.
+ * @property {string} [autopilotToken] The secret the app's nightly timer
+ *   sends as `X-JobBored-Autopilot-Token`. Given only to the API child, as
+ *   JOBBORED_AUTOPILOT_TOKEN; the dashboard and worker never see it. 16-400
+ *   characters of A-Z, a-z, 0-9, `-` and `_` (base64url).
  * @property {RuntimePorts} [ports] Port overrides; distinct, 1-65535.
  * @property {Record<string, string | undefined>} [baseEnv] Environment the
  *   child inherits. Default `process.env`.
@@ -52,6 +56,8 @@
  * that includes /usr/sbin (F2). On a non-default dashboard port the API
  * child also trusts that port's two loopback origins
  * (COMMAND_CENTER_ALLOWED_ORIGINS) unless the environment already names some.
+ * JOBBORED_AUTOPILOT_TOKEN reaches the API child only when `autopilotToken`
+ * is given; in desktop mode an inherited value is dropped from every child.
  * Invalid options throw TypeError: nothing is spawned on a guess.
  */
 
@@ -74,6 +80,8 @@ const DESKTOP_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
 /* "<version>+<buildId>" or "<version>+src:<absolute appRoot>": printable,
    no control characters, bounded. It is an env value, never a shell word. */
 const DESKTOP_BUILD_PATTERN = /^[0-9A-Za-z][\x20-\x7e]{0,1023}$/;
+/* server/autopilot-api.mjs reads at most 400 characters of it. */
+const AUTOPILOT_TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,400}$/;
 const BROWSER_COMMAND_ENV_KEYS = [
   "BROWSER_USE_DISCOVERY_BROWSER_COMMAND",
   "BROWSER_USE_COMMAND",
@@ -136,11 +144,16 @@ function normalizeOptions(opts) {
     typeof opts.desktop === "boolean" ? opts.desktop : clean(baseEnv.JOBBORED_DESKTOP) === "1";
   const ports = normalizePorts(opts.ports);
   const warn = typeof opts.warn === "function" ? opts.warn : () => {};
+  if (opts.autopilotToken !== undefined && opts.autopilotToken !== null
+      && (typeof opts.autopilotToken !== "string" || !AUTOPILOT_TOKEN_PATTERN.test(opts.autopilotToken))) {
+    throw new TypeError("runtime-env: autopilotToken must be 16-400 base64url characters");
+  }
+  const autopilotToken = typeof opts.autopilotToken === "string" ? opts.autopilotToken : "";
 
   if (!desktop) {
     const home = opts.home ? requireAbsolutePath("home", opts.home) : "";
     const execPath = opts.execPath ? requireAbsolutePath("execPath", opts.execPath) : "";
-    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "", desktopBuild: "", desktopWindow: false };
+    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "", desktopBuild: "", desktopWindow: false, autopilotToken };
   }
 
   const home = requireAbsolutePath("home", opts.home);
@@ -159,7 +172,7 @@ function normalizeOptions(opts) {
     throw new TypeError("runtime-env: desktopWindow must be true or false");
   }
   const desktopWindow = opts.desktopWindow === true;
-  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion, desktopBuild, desktopWindow };
+  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion, desktopBuild, desktopWindow, autopilotToken };
 }
 
 /** @param {Record<string, unknown>} env */
@@ -201,6 +214,8 @@ function desktopBaseEnv(o) {
     JOBBORED_DESKTOP_VERSION: o.desktopVersion || undefined,
     JOBBORED_DESKTOP_BUILD: o.desktopBuild || undefined,
     JOBBORED_DESKTOP_WINDOW: o.desktopWindow ? "1" : undefined,
+    // Only the API child gets the timer's secret (resolveScraperEnv).
+    JOBBORED_AUTOPILOT_TOKEN: undefined,
     JOBBORED_REPO: o.appRoot,
     JOBBORED_HOME: jobBoredHome,
     JOBBORED_BOOTSTRAP_STATE_PATH: join(jobBoredHome, BOOTSTRAP_STATE_FILENAME),
@@ -317,6 +332,7 @@ export function resolveScraperEnv(opts) {
   if (!clean(env.ATS_GEMINI_API_KEY) && fallbackGemini) env.ATS_GEMINI_API_KEY = fallbackGemini;
   if (!clean(env.GEMINI_API_KEY) && fallbackGemini) env.GEMINI_API_KEY = fallbackGemini;
   applyPorts(o, env, { PORT: "api" });
+  if (o.autopilotToken) env.JOBBORED_AUTOPILOT_TOKEN = o.autopilotToken;
   const dashboardPort = o.ports.dashboard;
   if (o.desktop && dashboardPort !== undefined && dashboardPort !== DEFAULT_RUNTIME_PORTS.dashboard
       && !clean(env.COMMAND_CENTER_ALLOWED_ORIGINS)) {

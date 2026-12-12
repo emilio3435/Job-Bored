@@ -19,11 +19,12 @@
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-4);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--accent);
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: var(--shadow-lg);
+  /* PAINT: a floating layer — ink edge plus float shadow. */
+  border-radius: var(--jb-radius-md);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-float);
 }
 
 .discovery-coachmark__counter {
@@ -32,7 +33,8 @@
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--accent-text);
+  font-family: var(--jb-font-mono);
+  color: var(--jb-green-ink);
 }
 
 .discovery-coachmark__title {
@@ -40,14 +42,14 @@
   font-size: var(--text-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
-  color: var(--text);
+  color: var(--jb-navy);
 }
 
 .discovery-coachmark__body {
   margin: 0;
   font-size: var(--text-sm);
   line-height: 1.5;
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
 }
 
 .discovery-coachmark__cta {
@@ -64,23 +66,33 @@
   justify-content: center;
   width: 36px;
   height: 36px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--accent-text);
+  /* PAINT: same coat as .jb-btn--secondary / --icon. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-navy);
   font-size: var(--text-base);
   font-weight: 700;
   cursor: pointer;
+  box-shadow: var(--jb-shadow-rest);
   transition:
-    color var(--transition),
-    background var(--transition),
-    border-color var(--transition);
+    transform 120ms var(--jb-ease),
+    box-shadow 120ms var(--jb-ease),
+    background-color 120ms var(--jb-ease);
 }
 
 .discovery-drawer__coach-btn:hover {
-  background: var(--accent-dim);
-  color: var(--accent-text);
-  border-color: var(--accent);
+  background: var(--jb-paper-2);
+}
+
+.discovery-drawer__coach-btn:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.discovery-drawer__coach-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 @keyframes discovery-coachmark-in {
@@ -97,5 +109,8 @@
 @media (prefers-reduced-motion: reduce) {
   .discovery-coachmark {
     animation: none;
+  }
+  .discovery-drawer__coach-btn:active {
+    transform: none;
   }
 }

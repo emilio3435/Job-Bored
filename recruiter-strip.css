@@ -2,14 +2,15 @@
    Tokens-v2 only. The dossier panel's rules are retired with the panel — The
    Case's People block carries those facts now (role-case.css). */
 
+/* PAINT P (edge budget): the strip lives inside an edged card, so it is a
+   hairline group on the desk fill, not a second edged card with a shadow. */
 .jb-recruiter-strip {
   display: grid;
   gap: 0.75rem;
   border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background: var(--jb-surface-raised);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
   color: var(--jb-ink);
-  box-shadow: var(--jb-shadow-sticker);
   font-family: var(--jb-font-body);
 }
 

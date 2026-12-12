@@ -488,8 +488,10 @@
     return '<button type="button" class="jb-score__btn' + (cls ? " " + cls : "") + '"' + attrs + ">" + label + "</button>";
   }
 
-  function emptyHtml(words) {
-    return '<p class="jb-score__empty">' + esc(words) + "</p>";
+  /* PAINT M: an empty, waiting or error state with the bean (JB-UI.md .jb-empty). */
+  function emptyHtml(words, mood) {
+    return '<p class="jb-score__empty jb-empty"><jb-bean class="jb-empty__bean" mood="' + (mood || "sleepy") + '" size="sm" decorative></jb-bean>'
+      + '<span class="jb-empty__body">' + esc(words) + "</span></p>";
   }
 
   function chipHtml(tone, word) {
@@ -597,7 +599,7 @@
     var h = ui.history;
     var noun = DOC_NOUN[model.feature] || "draft";
     if (h === "loading") return emptyHtml("Loading versions…");
-    if (h && h.error) return emptyHtml("Couldn’t load versions: " + h.error);
+    if (h && h.error) return emptyHtml("Couldn’t load versions: " + h.error, "curious");
     if (!Array.isArray(h)) return emptyHtml("Open to see every version of this " + noun + ".");
     return versionsHtml(h, model.feature, { base: model.base, promote: model.can.promote, rescore: model.can.rescore, confirm: ui.confirm });
   }
@@ -818,7 +820,8 @@
     var rows = list(runs).filter(function (r) {
       return (Array.isArray(r.documents) && r.documents.indexOf(feature) >= 0) || (r.verdicts && r.verdicts[feature]);
     });
-    if (!rows.length) return '<p class="jb-ver__empty">No earlier versions of this ' + esc(DOC_NOUN[feature] || "draft") + " yet.</p>";
+    if (!rows.length) return '<p class="jb-ver__empty jb-empty"><jb-bean class="jb-empty__bean" mood="sleepy" size="sm" decorative></jb-bean>'
+      + '<span class="jb-empty__body">No earlier versions of this ' + esc(DOC_NOUN[feature] || "draft") + " yet.</span></p>";
     return '<ol class="jb-ver" data-ver-for="' + esc(feature) + '">' + rows.map(function (r) { return runRowHtml(r, feature, o); }).join("") + "</ol>";
   }
 
