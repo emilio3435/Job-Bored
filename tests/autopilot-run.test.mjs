@@ -352,9 +352,15 @@ test("defect W1-5: a prepared New role, moved to Researching, accepts approval o
   assert.equal(moved.role.dossier.version, prepared.dossier.version, "the dossier the documents came from is kept");
   assert.equal(moved.role.packet.version, prepared.packet.version);
   assert.equal(moved.role.applying.handoff.version, handoff.version, "the handoff version survives the move");
+  /* WAVE7 item 4: an approval that names no role is refused once the role has a Title and Company. */
+  await assert.rejects(fixture.service.act({
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-no-row", type: "approval", input: { version: handoff.version, grants: handoff.requiredGrants },
+  }), { code: "workflow_role_mismatch", status: 409 });
+  // As the inbox posts it: the row the card showed, and the identity captured when it was drawn.
+  const shown = { title: "Growth Analyst", company: "Northwind Studio", url: GROWTH.slice(8), stage: "Researching" };
   const approved = await fixture.service.act({
-    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-0123456789abcdef", type: "approval",
-    input: { version: handoff.version, grants: handoff.requiredGrants },
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-0123456789abcdef", type: "approval", role: shown,
+    input: { version: handoff.version, grants: handoff.requiredGrants, identity: { title: shown.title, company: shown.company, url: shown.url } },
   });
   assert.equal(approved.duplicate, false);
   assert.equal(approved.role.applying.approval.version, handoff.version, "the approval carrying the earlier handoff version is accepted");
@@ -367,7 +373,7 @@ test("W1-S6: the night's search sentence from the timer is the first line of the
   sendRows(fixture, [row(GROWTH)], clock());
   turnOn(fixture);
   const slotKey = nightKey(clock(), 2);
-  const search = "Nightly search found 3 new roles and added 2 to your Sheet.";
+  const search = "Nightly search looked at 3 roles and added 2 new ones to your Sheet.";
   const started = await fixture.autopilot.start({ trigger: "nightly", slotKey, search });
   assert.equal(started.status, 201);
   const events = fixture.store.events(slotKey);
@@ -377,7 +383,7 @@ test("W1-S6: the night's search sentence from the timer is the first line of the
   await runToEnd(fixture, slotKey);
 
   sendRows(fixture, [row(GROWTH), row(HARBOR)], clock());
-  const manual = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET, search: "Nightly search found 9 new roles." });
+  const manual = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET, search: "Nightly search looked at 9 roles and added 9 new ones to your Sheet." });
   const manualId = manual.body.run?.id;
   assert.ok(manualId, JSON.stringify(manual.body));
   assert.ok(!fixture.store.events(manualId).some((event) => event.code === "search"), "only the nightly run takes the sentence");

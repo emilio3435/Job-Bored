@@ -1,0 +1,445 @@
+/* ============================================================
+   SIGN-OUT WALL — one signed-in page with the REAL modules loaded together.
+
+   Not a *.test.mjs file, so scripts/run-tests.mjs never runs it as a suite.
+
+   One vm context holds the page's real scripts in their index.html order:
+   the stage registry and planner, role-workflow.js (the outbox and its
+   poll, started the way app.js starts it), sheets-writeback.js, the
+   transition adapter, the Today and Dawn rules, the open-role and recents
+   store (flowing-store.js), inbox-data.js,
+   inbox-controls.js and auth-session.js. Only the network and the clock
+   are fakes:
+
+     Google     a fake Identity Services client (tokens per account), a
+                userinfo endpoint, and the Sheets API, answered by the real
+                role-workflow-fixture.js running in a SEPARATE context with
+                its own storage, so the page's storage holds no Sheet copy.
+                Only account A's token may read or write the Sheet.
+     helper     the local JobBored API on 127.0.0.1:3847 (/api/workflow/*),
+                with switches to hold or refuse answers.
+     clock      setTimeout/setInterval are recorded and fire only when the
+                test runs them; role-workflow's 4-second poll is `tickPoll()`.
+
+   The page's "document" is everything it would draw: toasts and live
+   announcements, every event detail it dispatches, the inbox state and the
+   run-controls markup inbox-controls.js writes.
+   ============================================================ */
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+export const SHEET_ID = "sheet-owner-a";
+export const CLIENT_ID = "client-123.apps.googleusercontent.com";
+export const HELPER = "http://127.0.0.1:3847";
+const SCOPES = [
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+].join(" ");
+
+/** Every piece of role text account A's Sheet and helper hold. */
+export const ROLE_TEXT = [
+  /Growth Analyst/i, /Northwind/i, /preview-growth-analyst/i,
+  /Revenue Operations/i, /Cedar Relay/i, /preview-revenue-operations/i,
+  /Market Operations/i, /Harbor Array/i, /preview-market-operations/i,
+  /Customer Analytics/i, /Fieldroom/i, /preview-customer-analytics/i,
+  /secret run line/i,
+];
+
+const PAGE_SCRIPTS = [
+  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
+  "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "flowing-store.js", "inbox-data.js", "auth-session.js",
+];
+
+function source(name) {
+  return readFileSync(new URL("../" + name, import.meta.url), "utf8");
+}
+
+/** Web Storage with key(), as the page's own storage needs. */
+export function memoryStorage() {
+  const items = new Map();
+  return {
+    get length() { return items.size; },
+    key: (i) => Array.from(items.keys())[i] ?? null,
+    getItem: (k) => (items.has(String(k)) ? items.get(String(k)) : null),
+    setItem: (k, v) => { items.set(String(k), String(v)); },
+    removeItem: (k) => { items.delete(String(k)); },
+    clear: () => items.clear(),
+    entries: () => Array.from(items.entries()),
+  };
+}
+
+export async function flush(rounds = 8) {
+  for (let i = 0; i < rounds; i += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** A promise the test resolves by hand: a network answer still on its way. */
+export function gate() {
+  let open;
+  const promise = new Promise((resolve) => { open = resolve; });
+  return { promise, open };
+}
+
+/** The Sheets API: the real fixture Sheet in its own context and storage. */
+function makeGoogleSheets() {
+  const storage = memoryStorage();
+  const ctx = {
+    console, URL, URLSearchParams, JSON, localStorage: storage,
+    COMMAND_CENTER_CONFIG: { roleWorkflowFixture: true },
+    JBRoleWorkflow: { enabled: () => true, roleIdFor: ({ link }) => "posting:" + link },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(source("role-workflow-fixture.js"), ctx, { filename: "role-workflow-fixture.js" });
+  const fixture = ctx.JBRoleWorkflowFixture;
+  const key = "jobBored:fixtureSheet:" + fixture.sheetId;
+  return {
+    fixture,
+    rows: () => fixture.rows("Pipeline"),
+    /** The owner edits the Sheet in Google's own tab (sorts it, types in it). */
+    async edit(change) {
+      if (!storage.getItem(key)) {
+        // The fixture keeps its starting Sheet in memory until the first write.
+        await fixture.fetch(`https://sheets.googleapis.com/v4/spreadsheets/${fixture.sheetId}/values/Pipeline!X1`, {
+          method: "PUT", body: JSON.stringify({ values: [["Approval Status"]] }),
+        });
+      }
+      const state = JSON.parse(storage.getItem(key));
+      change(state.tabs.Pipeline);
+      storage.setItem(key, JSON.stringify(state));
+    },
+    /** A Sheets API request for SHEET_ID, answered as Google would. */
+    fetch(url, options) {
+      const parsed = new URL(url);
+      parsed.pathname = parsed.pathname.replace(`/v4/spreadsheets/${encodeURIComponent(SHEET_ID)}`, `/v4/spreadsheets/${fixture.sheetId}`);
+      return fixture.fetch(parsed.href, options);
+    },
+  };
+}
+
+function element(id) {
+  return {
+    id, style: {}, hidden: false, textContent: "", innerHTML: "",
+    classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+    setAttribute() {}, removeAttribute() {}, getAttribute: () => null, addEventListener() {}, contains: () => false,
+    querySelector: () => null, querySelectorAll: () => [],
+  };
+}
+
+/** inbox-controls.js's slot: keeps the markup it writes. */
+function controlsSlot() {
+  const listeners = {};
+  return {
+    innerHTML: "",
+    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    contains: () => false,
+    querySelector: () => null,
+    fire(type, target) { for (const fn of listeners[type] || []) fn({ target }); },
+  };
+}
+
+export function signOutWall({ controls = true } = {}) {
+  const google = makeGoogleSheets();
+  const localStorage = memoryStorage();
+  const sessionStorage = memoryStorage();
+  const shown = [];   // toasts and announcements: what the owner reads
+  const events = [];  // every event the page dispatches, with its detail
+  const timers = [];
+  const intervals = [];
+  const slot = controls ? controlsSlot() : null;
+  const windowListeners = {};
+  const elements = new Map(["signInBtn", "authUser"].map((id) => [id, element(id)]));
+
+  const document = new EventTarget();
+  document.hidden = false;
+  document.visibilityState = "visible";
+  document.readyState = "complete";
+  document.activeElement = null;
+  document.body = element("body");
+  document.getElementById = (id) => elements.get(id) || null;
+  document.querySelectorAll = (sel) => (slot && sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
+  const dispatch = document.dispatchEvent.bind(document);
+  document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return dispatch(event); };
+
+  /* ---------------- the network ---------------- */
+  const tokens = { "tok-a": "owner-a@example.com", "tok-b": "other-b@example.com" };
+  const net = {
+    helper: "up",
+    roleReads: 0, inboxGets: 0, runReads: 0,
+    posted: [], decisions: [], candidates: [], sheetWrites: [], sheetReads: 0,
+    hold: {},          // path -> gate promise: the helper's answer waits on it
+    refuse: {},        // path -> HTTP status
+    items: [],
+    lastRun: null,
+    runEvents: [],
+    roles: [],
+    /** Google's Sheets answers wait on this while set. */
+    holdSheets: null,
+    holdSheetWrites: null,
+    /** Tokens Google no longer takes: the Sheets API answers 401 (the session ended at Google). */
+    expired: new Set(),
+  };
+  const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+  async function helper(url, options) {
+    if (net.helper === "down") throw new TypeError("Failed to fetch");
+    const path = url.pathname.slice("/api/workflow".length);
+    const method = options.method || "GET";
+    const body = options.body ? JSON.parse(options.body) : null;
+    const key = method + " " + path;
+    // Counted when the request is sent, not when it is answered.
+    if (path === "/roles" && method === "GET") net.roleReads += 1;
+    if (path === "/inbox" && method === "GET") net.inboxGets += 1;
+    if (path.startsWith("/autopilot/runs") && method === "GET") net.runReads += 1;
+    if (path === "/actions" && method === "POST") net.posted.push(body);
+    if (net.hold[key]) await net.hold[key];
+    if (net.refuse[key]) return json(net.refuse[key], { error: "Refused." });
+    if (path === "/roles" && method === "GET") {
+      return json(200, { roles: net.roles });
+    }
+    if (path === "/inbox" && method === "GET") {
+      return json(200, {
+        contract: "job-bored-inbox.v1", generatedAt: "2026-12-11T09:00:00.000Z", sheetId: url.searchParams.get("sheetId"),
+        items: net.items, run: { active: null, last: net.lastRun },
+      });
+    }
+    if (path === "/actions" && method === "POST") {
+      return json(200, { role: { roleId: body.roleId, title: body.role?.title, company: body.role?.company, jobs: {} } });
+    }
+    if (path === "/inbox/decisions") { net.decisions.push(body); return json(200, { decision: body }); }
+    if (path === "/autopilot/candidates") { net.candidates.push(body); return json(200, { stored: body.rows.length }); }
+    if (path === "/autopilot/runs" && method === "GET") {
+      return json(200, { runs: net.lastRun ? [{ id: net.lastRun.id }] : [] });
+    }
+    if (path.startsWith("/autopilot/runs/") && method === "GET") {
+      return json(200, { run: net.lastRun, roles: [], events: net.runEvents });
+    }
+    if (path === "/autopilot/settings") return json(200, { settings: { nightly: false } });
+    return json(404, {});
+  }
+
+  async function sheets(url, options) {
+    const auth = (options.headers && (options.headers.Authorization || options.headers.authorization)) || "";
+    const token = auth.replace(/^Bearer /, "");
+    const writes = options.method && options.method !== "GET";
+    if (writes) {
+      net.sheetWrites.push({ url: url.href, token });
+      if (net.holdSheetWrites) await net.holdSheetWrites;
+    } else {
+      net.sheetReads += 1;
+      if (net.holdSheets) await net.holdSheets;
+    }
+    if (net.expired.has(token)) return json(401, { error: { message: "Request had invalid authentication credentials." } });
+    /* Account B has no access to account A's Sheet; no token is no access. */
+    if (token !== "tok-a") return json(token ? 403 : 401, { error: { message: "The caller does not have permission" } });
+    return google.fetch(url.href, options);
+  }
+
+  async function fetch(value, options = {}) {
+    const url = new URL(value);
+    if (url.origin === HELPER && url.pathname.startsWith("/api/workflow")) return helper(url, options);
+    if (url.origin === "https://sheets.googleapis.com") return sheets(url, options);
+    if (url.hostname === "www.googleapis.com" && /userinfo/.test(url.pathname)) {
+      const token = String(options.headers?.Authorization || "").replace(/^Bearer /, "");
+      return json(200, { email: tokens[token] || "", given_name: "Pat" });
+    }
+    throw new Error("unexpected request " + url.href);
+  }
+
+  /* ---------------- Google Identity Services ---------------- */
+  const gis = { config: null, requests: [], revoked: [] };
+  const googleGlobal = {
+    accounts: {
+      oauth2: {
+        initTokenClient(config) {
+          gis.config = config;
+          return { requestAccessToken(request) { gis.requests.push(request ? { ...request } : {}); } };
+        },
+        revoke(token, done) { gis.revoked.push(token); if (typeof done === "function") done(); },
+      },
+    },
+  };
+
+  /* ---------------- the page ---------------- */
+  let jobs = [];
+  let rawRows = null;
+  const ctx = {
+    console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
+    document, CustomEvent, Event, EventTarget, URL, URLSearchParams, JSON, Promise, Map, Set, WeakMap,
+    localStorage, sessionStorage,
+    location: { hostname: "127.0.0.1", origin: "http://127.0.0.1:8080", protocol: "http:", href: "http://127.0.0.1:8080/" },
+    crypto: { randomUUID },
+    google: googleGlobal,
+    fetch,
+    BroadcastChannel: undefined,
+    setTimeout(fn, ms, ...args) { const t = { fn, ms, args, cleared: false }; timers.push(t); return t; },
+    clearTimeout(t) { if (t) t.cleared = true; },
+    setInterval(fn, ms) { const t = { fn, ms, cleared: false }; intervals.push(t); return t; },
+    clearInterval(t) { if (t) t.cleared = true; },
+    addEventListener(type, fn) { (windowListeners[type] ||= []).push(fn); },
+    removeEventListener() {},
+    open: () => null,
+    COMMAND_CENTER_CONFIG: { roleWorkflowEnabled: true, roleWorkflowApiBaseUrl: HELPER },
+    JobBoredA11y: {
+      live: { announce(message) { shown.push(String(message)); } },
+      toast(message) { shown.push(String(message)); return null; },
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+
+  const host = {
+    getOAuthClientId: () => CLIENT_ID,
+    getSheetId: () => SHEET_ID,
+    getSHEET_ID: () => SHEET_ID,
+    getActiveSheetId: () => SHEET_ID,
+    getAccessToken: () => ctx.JobBoredApp.auth.getAccessToken(),
+    // app.js hands the writer these two from auth-session.js: a 401 refreshes, then ends the session.
+    refreshAccessTokenSilently: () => ctx.JobBoredApp.auth.refreshAccessTokenSilently(),
+    clearSessionAuthState: () => ctx.JobBoredApp.auth.clearSessionAuthState(),
+    getPipelineData: () => jobs,
+    getPipelineRawRows: () => rawRows,
+    setPipelineRawRows(value) { rawRows = value; },
+    setPipelineData(value) { jobs = value; },
+    setDashboardDataHydrated() {},
+    setInitialSheetAccessResolved() {},
+    setPendingSetupStarterSheetCreate() {},
+    getPendingSetupStarterSheetCreate: () => false,
+    showSheetAccessGate() {},
+    maybeSyncSettingsModalModeAfterAuth() {},
+    renderAppsScriptDeployUi() {},
+    recordSheetAccessError() {},
+    revealDashboardShell() {},
+    revealSetupScreenAfterAuth() {},
+    renderPipeline() {},
+    escapeHtml: (value) => String(value),
+    isLocalDashboardOrigin: () => true,
+    showToast(message) { shown.push(String(message)); },
+    /** What sheets-read-load.js does after a sign-in: read the Pipeline with the token, then announce it. */
+    async loadAllData() {
+      const token = ctx.JobBoredApp.auth.getAccessToken();
+      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Pipeline!A1:Z`, {
+        headers: { Authorization: "Bearer " + token },
+      });
+      if (!response.ok || ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
+      const values = (await response.json()).values || [];
+      const cell = (v) => (v == null || String(v).trim() === "" ? null : String(v));
+      rawRows = values;
+      const loaded = values.slice(1).map((row, index) => ({
+        _rawIndex: index, dateFoundRaw: row[0], title: row[1], company: row[2], location: cell(row[3]), link: row[4],
+        source: cell(row[5]), fitScore: Number(row[7]) || null, status: cell(row[12]), appliedDate: cell(row[13]),
+        _rawNotes: row[14] || "", followUpDate: cell(row[15]), lastHeardFrom: cell(row[17]), responseFlag: cell(row[18]),
+        favorite: row[21] === "★", dismissedAt: cell(row[22]),
+      }));
+      await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, SHEET_ID);
+      if (ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
+      jobs = loaded;
+      document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+      return true;
+    },
+  };
+  ctx.JobBoredApp = {
+    core: { host },
+    pipelineController: {
+      applyPipelineCellPatches(jobKey, patches) {
+        const job = jobs[Number(jobKey)];
+        const field = { M: "status", N: "appliedDate", P: "followUpDate", R: "lastHeardFrom", W: "dismissedAt" };
+        for (const p of patches || []) if (job && field[p.column]) job[field[p.column]] = p.value || null;
+      },
+    },
+  };
+  ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => SHEET_ID, getAccessToken: () => host.getAccessToken() };
+
+  vm.createContext(ctx);
+  for (const name of PAGE_SCRIPTS) vm.runInContext(source(name), ctx, { filename: name });
+  if (slot) vm.runInContext(source("inbox-controls.js"), ctx, { filename: "inbox-controls.js" });
+  // app.js, after registering its bridge hosts: the workflow outbox and its poll start.
+  ctx.JBRoleWorkflow.start();
+  const auth = ctx.JobBoredApp.auth;
+  auth.initAuth();
+
+  const roleOf = (link) => ctx.JBRoleWorkflow.roleIdFor({ link });
+
+  async function settle() {
+    await flush();
+    // A Sheet load fires jb:data:loaded; the outbox, the inbox and their reads follow.
+    await flush();
+  }
+
+  return {
+    ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf,
+    jobs: () => jobs,
+    writer: () => ctx.JobBoredApp.sheetsWrite,
+    workflow: () => ctx.JBRoleWorkflow,
+    inbox: () => ctx.JobBoredInbox,
+    adapter: () => ctx.JobBoredPipelineTransitionAdapter,
+    settle,
+    /** A click on Sign in, answered by Google for `token`; the Sheet loads after it. */
+    async signIn(token = "tok-a") {
+      const attempt = auth.signIn();
+      gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
+      await settle();
+      await attempt;
+      await settle();
+    },
+    /** The token runs out and Google's silent refreshes go unanswered: auth-session's own refresh,
+     *  retry and expiry timers run, as they would over an hour, until the session ends. */
+    async expireSession() {
+      for (let round = 0; round < 12 && auth.getAccessToken(); round += 1) {
+        await this.runTimers(Infinity);
+      }
+      await settle();
+    },
+    /** A click on Sign out (auth-session.js signOut, the real one). */
+    signOut() { auth.signOut(); },
+    /** role-workflow.js's poll (every 4 seconds in app.js). */
+    async tickPoll() {
+      for (const t of intervals) if (!t.cleared) t.fn();
+      await settle();
+    },
+    /** A window event (online, storage), as the browser would fire it. */
+    async fireWindow(type, event = {}) {
+      for (const fn of windowListeners[type] || []) fn({ type, ...event });
+      await settle();
+    },
+    /** A document event (jb:workflow:changed, jb:inbox:changed, jb:data:loaded, visibilitychange). */
+    async fire(type, detail) {
+      document.dispatchEvent(new CustomEvent(type, { detail }));
+      await settle();
+    },
+    /** Every pending timer whose delay is at most `ms` (the inbox's active-run poll is 5 s). */
+    async runTimers(ms = 5000) {
+      const due = timers.filter((t) => !t.cleared && !t.fired && t.ms <= ms);
+      for (const t of due) { t.fired = true; t.fn(...t.args); }
+      await settle();
+    },
+    /** Everything the owner can read on the page right now. */
+    pageText() {
+      const inbox = ctx.JobBoredInbox;
+      const wf = ctx.JBRoleWorkflow;
+      return [
+        shown.join("\n"),
+        JSON.stringify(events.map((e) => e.detail)),
+        JSON.stringify(inbox.getState()),
+        slot ? slot.innerHTML : "",
+        JSON.stringify(jobs.map((job) => wf.getRole(job))),
+      ].join("\n");
+    },
+    /** Every stored value in localStorage and sessionStorage, by key. */
+    stored() {
+      return [...localStorage.entries(), ...sessionStorage.entries()];
+    },
+    outbox() {
+      return localStorage.entries().filter(([k]) => k.startsWith("jobBored:workflowAction:v1:")).map(([, v]) => JSON.parse(v));
+    },
+    workflowEventsSince(n) {
+      return events.slice(n).filter((e) => e.type === "jb:workflow:changed");
+    },
+  };
+}
+
+/** Role text found in `text`, as the patterns that matched. */
+export function roleTextIn(text) {
+  return ROLE_TEXT.filter((pattern) => pattern.test(String(text))).map(String);
+}

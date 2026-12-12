@@ -313,8 +313,95 @@ function clearPersistedRuntimeOAuthSession() {
   }
 }
 
-/** Drop auth state after expiry or failed refresh (does not revoke the token server-side). */
+/** End the session after expiry, a 401 or a failed refresh (does not revoke the token server-side):
+ *  the token goes, then everything the session kept that names a role. */
 function clearSessionAuthState() {
+  const dropped = dropSessionAuthState();
+  if (dropped > 0) showToast(droppedActionsLine(dropped, "when your Google session ended"), "warning");
+}
+
+/** One plain line for the workflow actions a session end dropped (W1 B5). */
+function droppedActionsLine(count, when) {
+  return count === 1
+    ? `An unsaved action was dropped ${when} and will not be sent.`
+    : `${count} unsaved actions were dropped ${when} and will not be sent.`;
+}
+
+/**
+ * W1 B5: what this session kept that names roles ends with it, however it
+ * ends: the Sign out button, another tab's sign-out, the token running out,
+ * or a 401 from Google on a read or a write. Without it, a move queued while
+ * the helper was down outlived an expired session and was posted at the
+ * next sign-in, whichever account signed in (Sol round 2, adversary).
+ * Answers the number of queued workflow actions dropped.
+ */
+function endSessionPrivateState() {
+  let dropped = 0;
+  // Wipe in-memory and on-DOM pipeline data so the ended session can't be
+  // seen or acted on. A sign-in as someone without access to the Sheet would
+  // otherwise keep them: a failed load keeps the last good board.
+  try {
+    host().setPipelineRawRows(null);
+    host().setPipelineData([]);
+    host().setDashboardDataHydrated(false);
+  } catch (e) {
+    /* best effort: a page without the board holds no rows */
+  }
+  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
+  // per-role let-go state; a signed-out session keeps neither.
+  try {
+    const dawn = window.JobBoredDawn;
+    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
+  } catch (e) {
+    /* best effort: the region may not be on this page */
+  }
+  // Sol B1: the morning page's cards and answers, the open role and the
+  // recently-opened list (titles and companies in localStorage) go too.
+  try {
+    window.JobBoredMorning?.clearPrivateState?.();
+  } catch (e) {
+    /* best effort: the morning region may not be on this page */
+  }
+  try {
+    window.JobBoredFlowing?.openRole?.clear?.();
+    window.JobBoredFlowing?.recents?.clear?.();
+  } catch (e) {
+    /* best effort: the flowing store may not be on this page */
+  }
+  // The workflow has no Sheet while signed out, so its poll reads nothing and
+  // fires nothing; the roles it read and its answers still on the way belong
+  // to the ended session. Its queued actions hold role titles and are
+  // dropped: nothing queued in this session is sent in a later one.
+  try {
+    window.JobBoredApp?.sheetsWrite?.endWorkflowSession?.();
+    dropped = Number(window.JBRoleWorkflow?.endSession?.()) || 0;
+  } catch (e) {
+    /* best effort: the workflow may not be on this page */
+  }
+  // The inbox holds prepared roles, their run and its log for this Sheet.
+  try {
+    const inbox = window.JobBoredInbox;
+    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
+  } catch (e) {
+    /* best effort: the inbox may not be on this page */
+  }
+  // A save that landed on the wrong row is kept with both roles' names and values.
+  try {
+    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
+  } catch (e) {
+    /* best effort: the writer may not be on this page */
+  }
+  // R-1: the hidden legacy brief still holds role titles and companies.
+  try {
+    window.JobBoredApp?.brief?.clear?.();
+  } catch (e) {
+    /* best effort: the legacy brief may not be on this page */
+  }
+  return dropped;
+}
+
+/** clearSessionAuthState without its notice; answers the actions dropped. */
+function dropSessionAuthState() {
   clearScheduledTokenRefresh();
   const abandoned = oauthPendingOp;
   // A1: settle a refresh still in flight, so its shared promise never
@@ -337,7 +424,10 @@ function clearSessionAuthState() {
   host().setPendingSetupStarterSheetCreate(false);
   clearPersistedOAuthSession();
   clearPersistedRuntimeOAuthSession();
+  // After the token is gone, so nothing reset here can read with it.
+  const dropped = endSessionPrivateState();
   updateAuthUI();
+  return dropped;
 }
 
 function loadPersistedOAuthSession() {
@@ -1457,55 +1547,19 @@ function signOut() {
 
 /** This tab's signed-out state, shared by signOut and a sign-out elsewhere (A3). */
 function endSessionLocally(message) {
-  clearSessionAuthState();
+  // The rows and everything kept that names a role end with the token
+  // (endSessionPrivateState); the dropped-actions notice follows "Signed out".
+  const droppedActions = dropSessionAuthState();
   // A3: a sign-out ends a sign-in still open too, and no reply still on its
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
-  // Wipe in-memory and on-DOM pipeline data so the signed-out session can't
-  // see or interact with what was loaded before.
-  host().setPipelineRawRows(null);
-  host().setPipelineData([]);
-  host().setDashboardDataHydrated(false);
-  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
-  // per-role let-go state; a signed-out session keeps neither.
+  // A Sheet read on its way holds this session's token; its answer must not
+  // fill the board of whoever signs in next.
   try {
-    const dawn = window.JobBoredDawn;
-    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
+    window.JobBoredApp?.sheetsRead?.endSession?.();
   } catch (e) {
-    /* best effort: the region may not be on this page */
-  }
-  // Sol B1: the morning page's cards and answers, the open role and the
-  // recently-opened list (titles and companies in localStorage) go too.
-  try {
-    window.JobBoredMorning?.clearPrivateState?.();
-  } catch (e) {
-    /* best effort: the morning region may not be on this page */
-  }
-  try {
-    window.JobBoredFlowing?.openRole?.clear?.();
-    window.JobBoredFlowing?.recents?.clear?.();
-  } catch (e) {
-    /* best effort: the flowing store may not be on this page */
-  }
-  // W1 B5: the inbox holds prepared roles, their run and its log for this Sheet.
-  try {
-    const inbox = window.JobBoredInbox;
-    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
-  } catch (e) {
-    /* best effort: the inbox may not be on this page */
-  }
-  // W1 B5: a save that landed on the wrong row is kept with both roles' names and values.
-  try {
-    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
-  } catch (e) {
-    /* best effort: the writer may not be on this page */
-  }
-  // R-1: the hidden legacy brief still holds role titles and companies.
-  try {
-    window.JobBoredApp?.brief?.clear?.();
-  } catch (e) {
-    /* best effort: the legacy brief may not be on this page */
+    /* best effort: the loader may not be on this page */
   }
   try {
     host().renderPipeline();
@@ -1513,6 +1567,7 @@ function endSessionLocally(message) {
     /* render may no-op if the dashboard is hidden — safe to ignore */
   }
   showToast(message, "info");
+  if (droppedActions > 0) showToast(droppedActionsLine(droppedActions, "at sign-out"), "warning");
   host().maybeSyncSettingsModalModeAfterAuth();
   if (sheetId()) {
     host().setInitialSheetAccessResolved(false);

@@ -517,10 +517,15 @@ export function createAutopilotTimer({
       return `Nightly search did not finish${message ? `: ${message}` : "."}`;
     }
     const count = (/** @type {unknown} */ n) => (Number.isInteger(n) && /** @type {number} */ (n) > 0 ? /** @type {number} */ (n) : 0);
-    const found = count(run.found);
+    /* The worker's `found` is every role it looked at, ones already in the Sheet included; only
+       `written` are new (WAVE7 item 5). */
     const written = count(run.written);
-    if (!found && !written) return "Nightly search found no new roles.";
-    return `Nightly search found ${found} new role${found === 1 ? "" : "s"} and added ${written} to your Sheet.`;
+    /* Every role added was looked at: counts off the contract never say it looked at fewer than it added. */
+    const looked = Math.max(count(run.found), written);
+    if (!looked && !written) return "Nightly search looked at no roles and added nothing to your Sheet.";
+    const lookedAt = `${looked} role${looked === 1 ? "" : "s"}`;
+    const added = written ? `${written} new one${written === 1 ? "" : "s"}` : "no new ones";
+    return `Nightly search looked at ${lookedAt} and added ${added} to your Sheet.`;
   }
 
   /** @param {string} runId */

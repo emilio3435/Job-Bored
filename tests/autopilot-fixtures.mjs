@@ -2,6 +2,7 @@
    rows shaped like the page's candidate list. Nothing here touches ~/.jobbored, a Sheet or a model. */
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -165,3 +166,29 @@ export const pdfOk = async () => ({ ok: true, browser: { name: "Test Chromium", 
 
 /** @returns {Promise<never>} */
 export const never = () => new Promise(() => {});
+
+/**
+ * Start an HTTP server for `app` on a loopback port the system picks, and resolve once it is listening.
+ *
+ * WAVE7 item 6: the append and Sheet-scope tests used to probe a fixed four-port band and then listen on the
+ * port they found. Run side by side (the runner starts test files in parallel) two of them could take the same
+ * port between the probe and the listen; the loser's server had no "error" listener, so the EADDRINUSE was
+ * thrown inside a tick that Node 24 runs from a native immediate, where it is lost and leaves the async id
+ * stack unbalanced, and the process died with `Assertion failed: (env_->execution_async_id()) == (0)`.
+ * Port 0 removes the race, and a failed listen now rejects this promise as an ordinary test failure.
+ * @param {import("node:http").RequestListener} app
+ * @param {{ port?: number }} [options] `port` only for the test that proves a taken port rejects
+ * @returns {Promise<{ server: import("node:http").Server, port: number }>}
+ */
+export function listenOnFreePort(app, { port: wanted = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    const server = createHttpServer(app);
+    server.once("error", reject);
+    server.listen(wanted, "127.0.0.1", () => {
+      server.off("error", reject);
+      const address = server.address();
+      if (!address || typeof address === "string") return reject(new Error("the test server has no port"));
+      resolve({ server, port: address.port });
+    });
+  });
+}

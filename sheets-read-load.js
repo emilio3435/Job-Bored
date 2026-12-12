@@ -979,6 +979,18 @@
     return entry.promise;
   }
 
+  /** Sign-out (auth-session.js endSessionLocally): a load on its way read
+   *  with the ended session's token, and must never paint or announce its
+   *  rows. A sign-in for the same Sheet used to join it, so account A's late
+   *  answer filled account B's board (W1 B5). The next sign-in starts its own. */
+  function endSession() {
+    loadGeneration += 1;
+    inFlightLoad = null;
+    lastLoadResult = false;
+    clearLoadBusy();
+    closeOpenGeneration(401, "signed_out", "Signed out of Google");
+  }
+
   async function runLoad(generation) {
     const h = host();
     const fixture = window.JBRoleWorkflowFixture?.enabled();
@@ -1218,6 +1230,7 @@
     getUsedPublicSheetFallback,
     setUsedPublicSheetFallback,
     loadAllData,
+    endSession,
     describeLoadFailure,
     formatSyncedAgo,
     getLoadState,
