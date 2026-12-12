@@ -245,6 +245,20 @@ test("readPlaywrightResults: a check with several soft failures keeps every reas
   assert.doesNotMatch(rc7.detail, /diff/);
 });
 
+test("readPlaywrightResults: a long reason cannot push a later reason's tag out of the detail (C5)", () => {
+  const long = `Error: [RC-8:pdf-egress] the PDF browser ran without its wall: ${"x".repeat(2000)}`;
+  const [rc8] = readPlaywrightResults(
+    pwReport({
+      "RC-8": {
+        status: "unexpected",
+        results: [{ status: "failed", errors: [{ message: long }, { message: `Error: [RC-8:fence] the check stack tried to reach the outside: ${"y".repeat(2000)}` }, { message: "Error: [RC-8:card] no card" }] }],
+      },
+    }),
+  ).filter((c) => c.id === "RC-8");
+  for (const tag of ["[RC-8:pdf-egress]", "[RC-8:fence]", "[RC-8:card]"]) assert.ok(rc8.detail.includes(tag), `${tag} kept`);
+  assert.ok(rc8.detail.length < 1300, `each reason is shortened (${rc8.detail.length})`);
+});
+
 function goodInput(dir) {
   return {
     mode: "source",
