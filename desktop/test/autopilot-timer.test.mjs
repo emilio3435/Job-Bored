@@ -1492,6 +1492,9 @@ test("r6: the worker's message text and a token in it reach no log line, no requ
     { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW] },
     { state: "done", found: 3, written: 0, message: NOISY_MESSAGE, writeUnconfirmed: true, unconfirmedRowCount: 200 },
     { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE },
+    /* The real r6 worker: a confirming read that fails after a lost append ends the run failed, with no code. */
+    { state: "failed", found: 2, written: 0, message: NOISY_MESSAGE, writtenRows: [], writeUnconfirmed: true, unconfirmedRowCount: 1 },
+    { state: "failed", found: 4, written: 2, message: NOISY_MESSAGE, writtenRows: WRITTEN_ROWS, writeUnconfirmed: true },
   ];
   for (const final of answers) {
     const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
@@ -1735,5 +1738,31 @@ test("r6: the GET decides, not the POST: a POST that says done while the GET sti
   await settle();
   assert.equal(w.posts().length, 1);
   assert.match(searchSaid(w), /looked at 3 roles and added 2 new ones/);
+  w.timer.stop();
+});
+
+/* Proof finding (feat/autopilot-nightly-proof, real worker e2555efd): a confirming read that fails after a lost
+   append ends the worker's run `failed` with no code and its write error as the message ("Sheet write failed during
+   append phase: Failed to read Pipeline!E2:E: HTTP 503 ..."). That text is not the owner's to read. */
+test("r6: a failed search that says some saves were unconfirmed never repeats the worker's message", async () => {
+  const technical = "Discovery found leads, but couldn't write them to Google Sheets. Sheet write failed during append phase: Failed to read Pipeline!E2:E: HTTP 503 - UNAVAILABLE Retry this run's write after fixing the connection.";
+  const w = await nightWith({ state: "failed", found: 2, written: 0, message: technical, writtenRows: [], writeUnconfirmed: true, unconfirmedRowCount: 1 });
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish. 1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  const rows = await nightWith({ state: "failed", found: 4, written: 2, message: technical, writtenRows: WRITTEN_ROWS, writeUnconfirmed: true, unconfirmedRowCount: 3 });
+  assert.deepEqual(rows.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(searchSaid(rows),
+    "Nightly search did not finish. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight. "
+    + "3 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  for (const world of [w, rows]) assert.ok(!everythingWritten(world).includes("Pipeline!E2:E"), "the worker's text is nowhere");
+  w.timer.stop();
+  rows.timer.stop();
+});
+
+test("r6: a failed search with a non-boolean unconfirmed flag reads as before (the message is kept, as for an older worker)", async () => {
+  const w = await nightWith({ state: "failed", found: 4, written: 0, message: "The search stopped early.", writeUnconfirmed: "true", unconfirmedRowCount: 3 });
+  assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.");
   w.timer.stop();
 });
