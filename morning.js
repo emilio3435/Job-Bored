@@ -360,7 +360,7 @@
     var it = c.item;
     var who = (it.title || "This role") + (it.company ? " at " + it.company : "");
     return el("div", { class: "morning-ready__elsewhere", role: "listitem", "data-morning-skipped-elsewhere": String(it.id || "") }, [
-      el("span", { text: who + " has news, so it is in " + c.elsewhereName + ". " }),
+      el("span", { text: who + " needs you again, so it moved to " + c.elsewhereName + ". " }),
       jumpButton(c.elsewhere, "Go to " + c.elsewhereName, "morning-ready__jump jb-btn jb-btn--ghost jb-btn--sm"),
     ]);
   }
