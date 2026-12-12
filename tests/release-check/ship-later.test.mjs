@@ -50,9 +50,11 @@ const block = (start, end) => {
 };
 
 test("W4-S1: openDossier polls for the sample row instead of reading the index once", () => {
-  const fn = block("async function openDossier(page)", "async function tabIds");
+  // W2 made the check label a parameter (default RC-5); the tag is built from it.
+  const fn = block("async function openDossier(page", "async function tabIds");
   assert.match(fn, /await expect\s*\.poll\(/, "the row index is polled");
-  assert.match(fn, /\[RC-5:row\]/, "a missing row still fails with its tag");
+  assert.match(fn, /check = "RC-5"/, "RC-5 is still the default label");
+  assert.match(fn, /\[\$\{check\}:row\]/, "a missing row still fails with its tag");
   assert.ok(fn.indexOf(".poll(") < fn.indexOf("findIndex"), "the lookup runs inside the poll");
   assert.ok(fn.indexOf("toBeGreaterThanOrEqual(0)") > fn.indexOf(".poll("), "the poll waits for a real index");
 });
