@@ -324,6 +324,26 @@
       (fit.gaps ? "; " + fit.gaps + (fit.gaps === 1 ? " gap" : " gaps") + " to address." : ".");
   }
 
+  /** Title and Company as the Sheet shows them, ignoring case and edge spaces
+   *  (the writer's identityText). */
+  function identityText(value) {
+    return String(value == null ? "" : value).trim().toLowerCase();
+  }
+
+  /** The prepared role is this Sheet row: same link (the role id), same Title,
+   *  same Company (W1 B4). A role id comes from the link alone, so a row that
+   *  shares the link but names another role is not the role JobBored prepared. */
+  function sameRole(s, row) {
+    return identityText(s.title) === identityText(row.job.title) && identityText(s.company) === identityText(row.job.company);
+  }
+
+  /** The identity the card captured when it was drawn, sent with the approval
+   *  so the helper can refuse it if the stored role is someone else's. */
+  function capturedIdentity(s, row) {
+    var url = String(s.roleId || "").indexOf("posting:") === 0 ? String(s.roleId).slice("posting:".length) : "";
+    return { title: String(row.job.title || ""), company: String(row.job.company || ""), url: url };
+  }
+
   function applicationItem(s, row, sid) {
     /* The card names the Sheet row it acts on (W1 B4): its title and company
        are that row's, so what the owner approves is what the request posts. */
@@ -369,6 +389,7 @@
       mark.approve = {
         version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String),
         attemptId: typeof s.handoff.attemptId === "string" ? s.handoff.attemptId : "",
+        identity: capturedIdentity(s, row),
       };
       approvalStatus(item, row);
     } else if (s.readiness === "application") {
@@ -424,6 +445,26 @@
     item.approveEffect = "Nothing to approve until only one row has this link. " + NOTHING_SENT;
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, { kind: "application", server: s, ambiguous: true });
+    return item;
+  }
+
+  /** The only row on this link names another role than the one JobBored
+   *  prepared (Sol round 2 on W1 B4): its handoff is that other role's, so the
+   *  card holds no row and offers nothing that acts on one. */
+  function mismatchItem(s, row, sid) {
+    var item = base(s.itemId, "application", row, sid, s.roleId);
+    delete item.jobRef;
+    item.title = text(s.title, item.title);
+    item.company = text(s.company, item.company);
+    item.state = "failed";
+    item.summary = "This role needs you before it can be approved.";
+    item.failure = "Your Sheet row for this posting now reads " + text(row.job.title, "Untitled role") + " at " +
+      text(row.job.company, "Unknown company") + ", but JobBored prepared " + text(s.title, "Untitled role") + " at " +
+      text(s.company, "Unknown company") + ". Nothing can be approved until they match. Check the row in your Sheet, then refresh.";
+    item.verbs = s.state === "skipped" ? ["restore"] : ["skip"];
+    item.approveEffect = "Nothing to approve until the row matches the prepared role. " + NOTHING_SENT;
+    item.createdAt = stamp(item.id, s.preparedAt);
+    meta.set(item.id, { kind: "application", server: s, mismatch: true });
     return item;
   }
 
@@ -525,7 +566,7 @@
         if (stage !== "new" && stage !== "researching") return;
         if (claimed.has(row.index)) return;
         claimed.add(row.index);
-        items.push(applicationItem(s, row, sid));
+        items.push(sameRole(s, row) ? applicationItem(s, row, sid) : mismatchItem(s, row, sid));
       });
     }
 
@@ -848,6 +889,9 @@
     if (mark.ambiguous && verb !== "skip" && verb !== "restore") {
       return fail("Two rows in your Sheet share this posting link. Fix that in your Sheet, then refresh.");
     }
+    if (mark.mismatch && verb !== "skip" && verb !== "restore") {
+      return fail("Your Sheet row for this posting names another role. Check it in your Sheet, then refresh. Nothing was recorded.");
+    }
     if (verb === "skip" || verb === "restore") {
       await api("POST", "/inbox/decisions", {
         sheetId: item.sheetId,
@@ -921,14 +965,22 @@
     var wf = workflow();
     if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
     /* The request posts the snapshot of the row at `index`: it must be the
-       role this card showed, whose handoff version it carries (W1 B4). */
+       role this card showed, whose handoff it carries (W1 B4). The identity
+       captured when the card was drawn and the attempt it showed go with it,
+       so the helper refuses the approval if its stored role is another one. */
     var job = jobs()[index];
-    if (!job || text(job.title, "Untitled role") !== item.title || text(job.company, "Unknown company") !== item.company ||
+    var shown = approve.identity;
+    if (!job || identityText(job.title) !== identityText(shown.title) || identityText(job.company) !== identityText(shown.company) ||
         (typeof wf.roleIdFor === "function" && wf.roleIdFor(job) !== item.roleId)) {
       return fail("This role changed in your Sheet. Refresh, then try again. Nothing was recorded.");
     }
     var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version, approve.attemptId);
-    var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
+    var input = {
+      version: approve.version, grants: approve.grants.slice(),
+      identity: { title: shown.title, company: shown.company, url: shown.url },
+    };
+    if (approve.attemptId) input.attemptId = approve.attemptId;
+    var result = await wf.request(index, "approval", input, { actionId: actionId });
     if (!result || !result.ok) {
       return fail(REQUEST_REASONS[result && result.code] || "The approval was not recorded. Open the role to see why.");
     }

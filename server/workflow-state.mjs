@@ -138,8 +138,18 @@ function normalizeInput(type, raw) {
         value: text(answer?.value, 10_000),
         evidenceRefs: Array.isArray(answer?.evidenceRefs) ? answer.evidenceRefs.slice(0, 40).map((/** @type {unknown} */ ref) => text(ref, 300)).filter(Boolean) : [],
       })) };
-    case "approval":
-      return { version: text(input.version, 180), grants: Array.isArray(input.grants) ? input.grants.slice(0, 10).map((grant) => text(grant, 60)) : [] };
+    case "approval": {
+      /* The inbox sends the role its card showed and the Applying attempt it showed (W1 B4, B8), so the
+         approval can be refused when either is no longer the stored role's. */
+      const identity = isRecord(input.identity) ? {
+        title: text(input.identity.title, 300), company: text(input.identity.company, 300), url: text(input.identity.url, 2000),
+      } : null;
+      const attemptId = text(input.attemptId, 180);
+      return {
+        version: text(input.version, 180), grants: Array.isArray(input.grants) ? input.grants.slice(0, 10).map((grant) => text(grant, 60)) : [],
+        ...(identity ? { identity } : {}), ...(attemptId ? { attemptId } : {}),
+      };
+    }
     case "receipt":
       return {
         version: text(input.version, 180), confirmationId: text(input.confirmationId, 200),
@@ -247,8 +257,44 @@ function requireReadablePosting(role) {
   requireResearching(role);
 }
 
+/** Title and Company as the Sheet shows them, ignoring case and edge spaces. @param {unknown} value */
+const identityText = (value) => String(value ?? "").trim().toLowerCase();
+
+/**
+ * Why an approval names another role than the stored one, or "" when it does not (W1 B4). Role ids come
+ * from the posting link, so two roles that shared a link share one stored role: the stored snapshot is the
+ * role the handoff was prepared for, and an approval posted from a row with another Title or Company is
+ * that other role's tap. Checked before the posted snapshot is merged.
+ * @param {StoredRole|null} existing @param {WorkflowAction} action
+ */
+export function approvalRoleMismatch(existing, action) {
+  const posted = action.snapshot ?? {};
+  const captured = /** @type {{ identity?: { title: string, company: string, url: string } }} */ (action.input).identity;
+  const fields = /** @type {const} */ (["title", "company"]);
+  if (captured) {
+    if (fields.some((field) => identityText(captured[field]) !== identityText(posted[field]))) return "the row changed since the card was drawn";
+    if (captured.url && posted.url && captured.url !== posted.url) return "the row changed since the card was drawn";
+  }
+  /* An approval that posts no row at all (a caller holding only the role id) merges nothing, so it cannot
+     put another role's row on this one; the handoff version still binds it. */
+  if (!posted.title && !posted.company) return "";
+  const stored = existing?.snapshot ?? {};
+  if (fields.some((field) => stored[field] && identityText(stored[field]) !== identityText(posted[field]))) return "another role was prepared";
+  return "";
+}
+
 /** @param {StoredRole|null} existing @param {WorkflowAction} action @param {string} now @param {ApprovalOps} [dependencies] @param {ApprovedPaths|null} [pinned] */
 export function applyWorkflowAction(existing, action, now, dependencies = {}, pinned = null) {
+  if (action.type === "approval") {
+    if (approvalRoleMismatch(existing, action)) {
+      throw workflowError("workflow_role_mismatch",
+        "This approval is for a different role than the one JobBored prepared for this posting. Nothing was recorded. Check the row in your Sheet, then refresh.");
+    }
+    const attemptId = /** @type {{ attemptId?: string }} */ (action.input).attemptId;
+    if (attemptId && existing?.applying?.attemptId && attemptId !== existing.applying.attemptId) {
+      throw workflowError("workflow_attempt_changed", "This form was checked again since you saw it. Review the current one, then approve. Nothing was recorded.");
+    }
+  }
   const role = existing ?? newRole(action, now);
   const input = action.input;
   role.snapshot = { ...role.snapshot, ...action.snapshot };

@@ -74,11 +74,31 @@ function openQuestions(roleOf) {
   })];
 }
 
-function harness({ helper = "up", serverItems = null } = {}) {
+/** inbox-controls.js's slot: keeps the markup it writes, so a test can read what the page shows. */
+function controlsSlot() {
+  const listeners = {};
+  return {
+    innerHTML: "",
+    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    contains: () => false,
+    querySelector: () => null,
+    fire(type, target) { for (const fn of listeners[type] || []) fn({ target }); },
+  };
+}
+
+function harness({ helper = "up", serverItems = null, controls = false } = {}) {
   const storage = memory();
   const events = [];
   const document = new EventTarget();
   document.hidden = false;
+  /* The Google session: a token while signed in, "" after sign-out (auth-session.js clearSessionAuthState). */
+  const auth = { token: "" };
+  const slot = controls ? controlsSlot() : null;
+  if (slot) {
+    document.readyState = "complete";
+    document.activeElement = null;
+    document.querySelectorAll = (sel) => (sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
+  }
   const record = document.dispatchEvent.bind(document);
   document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return record(event); };
   const net = { helper, actions: new Map(), posted: [], decisions: [], candidates: [], runs: [], sheetWrites: [], inboxGets: 0 };
@@ -87,7 +107,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
   let jobs = [];
 
   const host = {
-    getAccessToken: () => "", getPipelineData: () => jobs, showSheetAccessGate() {}, renderPipeline() {},
+    getAccessToken: () => auth.token, getPipelineData: () => jobs, showSheetAccessGate() {}, renderPipeline() {},
     showToast() {},
   };
   const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -145,6 +165,14 @@ function harness({ helper = "up", serverItems = null } = {}) {
         return json(200, { role: { roleId: body.roleId, jobs: {} } });
       }
       if (path.startsWith("/roles")) return json(200, { roles: [] });
+      if (path === "/autopilot/runs" && method === "GET") {
+        net.runReads = (net.runReads || 0) + 1;
+        return json(200, { runs: net.lastRun ? [{ id: net.lastRun.id }] : [] });
+      }
+      if (path.startsWith("/autopilot/runs/") && method === "GET") {
+        net.runReads = (net.runReads || 0) + 1;
+        return json(200, { run: net.lastRun, roles: [], events: net.runEvents || [] });
+      }
       if (path === "/autopilot/candidates") { net.candidates.push(body); return json(200, { stored: body.rows.length, receivedAt: "2026-12-11T09:00:00.000Z" }); }
       if (path === "/autopilot/runs" && method === "POST") {
         net.runs.push(body);
@@ -156,6 +184,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
   };
   const context = vm.createContext({ window, document, CustomEvent, URL, URLSearchParams, console, setTimeout, clearTimeout });
   for (const [name, source] of scripts) vm.runInContext(source, context, { filename: name });
+  if (slot) vm.runInContext(readFileSync(new URL("../inbox-controls.js", import.meta.url), "utf8"), context, { filename: "inbox-controls.js" });
 
   const fixture = window.JBRoleWorkflowFixture;
   const writer = window.JobBoredApp.sheetsWrite;
@@ -202,7 +231,16 @@ function harness({ helper = "up", serverItems = null } = {}) {
   const inbox = () => window.JobBoredInbox;
   const item = (prefix) => inbox().getState().items.find((it) => it.id.startsWith(prefix));
   const moves = () => net.sheetWrites.filter((w) => w.body?.requests?.some((r) => r.updateCells));
-  return { window, document, events, net, opened, windowOpens, writer, fixture, load, pipeline, outbox, inbox, item, moves, storage, jobs: () => jobs };
+  return {
+    window, document, events, net, opened, windowOpens, writer, fixture, load, pipeline, outbox, inbox, item, moves, storage, auth, slot,
+    jobs: () => jobs,
+    /** What endSessionLocally (auth-session.js) does, in its order: the token goes, the rows go, the inbox resets. */
+    signOut() {
+      auth.token = "";
+      jobs = [];
+      window.JobBoredInbox.clearPrivateState();
+    },
+  };
 }
 
 /** A role gone cold: applied 40 days ago, no reply, no follow-up date. */
@@ -579,7 +617,9 @@ describe("W1-N · decision D-1: one-tap Approve on a form with no open questions
     assert.ok(sent.length >= 1, "the approval reached the helper");
     assert.equal(new Set(sent.map((a) => a.actionId)).size, 1, "one action id");
     assert.match(sent[0].actionId, /^inbox-approve-[0-9a-f]{32}$/);
-    assert.deepEqual({ ...sent[0].input }, { version: "h-1", grants: ["profile", "answers", "files"] });
+    assert.deepEqual({ version: sent[0].input.version, grants: [...sent[0].input.grants] }, { version: "h-1", grants: ["profile", "answers", "files"] });
+    /* W1 B4: the role the card showed travels with the approval. */
+    assert.deepEqual({ ...sent[0].input.identity }, { title: "Growth Analyst", company: "Northwind Studio", url: NORTHWIND });
 
     const second = await settles(h.inbox().act(app.id, "approve"), 4000, "the second Approve");
     assert.equal(second.ok, true);
@@ -641,12 +681,44 @@ describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is 
     assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
   });
 
-  it("a unique row shows its own Sheet identity, and Approve posts that row's snapshot with the shown handoff", async () => {
-    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Old Title", company: "Old Company" })] });
+  /* Sol round 2: with ONE row left on the shared link, the card paired by posting id alone: it showed Alpha
+     and posted Alpha's snapshot with the handoff prepared for Beta, and answered Approved. */
+  it("Sol's case: one row left on the link reads Alpha while Beta's handoff is prepared: no Approve, nothing posted", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      title: "Beta Analyst", company: "Beta Company",
+      handoff: { status: "ready-for-review", version: "h-beta", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load((rows) => { rows[1][1] = "Alpha Analyst"; rows[1][12] = "Researching"; });
+    assertInboxState(h.inbox().getState());
+    const app = h.item("application:");
+    assert.ok(app, "the prepared role is still listed");
+    assert.ok(!app.verbs.includes("approve"), `no Approve for a card whose row is another role: ${app.verbs.join(", ")}`);
+    assert.equal(app.jobRef, undefined, "the card holds no row");
+    assert.match(app.failure, /Alpha Analyst/);
+    assert.match(app.failure, /Beta Analyst/);
+    const result = await h.inbox().act(app.id, "approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval"), [], "no approval reached the helper");
+    assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
+  });
+
+  it("a prepared role whose company differs from the row is not paired either (Link and Title alone are not enough)", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { company: "Another Studio" })] });
+    await h.load();
+    const app = h.item("application:");
+    assert.ok(!app.verbs.includes("approve"));
+    assert.match(app.failure, /Another Studio/);
+  });
+
+  it("a matching row (case and edge spaces aside) carries its captured identity and the shown handoff in the approval", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      title: " growth analyst", company: "NORTHWIND STUDIO ",
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "attempt-7", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
     await h.load();
     const app = h.item("application:");
     assert.equal(app.title, "Growth Analyst", "the card names the row it acts on");
-    assert.equal(app.company, "Northwind Studio");
     const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
     assert.equal(result.ok, true, result.reason);
     await h.window.JBRoleWorkflow.sync();
@@ -654,7 +726,21 @@ describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is 
     assert.ok(approval, "the approval reached the helper");
     assert.equal(approval.role.title, "Growth Analyst");
     assert.equal(approval.role.company, "Northwind Studio");
+    assert.deepEqual({ ...approval.input.identity }, { title: "Growth Analyst", company: "Northwind Studio", url: NORTHWIND });
     assert.equal(approval.input.version, "h-1");
+    assert.equal(approval.input.attemptId, "attempt-7");
+  });
+
+  it("the row is renamed between drawing the card and the tap: nothing is posted for the old card", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    // The Sheet changed under the card (another tab saved a new title); the inbox has not refreshed yet.
+    h.jobs()[0].title = "Beta Analyst";
+    const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval"), []);
   });
 });
 
