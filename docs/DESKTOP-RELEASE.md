@@ -6,7 +6,7 @@ It is **not a required check**. It is not in `ci.yml`'s list or the `main` rules
 
 ## 1. Secrets (add them yourself)
 
-In this repo: **Settings → Secrets and variables → Actions → New repository secret**. No agent handles these.
+In this repo: **Settings → Environments → New environment**, name it `desktop-release`, set **Deployment branches and tags** to *Selected branches* with the single rule `main`, then add the secrets below as **environment secrets** there (not repository secrets). If any of them already exist as repository secrets, delete those copies: a repository secret is readable by any workflow job, and the environment is what keeps pull-request jobs away from them. No agent handles these.
 
 | Secret | Value |
 |---|---|
@@ -18,7 +18,7 @@ In this repo: **Settings → Secrets and variables → Actions → New repositor
 | `APPLE_TEAM_ID` | your 10-character Team ID (developer.apple.com → Membership) |
 | `DESKTOP_RELEASES_TOKEN` | a **fine-grained PAT**, resource owner `emilio3435`, repository access *only* `jobbored-desktop`, permission **Contents: Read and write**. Nothing else. |
 
-Signing turns on only when `MAC_CSC_LINK` is non-empty **and** the run is a manual dispatch. The workflow never prints these: the `.p12` and `.p8` are written under `$RUNNER_TEMP` with mode 600 and removed in an `always()` step, with the temporary keychain.
+Signing turns on only when `MAC_CSC_LINK` is non-empty **and** the run is a manual dispatch **from `main`**; only that run attaches the `desktop-release` environment, and a dispatch from any other branch builds unsigned. The workflow never prints these: the `.p12` and `.p8` are written under `$RUNNER_TEMP` with mode 600 and removed, with the temporary keychain, right after notarization and before the release check launches the app and a browser (and again in an `always()` step at the end).
 
 ## 2. Create the feed repo (once)
 
@@ -104,3 +104,46 @@ Edit the draft → leave **Set as a pre-release** unchecked, check **Set as the 
 | Release check red | Open the run's summary for the failing check and its reason, then the `jobbored-release-check-<version>` artifact for screenshots, `report.json` and `logs/`. "port 18580 is in use" means another check holds the ports: re-run. Reproduce locally with `npm run dist:unsigned --prefix desktop && npm run release-check:packaged`. |
 | `draft-release` fails "expected 6 release-check screenshots" | The build artifact lost the pictures (an edit to "Upload build artifacts" paths). Restore `desktop/dist/release-check/*.png` and `release-check.md` there. |
 | `draft-release` 403/404 | `DESKTOP_RELEASES_TOKEN` is missing, expired, or not scoped to `jobbored-desktop` with Contents write; or the feed repo has no default branch. |
+
+## 6. Manual checks for the windowed app (W3-S2, W3-S3, W3-S4)
+
+The release check drives the app's hidden smoke window. These checks need a real, visible window and a person, so they run by hand on a leased virtual Mac (never on your own desktop) before you publish. Record the VM name and what you saw in the task checkpoint.
+
+### First windowed launch
+
+Use an unsigned local build (`npm run dist:unsigned --prefix desktop`) or the signed draft.
+
+1. Launch JobBored. A window appears within about a second showing "Starting JobBored…", then the dashboard. The Dock icon and a Cmd-Tab entry exist.
+2. Close the window with the red button: the app keeps running (Dock icon stays). Click the Dock icon: the same window comes back.
+3. Click a job-posting link: it opens in the browser and the window stays on JobBored.
+4. In a text field, Cmd-C and Cmd-V work. A Copy button works. A `.ics` download shows a save dialog. Printing a resume shows the print dialog.
+5. The View menu has no developer tools item.
+6. Cmd-Q: the three servers stop (`lsof -nP -iTCP:8080 -iTCP:3847 -iTCP:8644 -sTCP:LISTEN` prints nothing).
+7. Another copy: start a source checkout's dashboard on 8080 while the app is running (quit the app's dashboard child first). Within 20 s the window goes back to "Starting JobBored…" and a dialog names the other copy, with Try again and Quit only (decision D-5 is off; see `OFFER_STOP_OTHER_COPY` in `desktop/conflict-flow.mjs`).
+
+### Sign-in
+
+Needs the owner's Google "Desktop app" client (decision D-3) and the owner at the keyboard for Google's page.
+
+1. On the sign-in step, choose "Choose file…" and pick the client file downloaded from Google Cloud Console. The window reloads with the client in place.
+2. Sign in: the system browser opens Google's page; after you allow access, the window updates by itself.
+3. Quit and reopen the app. With the default memory store (`SIGN_IN_STORE = "memory"`) you sign in again; with the keychain store you are still signed in with no browser round trip.
+4. Sign out: the sign-in gate returns, and `~/.jobbored/desktop/google-session.json` is gone.
+5. `stat -f %Lp ~/.jobbored/desktop/google-oauth-client.json` prints `600` (and so does `google-session.json` with the keychain store). `grep -c "ya29\|1//" ~/.jobbored/logs/desktop.log` prints `0`.
+
+### Copying the setup from the browser
+
+1. Before installing this build, use JobBored 0.1.x in a browser: connect a sheet, add a resume and a writing sample.
+2. Install and open this build. The dialog "Bring your JobBored setup into the app?" appears once. Choose "Copy from my browser".
+3. The window shows "Waiting for your browser…"; the browser opens a page that lists what it found and a "Send to the JobBored app" button. Nothing is sent before you click it.
+4. Click it. The browser page says "Sent to the JobBored app. You can close this tab." The window shows the same sheet, resume and writing sample, and a dialog says what was copied.
+5. Quit and reopen: the dialog does not appear again. File › Copy Setup from My Browser… still works.
+6. Repeat in a browser with no JobBored data: the browser page says nothing is saved there, sends nothing, and the window keeps waiting with the link hint after 20 s.
+
+### Updates with the window open and hidden
+
+Signed CI draft builds only: an unsigned build cannot update itself. Install the published 0.1.x first, then publish the draft to a test feed or install over it as described in section 5.
+
+1. Window open: when the update is downloaded, choose JobBored › Restart to Update. The app quits, installs and relaunches with its window and Dock icon.
+2. Window hidden (closed with the red button): choose Restart to Update from the menu bar icon, or quit with Cmd-Q. The update installs on quit and the app relaunches; nothing installs while you are not looking (safe default S-8).
+3. After either path: "Start at Login" is still ticked, and `~/.jobbored` still holds your workflow, profile and desktop files.

@@ -1,0 +1,567 @@
+// W3-S3 (spec 3.6.3, S3 acceptance 1-3, PLAN 4.4, WAVE3 D-4): Google
+// sign-in in the app, with Google, the browser, the listener, the clock and
+// the keychain replaced by fakes. No real OAuth, no browser, no keychain.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdtempSync, readFileSync, rmSync, statSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CHANNELS, FORBIDDEN, registerIpc } from "../ipc.mjs";
+import {
+  GOOGLE_ENDPOINTS,
+  PAGE_SIGNED_IN,
+  SCOPES,
+  SHEETS_SCOPE,
+  SIGN_IN_STORE,
+  SMOKE_SAMPLE_TOKEN,
+  TESTING_MODE_HINT,
+  chooseGoogleBackend,
+  createGoogleAuth,
+  createKeychainStore,
+  createMemoryStore,
+  createSessionStore,
+  installClientFile,
+  listenLoopback,
+  parseClientFile,
+  readClientFile,
+} from "../google-auth.mjs";
+import { isSmokeMode } from "../app-config.mjs";
+
+const CLIENT = { clientId: "123-desktop.apps.googleusercontent.com", clientSecret: "GOCSPX-desktop-secret" };
+const GRANTED = SCOPES.join(" ");
+
+/** A fake listener: the test plays the browser by calling `hit`. */
+function fakeListen() {
+  const made = /** @type {any[]} */ ([]);
+  /** @param {(req: { method?: string, url?: string }) => { status: number, body: string }} handler */
+  const listen = async (handler) => {
+    const l = { port: 51234 + made.length, closed: false, handler, close() { l.closed = true; } };
+    made.push(l);
+    return l;
+  };
+  return {
+    listen,
+    made,
+    get last() {
+      return made[made.length - 1];
+    },
+    /** @param {string} path */
+    hit(path, method = "GET") {
+      const l = made[made.length - 1];
+      if (l.closed) return { status: 0, body: "connection refused" };
+      return l.handler({ method, url: path });
+    },
+  };
+}
+
+/**
+ * A fake Google: answers the token and revoke endpoints from a script.
+ * @param {{ token?: (form: URLSearchParams) => { status: number, json: any } | Error }} [script]
+ */
+function fakeGoogle(script = {}) {
+  const calls = /** @type {{ url: string, form: URLSearchParams }[]} */ ([]);
+  /** @type {any} */
+  const fetchImpl = async (/** @type {string} */ url, /** @type {any} */ init) => {
+    const form = new URLSearchParams(String(init.body));
+    calls.push({ url, form });
+    let answer = { status: 200, json: {} };
+    if (url === GOOGLE_ENDPOINTS.token) {
+      const scripted = script.token
+        ? script.token(form)
+        : form.get("grant_type") === "authorization_code"
+          ? { status: 200, json: { access_token: "ya29.first", expires_in: 3600, scope: GRANTED, refresh_token: "1//refresh-one" } }
+          : { status: 200, json: { access_token: "ya29.refreshed", expires_in: 3600, scope: GRANTED } };
+      if (scripted instanceof Error) throw scripted;
+      answer = scripted;
+    }
+    return { ok: answer.status < 400, status: answer.status, json: async () => answer.json };
+  };
+  return { fetch: fetchImpl, calls };
+}
+
+/** Deterministic random bytes so the state and verifier are known. */
+function counterRandom() {
+  let n = 0;
+  return (/** @type {number} */ size) => Buffer.alloc(size, ++n);
+}
+
+function setup({ client = /** @type {any} */ (CLIENT), store = createMemoryStore(), google = fakeGoogle(), now = () => 1_000_000, timeoutMs = 1_000 } = {}) {
+  const listener = fakeListen();
+  const opened = /** @type {string[]} */ ([]);
+  const lines = /** @type {string[]} */ ([]);
+  let signedIn = 0;
+  const auth = createGoogleAuth({
+    readClient: () => client,
+    store,
+    fetch: google.fetch,
+    listen: listener.listen,
+    openBrowser: (url) => {
+      opened.push(url);
+    },
+    log: (line) => lines.push(line),
+    now,
+    random: counterRandom(),
+    timeoutMs,
+    onSignedIn: () => {
+      signedIn += 1;
+    },
+  });
+  return { auth, listener, opened, lines, google, store, get signedIn() { return signedIn; } };
+}
+
+/** Starts an interactive sign-in and waits until the browser was opened. */
+async function begin(/** @type {ReturnType<typeof setup>} */ t, opts = {}) {
+  const before = t.opened.length;
+  const pending = t.auth.getAccessToken({ interactive: true, ...opts });
+  for (let i = 0; i < 50 && t.opened.length === before; i += 1) await new Promise((r) => setImmediate(r));
+  const url = new URL(t.opened[t.opened.length - 1]);
+  return { pending, url, state: /** @type {string} */ (url.searchParams.get("state")) };
+}
+
+test("the auth URL carries every parameter in 3.6.3 and never the secret", async () => {
+  const t = setup();
+  const { url, state, pending } = await begin(t);
+  assert.equal(`${url.origin}${url.pathname}`, GOOGLE_ENDPOINTS.auth);
+  const p = url.searchParams;
+  assert.equal(p.get("client_id"), CLIENT.clientId);
+  assert.equal(p.get("redirect_uri"), `http://127.0.0.1:${t.listener.last.port}`);
+  assert.equal(p.get("response_type"), "code");
+  assert.equal(p.get("scope"), GRANTED);
+  assert.match(state, /^[A-Za-z0-9_-]{43}$/, "32 random bytes, base64url");
+  assert.equal(p.get("code_challenge_method"), "S256");
+  assert.match(String(p.get("code_challenge")), /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(p.get("access_type"), "offline");
+  assert.equal(p.get("prompt"), "consent", "no stored session yet");
+  assert.equal(url.href.includes(CLIENT.clientSecret), false);
+  assert.equal(url.href.includes("client_secret"), false);
+  t.listener.hit(`/?state=${state}&code=4/abc`);
+  const answer = await pending;
+  assert.equal(answer.ok, true);
+  // PKCE: the verifier sent at exchange hashes to the challenge in the URL.
+  const exchange = t.google.calls.find((c) => c.form.get("grant_type") === "authorization_code");
+  assert.ok(exchange);
+  const verifier = String(exchange.form.get("code_verifier"));
+  assert.equal(createHash("sha256").update(verifier).digest("base64url"), p.get("code_challenge"));
+  assert.equal(exchange.form.get("redirect_uri"), p.get("redirect_uri"));
+  assert.equal(exchange.form.get("code"), "4/abc");
+  assert.equal(exchange.form.get("client_secret"), CLIENT.clientSecret, "Google lets a desktop client send it; it is optional");
+});
+
+test("a callback with a wrong state is ignored and the wait continues; a second callback is rejected", async () => {
+  const t = setup();
+  const { state, pending } = await begin(t);
+  let settled = false;
+  void pending.then(() => {
+    settled = true;
+  });
+  assert.equal(t.listener.hit(`/?state=wrong&code=evil`).status, 400);
+  assert.equal(t.listener.hit(`/favicon.ico`).status, 400);
+  assert.equal(t.listener.hit(`/?state=${state}&code=x`, "POST").status, 400);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(settled, false, "still waiting for the real answer");
+  assert.equal(t.listener.last.closed, false);
+  const first = t.listener.hit(`/?state=${state}&code=good`);
+  assert.equal(first.status, 200);
+  assert.match(first.body, new RegExp(PAGE_SIGNED_IN.replace(/[.']/g, ".")));
+  assert.equal(/<script/i.test(first.body), false, "the reply page runs no script");
+  assert.equal(t.listener.last.closed, true, "closed after one use");
+  assert.notEqual(t.listener.hit(`/?state=${state}&code=again`).status, 200);
+  const answer = await pending;
+  assert.equal(answer.ok, true);
+  assert.equal(t.google.calls.filter((c) => c.form.get("grant_type") === "authorization_code").length, 1);
+  assert.equal(t.signedIn, 1, "main is told, so it shows the window");
+});
+
+test("a sign-in that is never finished times out and closes the listener", async () => {
+  const t = setup({ timeoutMs: 20 });
+  const { pending } = await begin(t);
+  assert.deepEqual(await pending, { ok: false, reason: "timeout" });
+  assert.equal(t.listener.last.closed, true);
+});
+
+test("cancel, a denied consent, and a second sign-in replacing the first", async () => {
+  const t = setup();
+  const first = await begin(t);
+  await t.auth.cancelSignIn();
+  assert.deepEqual(await first.pending, { ok: false, reason: "cancelled" });
+  assert.equal(t.listener.last.closed, true);
+
+  const second = await begin(t);
+  const reply = t.listener.hit(`/?state=${second.state}&error=access_denied`);
+  assert.match(reply.body, /cancelled/);
+  assert.deepEqual(await second.pending, { ok: false, reason: "denied" });
+
+  const third = await begin(t);
+  const thirdListener = t.listener.last;
+  const fourth = t.auth.getAccessToken({ interactive: true });
+  assert.deepEqual(await third.pending, { ok: false, reason: "cancelled" }, "one sign-in at a time");
+  assert.equal(thirdListener.closed, true);
+  await t.auth.cancelSignIn();
+  assert.equal((await fourth).ok, false);
+});
+
+test("a Web application client file is refused; a Desktop one is installed 0600 with nothing extra", async () => {
+  assert.deepEqual(parseClientFile(JSON.stringify({ web: { client_id: "w" } })), { ok: false, reason: "not_desktop_client" });
+  assert.deepEqual(parseClientFile("not json"), { ok: false, reason: "unreadable" });
+  assert.deepEqual(parseClientFile(JSON.stringify({ installed: {} })), { ok: false, reason: "unreadable" });
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-client-"));
+  try {
+    const dest = join(dir, ".jobbored", "desktop", "google-oauth-client.json");
+    assert.deepEqual(await installClientFile({ text: JSON.stringify({ web: { client_id: "w" } }), dest }), { ok: false, reason: "not_desktop_client" });
+    assert.equal(existsSync(dest), false);
+    const text = JSON.stringify({ installed: { client_id: CLIENT.clientId, client_secret: CLIENT.clientSecret, project_id: "p", extra: "x" } });
+    assert.deepEqual(await installClientFile({ text, dest }), { ok: true, clientId: CLIENT.clientId });
+    assert.equal(statSync(dest).mode & 0o777, 0o600);
+    assert.deepEqual(JSON.parse(readFileSync(dest, "utf8")), { installed: { client_id: CLIENT.clientId, client_secret: CLIENT.clientSecret } });
+    assert.deepEqual(await readClientFile(dest), CLIENT);
+    assert.equal(await readClientFile(join(dir, "missing.json")), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const t = setup({ client: null });
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: true }), { ok: false, reason: "no_client" });
+  assert.deepEqual(await t.auth.status(), { configured: false, signedIn: false });
+  assert.equal(t.opened.length, 0);
+});
+
+test("a missing Sheets scope stores nothing", async () => {
+  const store = createMemoryStore();
+  const google = fakeGoogle({
+    token: () => ({ status: 200, json: { access_token: "ya29.x", expires_in: 3600, scope: SCOPES.filter((s) => s !== SHEETS_SCOPE).join(" "), refresh_token: "1//r" } }),
+  });
+  const t = setup({ store, google });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  assert.deepEqual(await pending, { ok: false, reason: "scope_missing" });
+  assert.equal(await store.load(), null);
+  assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+  assert.equal(t.signedIn, 0);
+});
+
+test("refresh: the cached token until 60 s before expiry, then the refresh grant", async () => {
+  let clock = 1_000_000;
+  const t = setup({ now: () => clock });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  assert.equal(/** @type {any} */ (await pending).accessToken, "ya29.first");
+  clock += (3600 - 61) * 1000;
+  const cached = /** @type {any} */ (await t.auth.getAccessToken({ interactive: false }));
+  assert.equal(cached.accessToken, "ya29.first");
+  assert.equal(t.google.calls.filter((c) => c.form.get("grant_type") === "refresh_token").length, 0);
+  clock += 2000;
+  const fresh = /** @type {any} */ (await t.auth.getAccessToken({ interactive: false }));
+  assert.equal(fresh.accessToken, "ya29.refreshed");
+  const grant = t.google.calls.find((c) => c.form.get("grant_type") === "refresh_token");
+  assert.equal(grant?.form.get("refresh_token"), "1//refresh-one");
+  assert.equal(t.opened.length, 1, "no browser for a refresh");
+  // Next interactive sign-in after a stored session asks to pick the account, not consent again.
+  clock += 7200 * 1000;
+  const again = await begin(t, { forceConsent: true });
+  assert.equal(again.url.searchParams.get("prompt"), "consent", "forceConsent always asks again");
+  await t.auth.cancelSignIn();
+});
+
+test("invalid_grant clears the store (with the Testing-mode hint inside 8 days); a network error keeps it", async () => {
+  let clock = 1_000_000;
+  /** @type {"ok" | "network" | "invalid"} */
+  let mode = "ok";
+  const google = fakeGoogle({
+    token: (form) => {
+      if (form.get("grant_type") === "authorization_code") {
+        return { status: 200, json: { access_token: "ya29.a", expires_in: 3600, scope: GRANTED, refresh_token: "1//r" } };
+      }
+      if (mode === "network") return new Error("ECONNRESET");
+      if (mode === "invalid") return { status: 400, json: { error: "invalid_grant" } };
+      return { status: 200, json: { access_token: "ya29.b", expires_in: 3600, scope: GRANTED } };
+    },
+  });
+  const store = createMemoryStore();
+  const t = setup({ store, google, now: () => clock });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await pending;
+  clock += 2 * 3600 * 1000;
+  mode = "network";
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "network" });
+  assert.ok(await store.load(), "a network error keeps the session");
+  assert.equal((await t.auth.status()).signedIn, true);
+  mode = "invalid";
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out", hint: TESTING_MODE_HINT });
+  assert.equal(await store.load(), null);
+  assert.equal((await t.auth.status()).signedIn, false);
+});
+
+test("sign-out revokes the refresh token and deletes the saved session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-signout-"));
+  try {
+    const file = join(dir, "google-session.json");
+    const store = createKeychainStore({ safeStorage: fakeSafeStorage(), file });
+    const t = setup({ store });
+    const { state, pending } = await begin(t);
+    t.listener.hit(`/?state=${state}&code=c`);
+    await pending;
+    assert.equal(existsSync(file), true);
+    assert.deepEqual(await t.auth.signOut(), { ok: true });
+    const revoke = t.google.calls.find((c) => c.url === GOOGLE_ENDPOINTS.revoke);
+    assert.equal(revoke?.form.get("token"), "1//refresh-one");
+    assert.equal(existsSync(file), false);
+    assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+    assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- the two stores (decision D-4) ------------------------------------------------
+
+/** A fake safeStorage: reversible, tagged, and able to fail like a re-signed app. */
+function fakeSafeStorage({ available = true, key = "k1" } = {}) {
+  return {
+    isEncryptionAvailable: () => available,
+    encryptString: (/** @type {string} */ s) => Buffer.from(`${key}:${Buffer.from(s).toString("hex")}`),
+    decryptString: (/** @type {Buffer} */ b) => {
+      const [k, hex] = b.toString().split(":");
+      if (k !== key) throw new Error("Error while decrypting the ciphertext provided to safeStorage.decryptString.");
+      return Buffer.from(hex, "hex").toString();
+    },
+  };
+}
+
+test("D-4: the shipped store is memory; both values build a working store", async () => {
+  assert.equal(SIGN_IN_STORE, "memory");
+  const memory = createSessionStore();
+  assert.equal(memory.kind, "memory");
+  await memory.save({ refreshToken: "1//m", signedInAt: 1 });
+  assert.deepEqual(await memory.load(), { refreshToken: "1//m", signedInAt: 1 });
+  await memory.clear();
+  assert.equal(await memory.load(), null);
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-store-"));
+  try {
+    const keychain = createSessionStore({ kind: "keychain", safeStorage: fakeSafeStorage(), file: join(dir, "s.json") });
+    assert.equal(keychain.kind, "keychain");
+    await keychain.save({ refreshToken: "1//k", signedInAt: 2 });
+    assert.deepEqual(await keychain.load(), { refreshToken: "1//k", signedInAt: 2, email: null });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  assert.throws(() => createSessionStore({ kind: "plaintext" }), /unknown sign-in store/);
+});
+
+test("keychain store: encrypted at rest, 0600, survives a restart, and a file that will not decrypt reads as signed out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-keychain-"));
+  try {
+    const file = join(dir, "desktop", "google-session.json");
+    const a = createKeychainStore({ safeStorage: fakeSafeStorage(), file });
+    await a.save({ refreshToken: "1//secret-refresh", signedInAt: 5 });
+    const raw = readFileSync(file, "utf8");
+    assert.equal(raw.includes("1//secret-refresh"), false, "never plaintext on disk");
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    // A new launch with the same key reads it back.
+    const b = createKeychainStore({ safeStorage: fakeSafeStorage(), file });
+    assert.equal((await b.load())?.refreshToken, "1//secret-refresh");
+    // A differently signed rebuild: the key no longer matches.
+    const lines = /** @type {string[]} */ ([]);
+    const c = createKeychainStore({ safeStorage: fakeSafeStorage({ key: "other" }), file, log: (l) => lines.push(l) });
+    assert.equal(await c.load(), null);
+    assert.equal(existsSync(file), false, "the unreadable file is removed");
+    assert.equal(lines.join("\n").includes("1//"), false);
+    // Garbage on disk reads as signed out too.
+    writeFileSync(file, "{not json");
+    assert.equal(await b.load(), null);
+    // Without encryption nothing is written.
+    const d = createKeychainStore({ safeStorage: fakeSafeStorage({ available: false }), file });
+    await assert.rejects(d.save({ refreshToken: "1//x", signedInAt: 1 }), /encryption_unavailable/);
+    assert.equal(existsSync(file), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a store that fails to decrypt makes the app read as signed out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-decrypt-"));
+  try {
+    const file = join(dir, "google-session.json");
+    await createKeychainStore({ safeStorage: fakeSafeStorage(), file }).save({ refreshToken: "1//r", signedInAt: 1 });
+    const t = setup({ store: createKeychainStore({ safeStorage: fakeSafeStorage({ key: "rebuilt" }), file }) });
+    assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+    assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+    assert.equal(t.google.calls.length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the saved sign-in is kept across a restart with the keychain store, and not with the memory store", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-restart-"));
+  try {
+    const file = join(dir, "google-session.json");
+    for (const kind of /** @type {const} */ (["memory", "keychain"])) {
+      const safeStorage = fakeSafeStorage();
+      const t = setup({ store: createSessionStore({ kind, safeStorage, file }) });
+      const { state, pending } = await begin(t);
+      t.listener.hit(`/?state=${state}&code=c`);
+      await pending;
+      const relaunched = setup({ store: createSessionStore({ kind, safeStorage, file }) });
+      assert.equal((await relaunched.auth.status()).signedIn, kind === "keychain", kind);
+      rmSync(file, { force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---- logs ------------------------------------------------------------------------
+
+test("after a full sign-in, refresh and sign-out the log holds no token, code, verifier or secret", async () => {
+  let clock = 1_000_000;
+  const t = setup({ now: () => clock });
+  const { state, pending, url } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=4/the-code`);
+  await pending;
+  clock += 3600 * 1000;
+  await t.auth.getAccessToken({ interactive: false });
+  await t.auth.signOut();
+  const exchange = t.google.calls.find((c) => c.form.get("grant_type") === "authorization_code");
+  const secrets = [
+    "ya29", "1//", "4/the-code", state, String(exchange?.form.get("code_verifier")), String(url.searchParams.get("code_challenge")),
+    CLIENT.clientSecret, "accounts.google.com", "127.0.0.1",
+  ];
+  const log = t.lines.join("\n");
+  assert.ok(t.lines.length >= 4, "it does log what happened");
+  for (const s of secrets) assert.equal(log.includes(s), false, `log must not contain ${s}`);
+});
+
+// ---- smoke sign-in (PLAN 4.4) -------------------------------------------------------
+
+test("smoke sign-in: signed in with the fixed sample only in smoke mode", async () => {
+  const smokeBackend = chooseGoogleBackend({ smoke: isSmokeMode({ JOBBORED_DESKTOP_SMOKE: "1" }), makeReal: () => assert.fail("real flow built in smoke") });
+  assert.deepEqual(await smokeBackend.status(), { configured: true, signedIn: true, email: "smoke@example.invalid" });
+  const token = /** @type {any} */ (await smokeBackend.getAccessToken({ interactive: false }));
+  assert.equal(token.ok, true);
+  assert.equal(token.accessToken, SMOKE_SAMPLE_TOKEN);
+});
+
+test("smoke sign-in is unreachable when smoke mode is off", async () => {
+  for (const env of [{}, { JOBBORED_DESKTOP_SMOKE: "0" }, { JOBBORED_DESKTOP_SMOKE: "true" }, { JOBBORED_DESKTOP_SMOKE: "" }, { JOBBORED_SMOKE_HOLD: "1" }]) {
+    const t = setup({ client: null });
+    const backend = chooseGoogleBackend({ smoke: isSmokeMode(env), makeReal: () => t.auth });
+    assert.equal(backend, t.auth, JSON.stringify(env));
+    assert.deepEqual(await backend.status(), { configured: false, signedIn: false });
+    const answer = await backend.getAccessToken({ interactive: false });
+    assert.equal(JSON.stringify(answer).includes(SMOKE_SAMPLE_TOKEN), false);
+  }
+  // A truthy non-boolean is not smoke either.
+  const t = setup({ client: null });
+  assert.equal(chooseGoogleBackend({ smoke: /** @type {any} */ ("1"), makeReal: () => t.auth }), t.auth);
+});
+
+// ---- the bridge's IPC (S3 acceptance 3) -------------------------------------------
+
+const APP = "http://localhost:8080";
+
+function ipcHarness() {
+  const handlers = /** @type {Record<string, Function>} */ ({});
+  const ipcMain = {
+    handle: (/** @type {string} */ ch, /** @type {Function} */ fn) => {
+      handlers[ch] = fn;
+    },
+    on: () => {},
+  };
+  const webContents = {};
+  const calls = /** @type {any[]} */ ([]);
+  const google = {
+    status: async () => (calls.push("status"), { configured: true, signedIn: false }),
+    getAccessToken: async (/** @type {any} */ r) => (calls.push(["token", r]), { ok: false, reason: "signed_out" }),
+    cancelSignIn: async () => void calls.push("cancel"),
+    signOut: async () => (calls.push("signOut"), { ok: true }),
+    chooseClientFile: async () => (calls.push("choose"), { ok: false, reason: "cancelled" }),
+  };
+  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents }), info: () => ({}), openInBrowser: () => {}, google, log: () => {} });
+  const good = { sender: webContents, senderFrame: { origin: APP, parent: null } };
+  return { handlers, calls, good, webContents };
+}
+
+test("ipc: every sign-in channel refuses another origin, a subframe and another window", async () => {
+  const { handlers, calls, good, webContents } = ipcHarness();
+  const channels = [CHANNELS.googleStatus, CHANNELS.googleToken, CHANNELS.googleCancel, CHANNELS.googleSignOut, CHANNELS.googleChooseClient];
+  const bad = [
+    { sender: webContents, senderFrame: { origin: "https://evil.test", parent: null } },
+    { sender: webContents, senderFrame: { origin: APP, parent: {} } },
+    { sender: {}, senderFrame: { origin: APP, parent: null } },
+    { sender: webContents, senderFrame: null },
+  ];
+  for (const ch of channels) {
+    assert.equal(typeof handlers[ch], "function", ch);
+    for (const event of bad) assert.deepEqual(await handlers[ch](event, { interactive: true }), FORBIDDEN, ch);
+  }
+  assert.deepEqual(calls, [], "nothing ran for a refused caller");
+  await handlers[CHANNELS.googleToken](good, { interactive: "yes", forceConsent: 1, clientId: "evil", redirect: "x" });
+  assert.deepEqual(calls, [["token", { interactive: false, forceConsent: false }]], "only two strict booleans pass");
+  await handlers[CHANNELS.googleToken](good, { interactive: true });
+  assert.deepEqual(calls[1], ["token", { interactive: true, forceConsent: false }]);
+  assert.deepEqual(await handlers[CHANNELS.googleCancel](good), { ok: true });
+  assert.deepEqual(await handlers[CHANNELS.googleSignOut](good), { ok: true });
+  assert.deepEqual(await handlers[CHANNELS.googleChooseClient](good), { ok: false, reason: "cancelled" });
+});
+
+// ---- the real loopback listener against a fake authorization server ----------------
+
+test("end to end on loopback: real listener on 127.0.0.1, fake Google on a private port", async () => {
+  /** @type {URLSearchParams[]} */
+  const tokenForms = [];
+  const fakeGoogleServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const form = new URLSearchParams(body);
+      tokenForms.push(form);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "ya29.loop", expires_in: 3599, scope: GRANTED, refresh_token: "1//loop", token_type: "Bearer" }));
+    });
+  });
+  await new Promise((resolve) => fakeGoogleServer.listen(19311, "127.0.0.1", () => resolve(undefined)));
+  const base = "http://127.0.0.1:19311";
+  /** @type {string[]} */
+  const opened = [];
+  /** @type {Promise<any>} */
+  let browser = Promise.resolve();
+  try {
+    const auth = createGoogleAuth({
+      readClient: () => CLIENT,
+      store: createMemoryStore(),
+      fetch,
+      listen: listenLoopback,
+      // The "browser": follows Google's redirect straight back to the app.
+      openBrowser: (url) => {
+        opened.push(url);
+        const u = new URL(url);
+        const back = new URL(String(u.searchParams.get("redirect_uri")));
+        back.searchParams.set("state", String(u.searchParams.get("state")));
+        back.searchParams.set("code", "4/loop");
+        browser = (async () => {
+          const wrong = await fetch(`${back.origin}/?state=nope&code=x`);
+          const right = await fetch(back);
+          return { wrong: wrong.status, right: right.status, page: await right.text(), redirect: back.origin };
+        })();
+      },
+      endpoints: { auth: `${base}/auth`, token: `${base}/token`, revoke: `${base}/revoke` },
+      timeoutMs: 5_000,
+    });
+    const answer = /** @type {any} */ (await auth.getAccessToken({ interactive: true }));
+    const seen = await browser;
+    assert.equal(answer.ok, true);
+    assert.equal(answer.accessToken, "ya29.loop");
+    assert.equal(seen.wrong, 400);
+    assert.equal(seen.right, 200);
+    assert.match(seen.page, /signed in/);
+    assert.match(seen.redirect, /^http:\/\/127\.0\.0\.1:\d+$/);
+    assert.notEqual(new URL(seen.redirect).port, "19311");
+    await assert.rejects(fetch(`${seen.redirect}/?state=again&code=y`), "the listener is closed after one use");
+    assert.equal(tokenForms[0].get("code"), "4/loop");
+    assert.equal(tokenForms[0].get("redirect_uri"), seen.redirect);
+  } finally {
+    await new Promise((resolve) => fakeGoogleServer.close(() => resolve(undefined)));
+  }
+});

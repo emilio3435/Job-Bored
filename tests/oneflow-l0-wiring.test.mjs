@@ -82,9 +82,11 @@ describe("index.html — the one mount and the new script tags (locked decision 
 describe("package.json — every new browser file is typechecked (locked decision 3)", () => {
   it("typecheck:repo runs node --check on each one", () => {
     const cmd = packageJson.scripts["typecheck:repo"];
+    const usesParallel = cmd.includes("scripts/check-syntax-parallel.mjs");
     for (const file of NEW_BROWSER_FILES) {
+      const checked = cmd.includes(`node --check ${file}`) || (usesParallel && new RegExp(`(?:^|\\s)${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:\\s|$)`).test(cmd));
       assert.ok(
-        cmd.includes(`node --check ${file}`),
+        checked,
         `${file} is missing from typecheck:repo — it would pass while broken`,
       );
     }

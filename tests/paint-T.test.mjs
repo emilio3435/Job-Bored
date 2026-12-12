@@ -258,7 +258,11 @@ describe("recap: real weekly numbers or nothing", () => {
   });
 
   it("shows this week's found and applied, and no replies or offers without a whole-week log", () => {
-    const env = makeWindow({ JobBored: { getPipelineJobs: () => [] }, JobBoredApp: { brief: { getBriefStats: () => ({ discRecent: 9, appRecent: 4, inLoop: 3, offers: 1 }) } } });
+    // PAINT W: the recap counts the rows itself by local date (the brief's
+    // getBriefStats read date-only cells as UTC midnight).
+    const rows = [];
+    for (let i = 0; i < 9; i += 1) rows.push({ dateFound: "2026-12-0" + (5 + (i % 5)), status: "Offer", appliedDate: i < 4 ? "2026-12-11" : "" });
+    const env = makeWindow({ JobBored: { getPipelineJobs: () => rows }, JobBoredApp: { brief: { getBriefStats: () => ({ discRecent: 1, appRecent: 1, inLoop: 3, offers: 1 }) } } });
     env.Date = pinnedDate(NOW);
     load("jb-recap.js", env);
     const html = env.hosts.recap.innerHTML;

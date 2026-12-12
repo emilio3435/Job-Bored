@@ -1773,6 +1773,7 @@
          renderer never has to distinguish "no card" from "no value". */
       priority: "", favorite: false, logoUrl: "", matchScore: null,
       requirements: [], skills: [], foundAt: "", talkingPoints: [],
+      summary: "",
       enrichment: _parseEnrichmentFromCard(null),
     };
 
@@ -1882,6 +1883,8 @@
         skills: _parseJsonArrayAttr(card, "data-skills"),
         foundAt: rec.foundAt || "",
         talkingPoints: _parseTalkingPointsFromCard(card),
+        /* The posting's one-line summary (Sheet column AD). */
+        summary: String(_attr(card, "data-summary") || "").trim(),
         /* AI enrichment from the Cheerio scrape + Gemini call.
            Optional; empty strings / arrays when the role hasn't been
            enriched yet (status="" or "loading"). */

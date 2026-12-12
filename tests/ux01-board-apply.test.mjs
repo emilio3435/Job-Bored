@@ -44,6 +44,10 @@ function loadStack({ applyCells, withSubmission = false, dialogResult, jobs } = 
   const cellsWritten = [];
   const toasts = [];
   const localPatches = [];
+  /* The live row, as the real host reads it from pipelineData: local syncs
+     (applyPipelineCellPatches) land in it, so an Undo can see the stage. */
+  const live = { ...ROW };
+  const FIELD = { M: "status", N: "appliedDate", O: "notes", P: "followUpDate", R: "lastContact", W: "dismissedAt" };
   const document = {
     dispatchEvent(event) {
       events.push({ type: event.type, detail: event.detail });
@@ -59,6 +63,7 @@ function loadStack({ applyCells, withSubmission = false, dialogResult, jobs } = 
       pipelineController: {
         applyPipelineCellPatches(jobKey, patches) {
           localPatches.push({ jobKey, patches });
+          if (String(jobKey) === "0") for (const p of patches) if (FIELD[p.column]) live[FIELD[p.column]] = p.value;
           return true;
         },
       },
@@ -91,7 +96,7 @@ function loadStack({ applyCells, withSubmission = false, dialogResult, jobs } = 
   vm.runInNewContext(read("pipeline-transitions.js"), ctx, { filename: "pipeline-transitions.js" });
   vm.runInNewContext(read("pipeline-transition-adapter.js"), ctx, { filename: "pipeline-transition-adapter.js" });
   window.JobBoredPipelineTransitionAdapter.host = {
-    getRow: (jobKey) => (String(jobKey) === "0" ? { ...ROW } : null),
+    getRow: (jobKey) => (String(jobKey) === "0" ? { ...live } : null),
     patchApi: {
       applyCells: async (patches) => {
         cellsWritten.push(patches);

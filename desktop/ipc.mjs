@@ -12,6 +12,16 @@
 export const CHANNELS = Object.freeze({
   info: "jb:info",
   openInBrowser: "jb:open-in-browser",
+  googleStatus: "jb:google-status",
+  googleToken: "jb:google-token",
+  googleCancel: "jb:google-cancel",
+  googleSignOut: "jb:google-sign-out",
+  googleChooseClient: "jb:google-choose-client",
+  handoffStatus: "jb:handoff-status",
+  handoffTake: "jb:handoff-take",
+  handoffConfirmReplace: "jb:handoff-confirm-replace",
+  handoffDone: "jb:handoff-done",
+  handoffCancel: "jb:handoff-cancel",
 });
 
 export const FORBIDDEN = Object.freeze({ ok: false, reason: "forbidden" });
@@ -33,15 +43,59 @@ export function senderIsApp(event, webContents, appOrigin) {
 }
 
 /**
+ * What main hands the bridge for sign-in. The refresh token and the client
+ * secret never cross: the page gets an access token and reason codes.
+ * @typedef {{
+ *   status(): Promise<unknown>,
+ *   getAccessToken(request: { interactive: boolean, forceConsent: boolean }): Promise<unknown>,
+ *   cancelSignIn(): Promise<void>,
+ *   signOut(): Promise<unknown>,
+ *   chooseClientFile(): Promise<unknown>,
+ * }} GoogleBridge
+ */
+
+/**
+ * What main hands the bridge for the setup copy (W3-S4). The window takes
+ * the payload once; done() gets counts only.
+ * @typedef {{
+ *   status(): Promise<unknown>,
+ *   take(): Promise<unknown>,
+ *   confirmReplace(): Promise<boolean>,
+ *   done(counts: Record<string, number | boolean>): Promise<unknown>,
+ *   cancel(): Promise<unknown>,
+ * }} HandoffBridge
+ */
+
+/**
+ * Only small non-negative integers (and the failed flag) cross from the
+ * page into main's log and dialog.
+ * @param {unknown} raw
+ */
+export function cleanHandoffCounts(raw) {
+  /** @type {Record<string, number | boolean>} */
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  const src = /** @type {Record<string, unknown>} */ (raw);
+  for (const k of ["settings", "resumes", "samples", "drafts", "skipped"]) {
+    const v = src[k];
+    if (Number.isInteger(v) && /** @type {number} */ (v) >= 0 && /** @type {number} */ (v) < 1e6) out[k] = /** @type {number} */ (v);
+  }
+  if (src.failed === true) out.failed = true;
+  return out;
+}
+
+/**
  * @param {object} deps
  * @param {{ handle: Function, on: Function, removeHandler?: Function, removeAllListeners?: Function }} deps.ipcMain
  * @param {string} deps.appOrigin
  * @param {() => ({ webContents: unknown } | null)} deps.getWindow
  * @param {() => Record<string, unknown>} deps.info what the page may read about the app
  * @param {() => Promise<unknown> | unknown} deps.openInBrowser opens the dashboard constant in the browser
+ * @param {GoogleBridge} [deps.google] sign-in (W3-S3); absent, its channels are not registered
+ * @param {HandoffBridge} [deps.handoff] setup copy (W3-S4); absent, its channels are not registered
  * @param {(line: string) => void} [deps.log]
  */
-export function registerIpc({ ipcMain, appOrigin, getWindow, info, openInBrowser, log = () => {} }) {
+export function registerIpc({ ipcMain, appOrigin, getWindow, info, openInBrowser, google, handoff, log = () => {} }) {
   /** @param {any} event */
   const trusted = (event) => {
     const win = getWindow();
@@ -60,4 +114,36 @@ export function registerIpc({ ipcMain, appOrigin, getWindow, info, openInBrowser
     await openInBrowser();
     return { ok: true };
   });
+
+  if (handoff) {
+    ipcMain.handle(CHANNELS.handoffStatus, async (/** @type {any} */ event) => (trusted(event) ? handoff.status() : FORBIDDEN));
+    ipcMain.handle(CHANNELS.handoffTake, async (/** @type {any} */ event) => (trusted(event) ? handoff.take() : FORBIDDEN));
+    ipcMain.handle(CHANNELS.handoffConfirmReplace, async (/** @type {any} */ event) =>
+      trusted(event) ? handoff.confirmReplace() : false,
+    );
+    ipcMain.handle(CHANNELS.handoffDone, async (/** @type {any} */ event, /** @type {unknown} */ counts) =>
+      trusted(event) ? handoff.done(cleanHandoffCounts(counts)) : FORBIDDEN,
+    );
+    ipcMain.handle(CHANNELS.handoffCancel, async (/** @type {any} */ event) => (trusted(event) ? handoff.cancel() : FORBIDDEN));
+  }
+
+  if (!google) return;
+  ipcMain.handle(CHANNELS.googleStatus, async (/** @type {any} */ event) => (trusted(event) ? google.status() : FORBIDDEN));
+  ipcMain.handle(CHANNELS.googleToken, async (/** @type {any} */ event, /** @type {any} */ request) => {
+    if (!trusted(event)) return FORBIDDEN;
+    // Only two booleans are read from the page; nothing else it sends is used.
+    return google.getAccessToken({
+      interactive: Boolean(request && request.interactive === true),
+      forceConsent: Boolean(request && request.forceConsent === true),
+    });
+  });
+  ipcMain.handle(CHANNELS.googleCancel, async (/** @type {any} */ event) => {
+    if (!trusted(event)) return FORBIDDEN;
+    await google.cancelSignIn();
+    return { ok: true };
+  });
+  ipcMain.handle(CHANNELS.googleSignOut, async (/** @type {any} */ event) => (trusted(event) ? google.signOut() : FORBIDDEN));
+  ipcMain.handle(CHANNELS.googleChooseClient, async (/** @type {any} */ event) =>
+    trusted(event) ? google.chooseClientFile() : FORBIDDEN,
+  );
 }

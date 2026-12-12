@@ -341,6 +341,125 @@ export function ownedStopList(appPid, ready) {
   return [.../** @type {Set<number>} */ (pids)];
 }
 
+/**
+ * The file that marks a folder as the release check's own output. Only a
+ * marked folder (or one holding an earlier run's report) is ever cleared.
+ */
+export const OUT_MARKER = ".jobbored-release-check";
+/** Everything a run writes into --out; nothing else there is ever removed. */
+export const OUT_ENTRIES = Object.freeze([
+  OUT_MARKER,
+  "report.json",
+  "release-check.md",
+  "playwright-report.json",
+  "server-egress.jsonl",
+  "journal",
+  "logs",
+  "test-results",
+  ...EXPECTED_SCREENSHOTS,
+]);
+
+/** @param {string} out */
+function holdsEarlierReport(out) {
+  try {
+    return JSON.parse(readFileSync(join(out, "report.json"), "utf8"))?.schema === SCHEMA;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes --out ready for a run (Sol W4-B2). A new or empty folder is used as
+ * is. A folder the check wrote before loses only the check's own files, so
+ * stale pictures cannot pass as new. Any other folder that holds something
+ * (".", a home folder, a source tree) is refused and nothing in it is
+ * touched: --out used to be emptied wholesale.
+ * @param {string} out
+ * @returns {{ ok: true } | { ok: false, reason: string }}
+ */
+export function prepareOutDir(out) {
+  if (existsSync(out)) {
+    if (!statSync(out).isDirectory()) return { ok: false, reason: `--out ${out} is a file, not a folder` };
+    const entries = readdirSync(out);
+    const ours = entries.includes(OUT_MARKER) || holdsEarlierReport(out);
+    if (entries.length && !ours) {
+      return {
+        ok: false,
+        reason: `--out ${out} already holds files the release check did not write; choose a new or empty folder (nothing was removed)`,
+      };
+    }
+    for (const name of OUT_ENTRIES) rmSync(join(out, name), { recursive: true, force: true });
+  }
+  mkdirSync(out, { recursive: true });
+  writeFileSync(join(out, OUT_MARKER), "Output of scripts/desktop-release-check.mjs. The check clears only its own files here.\n");
+  return { ok: true };
+}
+
+/**
+ * The journey step (Sol W4-B6): passing needs Playwright to exit 0, a JSON
+ * report with no top-level errors, and every required check passed on its
+ * final try. Per-test statuses alone let a crashed runner pass.
+ * @param {{ code?: number | null, signal?: string | null }} run
+ * @param {any} json the parsed Playwright JSON report, or null
+ * @param {Array<{ id: string, ok: boolean, status: string }>} checks
+ * @returns {{ ok: boolean, detail: string }}
+ */
+export function journeyStep(run, json, checks) {
+  const problems = [];
+  if (run.code !== 0) problems.push(`playwright exit ${run.code ?? run.signal ?? "unknown"}`);
+  if (!json) problems.push("no Playwright report");
+  const errors = Array.isArray(json?.errors) ? json.errors : [];
+  if (errors.length) {
+    const first = stripAnsi(String(errors[0]?.message || errors[0]?.value || "")).split("\n")[0].slice(0, 200);
+    problems.push(`${errors.length} runner error(s): ${first}`);
+  }
+  const notPassed = checks.filter((c) => !(c.ok && c.status === "passed"));
+  if (notPassed.length) problems.push(`not passed: ${notPassed.map((c) => `${c.id} ${c.status}`).join(", ")}`);
+  if (checks.length !== CHECKS.length) problems.push(`expected ${CHECKS.length} checks, got ${checks.length}`);
+  return { ok: problems.length === 0, detail: problems.join("; ") || "playwright exit 0, every check passed" };
+}
+
+/**
+ * How the packaged app's stop is judged (Sol W4-B6): RESULT must be ok, the
+ * hold must have ended by stdin, and the app must have exited 0 on its own.
+ * @param {{ how: string, released: boolean, result: any, ready: any, exited: { code: number | null, signal: string | null } | null }} input
+ */
+export function packagedStopProblems({ how, released, result, ready, exited }) {
+  const problems = [];
+  if (!released) problems.push(how);
+  if (!result) problems.push("the app printed no RESULT line");
+  else {
+    if (result.ok !== true) problems.push(`RESULT not ok: ${(result.failures || []).join("; ") || result.error || "no detail"}`);
+    if (ready && result.holdEndedBy !== "stdin") problems.push(`hold ended by ${result.holdEndedBy}, not stdin`);
+    if (ready && result.held !== true) problems.push("RESULT says the servers were not held");
+  }
+  if (!exited) problems.push("the app had not exited");
+  else if (exited.code !== 0) problems.push(`the app exited ${exited.code ?? exited.signal}, not 0`);
+  return problems;
+}
+
+/**
+ * The source stack's shared child environment. Source mode starts the
+ * checkout's API with cwd server/, and server/index.mjs imports dotenv/config:
+ * without the two DOTENV paths below, an owner's server/.env (real
+ * JOBBORED_APPLICATIONS_ROOT, JOBBORED_PROFILE_PATH, keys) would fill in
+ * whatever the throwaway HOME leaves unset (Sol W4-B3). They point dotenv at
+ * an empty file inside that HOME.
+ * @param {{ ports: { dashboard: number, api: number, worker: number }, proxy: Record<string, string>, proxyPort: number, egressLog: string, emptyEnvFile: string, inherited: Record<string, string> }} input
+ */
+export function sourceStackEnv({ ports, proxy, proxyPort, egressLog, emptyEnvFile, inherited }) {
+  return {
+    ...inherited,
+    ...proxy,
+    NODE_OPTIONS: `--import=${pathToFileURL(SERVER_FENCE).href}`,
+    JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
+    // Loopback is fenced too (Sol W4-B4): only the check ports and the refusing proxy.
+    JOBBORED_RELEASE_CHECK_ALLOWED_PORTS: [ports.dashboard, ports.api, ports.worker, proxyPort].join(","),
+    DOTENV_PATH: emptyEnvFile,
+    DOTENV_CONFIG_PATH: emptyEnvFile,
+  };
+}
+
 /** @param {string} mode */
 export function differencesFor(mode) {
   return mode === "packaged" ? [...DIFFERENCES, PACKAGED_DIFFERENCE] : [...DIFFERENCES];
@@ -396,7 +515,9 @@ export function readPlaywrightResults(json) {
     if (!t) return { id, title, ok: false, status: "not run", retried: false, detail: "This check did not run." };
     const results = t.results || [];
     const last = results[results.length - 1] || {};
-    const ok = t.status === "expected" || t.status === "flaky";
+    // A final "passed" try is required as well (Sol W4-B6): "expected" alone
+    // also covers a test marked to skip or to fail.
+    const ok = (t.status === "expected" || t.status === "flaky") && last.status === "passed";
     const failed = results.find((r) => r.status !== "passed" && r.status !== "skipped");
     // A check with soft assertions (RC-7) fails for several reasons at once;
     // the first line of each is kept so every reason tag reaches the report.
@@ -614,13 +735,17 @@ async function startSourceStack({ ports, breakName, build, logsDir, egressLog, p
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
   mkdirSync(logsDir, { recursive: true });
+  const emptyEnvFile = join(home, "empty.env");
+  writeFileSync(emptyEnvFile, "");
   /** @type {Record<string, string>} */
-  const baseEnv = {
-    ...childBaseEnv(process.env, tmp),
-    ...proxyEnv(proxyUrl),
-    NODE_OPTIONS: `--import=${pathToFileURL(SERVER_FENCE).href}`,
-    JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
-  };
+  const baseEnv = sourceStackEnv({
+    ports,
+    proxy: proxyEnv(proxyUrl),
+    proxyPort: Number(new URL(proxyUrl).port),
+    egressLog,
+    emptyEnvFile,
+    inherited: childBaseEnv(process.env, tmp),
+  });
   // Canary breaks, source mode only (W4 3.5); api-unmounted goes through
   // sourceRuntimeEnv below, since runtime-env drops an inherited value.
   if (breakName === "server-egress") baseEnv[BREAK_ENV] = breakName;
@@ -788,15 +913,8 @@ async function startPackagedStack({ executable, ports, logsDir }) {
         }
       }
       rmSync(home, { recursive: true, force: true });
-      const problems = [];
-      if (how !== "released by closing stdin") problems.push(how);
-      if (!result) problems.push("the app printed no RESULT line");
-      else {
-        if (result.ok !== true) problems.push(`RESULT not ok: ${(result.failures || []).join("; ") || result.error || "no detail"}`);
-        if (ready && result.holdEndedBy !== "stdin") problems.push(`hold ended by ${result.holdEndedBy}, not stdin`);
-        if (ready && result.held !== true) problems.push("RESULT says the servers were not held");
-      }
-      return { ok: problems.length === 0, detail: problems.join("; ") || `RESULT ok, hold ended by stdin (${how})` };
+      const problems = packagedStopProblems({ how, released: how === "released by closing stdin", result, ready, exited });
+      return { ok: problems.length === 0, detail: problems.join("; ") || `RESULT ok, hold ended by stdin, exit 0 (${how})` };
     },
   };
 }
@@ -827,9 +945,13 @@ export async function main(argv = process.argv.slice(2)) {
     }
   }
 
-  // Emptied first, so stale pictures cannot pass as new.
-  rmSync(out, { recursive: true, force: true });
-  mkdirSync(out, { recursive: true });
+  // The check's own earlier files go first, so stale pictures cannot pass as
+  // new; a folder holding anything else is refused untouched (Sol W4-B2).
+  const prepared = prepareOutDir(out);
+  if (!prepared.ok) {
+    process.stderr.write(`release check: ${prepared.reason}\n`);
+    return 2;
+  }
   const logsDir = join(out, "logs");
   const egressLog = join(out, "server-egress.jsonl");
   writeFileSync(egressLog, "");
@@ -851,12 +973,18 @@ export async function main(argv = process.argv.slice(2)) {
   // proxy; the packaged app strips proxy variables from its children, so
   // there it would only look like a fence (PACKAGED_DIFFERENCE says so).
   let proxy = /** @type {{ url: string, close: () => Promise<void> } | null} */ (null);
+  const { startEgressProxy, startAllowlistProxy } = await import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href);
   if (mode === "source") {
-    const { startEgressProxy } = await import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href);
     proxy = await startEgressProxy((/** @type {any} */ entry) =>
       appendFileSync(egressLog, `${JSON.stringify({ at: new Date().toISOString(), who: "subprocess", ...entry })}\n`),
     );
   }
+  // Both modes: Chromium's own network stack goes through this proxy
+  // (playwright.config.mjs). It forwards only to the check ports; anything
+  // else, a followed redirect included, is recorded and fails the run (Sol W4-B5).
+  const browserProxy = await startAllowlistProxy([ports.dashboard, ports.api, ports.worker], (/** @type {any} */ entry) =>
+    appendFileSync(egressLog, `${JSON.stringify({ at: new Date().toISOString(), who: "browser", ...entry })}\n`),
+  );
 
   /** @type {null | { ownedPids: () => number[], stop: () => Promise<{ ok: boolean, detail: string }> }} */
   let stack = null;
@@ -945,14 +1073,21 @@ export async function main(argv = process.argv.slice(2)) {
           JOBBORED_RELEASE_CHECK_BUILD: build,
           JOBBORED_RELEASE_CHECK_OUT: out,
           JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
+          JOBBORED_RELEASE_CHECK_BROWSER_PROXY: browserProxy.url,
           [BREAK_ENV]: breakName,
         },
         join(logsDir, "playwright.log"),
       );
       const reportPath = join(out, "playwright-report.json");
-      if (existsSync(reportPath)) checks = readPlaywrightResults(JSON.parse(readFileSync(reportPath, "utf8")));
+      let json = null;
+      try {
+        json = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")) : null;
+      } catch {
+        json = null;
+      }
+      if (json) checks = readPlaywrightResults(json);
       else checks = checks.map((c) => ({ ...c, detail: `The journey did not report (exit ${run.code ?? run.signal}).` }));
-      steps.journey = { ok: checks.every((c) => c.ok), detail: `playwright exit ${run.code ?? run.signal}` };
+      steps.journey = journeyStep(run, json, checks);
     }
   } catch (err) {
     steps.stack = { ok: false, detail: /** @type {Error} */ (err).message };
@@ -970,6 +1105,7 @@ export async function main(argv = process.argv.slice(2)) {
     steps.release = { ok: false, detail: /** @type {Error} */ (err).message };
   }
   await proxy?.close();
+  await browserProxy.close();
   process.off("SIGINT", onSignal);
   process.off("SIGTERM", onSignal);
 

@@ -1,16 +1,31 @@
 /**
  * The browser half of the release check's network fence (W4 3.4). One
- * page.route("**\/*") handler, rules in a fixed order:
+ * context-wide route("**\/*") handler (Sol W4-B5: a page route misses a
+ * popup's first request), rules in a fixed order:
  *
- *   dashboard GET/HEAD          continue (config.js is never replaced)
+ *   dashboard /__proxy/* reads  a ?port= other than the check worker is
+ *                               re-pointed (8644) or refused as a live-port
+ *                               hit; ngrok-tunnels (port 4040) is answered
+ *                               empty here (Sol W4-B4)
+ *   dashboard GET/HEAD          passed (config.js is never replaced)
  *   dashboard other methods     503 stub, recorded in hostWritesStubbed
  *   loopback :8644              re-pointed to the check worker
- *   loopback :8080 / :3847      aborted, recorded in livePortHits (a failure)
- *   check API / worker          continue
+ *   any other loopback port     aborted, recorded in livePortHits (a failure):
+ *                               8080 and 3847 are the owner's live servers,
+ *                               and only the check ports are ours (Sol W4-B4)
+ *   check API / worker          passed
  *   sheets.googleapis.com       sample rows; any write recorded in sheetWrites
  *   Google sign-in, fonts       stubs
  *   anything else               aborted; a non-GET is recorded in
  *                               externalWritesBlocked (a failure)
+ *
+ * A route sees only a request's first URL: Chromium follows a redirect on
+ * its own (Sol W4-B5). So the browser is launched with an allowlisting proxy
+ * as its only way out, loopback included (egress-proxy.mjs
+ * startAllowlistProxy, set up by the driver): a request that reaches the
+ * network is forwarded only to a check port, and anything else, redirect
+ * destinations included, is recorded and refused there. Service workers are
+ * blocked in playwright.config.mjs.
  *
  * The server half (server-fence.mjs, egress-proxy.mjs) covers what the check
  * stack itself sends, including subprocesses.
@@ -82,23 +97,36 @@ function gsiStub() {
  * to 3847 is the page reaching the owner's live API: a failure, never a
  * re-point (conflict C-11). The worker's 8644 is still hard-coded in page
  * scripts the app does not own, so it alone is moved to the check worker.
+ * Any other loopback port is a live-port hit too (Sol W4-B4): only the
+ * check ports are this run's.
  * @param {number} port
  * @param {{ dashboard: number, api: number, worker: number }} ports
- * @returns {"repoint-worker" | "live-port" | "continue" | "outside"}
+ * @returns {"repoint-worker" | "live-port" | "continue"}
  */
 export function loopbackRule(port, ports) {
   if (port === LIVE_PORTS.worker) return "repoint-worker";
-  if (port === LIVE_PORTS.dashboard || port === LIVE_PORTS.api) return "live-port";
   if (port === ports.api || port === ports.worker) return "continue";
-  return "outside";
+  return "live-port";
 }
 
 /**
- * @param {import("@playwright/test").Page} page
+ * Let the request go on (to its own URL or a re-pointed one). It leaves
+ * through Chromium's network stack, so it meets the allowlisting proxy the
+ * browser is launched with; so does any redirect it is answered with.
+ * @param {import("@playwright/test").Route} route
+ * @param {string} [url]
+ */
+function pass(route, url) {
+  return url ? route.continue({ url }) : route.continue();
+}
+
+/**
+ * @param {import("@playwright/test").Page | import("@playwright/test").BrowserContext} where a page (its whole context is fenced) or a context
  * @param {{ dashboard: number, api: number, worker: number }} ports
  * @param {{ breakName?: string }} [options]
  */
-export async function installReleaseFence(page, ports, options = {}) {
+export async function installReleaseFence(where, ports, options = {}) {
+  const context = "context" in where && typeof where.context === "function" ? where.context() : /** @type {import("@playwright/test").BrowserContext} */ (where);
   const breakName = options.breakName || "";
   const records = {
     repointed: 0,
@@ -107,10 +135,11 @@ export async function installReleaseFence(page, ports, options = {}) {
     sheetWrites: /** @type {string[]} */ ([]),
     livePortHits: /** @type {string[]} */ ([]),
     externalWritesBlocked: /** @type {string[]} */ ([]),
+    proxyReadsStubbed: /** @type {string[]} */ ([]),
     configReplaced: false,
   };
 
-  await page.route("**/*", async (route) => {
+  await context.route("**/*", async (route) => {
     const request = route.request();
     const method = request.method();
     const url = new URL(request.url());
@@ -120,6 +149,25 @@ export async function installReleaseFence(page, ports, options = {}) {
 
     if (isLoopback(url)) {
       if (port === ports.dashboard) {
+        if (url.pathname.startsWith("/__proxy/") && (method === "GET" || method === "HEAD")) {
+          // The dashboard proxies these reads to another loopback port; the
+          // owner's live worker is one of them (Sol W4-B4).
+          if (url.pathname === "/__proxy/ngrok-tunnels") {
+            records.proxyReadsStubbed.push(label);
+            return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ tunnels: [] }) });
+          }
+          const asked = url.searchParams.get("port");
+          if (asked !== null && Number(asked) !== ports.worker) {
+            if (Number(asked) === LIVE_PORTS.worker) {
+              const moved = new URL(url.href);
+              moved.searchParams.set("port", String(ports.worker));
+              records.repointed += 1;
+              return pass(route, moved.href);
+            }
+            records.livePortHits.push(`${label}?port=${asked}`);
+            return route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ ok: false, releaseCheck: true }) });
+          }
+        }
         if (method === "GET" || method === "HEAD") {
           if (url.pathname === "/config.js" && breakName === "switch-off") {
             // Canary only: the real file, with the page switch turned off after it.
@@ -128,7 +176,7 @@ export async function installReleaseFence(page, ports, options = {}) {
             records.configReplaced = true;
             return route.fulfill({ response, body });
           }
-          return route.continue();
+          return pass(route);
         }
         // Same rule as the hermetic harness: a browser suite never reaches a
         // dashboard route that acts on the host (/__proxy/*, /profile*, chat).
@@ -145,13 +193,11 @@ export async function installReleaseFence(page, ports, options = {}) {
         moved.hostname = "127.0.0.1";
         moved.port = String(ports.worker);
         records.repointed += 1;
-        return route.continue({ url: moved.href });
+        return pass(route, moved.href);
       }
-      if (rule === "live-port") {
-        records.livePortHits.push(label);
-        return route.abort("blockedbyclient");
-      }
-      if (rule === "continue") return route.continue();
+      if (rule === "continue") return pass(route);
+      records.livePortHits.push(label);
+      return route.abort("blockedbyclient");
     }
 
     const host = url.hostname;

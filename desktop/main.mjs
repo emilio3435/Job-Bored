@@ -15,9 +15,9 @@
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,7 +32,26 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
-import { QUIT, blockingProblem, conflictDialog, pingIsOurs } from "./conflict-flow.mjs";
+import { blockingProblem, conflictDialog, pingIsOurs, stopResultDialog } from "./conflict-flow.mjs";
+import {
+  SIGN_IN_STORE,
+  SMOKE_CLIENT_ID,
+  chooseGoogleBackend,
+  createGoogleAuth,
+  createSessionStore,
+  installClientFile,
+  readClientFile,
+} from "./google-auth.mjs";
+import {
+  PENDING_FILE_NAME,
+  allowedHandoffOrigins,
+  clearPendingHandoff,
+  handoffSummary,
+  newHandoffCode,
+  shouldOfferHandoff,
+  startHandoffReceiver,
+  writePendingHandoff,
+} from "./handoff.mjs";
 import { readBuildFingerprint } from "./identity.mjs";
 import { registerIpc } from "./ipc.mjs";
 import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch-policy.mjs";
@@ -54,10 +73,11 @@ const launchGate = createLaunchGate();
 /** The origin the window may show: the live dashboard, or the smoke run's. */
 let appOrigin = new URL(DASHBOARD_URL).origin;
 
-/* A smoke run must leave nothing in the owner's Library: Chromium writes
-   its profile under userData, which has to move before 'ready'. */
-const smokeUserData = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-userdata-")) : null;
-if (smokeUserData) app.setPath("userData", smokeUserData);
+/* A smoke run must leave nothing in the owner's Library or home: its
+   throwaway HOME is made here, before 'ready', so Chromium's profile
+   (userData) can live inside it and goes away with it. */
+const smokeHome = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-")) : null;
+if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -85,6 +105,8 @@ let startupSettled = false;
 let lockLost = false;
 /** Per launch, in memory only: the API child requires it on the nightly claim. */
 const autopilotToken = randomBytes(32).toString("base64url");
+/** The installed Google "Desktop app" client's ID, read at startup and after Choose file. */
+let googleClientId = /** @type {string | null} */ (null);
 
 const log = (/** @type {string} */ line) => logs?.event(line);
 
@@ -169,9 +191,10 @@ function bridgeInfo(/** @type {string} */ build) {
     version: app.getVersion(),
     build,
     platform: "mac",
-    googleClientId: null,
-    // Sign-in in the window is W3-S3; until then the page sends it to the browser.
-    capabilities: { googleSignIn: false, handoff: false },
+    googleClientId,
+    // W3-S3: the window signs in through the bridge (system browser + loopback).
+    // W3-S4: the window can take the setup copied from the browser.
+    capabilities: { googleSignIn: true, handoff: !smoke },
   };
 }
 
@@ -305,12 +328,30 @@ async function runConflictFlow() {
         continue;
       }
     }
-    const { response } = await dialog.showMessageBox(conflictDialog(problem, { home: appHome }));
+    const shown = conflictDialog(problem, { home: appHome });
+    const { response } = await dialog.showMessageBox(shown);
     if (quitting) return false;
-    if (response === QUIT) {
+    const action = shown.actions[response] ?? "quit";
+    if (action === "quit") {
       log("owner chose Quit at the conflict dialog");
       app.quit();
       return false;
+    }
+    if (action === "stop" && problem.kind === "other-jobbored") {
+      // Only on this click, and only what the supervisor identifies again now.
+      log("owner chose to close the other copy");
+      const result = await supervisor.stopForeign(problem.service);
+      const followUp = stopResultDialog(result);
+      if (followUp) {
+        const { response: next } = await dialog.showMessageBox(followUp);
+        if (quitting) return false;
+        if (followUp.actions[next] === "quit") {
+          app.quit();
+          return false;
+        }
+        await supervisor.restart();
+      }
+      continue;
     }
     log("owner chose Try again at the conflict dialog");
     await supervisor.restart();
@@ -449,6 +490,7 @@ function refreshAppMenu() {
       showLogs: () => void shell.openPath(logs?.path("desktop.log") ?? ""),
       openInBrowser,
       restartServices: () => void supervisor?.restart(),
+      copySetupFromBrowser: () => void startHandoff().catch((err) => log(`handoff failed to start: ${err.message}`)),
     },
   });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
@@ -518,6 +560,180 @@ async function offerLaunchAgentMigration(home) {
   return !result.declined && result.migrated.length > 0;
 }
 
+// ---- Google sign-in (W3-S3) ---------------------------------------------------
+
+/**
+ * The bridge's sign-in. A smoke run gets the fixed sample (PLAN 4.4); every
+ * other run the real flow, which keeps its files under the given HOME.
+ * @param {string} home
+ */
+function createGoogleBridge(home) {
+  const dir = join(home, ".jobbored", "desktop");
+  const clientFile = join(dir, "google-oauth-client.json");
+  const backend = chooseGoogleBackend({
+    smoke,
+    makeReal: () =>
+      createGoogleAuth({
+        readClient: () => readClientFile(clientFile),
+        store: createSessionStore({ kind: SIGN_IN_STORE, safeStorage, file: join(dir, "google-session.json"), log }),
+        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
+        openBrowser: (url) => openExternal(url),
+        log,
+        onSignedIn: () => showWindow(),
+      }),
+  });
+  return {
+    ...backend,
+    async chooseClientFile() {
+      if (smoke) return { ok: false, reason: "cancelled" };
+      const picked = await dialog.showOpenDialog({
+        title: "Choose your Google client file",
+        properties: ["openFile"],
+        filters: [{ name: "Google client file", extensions: ["json"] }],
+      });
+      const path = picked.canceled ? "" : picked.filePaths[0] || "";
+      if (!path) return { ok: false, reason: "cancelled" };
+      let text = "";
+      try {
+        if (statSync(path).size > 64 * 1024) return { ok: false, reason: "unreadable" };
+        text = readFileSync(path, "utf8");
+      } catch {
+        return { ok: false, reason: "unreadable" };
+      }
+      const installed = await installClientFile({ text, dest: clientFile });
+      log(`google: client file ${installed.ok ? "installed" : `refused (${installed.reason})`}`);
+      if (!installed.ok) return installed;
+      googleClientId = installed.clientId;
+      // The client ID reaches the page through the window's launch argument,
+      // so the window is made again to carry the new one.
+      setImmediate(() => {
+        mainWindow?.destroy();
+        mainWindow = null;
+        openMainWindow({ show: true });
+        void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
+      });
+      return { ok: true };
+    },
+  };
+}
+
+/** @param {string} home */
+async function loadGoogleClientId(home) {
+  if (smoke) return SMOKE_CLIENT_ID;
+  const client = await readClientFile(join(home, ".jobbored", "desktop", "google-oauth-client.json"));
+  return client ? client.clientId : null;
+}
+
+// ---- setup copy from the browser (W3-S4) ----------------------------------------
+
+/** The window's waiting page: a constant on the app origin. */
+const HANDOFF_WAIT_URL = new URL("desktop-handoff.html?mode=wait", DASHBOARD_URL).href;
+/** Where the dashboard child looks for the pending handoff (next to its served config). */
+let handoffPendingFile = "";
+/** @type {{ receiver: Awaited<ReturnType<typeof startHandoffReceiver>>, link: string, altLink: string } | null} */
+let handoff = null;
+
+/**
+ * Opens a one-time receiver, tells the app's own dashboard which receiver
+ * is pending (the channel the link cannot touch, Sol F13), opens the link in
+ * the owner's browser and shows the waiting page in the window. Nothing is
+ * sent until the owner clicks Send in the browser page.
+ */
+async function startHandoff() {
+  if (smoke || !handoffPendingFile) return;
+  endHandoff();
+  const port = new URL(DASHBOARD_URL).port || "80";
+  const code = newHandoffCode();
+  const receiver = await startHandoffReceiver({ code, origins: allowedHandoffOrigins(Number(port)), log });
+  writePendingHandoff(handoffPendingFile, { port: receiver.port, code, expiresAt: receiver.expiresAt });
+  const fragment = `#port=${receiver.port}&code=${code}`;
+  const link = new URL("desktop-handoff.html", DASHBOARD_URL).href + fragment;
+  const altLink = `http://127.0.0.1:${port}/desktop-handoff.html${fragment}`;
+  handoff = { receiver, link, altLink };
+  log(`handoff: waiting on a one-time receiver (port ${receiver.port})`);
+  showWindow();
+  await openTarget(HANDOFF_WAIT_URL);
+  openExternal(link);
+}
+
+/** Closes the receiver and withdraws the pending handoff. The payload, if any, is dropped. */
+function endHandoff() {
+  if (handoff) handoff.receiver.close();
+  handoff = null;
+  if (handoffPendingFile) clearPendingHandoff(handoffPendingFile);
+}
+
+/** @param {"done" | "later" | "declined"} value */
+function recordHandoff(value) {
+  if (appStateFile) writeState(appStateFile, { ...readState(appStateFile), handoff: value });
+}
+
+/** The bridge's handoff.* (ipc.mjs): the window page drives the last steps. */
+const handoffBridge = {
+  async status() {
+    return handoff ? { state: handoff.receiver.state, link: handoff.link, altLink: handoff.altLink } : { state: "closed" };
+  },
+  async take() {
+    if (!handoff) return { state: "closed" };
+    const state = handoff.receiver.state;
+    if (state !== "ready") return { state };
+    return { state: "ready", payload: handoff.receiver.take() };
+  },
+  async confirmReplace() {
+    const { response } = await dialog.showMessageBox({
+      type: "question",
+      message: "Replace what's in the app with your browser's copy?",
+      detail: "The app already has a setup. Your browser's copy will take its place.",
+      buttons: ["Replace", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    return response === 0;
+  },
+  /** @param {any} counts */
+  async done(counts) {
+    endHandoff();
+    const failed = Boolean(counts && counts.failed);
+    if (!failed) recordHandoff("done");
+    // Counts only: what was copied never reaches the log.
+    log(`handoff: ${failed ? "the window could not save the copy" : `done (${JSON.stringify(counts || {})})`}`);
+    await openTarget(DASHBOARD_URL);
+    await dialog.showMessageBox({
+      type: failed ? "warning" : "info",
+      message: failed ? "Your setup could not be copied" : "Your setup is in the app",
+      detail: failed ? "Your browser copy is unchanged. Choose File > Copy Setup from My Browser… to try again." : handoffSummary(counts || {}),
+      buttons: ["OK"],
+    });
+    return { ok: true };
+  },
+  async cancel() {
+    endHandoff();
+    log("handoff: cancelled");
+    await openTarget(DASHBOARD_URL);
+    return { ok: true };
+  },
+};
+
+/**
+ * First windowed launch of an upgraded install (spec 3.8.1). New installs
+ * never see it; "Decide later" leaves File > Copy Setup from My Browser….
+ */
+async function offerHandoff() {
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    message: "Bring your JobBored setup into the app?",
+    detail:
+      "Until now JobBored ran in your browser, and your sheet connection, resume, writing samples and settings are saved there. " +
+      "The app can copy them over. Nothing leaves this Mac. Your browser copy stays as it is.",
+    buttons: ["Copy from my browser", "Start fresh", "Decide later"],
+    defaultId: 0,
+    cancelId: 2,
+  });
+  if (response === 1) recordHandoff("declined");
+  else if (response === 2) recordHandoff("later");
+  else await startHandoff();
+}
+
 // ---- normal run --------------------------------------------------------------
 
 async function runApp() {
@@ -531,6 +747,11 @@ async function runApp() {
 
   const stateFile = join(home, ".jobbored", "desktop", "app-state.json");
   appStateFile = stateFile;
+  // An upgraded install already has this file; a new one gets it below.
+  const stateExistedBefore = existsSync(stateFile);
+  // Before the first-run offers: moving to /Applications relaunches, and the
+  // relaunch must still know this was a new install.
+  if (!stateExistedBefore) recordHandoffForNewInstall(stateFile);
   if (!(await firstRunOffers(home, stateFile))) return;
 
   const appRoot = resolveAppRoot({
@@ -544,6 +765,12 @@ async function runApp() {
   log(`build fingerprint: ${desktopBuild}`);
   const tmp = join(home, ".jobbored", "desktop", "tmp");
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
+  const childEnv = childBaseEnv(process.env, tmp);
+  // Same rule as runtime-env's JOBBORED_DASHBOARD_CONFIG_PATH, so the dashboard reads it.
+  const jobBoredHome = childEnv.JOBBORED_HOME && childEnv.JOBBORED_HOME.startsWith("/") ? childEnv.JOBBORED_HOME : join(home, ".jobbored");
+  handoffPendingFile = join(jobBoredHome, "desktop", PENDING_FILE_NAME);
+  // A pending handoff never outlives the launch that made it.
+  clearPendingHandoff(handoffPendingFile);
 
   tray = new Tray(
     (() => {
@@ -564,12 +791,22 @@ async function runApp() {
     autopilotToken,
     ports: DEFAULT_PORTS,
     runtimeEnv: await loadRuntimeEnv(appRoot),
-    baseEnv: childBaseEnv(process.env, tmp),
+    baseEnv: childEnv,
     onChange: onSupervisorChange,
     onOutput: (service, chunk) => logs?.child(service, chunk),
     log,
   });
-  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(desktopBuild), openInBrowser, log });
+  googleClientId = await loadGoogleClientId(home);
+  registerIpc({
+    ipcMain,
+    appOrigin,
+    getWindow: () => mainWindow,
+    info: () => bridgeInfo(desktopBuild),
+    openInBrowser,
+    google: createGoogleBridge(home),
+    handoff: handoffBridge,
+    log,
+  });
 
   /* A login-item start (or a relaunch that asked to stay hidden) keeps the
      window hidden with the Dock icon present (S-11); everything else shows
@@ -601,6 +838,19 @@ async function runApp() {
   startupSettled = true;
   if (plan.show) showWindow();
   await openTarget(plan.target).catch((err) => log(`open failed: ${err.message}`));
+  if (!quietStart && shouldOfferHandoff({ smoke, stateExistedBefore, handoff: readState(stateFile).handoff })) {
+    await offerHandoff().catch((err) => log(`handoff offer failed: ${err.message}`));
+  }
+}
+
+/**
+ * A new install has nothing in a browser to bring over: mark it so the
+ * offer never appears on a later launch (File > Copy Setup still works).
+ * @param {string} stateFile
+ */
+function recordHandoffForNewInstall(stateFile) {
+  const state = readState(stateFile);
+  if (state.handoff === undefined) writeState(stateFile, { ...state, handoff: "new" });
 }
 
 /** True when macOS started the app as a login item (Electron 44: macOS only). */
@@ -648,7 +898,15 @@ async function smokeWindowCheck(ports, build) {
     log,
   });
   mainWindow = win;
-  registerIpc({ ipcMain, appOrigin, getWindow: () => mainWindow, info: () => bridgeInfo(build), openInBrowser: () => {}, log });
+  registerIpc({
+    ipcMain,
+    appOrigin,
+    getWindow: () => mainWindow,
+    info: () => bridgeInfo(build),
+    openInBrowser: () => {},
+    google: createGoogleBridge(/** @type {string} */ (smokeHome)),
+    log,
+  });
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   try {
@@ -678,7 +936,8 @@ async function runSmoke() {
   const started = Date.now();
   /** @type {Record<string, unknown>} */
   const result = { ok: false, packaged: app.isPackaged, version: app.getVersion() };
-  const home = mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-"));
+  const home = /** @type {string} */ (smokeHome);
+  googleClientId = await loadGoogleClientId(home);
   logs = createLogSink(join(home, ".jobbored", "logs"));
   /** @type {Record<string, string>} */
   const tails = { dashboard: "", api: "", worker: "" };
@@ -788,7 +1047,6 @@ async function runSmoke() {
   if (!result.ok) result.logs = tails;
   process.stdout.write(`JOBBORED_DESKTOP_SMOKE_RESULT ${JSON.stringify(result)}\n`);
   rmSync(home, { recursive: true, force: true });
-  if (smokeUserData) rmSync(smokeUserData, { recursive: true, force: true });
   app.exit(result.ok ? 0 : 1);
 }
 
@@ -814,6 +1072,7 @@ app.on("before-quit", (event) => {
   if (smoke || quitting || !supervisor) return;
   event.preventDefault();
   quitting = true;
+  endHandoff();
   log("quitting: stopping the services this app started");
   updater?.stop();
   supervisor.stop().finally(() => app.exit(0));

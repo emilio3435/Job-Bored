@@ -2,7 +2,9 @@
  * The server half of the release check's network fence (finding F6). The
  * driver loads this into every Node server of the check stack with
  * NODE_OPTIONS=--import, so the dashboard, the API and the worker cannot
- * open a socket to anything but loopback. Each attempt is refused before any
+ * open a socket to anything but loopback, and on loopback only to the check
+ * ports and the refusing proxy (JOBBORED_RELEASE_CHECK_ALLOWED_PORTS, Sol
+ * W4-B4): the owner's live servers on 8080, 3847 and 8644 are loopback too. Each attempt is refused before any
  * byte leaves, and one JSON line is appended to the egress log, which fails
  * the run. Subprocesses that are not Node (the Python logo resolver, curl)
  * get proxy variables pointing at egress-proxy.mjs, which records and refuses
@@ -16,7 +18,32 @@ import net from "node:net";
 import { basename } from "node:path";
 
 export const EGRESS_LOG_ENV = "JOBBORED_RELEASE_CHECK_EGRESS_LOG";
+export const ALLOWED_PORTS_ENV = "JOBBORED_RELEASE_CHECK_ALLOWED_PORTS";
 const LOG = process.env[EGRESS_LOG_ENV] || "";
+
+/**
+ * The loopback ports a fenced process may reach, or null when no list was
+ * given (then every loopback port is allowed, as before the list existed).
+ * @param {string | undefined} raw
+ * @returns {Set<number> | null}
+ */
+export function parseAllowedPorts(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return null;
+  return new Set(text.split(",").map((p) => Number(p.trim())).filter((p) => Number.isInteger(p) && p > 0 && p < 65536));
+}
+const ALLOWED = parseAllowedPorts(process.env[ALLOWED_PORTS_ENV]);
+
+/**
+ * May a fenced process open this connection?
+ * @param {{ ipc: boolean, host?: string, port?: number }} target
+ * @param {Set<number> | null} allowed
+ */
+export function connectionAllowed(target, allowed) {
+  if (target.ipc) return true;
+  if (!isLoopbackHost(target.host)) return false;
+  return allowed === null || allowed.has(Number(target.port));
+}
 const WHO = basename(process.argv[1] || "node");
 
 /** @param {unknown} host */
@@ -58,8 +85,8 @@ if (LOG) {
   const original = net.Socket.prototype.connect;
   net.Socket.prototype.connect = function fencedConnect(...args) {
     const target = connectTarget(args);
-    if (target.ipc || isLoopbackHost(target.host)) return original.apply(this, /** @type {any} */ (args));
-    record({ kind: "socket", host: target.host, port: target.port });
+    if (connectionAllowed(target, ALLOWED)) return original.apply(this, /** @type {any} */ (args));
+    record({ kind: target.ipc || isLoopbackHost(/** @type {any} */ (target).host) ? "loopback" : "socket", host: /** @type {any} */ (target).host, port: /** @type {any} */ (target).port });
     const err = Object.assign(new Error(`release check: outbound connection to ${target.host}:${target.port} refused`), {
       code: "ECONNREFUSED",
     });
