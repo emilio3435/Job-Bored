@@ -18,7 +18,7 @@ This program builds the caller (slice W1-S6: `desktop/autopilot-timer.mjs` and t
 Request body:
 
 ```json
-{ "trigger": "nightly", "night": "2026-12-14", "sheetId": "<spreadsheet id>", "maxLeads": 30 }
+{ "trigger": "nightly", "night": "2026-12-14", "sheetId": "<spreadsheet id>", "maxLeads": 30, "googleAccessToken": "<raw OAuth access token>" }
 ```
 
 - `night` is the caller's local calendar date. The worker does no time-zone or weekday logic.
@@ -61,8 +61,10 @@ The worker holds **no** Google credential of its own on a Mac install, and this 
 - The Mac app's main process keeps the owner's sign-in (decision D-4: encrypted on disk with a key in the login keychain).
   The refresh token never leaves the main process.
 - For each nightly `POST /runs` the timer asks the sign-in store for a fresh **access token** (about one hour of life) and
-  sends it the same way the dashboard sends its token on a manual run today: **same header or body field, same format**,
-  so the worker's Sheet code path is unchanged. (Discovery session: name that field in your reply; this file is updated to match.)
+  sends it the same way the dashboard sends its token on a manual run today: the JSON body key **`googleAccessToken`**
+  (a raw OAuth access token, no "Bearer " prefix, trimmed, at most 4096 characters; `DiscoveryWebhookRequest` in
+  `integrations/browser-use-discovery/src/contracts.ts`). The worker strips it from the request before the run record
+  is saved and builds a per-request Sheets writer from it, so its Sheet code path is unchanged.
 - The worker uses the token for that run only, keeps it in memory only, and never logs it or writes it to a run record.
 - No token in the request → `409 google_access_missing`, no run. Google rejects the token mid-run → the run ends `failed`
   with the sign-in message above; rows already written stay.
