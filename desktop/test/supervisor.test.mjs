@@ -481,3 +481,27 @@ test("B5: a worker respawn re-resolves its env, so a secret saved by setup takes
   assert.equal(workerSpawns()[1].opts.env.BROWSER_USE_DISCOVERY_WEBHOOK_SECRET, "new-secret");
   await sup.stop();
 });
+
+test("W3-S2: a windowed app tells its servers so, and only the API child gets the timer's secret", async () => {
+  const w = world();
+  const token = "tok_0123456789abcdefABCDEF-_xyz";
+  const sup = supervisorFor(w, { desktopWindow: true, autopilotToken: token });
+  await sup.start();
+  const byEntry = Object.fromEntries(w.spawned.map((s) => [s.args[0], s.opts.env]));
+  for (const env of Object.values(byEntry)) assert.equal(env.JOBBORED_DESKTOP_WINDOW, "1");
+  assert.equal(byEntry["index.mjs"].JOBBORED_AUTOPILOT_TOKEN, token);
+  assert.equal(byEntry["dev-server.mjs"].JOBBORED_AUTOPILOT_TOKEN, undefined);
+  assert.equal(byEntry["--experimental-strip-types"].JOBBORED_AUTOPILOT_TOKEN, undefined);
+  await sup.stop();
+});
+
+test("W3-S2: without the window option no child claims a window", async () => {
+  const w = world();
+  const sup = supervisorFor(w);
+  await sup.start();
+  for (const s of w.spawned) {
+    assert.equal(s.opts.env.JOBBORED_DESKTOP_WINDOW, undefined);
+    assert.equal(s.opts.env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+  }
+  await sup.stop();
+});
