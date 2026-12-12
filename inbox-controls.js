@@ -165,11 +165,14 @@
         '<label class="jb-inbox-controls__switch">' +
         '<input type="checkbox" role="switch" data-inbox-nightly' + (view.nightly ? " checked" : "") +
         (view.nightly === null || view.busy === "nightly" ? " disabled" : "") + ">" +
-        "<span>Prepare applications overnight</span></label>" +
-        '<p class="jb-inbox-controls__muted">' +
+        "<span>Find and prepare roles overnight</span></label>" +
+        '<p class="jb-inbox-controls__muted" data-inbox-nightly-copy>' +
+        /* Says what the night does (decision D-2): the weekday search adds
+           rows to the Sheet, so the copy no longer promises the Sheet is
+           left alone. */
         (view.nightly
-          ? "On. After 2 AM, while this Mac is awake, JobBored reads the postings for the best new roles already in your Sheet. It never submits anything and never changes your Sheet."
-          : "Off. When on, JobBored reads the postings for the best new roles already in your Sheet after 2 AM while this Mac is awake. It never submits anything and never changes your Sheet.") +
+          ? "On. On weekday nights after 2 AM, while this Mac is awake, JobBored looks for new roles and adds them to your Sheet, then prepares the best ones. Weekend nights only prepare. It never submits anything."
+          : "Off. When on, JobBored looks for new roles on weekday nights after 2 AM while this Mac is awake, adds them to your Sheet, then prepares the best ones. It never submits anything.") +
         "</p>";
     }
     parts.push('<section class="jb-inbox-controls__run" data-inbox-run data-run-state="' + (running ? "running" : "idle") +
@@ -289,7 +292,7 @@
     view.busy = "";
     if (res.ok) {
       view.nightly = !!(res.settings && res.settings.nightly);
-      setNote(view.nightly ? "Overnight preparing is on." : "Overnight preparing is off.", "info");
+      setNote(view.nightly ? "Overnight search and preparing is on." : "Overnight search and preparing is off.", "info");
     } else {
       view.nightly = before;
       setNote(res.reason || "That did not save. Nothing changed.", "warn");
