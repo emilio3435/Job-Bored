@@ -176,7 +176,7 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-smoke-traces
-          path: tests/e2e-smoke/test-results/
+          path: test-results/
           retention-days: 7
 
   # The desktop release check in source mode (W4-S4): the checkout's three
@@ -274,7 +274,7 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-visual-traces-${{ matrix.shard }}
-          path: tests/e2e-visual/test-results/
+          path: test-results/
           retention-days: 7
 
   # Critical signed-in product journey (tests/e2e-journey). Non-blocking until
@@ -318,7 +318,7 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-journey-traces-${{ matrix.shard }}
-          path: tests/e2e-journey/test-results/
+          path: test-results/
           retention-days: 7
 
   # Blocking: c8-driven coverage under scripts/run-tests.mjs with thresholds
