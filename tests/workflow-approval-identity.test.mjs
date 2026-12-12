@@ -132,3 +132,71 @@ test("the stored role's own row, case and edge spaces aside, with its captured i
   });
   assert.equal(result.role.applying.approval.version, version);
 });
+
+/* Verify round (adversary): every action merged its posted row into the stored role, and only approvals were
+   checked, so one Apply, Hold or Pass tap from Alpha's row (role-case.js), or a same-stage transition, made
+   the stored role Alpha while Beta's handoff stayed; Alpha's approval then matched and was recorded. Once a
+   role holds prepared work, no action may put another Title or Company on it. */
+for (const [label, extra] of [
+  ["an Apply, Hold or Pass decision", { type: "decision", input: { decision: "pass" } }],
+  ["a same-stage transition", { type: "transition", from: "Researching", to: "Researching" }],
+  ["new answers for the form", { type: "answers", input: { answers: [] } }],
+  ["a retry", { type: "retry", input: { job: "audit" } }],
+]) {
+  test(`${label} from Alpha's row is refused before merging, so Alpha's approval of Beta's handoff stays refused`, async (t) => {
+    const { service, ready } = await prepared(t, beta);
+    const { version, requiredGrants: grants } = ready.applying.handoff;
+    const before = service.get(sheetId, roleId);
+    await assert.rejects(
+      service.act({ sheetId, roleId, actionId: `identity-alpha-${extra.type}`, role: alpha, ...extra }),
+      (err) => { assert.equal(err.code, "workflow_role_mismatch"); assert.equal(err.status, 409); assert.match(err.message, /Nothing was recorded/); return true; },
+    );
+    const after = service.get(sheetId, roleId);
+    assert.equal(after.snapshot.title, "Growth Analyst", "Alpha's Title was not merged into Beta's role");
+    assert.equal(after.snapshot.company, "Northwind Studio");
+    assert.equal(after.revision, before.revision, "nothing about the stored role changed");
+    assert.equal(after.decision, before.decision);
+    await assert.rejects(approve(service, `identity-approve-after-${extra.type}`, alpha, { version, grants }), { code: "workflow_role_mismatch", status: 409 });
+    await assert.rejects(
+      approve(service, `identity-approve-captured-after-${extra.type}`, alpha, { version, grants, attemptId: ready.applying.attemptId, identity: { ...alpha } }),
+      { code: "workflow_role_mismatch", status: 409 },
+    );
+    assert.equal(service.get(sheetId, roleId).applying.approval, null, "Beta's handoff was not approved from Alpha's row");
+  });
+}
+
+test("Alpha's decision and Alpha's approval in flight together: both refused, in either order of completion", async (t) => {
+  const { service, ready } = await prepared(t, beta);
+  const { version, requiredGrants: grants } = ready.applying.handoff;
+  const decision = () => service.act({ sheetId, roleId, actionId: "identity-race-decision", type: "decision", role: alpha, input: { decision: "apply" } });
+  const approval = () => approve(service, "identity-race-approve", alpha, { version, grants, attemptId: ready.applying.attemptId, identity: { ...alpha } });
+  for (const order of [[decision, approval], [approval, decision]]) {
+    const results = await Promise.allSettled(order.map((run) => run()));
+    assert.deepEqual(results.map((result) => result.status), ["rejected", "rejected"]);
+    assert.ok(results.every((result) => result.reason?.code === "workflow_role_mismatch"), JSON.stringify(results.map((result) => result.reason?.code)));
+  }
+  const after = service.get(sheetId, roleId);
+  assert.equal(after.snapshot.title, "Growth Analyst");
+  assert.equal(after.applying.approval, null);
+});
+
+test("Beta's own row still acts on its role: its decision is recorded and its approval goes through", async (t) => {
+  const { service, ready } = await prepared(t, beta);
+  const { version, requiredGrants: grants } = ready.applying.handoff;
+  await service.act({ sheetId, roleId, actionId: "identity-beta-decision", type: "decision", role: { ...beta, company: " northwind studio" }, input: { decision: "apply" } });
+  const current = service.get(sheetId, roleId);
+  assert.equal(current.decision, "apply");
+  assert.equal(current.applying.handoff.version, version, "the decision left the handoff alone");
+  const result = await approve(service, "identity-beta-approve-after-decision", beta, { version, grants, attemptId: current.applying.attemptId, identity: { ...beta } });
+  assert.equal(result.role.applying.approval.version, version);
+});
+
+test("a role with no prepared work still follows a renamed row", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "jobbored-approval-identity-"));
+  const service = createWorkflowService({ directory, operations: operations() });
+  t.after(async () => { service.close(); await rm(directory, { recursive: true, force: true }); });
+  const fresh = "posting:https://example.invalid/jobs/no-work-yet";
+  await service.act({ sheetId, roleId: fresh, actionId: "identity-rename-1", type: "decision", role: { ...alpha, stage: "New" }, input: { decision: "hold" } });
+  await service.act({ sheetId, roleId: fresh, actionId: "identity-rename-2", type: "decision", role: { ...alpha, stage: "New", company: "Alpha Company Inc" }, input: { decision: "hold" } });
+  assert.equal(service.get(sheetId, fresh).snapshot.company, "Alpha Company Inc");
+});

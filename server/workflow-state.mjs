@@ -8,6 +8,7 @@ import { workflowError } from "./workflow-store.mjs";
 /** @typedef {import("./workflow-types.d.mts").StoredRole} StoredRole */
 /** @typedef {import("./workflow-types.d.mts").ApprovedPaths} ApprovedPaths */
 /** @typedef {import("./workflow-types.d.mts").ApprovalOps} ApprovalOps */
+/** @typedef {import("./workflow-types.d.mts").WorkflowJob} WorkflowJob */
 
 export const WORKFLOW_CONTRACT = "job-bored-workflow.v1";
 /** @type {JobKind[]} */
@@ -283,8 +284,34 @@ export function approvalRoleMismatch(existing, action) {
   return "";
 }
 
+/** @param {StoredRole|null} role */
+function holdsPreparedWork(role) {
+  if (!role) return false;
+  return Boolean(role.dossier || role.packet || (role.applying && role.applying.status !== "superseded") ||
+    JOB_KINDS.some((kind) => role.jobs[kind] && ACTIVE_JOB.has(/** @type {WorkflowJob} */ (role.jobs[kind]).status)));
+}
+
+/**
+ * True when an action posts a row whose Title or Company is not the stored role's, and the stored role holds
+ * work prepared for it (W1 B4). Every action merges its row into the stored role, so without this one Apply,
+ * Hold or Pass tap from another row on the same link renamed the role while its dossier, packet and handoff
+ * stayed, and that row's approval then matched. A role with no prepared work still follows a renamed row.
+ * @param {StoredRole|null} existing @param {WorkflowAction} action
+ */
+function rowIsAnotherRole(existing, action) {
+  if (!existing || !holdsPreparedWork(existing)) return false;
+  const posted = action.snapshot ?? {};
+  const stored = existing.snapshot ?? {};
+  return /** @type {const} */ (["title", "company"]).some((field) =>
+    stored[field] && posted[field] && identityText(stored[field]) !== identityText(posted[field]));
+}
+
 /** @param {StoredRole|null} existing @param {WorkflowAction} action @param {string} now @param {ApprovalOps} [dependencies] @param {ApprovedPaths|null} [pinned] */
 export function applyWorkflowAction(existing, action, now, dependencies = {}, pinned = null) {
+  if (rowIsAnotherRole(existing, action)) {
+    throw workflowError("workflow_role_mismatch",
+      "This row is a different role than the one JobBored prepared for this posting link. Nothing was recorded. Check its Title and Company in your Sheet, then refresh.");
+  }
   if (action.type === "approval") {
     if (approvalRoleMismatch(existing, action)) {
       throw workflowError("workflow_role_mismatch",
