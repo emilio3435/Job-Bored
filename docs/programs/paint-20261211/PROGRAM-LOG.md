@@ -31,3 +31,4 @@ rounds=0 handoffs=0 build_h=0 review_h=? runner_queue_h=0 owner_wait_h=~0.1 ci_h
 
 rounds=2 handoffs=12 build_h=~3.6 review_h=~0.6 runner_queue_h=~0.3 owner_wait_h=~0.2 ci_h=? merge_h=~0.6 deploy_h=0 findings raised=20 fixed=17 rejected=0 escaped_defects=0 rework_rounds=4 stalls=tooling:4,runner_queue:1
 - 19:00 CT pushed feat/paint-integration and opened Draft PR #185. Lease job-bored:pr-185 claimed. PR #181 closed by the pipeline session in favour of #185.
+- 20:10 CT PR #185 merged into main (ca326282) on Emilio's instruction via the pipeline session. Lane W DONE at 95ff20f0 (M1 floor: unit 8786 / 8776 pass / 0 fail; e2e 32/140/23/148 strict). PAINT-B3 fixed by lane W; shipped as a follow-up PR from fix/paint-recap-dates.
