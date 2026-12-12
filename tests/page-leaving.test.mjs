@@ -62,6 +62,9 @@ const HELPER_USERS = [
   "role-materials.js",
   "sheets-writeback.js",
   "discovery-wizard-ui.js",
+  "discovery-run-orchestration.js",
+  "discovery-drawer.js",
+  "discovery-wizard-probes.js",
 ];
 
 function loadHelper() {
@@ -409,5 +412,113 @@ describe("discovery-wizard-ui.js on a page that is leaving", () => {
     r.cancelProbe();
     await run;
     assert.ok(r.sent.some((s) => s.startsWith("POST /__proxy/full-boot")), r.sent.join("\n"));
+  });
+});
+
+/* ---------------- a discovery run (discovery-run-orchestration.js) ---------------- */
+
+/* Each step of a run swallows a failed request and goes on: the bootstrap
+   read (hydrate), the readiness probes (/__proxy/ngrok-tunnels), the worker
+   state read, the webhook POST. A reload that cancels one step must end the
+   run (CI-class leak: the auto-refresh run's readiness probe reached
+   /__proxy/ngrok-tunnels from a leaving page). */
+async function runWithHeldStep({ held }) {
+  const { loadDiscoveryTab, RUN_FILES, jsonResponse } = await import("./holes-disco-harness.mjs");
+  const listeners = {};
+  const sent = [];
+  const calls = [];
+  let release = null;
+  const heldPromise = new Promise((resolve, reject) => { release = { resolve, reject }; });
+  const fetchImpl = (url, init = {}) => {
+    const u = String(url);
+    if (held === "state" && u === "/__proxy/discovery-state" && !sent.includes(`GET ${u}`)) {
+      sent.push(`GET ${u}`);
+      return heldPromise;
+    }
+    sent.push(`${(init && init.method) || "GET"} ${u}`);
+    return Promise.resolve(jsonResponse(200, { ok: true, recommendation: "ready", worker: { up: false } }));
+  };
+  const tab = loadDiscoveryTab({
+    fetch: fetchImpl,
+    files: ["page-leaving.js", ...RUN_FILES],
+    globals: {
+      setTimeout,
+      clearTimeout,
+      addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+      removeEventListener() {},
+      confirm: () => { calls.push("confirm"); return false; },
+    },
+  });
+  const win = tab.ctx;
+  win.listeners = listeners;
+  const hostFns = {
+    isLocalDashboardOrigin: () => true,
+    warnDiscoverySourceReadinessBeforeRun: async () => ({ required: [], optional: [] }),
+    hydrateDiscoveryTransportSetupFromLocalBootstrap: () => {
+      calls.push("hydrate");
+      // hydrate swallows its own failure and resolves either way.
+      return held === "hydrate" ? heldPromise.catch(() => ({})) : Promise.resolve({});
+    },
+    refreshDiscoveryReadinessSnapshot: async () => { calls.push("refreshReadiness"); return {}; },
+    getDiscoveryReadinessSnapshot: () => ({}),
+    getDiscoveryTransportSetupState: () => ({}),
+    getDiscoveryWebhookUrl: () => "https://worker.example.com/webhook",
+    getSHEET_ID: () => "sheet-1",
+    buildDiscoveryWebhookPayload: async () => ({ discoveryProfile: { targetRoles: "Engineer" } }),
+    verifyDiscoveryWebhookWithSharedModel: async (hook) => { calls.push(`verify ${hook}`); return { ok: false, kind: "network_error" }; },
+    showToast: () => {},
+    requestDiscoverySetup: () => { calls.push("requestDiscoverySetup"); },
+  };
+  tab.orchestration.host = new Proxy(hostFns, {
+    get: (t, p) => (p in t ? t[p] : typeof p === "symbol" ? undefined : () => undefined),
+  });
+  return {
+    win,
+    sent,
+    calls,
+    run: () => tab.orchestration.triggerDiscoveryRun({ trigger: "scheduled-browser" }),
+    cancel: () => release.reject(new TypeError("Failed to fetch")),
+  };
+}
+
+describe("discovery-run-orchestration.js on a page that is leaving", () => {
+  for (const held of ["hydrate", "state"]) {
+    for (const earlier of [false, true]) {
+      it(`ends the run when a reload cancels the ${held === "hydrate" ? "bootstrap read" : "worker state read"}${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+        const r = await runWithHeldStep({ held });
+        if (earlier) addEarlierListener(r.win);
+        const run = r.run();
+        await settle();
+        const before = r.sent.length;
+        await leavePage(r.win, r.cancel);
+        await settle();
+        const result = await run;
+        assert.deepEqual(r.sent.slice(before), [], "a leaving page sent: " + r.sent.slice(before).join(", "));
+        assert.deepEqual(r.calls.filter((c) => /refreshReadiness|verify|confirm|requestDiscoverySetup/.test(c)), []);
+        assert.equal(result.reason, "page_leaving");
+      });
+    }
+  }
+
+  it("goes on to the readiness probes when the bootstrap read really fails on a page that stays", async () => {
+    const r = await runWithHeldStep({ held: "hydrate" });
+    const run = r.run();
+    await settle();
+    r.cancel();
+    const result = await run;
+    assert.ok(r.calls.includes("refreshReadiness"), r.calls.join(", "));
+    assert.ok(r.sent.includes("GET /__proxy/discovery-state"), r.sent.join(", "));
+    assert.notEqual(result.reason, "page_leaving");
+  });
+
+  it("still offers local setup when the worker state read really fails on a page that stays", async () => {
+    const r = await runWithHeldStep({ held: "state" });
+    const run = r.run();
+    await settle();
+    r.cancel();
+    const result = await run;
+    assert.ok(r.calls.includes("confirm"), r.calls.join(", "));
+    assert.ok(r.calls.includes("refreshReadiness"), r.calls.join(", "));
+    assert.notEqual(result.reason, "page_leaving");
   });
 });
