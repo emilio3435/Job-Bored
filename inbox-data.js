@@ -14,12 +14,13 @@
    draws nothing.
 
    Nothing here sends anything to an employer or to anyone else. Every
-   item says so with `sends: false`. Decision D-1 (WAVE3.md section 3) is
-   the one switch below, APPROVE_RECORDS_PERMISSIONS. While it is false an
-   application's button reads "Review" and opens Application prep: it
-   records no permission. When true, "Approve" records the permissions the
-   checked form needs, under a fixed action id so a repeated tap is a
-   duplicate. Neither value ever opens the employer's page (S-4).
+   item says so with `sends: false`. Decision D-1 (confirmed by the owner,
+   DECISIONS.md): on a checked form with no open questions, "Approve"
+   records the permissions the form needs, under a fixed action id so a
+   repeated tap is a duplicate, and moves the role forward. A helper the
+   owner starts may then fill in the form; it stops before Submit. A form
+   with open questions still reads "Review" and opens Application prep.
+   Neither path opens the employer's page or submits anything (S-4).
 
    One lock owner (Sol F10): the Sheet writes this file starts
    (the stage move through JobBoredPipelineTransitionAdapter, the
@@ -32,11 +33,6 @@
    ============================================================ */
 (function (root) {
   "use strict";
-
-  /* Decision D-1, unanswered in this program's pane, so the safe default
-     ships. Core logic, not a UI flag: flipping it is the one-line change
-     the owner's confirmed answer needs. */
-  var APPROVE_RECORDS_PERMISSIONS = false;
 
   var EVENT = "jb:inbox:changed";
   var SKIP_PREFIX = "jobBored:inbox:skip:v1:";
@@ -357,8 +353,9 @@
       item.approveEffect = APPROVE_EFFECT + " It also moves this role to Researching in your Sheet if it is still New. " + NOTHING_SENT;
       mark.approve = { version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String) };
     } else if (s.readiness === "application") {
-      /* D-1 off, or the form has open questions: Review opens Application
-         prep and records no permission. */
+      /* The form has open questions (or no current handoff): only the
+         owner can answer them, so Review opens Application prep and
+         records no permission. */
       item.summary = "Résumé, cover letter and the application form are checked.";
       item.verbs = ["approve", "edit", "skip"];
       item.approveLabel = "Review";
@@ -377,11 +374,11 @@
     return item;
   }
 
-  /** One tap may record the permissions only with D-1 on, a current
-   *  handoff, and no question left for the owner (W1 3.8). */
+  /** One tap may record the permissions only with a current handoff and
+   *  no question left for the owner (W1 3.8, decision D-1). */
   function oneTapApproval(s) {
     var h = s && s.handoff;
-    return APPROVE_RECORDS_PERMISSIONS === true && !!h && h.status === "ready-for-review" &&
+    return !!h && h.status === "ready-for-review" &&
       typeof h.version === "string" && h.version !== "" && Array.isArray(h.requiredGrants) &&
       !(Array.isArray(h.ownerDecisions) && h.ownerDecisions.length);
   }
@@ -805,7 +802,7 @@
     outbox_unavailable: "This browser could not hold the approval. Nothing was recorded.",
   };
 
-  /** D-1 on: the role is at Researching; record the form's permissions once. */
+  /** Decision D-1: the role is at Researching; record the form's permissions once. */
   async function recordApproval(item, approve, index) {
     var wf = workflow();
     if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
