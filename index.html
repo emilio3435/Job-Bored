@@ -246,6 +246,7 @@
     <link rel="stylesheet" href="css/profile-identity.css" />
     <link rel="stylesheet" href="css/profile-voice.css" />
     <link rel="stylesheet" href="jb-toys.css" />
+    <link rel="stylesheet" href="css/jb-run-moment.css" />
     <link rel="stylesheet" href="jb-v2-legacy-hide.css" />
     <!-- HOLES · SCORE: the letter-grade button and the score modal -->
     <link rel="stylesheet" href="css/materials-score.css" />
@@ -298,6 +299,7 @@
     <script src="pipeline-transition-adapter.js" defer></script>
     <script src="jb-momentum.js" defer></script>
     <script src="jb-milestones.js" defer></script>
+    <script src="jb-run-moment.js" defer></script>
     <script src="jb-recap.js" defer></script>
     <script src="jb-tab-badge.js" defer></script>
     <script src="jb-v2-boot-contract.js" defer></script>
@@ -390,6 +392,11 @@
     <!-- Each region renders only when body.jb-v2 is set. Legacy markup -->
     <!-- remains in place outside these blocks for the off-flag fallback. -->
     <!-- ============================================================ -->
+
+    <!-- Run moment (jb-run-moment.js): the Find jobs run's live progress,
+         then its result card. Outside every region, so it shows on every
+         view, right under the top bar. -->
+    <div data-jb-host="run-moment" class="jb-host-run-moment"></div>
 
     <!-- region:today:start -->
     <!-- R3 owns this block: the Today attention queue.                -->

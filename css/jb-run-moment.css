@@ -1,0 +1,263 @@
+/* ============================================================
+   jb-run-moment.css — the Find jobs run moment (jb-run-moment.js)
+   One card under the top bar while a run works and after it ends.
+   Scoped under its host, tokens only (tokens-v2.css), so Paper and
+   Night shift both follow the theme. The host stays display:none while
+   empty (style.css [data-jb-host]:empty).
+   ============================================================ */
+
+body:not(.jb-v2) [data-jb-host="run-moment"] {
+  display: none;
+}
+
+body.jb-v2 [data-jb-host="run-moment"]:not(:empty) {
+  display: block;
+  box-sizing: border-box;
+  width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));
+  margin: var(--jb-space-4) auto 0;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "bean copy actions close";
+  align-items: center;
+  column-gap: var(--jb-space-4);
+  padding: var(--jb-space-4) var(--jb-space-3) var(--jb-space-4) var(--jb-space-5);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-rest);
+  font-family: var(--jb-font-body);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="ok"] {
+  background: var(--jb-mint-soft);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="warning"] {
+  background: var(--jb-warn-tint);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="error"] {
+  background: var(--jb-err-tint);
+}
+
+/* No bean (failures, cancel): the copy starts where the bean would. */
+[data-jb-host="run-moment"] .jb-run-moment:not(:has(.jb-run-moment__bean)) {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "copy actions close";
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__bean {
+  grid-area: bean;
+  flex: none;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__copy {
+  grid-area: copy;
+  min-width: 0;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__copy > * + * {
+  margin-top: var(--jb-space-1);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__title {
+  margin: 0;
+  font: 600 var(--jb-type-heading) / 1.3 var(--jb-font-body);
+  color: var(--jb-ink);
+}
+
+/* The one signature: a finished run's headline is written with the pen
+   the view headlines use. */
+[data-jb-host="run-moment"] .jb-run-moment__title[data-kind="result"],
+[data-jb-host="run-moment"] .jb-run-moment__title[data-kind="empty"] {
+  font: 700 calc(var(--jb-type-title) * 1.25) / 1.05 var(--jb-font-display);
+  color: var(--jb-navy);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="error"] .jb-run-moment__title {
+  color: var(--jb-err);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="warning"] .jb-run-moment__title[data-kind="warning"],
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="warning"] .jb-run-moment__title[data-kind="failed"],
+[data-jb-host="run-moment"] .jb-run-moment[data-tone="warning"] .jb-run-moment__title[data-kind="watching"] {
+  color: var(--jb-warn);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__body {
+  margin: 0;
+  max-width: 68ch;
+  font: 400 var(--jb-type-small) / 1.45 var(--jb-font-body);
+  color: var(--jb-ink-2);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__lanes,
+[data-jb-host="run-moment"] .jb-run-moment__facts {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 400 var(--jb-type-small) / 1.45 var(--jb-font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--jb-ink-2);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__lanes {
+  column-gap: var(--jb-space-5);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__lane-value {
+  color: var(--jb-ink);
+  font-weight: 600;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__lanes li[data-state="done"] .jb-run-moment__lane-value,
+[data-jb-host="run-moment"] .jb-run-moment__lanes li[data-state="skipped"] .jb-run-moment__lane-value {
+  color: var(--jb-ink-2);
+  font-weight: 400;
+}
+
+/* Facts read as one line, divided by a hairline rather than a dot. */
+[data-jb-host="run-moment"] .jb-run-moment__facts li {
+  padding-inline: var(--jb-space-3);
+  border-left: 1px solid var(--jb-line-strong);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__facts li:first-child {
+  padding-left: 0;
+  border-left: 0;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment[data-kind="result"] .jb-run-moment__facts {
+  color: var(--jb-ink);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__bar {
+  display: block;
+  width: min(320px, 100%);
+  height: 6px;
+  margin-top: var(--jb-space-2);
+  border: 0;
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-paper-3);
+  color: var(--jb-mint);
+  overflow: hidden;
+  appearance: none;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__bar::-webkit-progress-bar {
+  background: var(--jb-paper-3);
+  border-radius: var(--jb-radius-pill);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__bar::-webkit-progress-value {
+  background: var(--jb-mint);
+  border-radius: var(--jb-radius-pill);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__bar::-moz-progress-bar {
+  background: var(--jb-mint);
+  border-radius: var(--jb-radius-pill);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__note {
+  margin: 0;
+  font: 400 var(--jb-type-small) / 1.45 var(--jb-font-body);
+  color: var(--jb-warn);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--jb-space-4);
+  margin: 0;
+  font: 400 var(--jb-type-small) / 1.45 var(--jb-font-body);
+  font-variant-numeric: tabular-nums;
+  color: var(--jb-ink-3);
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__actions {
+  grid-area: actions;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--jb-space-2);
+  justify-content: flex-end;
+}
+
+[data-jb-host="run-moment"] .jb-run-moment__close {
+  grid-area: close;
+  align-self: start;
+  color: var(--jb-ink-2);
+}
+
+/* Phone: actions drop under the copy, full width of the copy column. */
+@media (max-width: 600px) {
+  body.jb-v2 [data-jb-host="run-moment"]:not(:empty) {
+    margin-top: var(--jb-space-3);
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      "bean copy close"
+      "bean actions actions";
+    align-items: start;
+    column-gap: var(--jb-space-3);
+    row-gap: var(--jb-space-3);
+    padding: var(--jb-space-3) var(--jb-space-2) var(--jb-space-4) var(--jb-space-4);
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment:not(:has(.jb-run-moment__bean)) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "copy close"
+      "actions actions";
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment__actions {
+    justify-content: flex-start;
+  }
+
+  /* Facts wrap here, so a hairline would start a line: space them instead. */
+  [data-jb-host="run-moment"] .jb-run-moment__facts {
+    column-gap: var(--jb-space-4);
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment__facts li {
+    padding-inline: 0;
+    border-left: 0;
+    white-space: nowrap;
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment__title[data-kind="result"],
+  [data-jb-host="run-moment"] .jb-run-moment__title[data-kind="empty"] {
+    font-size: var(--jb-type-title);
+  }
+}
+
+/* One entrance per new state; nothing loops. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-jb-host="run-moment"] .jb-run-moment[data-enter] {
+    animation: jb-run-moment-rise var(--jb-duration-slow) var(--jb-ease);
+  }
+
+  [data-jb-host="run-moment"] .jb-run-moment[data-enter][data-kind="result"] .jb-run-moment__bean {
+    animation: jb-run-moment-pop var(--jb-duration-slow) var(--jb-ease) var(--jb-duration-base) both;
+  }
+}
+
+@keyframes jb-run-moment-rise {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes jb-run-moment-pop {
+  0% { transform: scale(0.7); }
+  70% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+}

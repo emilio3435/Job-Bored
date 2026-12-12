@@ -647,6 +647,11 @@
           leadsUpdated: Number.isFinite(parsed.leadsUpdated)
             ? parsed.leadsUpdated
             : 0,
+          // Run moment: writeResult.skippedDuplicates, null when the worker
+          // did not report it (absent means "no data", never zero).
+          leadsSkippedDuplicates: Number.isFinite(parsed.leadsSkippedDuplicates)
+            ? parsed.leadsSkippedDuplicates
+            : null,
           statusUnavailable: !!parsed.statusUnavailable,
           statusEndpointTerminal: !!parsed.statusEndpointTerminal,
           terminalAcknowledged: !!parsed.terminalAcknowledged,
@@ -758,6 +763,7 @@
         companiesSeen: 0,
         leadsWritten: 0,
         leadsUpdated: 0,
+        leadsSkippedDuplicates: null,
         statusUnavailable: false,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -821,6 +827,7 @@
         companiesSeen: 0,
         leadsWritten: 0,
         leadsUpdated: 0,
+        leadsSkippedDuplicates: null,
         statusUnavailable: !!statusUnavailable,
         statusEndpointTerminal: false,
         terminalAcknowledged: false,
@@ -949,6 +956,9 @@
       }
       if (Number.isFinite(writeResult.updated)) {
         this._state.leadsUpdated = writeResult.updated;
+      }
+      if (Number.isFinite(writeResult.skippedDuplicates)) {
+        this._state.leadsSkippedDuplicates = writeResult.skippedDuplicates;
       }
       this._absorbProgress(statusData.progress);
       if (isTerminal) {

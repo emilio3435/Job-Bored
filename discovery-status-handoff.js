@@ -1450,7 +1450,8 @@ function surfaceStoredTerminalRunOutcomeOnce(state) {
       return false;
   }
 
-  if (typeof host().showToast === "function") {
+  // The run moment card shows a stored outcome itself after a reload.
+  if (typeof host().showToast === "function" && !runMomentOwnsRunStatus()) {
     host().showToast(message, tone, sticky, {
       label: "Open runs",
       onClick: () => {
@@ -1546,6 +1547,171 @@ const RUN_STATUS_BUTTON_CLASSES = [
 ];
 
 /**
+ * Run moment: true when jb-run-moment.js has a visible card host on this
+ * page, so the run's message and fix action already sit in the card.
+ */
+function runMomentOwnsRunStatus() {
+  try {
+    const moment = window.JobBoredRunMoment;
+    return !!(moment && typeof moment.ownsRunStatus === "function" && moment.ownsRunStatus());
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
+ * One wording for a run's status, shared by the toast and the run moment
+ * card (jb-run-moment.js). Returns { message, tone, sticky, action,
+ * expiredSearchKey }; action is "" | "open_settings" | "retry_status" |
+ * "open_runs" | "view".
+ */
+function describeDiscoveryRunStatus(state) {
+  const s = state || {};
+  // Build status message
+  let statusMessage = "";
+  let statusTone = "info";
+
+  // UX01 C9 (FD-11, SS-24): plain words — no run IDs, no "worker logs",
+  // Pipeline rather than "sheet", and a count when the run reports one.
+  const runYield = describeRunYield(s);
+  const why = String(s.errorMessage || "").trim().replace(/[.\s]+$/, "");
+  switch (s.status) {
+    case "pending":
+      statusMessage = s.dispatchUnconfirmed
+        ? "Discovery may have started — the worker didn't answer within a minute. Check Runs before you run it again; running it again won't start a duplicate."
+        : s.statusUnavailable
+          ? "Discovery started. This setup can't send live updates — new roles will land in your Pipeline; check Runs in a few minutes."
+          : "Discovery started — searching for new roles…";
+      statusTone = "info";
+      break;
+    case "running":
+      statusMessage = "Searching for new roles…";
+      statusTone = "info";
+      break;
+    case "polling_error":
+      statusMessage = s.statusEndpointTerminal
+        ? "Discovery can't report this run. " +
+          (why ? why + ". " : "") +
+          "Open Runs for details."
+        : s.deadlineExceeded
+          ? "Discovery stopped watching this run: it went past its time limit without reporting an end. Check Runs for the outcome."
+          : s.pollErrorCount >= MAX_POLL_ERRORS
+          ? "Discovery started — we stopped getting updates. The search may still be running; new roles may land in your Pipeline. Check Runs in a few minutes."
+          : "Reconnecting to the search…";
+      statusTone = "warning";
+      break;
+    case "completed":
+      statusMessage = runYield.written
+        ? `Found ${runYield.newRoles}${runYield.updatedSuffix}.`
+        : runYield.updated
+          ? `No new roles this run${runYield.updatedSuffix}.`
+          : "Discovery finished — no new roles this run.";
+      statusTone = "success";
+      break;
+    case "empty":
+      statusMessage = "Discovery finished — no new roles found this run.";
+      statusTone = "info";
+      break;
+    case "partial":
+      statusMessage =
+        "Discovery finished, but some sources didn't answer. " +
+        (why ? why + ". " : "") +
+        "Open Runs to see which.";
+      statusTone = "warning";
+      break;
+    case "failed":
+      // D7: a run the user cancelled ends "failed" with this exact error.
+      if (/^cancelled by user\.?$/i.test(String(s.errorMessage || "").trim())) {
+        statusMessage = "Discovery run cancelled.";
+        statusTone = "info";
+        break;
+      }
+      statusMessage =
+        "Discovery didn't finish. " +
+        (why ? why + ". " : "") +
+        "Open Runs to see why.";
+      statusTone = "error";
+      break;
+    case "write_failed":
+      statusMessage = why ||
+        "Discovery found roles but couldn't write them. Open Runs and press Retry write.";
+      statusTone = "error";
+      break;
+    default:
+      statusMessage = "";
+  }
+
+  // Honest run-health override: a terminal run that failed/degraded because the
+  // grounded-search key is expired/invalid gets an actionable message + a fix
+  // action, instead of silent emptiness or "check the worker logs". We only
+  // inspect partial/failed (states that carry an error) — a clean "empty" run
+  // keeps "no new roles found" so we never cry wolf on legitimate zero results.
+  const expiredSearchKey =
+    (s.status === "partial" || s.status === "failed") &&
+    looksLikeExpiredSearchKey(s.errorMessage);
+  if (expiredSearchKey) {
+    statusMessage = EXPIRED_SEARCH_KEY_MESSAGE;
+    statusTone = "warning";
+  }
+
+  const action = expiredSearchKey
+    ? "open_settings"
+    : s.status === "polling_error" &&
+        !s.statusEndpointTerminal &&
+        !s.deadlineExceeded &&
+        s.statusPath &&
+        s.pollErrorCount >= MAX_POLL_ERRORS
+      ? "retry_status"
+      : (s.status === "pending" && s.statusUnavailable) ||
+          (s.status === "polling_error" &&
+            (s.statusEndpointTerminal || s.deadlineExceeded)) ||
+          s.status === "partial" ||
+          s.status === "failed" ||
+          s.status === "write_failed"
+        ? "open_runs"
+        : s.status === "completed"
+          ? "view"
+          : "";
+  const sticky =
+    expiredSearchKey ||
+    (s.status === "polling_error" && s.pollErrorCount >= MAX_POLL_ERRORS) ||
+    (s.status === "pending" && s.statusUnavailable) ||
+    s.status === "write_failed";
+  return {
+    message: statusMessage,
+    tone: statusTone,
+    sticky: !!sticky,
+    action,
+    expiredSearchKey: !!expiredSearchKey,
+  };
+}
+
+function openRunsModal() {
+  document.getElementById("runsBtn")?.click();
+}
+
+/** The toast button for a describeDiscoveryRunStatus action, or undefined. */
+function runStatusToastAction(action) {
+  switch (action) {
+    case "open_settings":
+      return {
+        label: "Open settings",
+        onClick: () => {
+          void openSettingsForDiscoveryWebhook();
+        },
+      };
+    case "retry_status":
+      return { label: "Retry status", onClick: retryDiscoveryStatusConnection };
+    case "open_runs":
+      return { label: "Open runs", onClick: openRunsModal };
+    case "view":
+      return { label: "View", onClick: viewFoundRoles };
+    default:
+      return undefined;
+  }
+}
+
+/**
  * Render current run status into the discovery status bar (toast area / status chip).
  * Called after every tracker state change so the user sees live progress.
  */
@@ -1573,133 +1739,21 @@ function renderDiscoveryRunStatus(options) {
     openBtn.classList.remove("loading");
   }
 
-  // Build status message
-  let statusMessage = "";
-  let statusTone = "info";
-
-  // UX01 C9 (FD-11, SS-24): plain words — no run IDs, no "worker logs",
-  // Pipeline rather than "sheet", and a count when the run reports one.
-  const runYield = describeRunYield(state);
-  const why = String(state.errorMessage || "").trim().replace(/[.\s]+$/, "");
-  switch (state.status) {
-    case "pending":
-      statusMessage = state.dispatchUnconfirmed
-        ? "Discovery may have started — the worker didn't answer within a minute. Check Runs before you run it again; running it again won't start a duplicate."
-        : state.statusUnavailable
-          ? "Discovery started. This setup can't send live updates — new roles will land in your Pipeline; check Runs in a few minutes."
-          : "Discovery started — searching for new roles…";
-      statusTone = "info";
-      break;
-    case "running":
-      statusMessage = "Searching for new roles…";
-      statusTone = "info";
-      break;
-    case "polling_error":
-      statusMessage = state.statusEndpointTerminal
-        ? "Discovery can't report this run. " +
-          (why ? why + ". " : "") +
-          "Open Runs for details."
-        : state.deadlineExceeded
-          ? "Discovery stopped watching this run: it went past its time limit without reporting an end. Check Runs for the outcome."
-          : state.pollErrorCount >= MAX_POLL_ERRORS
-          ? "Discovery started — we stopped getting updates. The search may still be running; new roles may land in your Pipeline. Check Runs in a few minutes."
-          : "Reconnecting to the search…";
-      statusTone = "warning";
-      break;
-    case "completed":
-      statusMessage = runYield.written
-        ? `Found ${runYield.newRoles}${runYield.updatedSuffix}.`
-        : runYield.updated
-          ? `No new roles this run${runYield.updatedSuffix}.`
-          : "Discovery finished — no new roles this run.";
-      statusTone = "success";
-      break;
-    case "empty":
-      statusMessage = "Discovery finished — no new roles found this run.";
-      statusTone = "info";
-      break;
-    case "partial":
-      statusMessage =
-        "Discovery finished, but some sources didn't answer. " +
-        (why ? why + ". " : "") +
-        "Open Runs to see which.";
-      statusTone = "warning";
-      break;
-    case "failed":
-      // D7: a run the user cancelled ends "failed" with this exact error.
-      if (/^cancelled by user\.?$/i.test(String(state.errorMessage || "").trim())) {
-        statusMessage = "Discovery run cancelled.";
-        statusTone = "info";
-        break;
-      }
-      statusMessage =
-        "Discovery didn't finish. " +
-        (why ? why + ". " : "") +
-        "Open Runs to see why.";
-      statusTone = "error";
-      break;
-    case "write_failed":
-      statusMessage = why ||
-        "Discovery found roles but couldn't write them. Open Runs and press Retry write.";
-      statusTone = "error";
-      break;
-    default:
-      statusMessage = "";
-  }
-
-  // Honest run-health override: a terminal run that failed/degraded because the
-  // grounded-search key is expired/invalid gets an actionable message + a fix
-  // action, instead of silent emptiness or "check the worker logs". We only
-  // inspect partial/failed (states that carry an error) — a clean "empty" run
-  // keeps "no new roles found" so we never cry wolf on legitimate zero results.
-  const expiredSearchKey =
-    (state.status === "partial" || state.status === "failed") &&
-    looksLikeExpiredSearchKey(state.errorMessage);
-  if (expiredSearchKey) {
-    statusMessage = EXPIRED_SEARCH_KEY_MESSAGE;
-    statusTone = "warning";
-  }
+  const described = describeDiscoveryRunStatus(state);
+  const statusMessage = described.message;
 
   if (openBtn && statusMessage) {
     openBtn.setAttribute("aria-label", statusMessage);
-    // Also surface in a toast for non-terminal states
-    if (state.status !== "idle" && !quiet) {
-      // Use a transient toast (non-blocking) for live updates
-      const retryAction = expiredSearchKey
-        ? {
-            label: "Open settings",
-            onClick: () => {
-              void openSettingsForDiscoveryWebhook();
-            },
-          }
-        : state.status === "polling_error" &&
-            !state.statusEndpointTerminal &&
-            !state.deadlineExceeded &&
-            state.statusPath &&
-            state.pollErrorCount >= MAX_POLL_ERRORS
-          ? { label: "Retry status", onClick: retryDiscoveryStatusConnection }
-          : (state.status === "pending" && state.statusUnavailable) ||
-              (state.status === "polling_error" &&
-                (state.statusEndpointTerminal || state.deadlineExceeded)) ||
-              state.status === "partial" ||
-              state.status === "failed" ||
-              state.status === "write_failed"
-            ? {
-                label: "Open runs",
-                onClick: () => {
-                  document.getElementById("runsBtn")?.click();
-                },
-              }
-          : state.status === "completed"
-            ? { label: "View", onClick: viewFoundRoles }
-          : undefined;
-      const sticky =
-        expiredSearchKey ||
-        (state.status === "polling_error" &&
-          state.pollErrorCount >= MAX_POLL_ERRORS) ||
-        (state.status === "pending" && state.statusUnavailable) ||
-        state.status === "write_failed";
-      host().showToast(statusMessage, statusTone, sticky, retryAction);
+    // Also surface in a toast — unless the run moment card (jb-run-moment.js)
+    // is on the page: it carries the same message and fix action, so a
+    // toast would only repeat it.
+    if (state.status !== "idle" && !quiet && !runMomentOwnsRunStatus()) {
+      host().showToast(
+        statusMessage,
+        described.tone,
+        described.sticky,
+        runStatusToastAction(described.action),
+      );
     }
   }
   syncDiscoveryLiveProgress();
@@ -2084,6 +2138,9 @@ function resetPostAccessBootstrap() {
     surfaceStoredTerminalRunOutcomeOnce: surfaceStoredTerminalRunOutcomeOnce,
     resumeDiscoveryStatusPollingIfNeeded: resumeDiscoveryStatusPollingIfNeeded,
     renderDiscoveryRunStatus: renderDiscoveryRunStatus,
+    describeDiscoveryRunStatus: describeDiscoveryRunStatus,
+    runStatusToastAction: runStatusToastAction,
+    viewFoundRoles: viewFoundRoles,
     looksLikeExpiredSearchKey: looksLikeExpiredSearchKey,
     handleDiscoverySetupDeepLink: handleDiscoverySetupDeepLink,
     resolveOneFlowEntryBeat: resolveOneFlowEntryBeat,
