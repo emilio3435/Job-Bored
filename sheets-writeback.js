@@ -166,10 +166,13 @@ async function resolveTargets(targets, sid) {
     }
   }
   const rows = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
+  /* W1 B2: the marker says where the role should be, not that it is there.
+     The row is the role only when it still shows the Link, Title and Company
+     captured with the reference; a later write is proved against that. */
   const results = targets.map((t) => {
     if (!t.roleId) return null;
     const cells = t.expectedRow ? rows[t.expectedRow - 1] || [] : [];
-    return cells.length ? { status: "found", row: t.expectedRow, cells } : { status: "missing" };
+    return cells.length && rowMatchesTarget(cells, t) ? { status: "found", row: t.expectedRow, cells } : { status: "missing" };
   });
   /* Targets that share a key are one save over that many rows (a Restore
      clears W on each copy of a role). The Sheet must show exactly that many
@@ -1376,7 +1379,19 @@ async function ensureWorkflowRoleId(job) {
     if (ctx.needsRoleId) {
       const gridId = await workflowGridId(ref.sid);
       if (sheetId() !== ref.sid) return "";
-      await sheetsBatchUpdate({ requests: [createRoleMetadata(ctx.roleId, gridId, ctx.found.row)] }, ref.sid);
+      /* W1 B2: rows can move between the check and the marker. The reply
+         shows the row the marker landed on; a marker on another role's row
+         is removed, never adopted. */
+      const reply = await batchUpdateRow([createRoleMetadata(ctx.roleId, gridId, ctx.found.row)], ref.sid, ctx.found.row);
+      const landed = await landedRowAfterBatch(reply, gridId, ctx.found.row, ref.sid);
+      if (!landed || !sameIdentity(landed, ctx.found.cells)) {
+        try {
+          await sheetsBatchUpdate({ requests: [deleteMetadataRequest(WORKFLOW_ROLE_METADATA, ctx.roleId)] }, ref.sid);
+        } catch (err) {
+          console.error("[JobBored] could not remove a role marker that landed on another row", err);
+        }
+        return "";
+      }
     }
     saveRoleId(ctx, ref);
     return ctx.roleId;

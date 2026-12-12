@@ -449,3 +449,69 @@ describe("W1-S0 · a stage move proves its row too", () => {
     assert.equal(wrong.outbox()[0].status, "verifying");
   });
 });
+
+describe("autopilot-w1-train-B2 · a metadata-backed save is checked against the role it was meant for", () => {
+  const ROLE_KEY = "jobBored.workflow.role.v1";
+  /** Northwind (row 2) and Cedar (row 3) lose their links, so each needs a manual role marker. */
+  async function linkless() {
+    const h = workflowHarness();
+    await h.load();
+    const key = "jobBored:fixtureSheet:" + h.fixture.sheetId;
+    const state = JSON.parse(h.window.localStorage.getItem(key));
+    state.tabs.Pipeline[1][4] = "";
+    state.tabs.Pipeline[2][4] = "";
+    h.window.localStorage.setItem(key, JSON.stringify(state));
+    const jobs = await h.load();
+    return { h, jobs, key };
+  }
+  const roleMarkers = (h) => h.sheet().metadata.filter((item) => item.metadataKey === ROLE_KEY);
+
+  it("rows that move just before the marker is created: the marker is not adopted, and no save reaches the other role", async () => {
+    const { h, jobs, key } = await linkless();
+    const send = h.fixture.fetch;
+    h.fixture.fetch = async (url, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.requests?.some((r) => r.createDeveloperMetadata?.developerMetadata?.metadataKey === ROLE_KEY)) {
+        // Northwind and Cedar trade rows in the instant before the marker lands.
+        const state = JSON.parse(h.window.localStorage.getItem(key));
+        const p = state.tabs.Pipeline;
+        [p[1], p[2]] = [p[2], p[1]];
+        h.window.localStorage.setItem(key, JSON.stringify(state));
+        h.fixture.fetch = send;
+      }
+      return send(url, options);
+    };
+    const roleId = await h.writer.ensureWorkflowRoleId(jobs[0]);
+    assert.equal(roleId, "", "a marker that landed on Cedar's row is not adopted for Northwind");
+    assert.deepEqual(roleMarkers(h), [], "and it is removed");
+    assert.equal(jobs[0]._workflowRoleId || "", "");
+    const cedarBefore = h.sheet().tabs.Pipeline[1].slice();
+    assert.equal(cedarBefore[2], "Cedar Relay");
+    const ref = h.writer.jobRefAt(0);
+    const check = await h.writer.checkRow(ref, {});
+    if (check.ok) assert.equal(check.cells[2], "Northwind Studio", "a passing check is Northwind's row");
+    const saved = await h.writer.commitRow(ref, { set: { R: "2026-12-11" } });
+    assert.deepEqual(h.sheet().tabs.Pipeline[1], cedarBefore, "Cedar's row is untouched");
+    if (saved.ok) assert.equal(h.sheet().tabs.Pipeline[2][17], "2026-12-11", "the save went to Northwind");
+  });
+
+  it("a marker that sits on another role's row: checkRow and commitRow refuse, nothing is written", async () => {
+    const { h, jobs, key } = await linkless();
+    // A marker for Northwind now on row 3 (Cedar's row), as after rows moved under an older marker.
+    const state = JSON.parse(h.window.localStorage.getItem(key));
+    state.metadata.push({
+      metadataKey: ROLE_KEY, metadataValue: "manual:b2-northwind", visibility: "DOCUMENT", metadataId: 999,
+      location: { dimensionRange: { sheetId: 100, dimension: "ROWS", startIndex: 2, endIndex: 3 } },
+    });
+    h.window.localStorage.setItem(key, JSON.stringify(state));
+    jobs[0]._workflowRoleId = "manual:b2-northwind";
+    const ref = h.writer.jobRefAt(0);
+    assert.equal(ref.roleId, "manual:b2-northwind");
+    const before = JSON.stringify(h.sheet().tabs.Pipeline);
+    const check = await h.writer.checkRow(ref, {});
+    assert.equal(check.ok, false, "the row at the marker holds Cedar, not Northwind");
+    const saved = await h.writer.commitRow(ref, { set: { R: "2026-12-11" } });
+    assert.equal(saved.ok, false);
+    assert.equal(JSON.stringify(h.sheet().tabs.Pipeline), before, "nothing was written");
+  });
+});
