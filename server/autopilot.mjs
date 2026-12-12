@@ -6,6 +6,7 @@ import {
 import { normalizeWorkflowScope } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
 import { PDF_BROWSER_MISSING } from "./materials-pdf.mjs";
+import { createProbeGate } from "./probe-gate.mjs";
 
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
 /** @typedef {import("./autopilot-plan.mjs").Candidate} Candidate */
@@ -102,16 +103,13 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
     return service.act(body);
   }
 
-  /** @type {Promise<Awaited<ReturnType<PdfProbe>>> | null} */
-  let pdfCheck = null;
-
   /**
-   * Launch and close the PDF browser once, and remember what was found for the health answer. A check
-   * already in flight is shared, so at most one browser is ever being launched for it.
+   * Launch and close the PDF browser once, and remember what was found for the health answer. The shared
+   * gate (server/probe-gate.mjs) keeps it to one launch at a time.
    */
-  function checkPdf() {
-    if (pdfCheck) return pdfCheck;
-    pdfCheck = (async () => {
+  const pdfGate = createProbeGate({
+    now: () => clock().getTime(),
+    probe: async () => {
       /** @type {Awaited<ReturnType<PdfProbe>>} */
       const result = await probePdf().catch(() => ({ ok: false, detail: "the browser did not launch" }));
       pdfEngine = {
@@ -120,9 +118,9 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         at: clock().toISOString(),
       };
       return result;
-    })().finally(() => { pdfCheck = null; });
-    return pdfCheck;
-  }
+    },
+  });
+  const checkPdf = () => pdfGate.run();
 
   /**
    * "Drafting allowed" (W1 3.3): the documents cap is above 0, approved evidence exists, and the PDF browser
@@ -449,10 +447,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
      * @param {{ probe?: boolean, reuseMs?: number }} [options]
      */
     async pdfEngine({ probe = false, reuseMs = 0 } = {}) {
-      if (!probe) return pdfEngine;
-      const at = pdfEngine.at ? Date.parse(pdfEngine.at) : Number.NaN;
-      const fresh = !pdfCheck && Number.isFinite(at) && clock().getTime() - at < reuseMs;
-      if (!fresh) await checkPdf();
+      if (probe) await pdfGate.run({ reuseMs });
       return pdfEngine;
     },
     close() {

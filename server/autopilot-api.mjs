@@ -6,6 +6,7 @@ import {
 import { createAutopilotStore } from "./autopilot-store.mjs";
 import { buildInboxItems } from "./inbox-model.mjs";
 import { probePdfBrowser } from "./materials-pdf.mjs";
+import { PROBE_REUSE_MS } from "./probe-gate.mjs";
 import { normalizeWorkflowScope } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
 
@@ -26,8 +27,8 @@ export const AUTOPILOT_PATH = "/api/workflow/autopilot";
 const LOOPBACK_HOSTNAMES = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const DECISIONS = new Set(["skipped", "restored", "approved"]);
 const TOKEN_HEADER = "x-jobbored-autopilot-token";
-/** A PDF browser check this recent is reused instead of launching another. */
-export const PROBE_REUSE_MS = 30_000;
+/* The reuse window lives with the shared launch gate; re-exported because callers and tests read it here. */
+export { PROBE_REUSE_MS };
 
 /**
  * These routes hold the owner's target list and can start work, so they answer only JobBored's own pages
