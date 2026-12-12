@@ -66,6 +66,7 @@ const HELPER_USERS = [
   "discovery-run-orchestration.js",
   "discovery-drawer.js",
   "discovery-wizard-probes.js",
+  "ingest-url-flow.js",
 ];
 
 function loadHelper() {
@@ -586,5 +587,113 @@ describe("discovery-run-orchestration.js on a page that is leaving", () => {
     assert.ok(r.calls.includes("confirm"), r.calls.join(", "));
     assert.ok(r.calls.includes("refreshReadiness"), r.calls.join(", "));
     assert.notEqual(result.reason, "page_leaving");
+  });
+});
+
+/* ---------------- manual entry (ingest-url-flow.js) ---------------- */
+
+/* Add manually sends the row through the worker's /ingest-url; when that
+   fails like the network is down, it appends the row to the Sheet itself.
+   A reload cancels the POST too (which may have reached the worker), and a
+   leaving page must not append to the owner's Sheet on its way out. */
+function manualEntryWithHeldIngest() {
+  const listeners = {};
+  const appended = [];
+  let rejectIngest = null;
+  const elements = new Map();
+  const el = (id, value = "") => {
+    const handlers = {};
+    const node = {
+      id, value, textContent: "", style: {}, dataset: {}, disabled: false,
+      addEventListener(type, fn) { (handlers[type] || (handlers[type] = [])).push(fn); },
+      fire(type) { for (const fn of handlers[type] || []) fn({ type, preventDefault() {} }); },
+      focus() {},
+    };
+    elements.set(id, node);
+    return node;
+  };
+  el("ingestManualForm");
+  el("ingestManualUrl", "https://jobs.example.com/role/7");
+  el("ingestManualTitle", "Staff Platform Engineer");
+  el("ingestManualCompany", "Acme Labs");
+  el("ingestManualLocation", "Remote");
+  el("ingestManualDescription", "");
+  el("ingestManualError");
+  el("ingestManualSubmit");
+  const win = {
+    listeners,
+    addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+    setTimeout,
+    clearTimeout,
+    JobBoredDiscovery: { status: {}, ingestUrlFlow: {} },
+  };
+  const ctx = {
+    window: win,
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+    console: { log() {}, info() {}, warn() {}, error() {} },
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    Date,
+    URL,
+    fetch: (url) => {
+      if (String(url).endsWith("/ingest-url")) {
+        return new Promise((_, reject) => { rejectIngest = reject; });
+      }
+      return Promise.resolve({ ok: false, status: 404, text: async () => "", json: async () => ({}) });
+    },
+  };
+  vm.createContext(ctx);
+  for (const file of ["page-leaving.js", "ingest-url-flow.js"]) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+  const host = {
+    resolveDiscoveryRunWebhookUrl: async () => "https://worker.example.com/webhook",
+    getDiscoveryWebhookSecret: () => "s",
+    getSHEET_ID: () => "sheet_123",
+    getSheetId: () => "sheet_123",
+    getAccessToken: () => "token",
+    getPipelineData: () => [],
+    isFetchNetworkError: (err) => err instanceof TypeError,
+    sheetsValuesAppend: async (range, values) => { appended.push({ range, values }); return true; },
+  };
+  win.JobBoredDiscovery.ingestUrlFlow.host = new Proxy(host, {
+    get: (t, p) => (p in t ? t[p] : typeof p === "symbol" ? undefined : () => undefined),
+  });
+  win.JobBoredDiscovery.ingestUrlFlow.initIngestUrlFlow();
+  return {
+    win,
+    appended,
+    submit: () => elements.get("ingestManualForm").fire("submit"),
+    cancelIngest: () => rejectIngest(new TypeError("Failed to fetch")),
+    ingestSent: () => rejectIngest !== null,
+  };
+}
+
+describe("ingest-url-flow.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`does not append the row to the Sheet when a reload cancels the ingest POST${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = manualEntryWithHeldIngest();
+      if (earlier) addEarlierListener(r.win);
+      r.submit();
+      await settle();
+      assert.ok(r.ingestSent(), "the row went to the worker first");
+      await leavePage(r.win, r.cancelIngest);
+      await settle();
+      assert.deepEqual(r.appended, [], "a leaving page appended the row to the Sheet");
+    });
+  }
+
+  it("still appends the row to the Sheet when the worker really cannot be reached on a page that stays", async () => {
+    const r = manualEntryWithHeldIngest();
+    r.submit();
+    await settle();
+    r.cancelIngest();
+    await settle();
+    assert.equal(r.appended.length, 1);
   });
 });
