@@ -63,6 +63,13 @@ export const GOOGLE_SIGN_IN_EXPIRED_MESSAGE =
  * expired or revoked sign-in), next to GOOGLE_SIGN_IN_EXPIRED_MESSAGE.
  */
 export const GOOGLE_SIGN_IN_EXPIRED_CODE = "google_signin_expired";
+/**
+ * Google answered 403: the sign-in is valid but this Google account cannot
+ * edit the Sheet (sharing), so signing in again would not help.
+ */
+export const GOOGLE_SHEET_FORBIDDEN_MESSAGE =
+  "JobBored cannot write to this Sheet. Check that this Google account can edit it.";
+export const GOOGLE_SHEET_FORBIDDEN_CODE = "google_sheet_forbidden";
 
 /** Server-only run id namespace for nightly runs (Sol nightly-worker-B1). */
 export const NIGHTLY_RUN_ID_PREFIX = "nightly_";
@@ -298,18 +305,31 @@ export function nightlyStateOf(status: DiscoveryRunStatusPayload["status"]): Nig
   }
 }
 
-const GOOGLE_AUTH_REJECTION = /sign-in from the dashboard expired|\bHTTP 40[13]\b|invalid_grant|UNAUTHENTICATED|invalid authentication credentials/i;
+const GOOGLE_AUTH_REJECTION = /sign-in from the dashboard expired|\bHTTP 401\b|invalid_grant|UNAUTHENTICATED|invalid authentication credentials/i;
+const GOOGLE_SHEET_FORBIDDEN = /\bHTTP 403\b|PERMISSION_DENIED/i;
 
-/** True when Google refused the run's access token (expired or revoked). */
-export function isGoogleAccessRejected(status: DiscoveryRunStatusPayload): boolean {
-  // Sol nightly-worker-B5: the DiscoveryRuns history write saw the rejection.
-  if (status.terminal && status.googleAccessRejected === true) return true;
-  if (status.status !== "failed" && status.status !== "write_failed") return false;
+/**
+ * Why Google refused a finished nightly run, if it did: "expired" for a 401
+ * (expired or revoked sign-in), "forbidden" for a 403 (the account cannot
+ * edit the Sheet). A recorded HTTP status wins over message text, because the
+ * writer words both as a sign-in problem.
+ */
+export function googleAccessProblem(status: DiscoveryRunStatusPayload): "expired" | "forbidden" | null {
+  // Sol nightly-worker-B5: the DiscoveryRuns history write saw a 401.
+  if (status.terminal && status.googleAccessRejected === true) return "expired";
+  if (status.status !== "failed" && status.status !== "write_failed") return null;
   const writeError = status.writeResult?.writeError;
-  if (writeError && (writeError.httpStatus === 401 || writeError.httpStatus === 403)) return true;
-  return [writeError?.message, status.error].some(
-    (text) => typeof text === "string" && GOOGLE_AUTH_REJECTION.test(text),
-  );
+  if (writeError?.httpStatus === 401) return "expired";
+  if (writeError?.httpStatus === 403) return "forbidden";
+  const texts = [writeError?.message, status.error].filter((text): text is string => typeof text === "string");
+  if (texts.some((text) => GOOGLE_SHEET_FORBIDDEN.test(text))) return "forbidden";
+  if (texts.some((text) => GOOGLE_AUTH_REJECTION.test(text))) return "expired";
+  return null;
+}
+
+/** True when Google refused the run's access token or the Sheet write. */
+export function isGoogleAccessRejected(status: DiscoveryRunStatusPayload): boolean {
+  return googleAccessProblem(status) !== null;
 }
 
 function contractRow(row: NonNullable<DiscoveryRunStatusPayload["appendedRows"]>[number]): Record<string, unknown> {
@@ -358,9 +378,13 @@ export function runStatusContractFields(
   if (night) {
     fields.kind = "nightly";
     fields.night = night;
-    if (isGoogleAccessRejected(status)) {
+    const problem = googleAccessProblem(status);
+    if (problem === "expired") {
       fields.message = GOOGLE_SIGN_IN_EXPIRED_MESSAGE;
       fields.errorCode = GOOGLE_SIGN_IN_EXPIRED_CODE;
+    } else if (problem === "forbidden") {
+      fields.message = GOOGLE_SHEET_FORBIDDEN_MESSAGE;
+      fields.errorCode = GOOGLE_SHEET_FORBIDDEN_CODE;
     }
     // r4/r4.1: a finished nightly run, done or failed, reports the rows
     // Google accepted for its append, as sent and in append order ([] when

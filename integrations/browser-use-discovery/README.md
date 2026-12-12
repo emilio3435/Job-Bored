@@ -116,7 +116,9 @@ then found the rows in the Sheet). When that confirming read also failed, the
 rows are listed nowhere and the poll says `writeUnconfirmed: true` with
 `unconfirmedRowCount`: the handoff may be incomplete (informational; the
 run's `state` does not change). A night Google refused carries
-`errorCode: "google_signin_expired"` with the sign-in message, and a repeat
+`errorCode: "google_signin_expired"` with the sign-in message (a 403, where the
+account cannot edit the Sheet, carries `errorCode: "google_sheet_forbidden"`
+instead), and a repeat
 POST answers the same `state` as the poll. Google error bodies never reach
 logs, run records or responses: only the HTTP status, Google's status and
 reason codes, and a few fixed phrases are kept. Without the token, or through a tunnel, the poll gets the plain run
