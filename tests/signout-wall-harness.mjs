@@ -177,6 +177,8 @@ export function signOutWall({ controls = true } = {}) {
     /** Google's Sheets answers wait on this while set. */
     holdSheets: null,
     holdSheetWrites: null,
+    /** Tokens Google no longer takes: the Sheets API answers 401 (the session ended at Google). */
+    expired: new Set(),
   };
   const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -228,6 +230,7 @@ export function signOutWall({ controls = true } = {}) {
       net.sheetReads += 1;
       if (net.holdSheets) await net.holdSheets;
     }
+    if (net.expired.has(token)) return json(401, { error: { message: "Request had invalid authentication credentials." } });
     /* Account B has no access to account A's Sheet; no token is no access. */
     if (token !== "tok-a") return json(token ? 403 : 401, { error: { message: "The caller does not have permission" } });
     return google.fetch(url.href, options);
@@ -292,6 +295,9 @@ export function signOutWall({ controls = true } = {}) {
     getSHEET_ID: () => SHEET_ID,
     getActiveSheetId: () => SHEET_ID,
     getAccessToken: () => ctx.JobBoredApp.auth.getAccessToken(),
+    // app.js hands the writer these two from auth-session.js: a 401 refreshes, then ends the session.
+    refreshAccessTokenSilently: () => ctx.JobBoredApp.auth.refreshAccessTokenSilently(),
+    clearSessionAuthState: () => ctx.JobBoredApp.auth.clearSessionAuthState(),
     getPipelineData: () => jobs,
     getPipelineRawRows: () => rawRows,
     setPipelineRawRows(value) { rawRows = value; },
@@ -375,6 +381,14 @@ export function signOutWall({ controls = true } = {}) {
       gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
       await settle();
       await attempt;
+      await settle();
+    },
+    /** The token runs out and Google's silent refreshes go unanswered: auth-session's own refresh,
+     *  retry and expiry timers run, as they would over an hour, until the session ends. */
+    async expireSession() {
+      for (let round = 0; round < 12 && auth.getAccessToken(); round += 1) {
+        await this.runTimers(Infinity);
+      }
       await settle();
     },
     /** A click on Sign out (auth-session.js signOut, the real one). */

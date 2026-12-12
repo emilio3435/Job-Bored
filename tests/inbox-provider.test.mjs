@@ -1049,12 +1049,16 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     assert.equal(approvalsPosted(h), before, "the Approve queued behind it was not sent after sign-out");
   });
 
-  it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
+  it("sign-out clears the inbox: every session end (sign-out, expiry, a 401) calls it", () => {
     const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
-    const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
-    assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
-    assert.match(body, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
-    assert.ok(body.indexOf("clearSessionAuthState()") < body.indexOf("clearPrivateState()"),
+    const fn = (name) => source.slice(source.indexOf("function " + name + "("), source.indexOf("\n}\n", source.indexOf("function " + name + "(")));
+    const privateState = fn("endSessionPrivateState");
+    assert.match(privateState, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "the session's end clears the inbox");
+    assert.match(privateState, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
+    const drop = fn("dropSessionAuthState");
+    assert.ok(drop.indexOf("accessToken = null") >= 0 && drop.indexOf("accessToken = null") < drop.indexOf("endSessionPrivateState()"),
       "the token goes first, so nothing the inbox does on reset can read with it");
+    assert.match(fn("clearSessionAuthState"), /dropSessionAuthState\(\)/, "expiry and a 401 end it this way");
+    assert.match(fn("endSessionLocally"), /dropSessionAuthState\(\)/, "and so does sign-out");
   });
 });

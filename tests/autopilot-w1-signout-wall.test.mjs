@@ -541,3 +541,119 @@ describe("autopilot-w1-train-B5 · WAVE7 item 3: signed out with everything load
     assert.equal(h.inbox().getState().lastRun?.message, "1 ready for your approval.");
   });
 });
+
+/* ------------------------------------------------------------------ */
+
+/* WAVE7 item 2 says nothing queued in an ended session is posted in a later one. A session ends three
+   ways, and only the Sign out button (and the other tab's notice) ran the workflow's end: the token
+   running out (auth-session.js scheduleTokenExpiryCheck) and a 401 from the Sheets API on a write
+   (sheets-writeback.js) or a read (sheets-read-load.js) end it through clearSessionAuthState alone. The
+   adversary's case: a move queued while the helper was down, the token ran out, account B signed in,
+   and account A's move (its title in the snapshot) was posted in B's session. */
+describe("autopilot-w1-train-B5 residual B · a session that ends without the Sign out button ends the workflow too", () => {
+  it("adversary: the token runs out with a move queued; account B signs in; the move is never posted", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.net.helper = "down";
+    await stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    assert.equal(h.outbox().length, 1, "the helper is down, so the move waits in the outbox");
+
+    await h.expireSession();
+    assert.equal(h.auth.getAccessToken(), null, "the session ran out");
+    assert.ok(h.shown.some((line) => /Session expired/.test(line)), "the owner is told the session ended");
+    assert.deepEqual(outboxKeys(h), [], "the ended session's queued move is dropped");
+    assert.deepEqual(storedRoleText(h), [], "no stored value names a role");
+    assert.equal(dropLine(h).length, 1, "one plain line says an unsaved action was dropped");
+    assert.equal(h.writer().getWorkflowSheetId(), "", "no workflow Sheet once the session ended");
+
+    h.net.helper = "up";
+    await h.signIn("tok-b");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted, [], "account A's move is not posted in account B's session");
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted, [], "nor when account A signs in again");
+  });
+
+  it("a Sheet write refused with 401 ends the session: the queue goes, and nothing is posted next session", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    h.net.helper = "down";
+    await stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    assert.equal(h.outbox().length, 1);
+
+    // Google stops taking the token (revoked elsewhere, password changed); the next save gets a 401.
+    h.net.expired.add("tok-a");
+    const saving = h.writer().updateJobNotes(indexOf(h, CEDAR), "Call back Tuesday");
+    await h.settle();
+    await h.runTimers(30_000); // the silent refresh's 25-second wait runs out
+    assert.equal(await saving, false, "the save did not reach the Sheet");
+    await h.settle();
+    assert.ok(h.shown.some((line) => /session ended/.test(line)), "the owner is told the session ended");
+    assert.equal(h.auth.getAccessToken(), null, "the 401 ended the session");
+    assert.deepEqual(outboxKeys(h), [], "every queued action of the ended session is dropped");
+    assert.deepEqual(storedRoleText(h), [], "no stored value names a role");
+    assert.ok(dropLine(h).length >= 1, "the owner is told an unsaved action was dropped");
+
+    h.net.helper = "up";
+    await h.signIn("tok-b");
+    await h.tickPoll();
+    assert.deepEqual(h.net.posted, [], "nothing of account A's is posted in account B's session");
+  });
+
+  it("after the token runs out, account B reads none of the helper's cards, run or log", async () => {
+    const h = signOutWall();
+    h.net.items = [readyItem(h)];
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready (secret run line)." };
+    h.net.runEvents = [{ at: "2026-12-11T08:00:00.000Z", message: "Chose Growth Analyst (secret run line)." }];
+    await h.signIn("tok-a");
+    assert.ok(h.inbox().getState().lastRun, "account A sees its run");
+    await h.expireSession();
+    assert.equal(h.auth.getAccessToken(), null);
+    const before = { inbox: h.net.inboxGets, runs: h.net.runReads };
+    await h.signIn("tok-b");
+    await h.inbox().refresh();
+    const log = await h.inbox().runs.getRunLog();
+    await h.settle();
+    assert.equal(log.ok, false, "no run log before account B's session has read the Sheet");
+    assert.equal(h.net.inboxGets, before.inbox, "no inbox read for account B");
+    assert.equal(h.net.runReads, before.runs, "no run read for account B");
+    assert.deepEqual(roleTextIn(JSON.stringify(h.inbox().getState()) + h.slot.innerHTML + JSON.stringify(log)), []);
+  });
+
+  it("a wrong-row incident kept while signed in is removed when the token runs out", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    const held = gate();
+    h.net.holdSheetWrites = held.promise;
+    const moving = stageMove(h, GROWTH, "New", "Researching");
+    await h.settle();
+    await h.google.edit((rows) => { [rows[1], rows[2]] = [rows[2], rows[1]]; });
+    held.open();
+    h.net.holdSheetWrites = null;
+    assert.equal((await moving).code, "wrong_row");
+    await h.settle();
+    assert.notEqual(h.localStorage.getItem("jobBored:writeIncident:v1"), null, "signed in, the incident is the owner's evidence");
+    await h.expireSession();
+    assert.equal(h.localStorage.getItem("jobBored:writeIncident:v1"), null, "the session ended, so it goes as at sign-out");
+    assert.deepEqual(storedRoleText(h), []);
+  });
+
+  it("the same account signing in again after the token ran out keeps its rows' roles fresh, and the poll runs", async () => {
+    const h = signOutWall();
+    h.net.roles = [roleFor(h, MARKET, "Market Operations Manager", "Harbor Array")];
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    await h.expireSession();
+    const reads = h.net.roleReads;
+    await h.tickPoll();
+    assert.equal(h.net.roleReads, reads, "no workflow read while the session is over");
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    assert.ok(h.net.roleReads > reads, "signed in again, the poll reads again");
+    const market = h.jobs().find((job) => job.link === MARKET);
+    assert.equal(h.workflow().getRole(market)?.title, "Market Operations Manager");
+  });
+});
