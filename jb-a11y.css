@@ -326,6 +326,81 @@
 }
 
 /* ============================================================
+   Stage menu, bottom-sheet mode (STEP C). jb-a11y.js sets
+   data-mode="sheet" when the caller asks for it (the pipeline board at
+   430px and below): the list leaves the trigger and docks on the bottom
+   edge, every stage is a full-width row at least 44px tall, and the
+   current stage is marked. The desktop menu above is untouched.
+   ============================================================ */
+
+.jb-a11y-stage-menu__list[data-mode="sheet"] {
+  position: fixed;
+  inset: auto 0 0 0;
+  bottom: 0;
+  z-index: 2000;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  max-height: min(80vh, 36rem);
+  margin: 0;
+  padding: 0.5rem 0.75rem
+    max(0.75rem, env(safe-area-inset-bottom, 0px), env(keyboard-inset-bottom, var(--jb-keyboard-inset, 0px)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--jb-ink);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-bottom: 0;
+  border-radius: var(--jb-radius-lg) var(--jb-radius-lg) 0 0;
+  box-shadow: none;
+}
+
+/* The title doubles as the grab-handle row; the menu's accessible name is
+   its aria-label, set alongside data-mode. */
+.jb-a11y-stage-menu__list[data-mode="sheet"]::before {
+  content: "Move to stage";
+  display: block;
+  padding: 0.75rem 0.25rem 0.5rem;
+  font-family: var(--jb-font-mono);
+  font-size: var(--jb-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--jb-ink-3);
+  background:
+    linear-gradient(var(--jb-line), var(--jb-line)) center 0.125rem / 2.5rem 4px no-repeat;
+}
+
+.jb-a11y-stage-menu__list[data-mode="sheet"]::backdrop {
+  background: var(--jb-a11y-scrim);
+}
+
+.jb-a11y-stage-menu__list[data-mode="sheet"] .jb-a11y-stage-menu__item {
+  min-height: var(--jb-touch-min);
+  padding: 0 0.75rem;
+  font-size: var(--jb-text-md);
+  border-radius: 0;
+  border-bottom: 1px solid var(--jb-line-soft);
+}
+
+.jb-a11y-stage-menu__list[data-mode="sheet"] .jb-a11y-stage-menu__item:last-child {
+  border-bottom: 0;
+}
+
+.jb-a11y-stage-menu__list[data-mode="sheet"] .jb-a11y-stage-menu__item[aria-current="true"] {
+  font-weight: 600;
+  background: var(--jb-paper-2);
+}
+
+.jb-a11y-stage-menu__list[data-mode="sheet"] .jb-a11y-stage-menu__item[aria-current="true"]::after {
+  content: "Current";
+  margin-inline-start: auto;
+  font-size: var(--jb-text-xs);
+  font-weight: 500;
+  color: var(--jb-ink-3);
+}
+
+/* ============================================================
    Phone geometry — 320 / 375 / 393 (MOBILE-01).
 
    Re-expressed from the F3-D breakpoint block onto the LIVE .jb-a11y-*

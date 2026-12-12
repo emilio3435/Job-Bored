@@ -6,14 +6,17 @@
     <title>JobBored — Streamline the Search</title>
     <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
          the first stylesheet paints, so Night shift never flashes Paper.
+         Nothing stored follows the system (STEP B).
          Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
     <script>
       (function () {
+        var t = null;
+        try { t = localStorage.getItem("jb-theme"); } catch (e) { t = null; /* storage blocked: follow the system */ }
+        if (t !== "paper" && t !== "night") t = "system";
         try {
-          var t = localStorage.getItem("jb-theme");
           var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.setAttribute("data-theme", "night");
-        } catch (e) { /* storage blocked: Paper */ }
+        } catch (e) { /* no matchMedia: Paper */ }
       })();
     </script>
     <script>
@@ -297,6 +300,7 @@
     <script src="scribe-v2-versions.js" defer></script>
     <script src="scribe-v2.js" defer></script>
     <script src="pipeline-transition-adapter.js" defer></script>
+    <script src="jb-history.js" defer></script>
     <script src="jb-momentum.js" defer></script>
     <script src="jb-milestones.js" defer></script>
     <script src="jb-run-moment.js" defer></script>
@@ -332,6 +336,8 @@
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32'><rect x='2' y='2' width='28' height='28' rx='9' fill='%2359CB89' stroke='%23003851' stroke-width='2.5'/><circle cx='11.5' cy='15' r='3.4' fill='%23FFFDF6'/><circle cx='20.5' cy='15' r='3.4' fill='%23FFFDF6'/><circle cx='12.5' cy='15.6' r='1.8' fill='%23003851'/><circle cx='21.5' cy='15.6' r='1.8' fill='%23003851'/><path d='M12.5 22.5q3.5 2.5 7 0' fill='none' stroke='%23003851' stroke-width='2' stroke-linecap='round'/></svg>"
     />
+    <link rel="apple-touch-icon" href="assets/brand/apple-touch-icon.png" />
+    <link rel="manifest" href="assets/brand/site.webmanifest" />
     <meta name="theme-color" content="#FFFDF6" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#0E2A38" media="(prefers-color-scheme: dark)" />
     <meta property="og:type" content="website" />

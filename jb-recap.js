@@ -11,8 +11,15 @@
 //     (localDay below: a date-only "2026-12-05" is Dec 5 in every time zone;
 //     cells that are not dates are ignored). The window is the seven local
 //     dates ending today, inclusive, exactly the range the card prints.
-//     Without a row list, or when both figures are zero, nothing renders.
-//   - No replies or offers: the toy cannot see a reliable, dated history.
+//     Without a row list, or when both figures are zero (and no covered
+//     stage move, STEP F), nothing renders.
+//   - STEP A: a third figure, "moved to a screen or interview": distinct
+//     roles moved forward into phone screen or interviewing in this browser
+//     inside the same seven dates (jb-history.js movedInto). Shown only when
+//     the history covers the whole window (coversSince(local midnight of the
+//     first date)); otherwise the card stays at found and applied. Never
+//     called replies: a manual move is not a reply. The picture exports the
+//     model that painted the card (STEP F).
 //   - Shown only while the app is signed in (body.jb-authed, kept by
 //     app-bootstrap.js); emptied the moment that ends.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
@@ -97,9 +104,17 @@
    * own Date Found / Applied Date by local calendar date. Cells that are not
    * dates are ignored. Null without a row list.
    */
-  function weekStats(jobs, nowMs) {
+  function weekStats(jobs, nowMs, history) {
     if (!Array.isArray(jobs)) return null;
     var w = weekWindow(nowMs);
+    var moved = null;
+    try {
+      if (history && typeof history.coversSince === "function" && typeof history.movedInto === "function" &&
+          history.coversSince(w.start) === true) {
+        var keys = history.movedInto(["phone-screen", "interviewing"], w.start, w.end);
+        if (Array.isArray(keys)) moved = keys.length;
+      }
+    } catch (_) { moved = null; }
     function inWeek(v) {
       var k = localDay(v);
       return k !== null && k >= w.startKey && k <= w.todayKey;
@@ -111,7 +126,9 @@
       if (inWeek(j.dateFound)) found += 1;
       if (inWeek(j.appliedDate)) applied += 1;
     });
-    return { discRecent: found, appRecent: applied };
+    var out = { discRecent: found, appRecent: applied };
+    if (moved !== null) out.moved = moved;
+    return out;
   }
 
   function fmtDay(ms) { var d = new Date(ms); return MONTHS[d.getMonth()] + " " + d.getDate(); }
@@ -127,12 +144,14 @@
   /** Card model, or null when found and applied are not both known. */
   function model(stats, nowMs) {
     if (!stats || !isCount(stats.discRecent) || !isCount(stats.appRecent)) return null;
-    if (stats.discRecent === 0 && stats.appRecent === 0) return null;
+    // STEP F: a covered week with stage moves still has something to show.
+    if (stats.discRecent === 0 && stats.appRecent === 0 && !(isCount(stats.moved) && stats.moved > 0)) return null;
     var w = weekWindow(nowMs);
     var items = [
       { id: "found", value: stats.discRecent, label: "found" },
       { id: "applied", value: stats.appRecent, label: "applied" },
     ];
+    if (isCount(stats.moved)) items.push({ id: "moved", value: stats.moved, label: "moved to a screen or interview" });
     return {
       title: "Your week",
       range: fmtDay(w.start) + " to " + fmtDay(w.today),
@@ -184,8 +203,10 @@
     var c = colors || {};
     var f = fonts || {};
     var n = m.items.length;
-    var colW = 116;
-    var W = Math.max(480, 48 + n * colW + 170);
+    /* Each column is as wide as its label needs (15px body text), at least 116. */
+    var cols = m.items.map(function (it) { return Math.max(116, Math.ceil(String(it.label).length * 7.6) + 28); });
+    var total = cols.reduce(function (a, b) { return a + b; }, 0);
+    var W = Math.max(480, 48 + total + 170);
     var H = 260;
     var out = '<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + " " + H + '">' +
       '<rect width="' + W + '" height="' + H + '" fill="' + xml(c.page || c.bg) + '"/>' +
@@ -193,8 +214,7 @@
       '<rect x="20" y="20" width="' + (W - 48) + '" height="' + (H - 48) + '" rx="18" fill="' + xml(c.bg) + '" stroke="' + xml(c.edge) + '" stroke-width="2"/>' +
       '<text x="48" y="76" font-family="' + xml(f.display) + '" font-size="40" font-weight="700" fill="' + xml(c.accent) + '">' + xml(m.title) + "</text>" +
       '<text x="48" y="102" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.range) + "</text>";
-    for (var i = 0; i < n; i += 1) {
-      var x = 48 + i * colW;
+    for (var i = 0, x = 48; i < n; x += cols[i], i += 1) {
       out += '<text x="' + x + '" y="172" font-family="' + xml(f.body) + '" font-size="44" font-weight="800" fill="' + xml(c.ink) + '">' + xml(m.items[i].value) + "</text>" +
         '<text x="' + x + '" y="198" font-family="' + xml(f.body) + '" font-size="15" fill="' + xml(c.soft) + '">' + xml(m.items[i].label) + "</text>";
     }
@@ -211,7 +231,8 @@
 
   var save = safe(function (host) {
     if (!authed()) return;
-    var m = model(stats(), Date.now());
+    // STEP F: the picture is the card on screen, not a fresh recompute.
+    var m = host && host._jbRecapModel;
     if (!m) return;
     var card = host.querySelector(".jb-recap__card");
     var title = host.querySelector(".jb-recap__title");
@@ -264,8 +285,20 @@
     var api = root.JobBored;
     try {
       var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      return weekStats(jobs, Date.now());
+      return weekStats(jobs, Date.now(), root.JobBoredHistory || null);
     } catch (_) { return null; }
+  }
+
+  /** STEP F: a write pinned to another Sheet (detail.sheetId) is not the open Sheet's. */
+  function foreign(e) {
+    try {
+      var d = e && e.detail;
+      var pinned = d && typeof d.sheetId === "string" ? d.sheetId.trim() : "";
+      if (!pinned) return false;
+      var api = root.JobBored;
+      var id = api && typeof api.getSheetId === "function" ? api.getSheetId() : "";
+      return pinned !== (typeof id === "string" ? id.trim() : "");
+    } catch (_) { return false; }
   }
 
   function hostEl() {
@@ -275,8 +308,10 @@
   var render = safe(function () {
     var host = hostEl();
     if (!host) return;
-    var markup = authed() ? html(model(stats(), Date.now())) : "";
+    var m = authed() ? model(stats(), Date.now()) : null;
+    var markup = html(m);
     if (host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
+    host._jbRecapModel = m;
     host.innerHTML = markup;
     host._jbToyMarkup = markup;
     if (!host._jbToyBound && typeof host.addEventListener === "function") {
@@ -299,14 +334,15 @@
   var clear = safe(function () {
     if (pending) { root.clearTimeout(pending); pending = null; }
     var host = hostEl();
-    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; }
+    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; host._jbRecapModel = null; }
   });
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
-    ["jb:data:loaded", "jb:pipeline:rendered", "jb:write:succeeded", "jb:themechange"].forEach(function (name) {
+    ["jb:data:loaded", "jb:pipeline:rendered", "jb:themechange"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
+    doc.addEventListener("jb:write:succeeded", function (e) { if (!foreign(e)) schedule(); });
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(safe(function () { if (authed()) render(); else clear(); }))
         .observe(doc.body, { attributes: true, attributeFilter: ["class"] });

@@ -1,0 +1,133 @@
+{
+  "schema": 1,
+  "checked_at": "2026-11-27T21:39:02-06:00",
+  "families": {
+    "opus": {
+      "id": "claude-opus-5-5",
+      "version": [
+        5,
+        5
+      ],
+      "seen": "2026-10-05T09:15:15-05:00",
+      "source": "cursor-agent models"
+    },
+    "sonnet": {
+      "id": "claude-sonnet-5-5",
+      "version": [
+        5,
+        5
+      ],
+      "seen": "2026-10-05T09:15:15-05:00",
+      "source": "cursor-agent models (claude-sonnet-5-5-high listed); set by hand 2026-09-28: --apply adopts only families already locked. Id is the claude CLI's own, confirmed live in a claude-sonnet-5-5 session"
+    },
+    "sol": {
+      "id": "gpt-6.2-sol",
+      "version": [
+        6,
+        2
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "codex-cache"
+    },
+    "astra": {
+      "id": "gpt-6.2-astra",
+      "version": [
+        6,
+        2
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "codex-cache"
+    },
+    "grok": {
+      "id": "grok-4.7-build-fast",
+      "version": [
+        4,
+        7
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "grok models (fast variant; set by hand 2026-09-23: same 4.7 version, so --apply keeps the held id)"
+    },
+    "gemini": {
+      "id": "gemini-4-hydrogen",
+      "version": [
+        4,
+        0
+      ],
+      "seen": "2026-12-01T21:27:17-06:00",
+      "source": "set by hand 2026-12-01 on Emilio's order (\"use hydrogen 4 xhigh instead\"; gemini-3.8-flash left the agy catalog): `agy models` lists gemini-4-hydrogen-xhigh; live run confirmed with `agy --model gemini-4-hydrogen --effort xhigh --sandbox -p`"
+    },
+    "muse": {
+      "id": "muse-wonder-1.0",
+      "version": [
+        1,
+        0
+      ],
+      "seen": "2026-10-20T12:33:24.097143+00:00",
+      "source": "Emilio explicit2026-10-20: default Wonder max, Full for tough tasks (2026-10-28); native model-profile and live runtime verified"
+    },
+    "fable": {
+      "id": "claude-fable-5-2",
+      "version": [
+        5,
+        2
+      ],
+      "seen": "2026-11-27T21:40:00-06:00",
+      "source": "set by hand 2026-11-28 (dated by Emilio; clock 2026-11-27 CT) on his order \"fable for plan, design\": discovery is manual; live run confirmed with `claude --model claude-fable-5-2 --effort high -p`"
+    },
+    "bench": {
+      "id": "gpt-6-luna",
+      "version": [
+        6,
+        0
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "codex-cache (flickers like sol); live run confirmed in codex session 01a0cbdf-eb2c-7fd0-955f-c3fd000698e7"
+    },
+    "muse_wonder_full": {
+      "id": "muse-wonder-full-1.0",
+      "version": [
+        1,
+        0
+      ],
+      "seen": "2026-10-13T00:00:00Z",
+      "source": "Meta Muse Code official model page; manual pin because Muse CLI has no documented model-list command"
+    },
+    "terra": {
+      "id": "gpt-6.1-terra",
+      "version": [
+        6,
+        1
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "set by hand 2026-11-04 on Emilio's ruling; listed in the local Codex model cache"
+    },
+    "sol_review": {
+      "id": "gpt-6.2-sol",
+      "version": [
+        6,
+        2
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "set by hand 2026-11-22 on Emilio's standing order (universal reviewer: Sol 6.2 at xhigh, Standard speed, every platform and /orch); listed in ~/.codex/models_cache.json with xhigh; family track is pin:gpt-6.2-sol"
+    },
+    "neon": {
+      "id": "gemini-4-neon",
+      "version": [
+        4,
+        0
+      ],
+      "seen": "2026-11-27T21:39:02-06:00",
+      "source": "set by hand 2026-11-28 on Emilio's order (Neon at high through Antigravity builds beside Opus): --apply adopts only families already locked; `agy models` lists gemini-4-neon-high; live run confirmed with `agy --model gemini-4-neon --effort high --sandbox -p`"
+    },
+    "haiku": {
+      "id": "claude-haiku-5-5",
+      "version": [
+        5,
+        5
+      ],
+      "seen": "2026-11-27T21:40:00-06:00",
+      "source": "set by hand 2026-11-28 on Emilio's order (lesser models scrape and screenshot): discovery is manual; live run confirmed with `claude --model claude-haiku-5-5 --effort medium -p`"
+    }
+  },
+  "pending": []
+}

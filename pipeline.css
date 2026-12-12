@@ -2172,3 +2172,23 @@ body.jb-v2 [data-region="pipeline"]:not([data-view="list"]) .pipe-sticker[data-s
     transition: none;
   }
 }
+
+/* STEP C: the phone pass (430px and below). The stage menu opens as a bottom
+   sheet here (jb-a11y.js sheet mode, styled in jb-a11y.css); the board is
+   compact by default (jb-density.js). This block keeps the Move control in
+   reach of a thumb and lets long company names wrap instead of clipping. */
+@media (max-width: 430px) {
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker:not([data-selected="true"]) .jb-a11y-stage-menu {
+    opacity: 1;
+  }
+
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker__co {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+  }
+
+  body.jb-v2 [data-region="pipeline"] .pipe-col__head {
+    min-width: 0;
+  }
+}

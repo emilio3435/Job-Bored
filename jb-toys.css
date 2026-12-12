@@ -167,6 +167,13 @@
   color: var(--jb-ink-2);
 }
 
+/* STEP A: the browser-scoped "first" line; quieter than the body. */
+[data-jb-host="milestone"] .jb-milestone__note {
+  margin: 4px 0 0;
+  font: 500 var(--jb-type-small) / 1.4 var(--jb-font-body);
+  color: var(--jb-ink-3);
+}
+
 [data-jb-host="milestone"] .jb-milestone__close {
   flex: none;
   align-self: flex-start;
@@ -273,6 +280,20 @@ html[data-theme="night"] [data-jb-host="recap"] .jb-recap {
 [data-jb-host="recap"] .jb-recap__label {
   font: 500 var(--jb-type-small) / 1.2 var(--jb-font-body);
   opacity: 0.82;
+}
+
+/* STEP A: the third figure's label is a phrase; keep it to two lines, and
+   keep every figure's number and label on the same top line beside it. */
+[data-jb-host="recap"] .jb-recap__stat[data-stat="moved"] .jb-recap__label {
+  max-width: 11rem;
+}
+
+[data-jb-host="recap"] .jb-recap__stats {
+  align-items: flex-start;
+}
+
+[data-jb-host="recap"] .jb-recap__stat {
+  align-content: start;
 }
 
 [data-jb-host="recap"] .jb-recap__bean {
