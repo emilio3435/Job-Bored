@@ -250,6 +250,9 @@
     <!-- W2 morning page: layout rules for the home page and its chrome.
          After the repaint-owned sheets so its few structural rules apply. -->
     <link rel="stylesheet" href="morning.css" />
+    <!-- W1 approvals inbox: layout of the run controls W1 draws into the
+         morning page's Ready section (inbox-controls.js). -->
+    <link rel="stylesheet" href="inbox.css" />
     <!-- HOLES · SCORE: the letter-grade button and the score modal -->
     <link rel="stylesheet" href="css/materials-score.css" />
     <script src="materials-score.js" defer></script>
@@ -282,6 +285,10 @@
     <script src="leads-agent.js" defer></script>
     <script src="role.js" defer></script>
     <script src="role-workflow.js" defer></script>
+    <!-- W1 approvals inbox: the one provider of window.JobBoredInbox and
+         its run controls. After role-workflow.js, which it reads. -->
+    <script src="inbox-data.js" defer></script>
+    <script src="inbox-controls.js" defer></script>
     <script src="role-workflow-fixture.js" defer></script>
     <script src="morning-inbox-fixture.js" defer></script>
     <script src="role-applying.js" defer></script>

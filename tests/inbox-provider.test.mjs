@@ -65,7 +65,18 @@ function serverItem(roleId, over = {}) {
   };
 }
 
-function harness({ helper = "up", serverItems = null } = {}) {
+/* Decision D-1 is one constant; the "true" build is the same file with that
+   one line flipped, so both values run the real code. */
+const D1_LINE = "var APPROVE_RECORDS_PERMISSIONS = false;";
+function withD1(on) {
+  return scripts.map(([name, source]) => {
+    if (name !== "inbox-data.js" || !on) return [name, source];
+    assert.ok(source.includes(D1_LINE), "inbox-data.js holds the D-1 constant, default false");
+    return [name, source.replace(D1_LINE, "var APPROVE_RECORDS_PERMISSIONS = true;")];
+  });
+}
+
+function harness({ helper = "up", serverItems = null, approveRecords = false } = {}) {
   const storage = memory();
   const events = [];
   const document = new EventTarget();
@@ -132,7 +143,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
     },
   };
   const context = vm.createContext({ window, document, CustomEvent, URL, URLSearchParams, console, setTimeout, clearTimeout });
-  for (const [name, source] of scripts) vm.runInContext(source, context, { filename: name });
+  for (const [name, source] of withD1(approveRecords)) vm.runInContext(source, context, { filename: name });
 
   const fixture = window.JBRoleWorkflowFixture;
   const writer = window.JobBoredApp.sheetsWrite;
@@ -497,5 +508,75 @@ describe("W1-PROV · run controls data", () => {
     assert.equal(result.ok, false);
     assert.match(result.reason, /local helper is not running/);
     assert.deepEqual(h.net.runs, []);
+  });
+});
+
+describe("W1-INT · decision D-1 (APPROVE_RECORDS_PERMISSIONS)", () => {
+  const APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
+  const approvals = (h) => h.net.posted.filter((a) => a.type === "approval");
+
+  it("ships false: the button reads Review, the effect names Application prep, and no permission is recorded", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    assert.equal(app.approveLabel, "Review");
+    assert.ok(!app.approveEffect.includes(APPROVE_EFFECT), "the one-tap sentence is not shown while D-1 is off");
+    const result = await settles(h.inbox().act(app.id, "approve"));
+    assert.equal(result.ok, true, result.reason);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(approvals(h), [], "no approval reaches the helper");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(h.events.find((e) => e.type === "jb:role:action").detail.tab, "application");
+  });
+
+  it("true: the button reads Approve with the confirmed effect sentence", async () => {
+    const h = harness({ approveRecords: true });
+    await h.load();
+    assertInboxProvider(h.inbox());
+    const app = h.item("application:");
+    assert.equal(app.approveLabel, "Approve");
+    assert.ok(app.approveEffect.startsWith(APPROVE_EFFECT), app.approveEffect);
+    assert.match(app.approveEffect, /Researching in your Sheet/);
+    assert.match(app.approveEffect, /Nothing is sent to the employer/);
+    assert.equal(app.sends, false);
+  });
+
+  it("true: Approve moves the role once and records the form's permissions once, under a fixed inbox-approve id", async () => {
+    const h = harness({ approveRecords: true });
+    await h.load();
+    const app = h.item("application:");
+    const first = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(first.ok, true, first.reason);
+    assert.match(first.message, /stops before Submit/);
+    await h.window.JBRoleWorkflow.sync();
+    assert.equal(h.moves().length, 1, "one stage-move write");
+    assert.equal(h.pipeline()[1][12], "Researching");
+    const sent = approvals(h);
+    assert.ok(sent.length >= 1, "the approval reached the helper");
+    assert.equal(new Set(sent.map((a) => a.actionId)).size, 1, "one action id");
+    assert.match(sent[0].actionId, /^inbox-approve-[0-9a-f]{32}$/);
+    assert.deepEqual({ ...sent[0].input }, { version: "h-1", grants: ["profile", "answers", "files"] });
+
+    const second = await settles(h.inbox().act(app.id, "approve"), 4000, "the second Approve");
+    assert.equal(second.ok, true);
+    await h.window.JBRoleWorkflow.sync();
+    assert.equal(new Set(approvals(h).map((a) => a.actionId)).size, 1, "a second tap records nothing new");
+    assert.equal(h.moves().length, 1);
+    assert.deepEqual(h.windowOpens, [], "S-4: the employer's page is never opened");
+  });
+
+  it("true: a form with open questions still reads Review and records nothing", async () => {
+    const h = harness({
+      approveRecords: true,
+      serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+        handoff: { status: "ready-for-review", version: "h-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [{ id: "q1" }] },
+      })],
+    });
+    await h.load();
+    const app = h.item("application:");
+    assert.equal(app.approveLabel, "Review");
+    await settles(h.inbox().act(app.id, "approve"));
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(approvals(h), []);
   });
 });

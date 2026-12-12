@@ -33,6 +33,7 @@
     logOpen: false,
     log: null,         // { run, events } | { error }
     logLoading: false,
+    settingsFailedAt: 0, // ms of the last refused settings read
   };
 
   function provider() {
@@ -226,14 +227,25 @@
     view.noteTone = tone || "info";
   }
 
+  /* A helper that refuses the settings read is asked again only after a
+     pause: render() calls this, so retrying at once would turn one refusal
+     into an endless stream of requests to the local helper. */
+  var SETTINGS_RETRY_MS = 30000;
+
   function maybeLoadSettings() {
     var inbox = provider();
     if (view.nightlyAsked || !inbox || !inbox.runs.available()) return;
+    if (view.settingsFailedAt && Date.now() - view.settingsFailedAt < SETTINGS_RETRY_MS) return;
     view.nightlyAsked = true;
     inbox.runs.getSettings().then(function (res) {
-      if (res && res.ok && res.settings) view.nightly = !!res.settings.nightly;
-      else view.nightlyAsked = false;
-      render();
+      if (res && res.ok && res.settings) {
+        view.nightly = !!res.settings.nightly;
+        view.settingsFailedAt = 0;
+        render();
+        return;
+      }
+      view.nightlyAsked = false;
+      view.settingsFailedAt = Date.now();
     });
   }
 
