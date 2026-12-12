@@ -283,13 +283,6 @@
     return parts.join(" · ");
   }
 
-  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function todayTitle() {
-    var d = new Date();
-    return WEEKDAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate();
-  }
-
   function pipelineSize() {
     var api = root.JobBored;
     if (!api || typeof api.getPipelineJobs !== "function") return null;
@@ -357,9 +350,10 @@
     var model = needsModel(api);
     region.innerHTML = "";
 
+    /* The date is the morning region's h1 now; this section is named by
+       what it holds, and its h2 is where "3 need you" lands. */
     var head = el("div", { class: "today-head" }, [
-      el("span", { class: "today-head__eyebrow", text: "TODAY" }),
-      el("h2", { class: "today-head__title", id: "jb-view-today-title", tabindex: "-1", text: todayTitle() }),
+      el("h2", { class: "today-head__title morning-section__title", id: "jb-view-today-title", tabindex: "-1", text: "Needs you today" }),
       el("p", { class: "today-head__counts", text: countsLine(model.counts) }),
     ]);
     region.appendChild(head);
@@ -402,6 +396,7 @@
     /* Section contract (W2 3.3): the count is every card this section owns,
        not only the ones drawn, so a number elsewhere can point here. */
     region.setAttribute("data-morning-section", "needs");
+    region.setAttribute("aria-labelledby", "jb-view-today-title");
     region.setAttribute("data-morning-state", state);
     region.setAttribute("data-morning-count", String(model.items.length));
 
@@ -680,6 +675,8 @@
     document.addEventListener("jb:pipeline:filters-changed", scheduleRender);
     document.addEventListener("jb:write:succeeded", onWriteSucceeded);
     document.addEventListener("jb:write:failed", onWriteFailed);
+    /* The inbox taking or releasing a role changes which section owns it. */
+    document.addEventListener("jb:inbox:changed", scheduleRender);
     scheduleRender();
   }
 

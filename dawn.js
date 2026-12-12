@@ -188,8 +188,17 @@
      it owns in total (not only the ones drawn). */
   function sectionAttrs(id, state, count) {
     return ' data-morning-section="' + id + '" data-morning-state="' + state + '"' +
-      (count == null ? '' : ' data-morning-count="' + escapeHtml(String(count)) + '"');
+      (count == null ? '' : ' data-morning-count="' + escapeHtml(String(count)) + '"') +
+      ' aria-labelledby="morning-section-' + id + '-title"';
   }
+
+  /* Each section is named by its own h2, which is also where a jump from
+     the morning head lands (focusable, never a tab stop). */
+  function sectionTitleAttrs(id, cls) {
+    return ' class="' + cls + ' morning-section__title" id="morning-section-' + id + '-title" tabindex="-1"';
+  }
+
+  var FRESH_TITLE = 'Apply while it\u2019s fresh';
 
   /* Pass and Start researching, keyed by lead key: { action, status } while
      the stage move is in flight; the card is busy and offers nothing else. */
@@ -204,8 +213,9 @@
 
   function leadsStatusHtml(line, hint, state) {
     return [
-      '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", state, 0), ' aria-live="polite">',
-      '  <p class="brief-leads-empty">', escapeHtml(line), '</p>',
+      '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", state, 0), '>',
+      '  <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
+      '  <p class="brief-leads-empty" aria-live="polite">', escapeHtml(line), '</p>',
       hint ? '  <p class="brief-leads-empty__hint">' + escapeHtml(hint) + '</p>' : '',
       '</section>',
     ].join("");
@@ -226,6 +236,7 @@
     if (!leads.length) {
       return [
         '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), '>',
+        '  <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
         '  <p class="brief-leads-empty">No untouched roles waiting. Everything new has been triaged.</p>',
         '  <div class="brief-leads-empty__acts">',
         '    <button type="button" class="brief-btn brief-btn--primary" data-brief-empty="url">Add a job from a link</button>',
@@ -276,9 +287,9 @@
       ? '<button type="button" class="morning-more jb-btn jb-btn--ghost" data-morning-more="fresh">See all ' + owned + ' in Leads</button>'
       : '';
     return [
-      '<section class="brief-leads-section"', sectionAttrs("fresh", "ready", owned), ' data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
+      '<section class="brief-leads-section"', sectionAttrs("fresh", "ready", owned), ' data-leads-stepper aria-roledescription="carousel" tabindex="0">',
       '  <div class="brief-leads-head">',
-      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
+      '    <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, ' <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
       '      <button type="button" class="brief-leads-nav__btn brief-leads-nav__btn--prev" data-leads-step="prev" aria-label="Previous lead">‹</button>',
       '      <span class="brief-leads-nav__counter" data-leads-counter aria-live="polite">', counterLabel, '</span>',
@@ -388,37 +399,9 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
-  function recapHtml(recap) {
-    if (!recap || recap.isEmpty) return "";
-    var bits = [];
-    if (recap.newCount > 0) {
-      bits.push('<strong>' + recap.newCount + '</strong> new ' + (recap.newCount === 1 ? 'role' : 'roles') +
-        (recap.strongCount > 0 ? ', <strong>' + recap.strongCount + '</strong> strong fit' + (recap.strongCount === 1 ? '' : 's') : ''));
-    }
-    if (recap.replyCount > 0) {
-      bits.push('<strong>' + recap.replyCount + '</strong> new ' + (recap.replyCount === 1 ? 'reply' : 'replies'));
-    }
-    var chips = recap.replies.map(function (r) {
-      return '<button type="button" class="brief-recap__chip brief-recap__chip--reply" data-brief-open="' + escapeHtml(r.key) + '">' +
-        '<span class="brief-recap__chip-tag">Reply</span>' + escapeHtml(r.company) + '</button>';
-    }).concat(recap.top.map(function (r) {
-      var fit = Number.isFinite(r.fitScore) ? '<span class="brief-recap__chip-fit">' + r.fitScore + '/10</span>' : '';
-      return '<button type="button" class="brief-recap__chip" data-brief-open="' + escapeHtml(r.key) + '">' +
-        '<span class="brief-recap__chip-co">' + escapeHtml(r.company) + '</span>' + escapeHtml(r.title) + fit + '</button>';
-    }));
-    var since = recap.sinceLabel || "";
-    return [
-      '<section class="brief-recap" aria-label="Since you last looked">',
-      '  <div class="brief-recap__eyebrow">', escapeHtml(since.charAt(0).toUpperCase() + since.slice(1)), '</div>',
-      '  <p class="brief-recap__line">', bits.join(' · '), '</p>',
-      '  <div class="brief-recap__chips">', chips.join(''), '</div>',
-      '</section>',
-    ].join("");
-  }
-
   function momentumHtml(m) {
     if (!m) return "";
-    var head = '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>';
+    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>Your week</h2>';
     /* No measured zeroes before the pipeline has loaded. */
     if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
       return [
@@ -783,7 +766,7 @@
     var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
     return [
       '<div class="brief-card brief-letgo-card"', sectionAttrs("letgo", items.length || letGoEntries.length ? "ready" : "empty", owned), '>',
-      '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
+      '  <h2', sectionTitleAttrs("letgo", "brief-stats-card__eyebrow"), '>Let these go</h2>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
       more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
@@ -816,29 +799,14 @@
     waitErrors = Object.create(null);
   }
 
-  /** Compose the brief: masthead, what changed since the last visit, then
-   *  fresh roles on the left and this week's moves plus the let-go list on
-   *  the right. Today (the region above) owns replies, prep and
-   *  follow-ups; nothing here repeats it. */
-  /* A failed or pending read is not an empty pipeline. */
-  function deckLine(vm) {
-    if (dataState === "loading" && !pipelineSize()) return "Loading your pipeline…";
-    if (dataState === "failed" && !pipelineSize()) return "Your pipeline didn't load, so there's no brief yet.";
-    return vm.deckCopy || "";
-  }
-
+  /** Compose the brief: fresh roles on the left, this week's moves and the
+   *  let-go list on the right. The morning region above owns the page's
+   *  heading and "What changed" (it reads this view-model through
+   *  getLastViewModel), and Today owns replies, prep and follow-ups; nothing
+   *  here repeats either. */
   function buildHtml(vm) {
     var leads = Array.isArray(vm.leads) ? vm.leads : [];
     return [
-      '<div class="brief-masthead-row">',
-      '  <div class="brief-edition">', escapeHtml(vm.edition || ""), '</div>',
-      '  <div class="brief-read-time">', escapeHtml(vm.readTime || ""), '</div>',
-      '</div>',
-      '<div class="brief-masthead">',
-      '  <h1 class="brief-title">', escapeHtml(vm.title || "The Daily Brief"), '</h1>',
-      '  <div class="brief-deck">', escapeHtml(deckLine(vm)), '</div>',
-      '</div>',
-      recapHtml(vm.recap),
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
       leadsStepperHtml(leads, vm.freshTotal),
@@ -1206,6 +1174,7 @@
         }
         root.JobBoredDawn._lastVM = vm;
         bindRegionEvents(region);
+        announceRendered();
         // Sync aria-current on the queue rows to the active card, which is
         // the lead that was active before the rebuild when it is still here.
         if (region.querySelector('[data-leads-stepper]')) {
@@ -1225,6 +1194,18 @@
    *  jb:pipeline:rendered. */
   root.JobBoredDawn = root.JobBoredDawn || {};
   root.JobBoredDawn.clearPrivateState = clearPrivateState;
+  /* The morning region draws "What changed" from this view-model's recap,
+     so the "since you last looked" baseline stays owned here. */
+  root.JobBoredDawn.getLastViewModel = function () {
+    return root.JobBoredDawn._lastVM || null;
+  };
+
+  /* After every render, also when the markup did not change: the morning
+     region re-reads the recap on this signal instead of watching the DOM. */
+  function announceRendered() {
+    if (typeof root.CustomEvent !== "function") return;
+    try { document.dispatchEvent(new root.CustomEvent("jb:brief:rendered")); } catch (_) { /* */ }
+  }
 
   function observeLegacy() {
     // TR-20: pipeline changes arrive as jb:pipeline:rendered (pipeline-render.js
@@ -1239,6 +1220,12 @@
     if (!root.JobBoredDawn._writeListener) {
       root.JobBoredDawn._writeListener = function () { scheduleRender(); };
       document.addEventListener("jb:write:succeeded", root.JobBoredDawn._writeListener);
+    }
+
+    /* The inbox taking or releasing a role changes which section owns it. */
+    if (!root.JobBoredDawn._inboxListener) {
+      root.JobBoredDawn._inboxListener = function () { scheduleRender(); };
+      document.addEventListener("jb:inbox:changed", root.JobBoredDawn._inboxListener);
     }
 
     // Also observe body class changes (jb-v2 flag toggled at runtime).

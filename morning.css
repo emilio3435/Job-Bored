@@ -40,3 +40,129 @@ body.jb-v2 [data-region="dawn"] .morning-more {
 body.jb-v2 [data-region="dawn"] .brief-lead__status {
   margin-block-start: var(--jb-space-2);
 }
+
+/* ---- The morning region (W2-S4) ----
+   Shown and hidden exactly as the other home-page regions are: off without
+   the v2 flag, hidden until signed in (jb-v2-legacy-hide.css gates its own
+   regions on body.jb-authed), and hidden in every view but Today
+   (flowing-chrome.css hides the other views' regions; the same
+   html body ... :has(#dashboard) shape is needed to outrank the reveal). */
+body:not(.jb-v2) [data-region="morning"] {
+  display: none;
+}
+body.jb-v2 [data-region="morning"] {
+  display: none !important;
+}
+body.jb-v2.jb-authed [data-region="morning"] {
+  display: block !important;
+}
+html body.jb-v2[data-jb-view="pipeline"]:has(#dashboard) [data-region="morning"],
+html body.jb-v2[data-jb-view="role"]:has(#dashboard) [data-region="morning"],
+html body.jb-v2[data-jb-view="leads"]:has(#dashboard) [data-region="morning"] {
+  display: none !important;
+}
+
+/* One column at the content width the Today and Brief regions use, so
+   the three regions read as one page. */
+body.jb-v2 [data-region="morning"] {
+  width: var(--jb-flow-content-width);
+  box-sizing: border-box;
+  margin-inline: auto;
+  padding-block: var(--jb-space-8) 0;
+  scroll-margin-top: 96px;
+}
+
+/* A section or line with the hidden attribute stays hidden whatever the
+   kit's display rules say. */
+body.jb-v2 [data-region="morning"] [hidden] {
+  display: none !important;
+}
+
+body.jb-v2 [data-region="morning"] .morning-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-2);
+  margin-block-end: var(--jb-space-6);
+}
+
+body.jb-v2 [data-region="morning"] .morning-head__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--jb-space-2);
+  margin: 0;
+}
+
+body.jb-v2 [data-region="morning"] .morning-section {
+  margin-block-end: var(--jb-space-6);
+}
+
+body.jb-v2 [data-region="morning"] .morning-changed__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+body.jb-v2 [data-region="morning"] .morning-head__jump,
+body.jb-v2 [data-region="morning"] .morning-changed__jump {
+  min-height: 44px;
+}
+
+body.jb-v2 [data-region="morning"] .morning-ready__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-3);
+}
+
+body.jb-v2 [data-region="morning"] .morning-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--jb-space-3);
+}
+
+body.jb-v2 [data-region="morning"] .morning-card__lede {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+body.jb-v2 [data-region="morning"] .morning-card__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--jb-space-2);
+}
+
+body.jb-v2 [data-region="morning"] .morning-card__status:empty {
+  display: none;
+}
+
+/* W1's run controls sit at the end of the Ready section. */
+body.jb-v2 [data-region="morning"] .morning-ready__controls:empty {
+  display: none;
+}
+
+body.jb-v2 [data-region="morning"] .morning-more {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 44px;
+  margin-block-start: var(--jb-space-3);
+}
+
+@media (max-width: 600px) {
+  /* Summary jumps on their own lines; card actions wrap under the text;
+     every control an easy tap. */
+  body.jb-v2 [data-region="morning"] .morning-head__summary {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  body.jb-v2 [data-region="morning"] .morning-card__lede {
+    flex-basis: 100%;
+  }
+  body.jb-v2 [data-region="morning"] button {
+    min-height: 44px;
+  }
+}

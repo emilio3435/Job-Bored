@@ -118,6 +118,7 @@ async function bootSignedIn(page, rows = ROWS) {
   return { fence, writes };
 }
 
+const MORNING = '[data-region="morning"]';
 const TODAY = '[data-region="today"]';
 const DAWN = '[data-region="dawn"]';
 const PIPELINE = '[data-region="pipeline"]';
@@ -126,9 +127,19 @@ const ROLE = '[data-region="role"]';
 test("should open on Today and show one view at a time, moving focus to the view picked", async ({ page }) => {
   const { fence } = await bootSignedIn(page);
 
+  await expect(page.locator(MORNING)).toBeVisible();
   await expect(page.locator(TODAY)).toBeVisible();
   await expect(page.locator(PIPELINE)).toBeHidden();
   await expect(page.locator(ROLE)).toBeHidden();
+
+  /* W2-S4: the six section roots, in reading order; Ready is hidden in the
+     browser while no inbox provider is registered. */
+  await expect(page.locator(MORNING)).toHaveAttribute("data-morning-page-state", "ready");
+  expect(await page.$$eval("[data-morning-section]", (els) => els.map((e) => e.getAttribute("data-morning-section"))))
+    .toEqual(["changed", "ready", "needs", "fresh", "week", "letgo"]);
+  await expect(page.locator('[data-morning-section="ready"]')).toBeHidden();
+  await expect(page.locator("h1:visible")).toHaveCount(1);
+  await expect(page.locator("h1:visible")).toHaveId("jb-view-morning-title");
 
   const nav = page.getByRole("navigation", { name: "Views" });
   await expect(nav.getByRole("button", { name: /Today/ })).toHaveAttribute("aria-current", "page");
@@ -138,6 +149,11 @@ test("should open on Today and show one view at a time, moving focus to the view
   await expect(page.locator(TODAY)).toBeHidden();
   await expect(nav.getByRole("button", { name: /Pipeline/ })).toHaveAttribute("aria-current", "page");
   expect(await page.evaluate(() => !!document.activeElement.closest('[data-region="pipeline"]'))).toBe(true);
+
+  await nav.getByRole("button", { name: /Today/ }).click();
+  await expect(page.locator(MORNING)).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement && document.activeElement.id)).toBe("jb-view-morning-title");
+  await nav.getByRole("button", { name: /Pipeline/ }).click();
 
   /* AX-23: no build tag in any landmark name. */
   const labels = await page.$$eval("[data-region][aria-label]", (els) => els.map((e) => e.getAttribute("aria-label")));

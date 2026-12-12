@@ -269,7 +269,7 @@ describe("BRIEF-MOVES · since you last looked (row snapshot)", () => {
   it("should count a same-day arrival the last visit did not have", () => {
     const r = brief(after, { seen }).recap;
     assert.equal(r.newCount, 1);
-    assert.deepEqual(Array.from(r.top).map((t) => t.key), ["9"]);
+    assert.deepEqual(Array.from(r.newKeys), ["9"]);
     assert.equal(r.strongCount, 1);
     assert.equal(r.sinceLabel, "since earlier today");
   });
@@ -277,7 +277,6 @@ describe("BRIEF-MOVES · since you last looked (row snapshot)", () => {
   it("should count only replies that are new since the last visit, not a restamped contact", () => {
     const r = brief(after, { seen }).recap;
     assert.equal(r.replyCount, 1);
-    assert.deepEqual(Array.from(r.replies).map((t) => t.key), ["3"]);
   });
 
   it("should fall back to roles found in the last day, with no replies, on a first visit", () => {
@@ -287,11 +286,13 @@ describe("BRIEF-MOVES · since you last looked (row snapshot)", () => {
     assert.equal(r.replyCount, 0);
   });
 
-  it("should name the visit day and put the recap and the week in the deck", () => {
+  it("should name the visit day, and carry counts only: the morning page draws them, the Brief no deck", () => {
     const v = brief(after, { seen: { ...seen, at: new Date(2026, 4, 19, 9).getTime() } });
     assert.equal(v.recap.sinceLabel, "since yesterday");
-    assert.match(v.deckCopy, /^1 new role since yesterday · 1 new reply/);
-    assert.match(v.deckCopy, /of 5 applications this week\.$/);
+    assert.equal(v.recap.newCount, 1);
+    assert.equal(v.recap.replyCount, 1);
+    for (const gone of ["deckCopy", "edition", "readTime", "title"]) assert.equal(gone in v, false, `${gone} is gone`);
+    for (const gone of ["top", "replies"]) assert.equal(gone in v.recap, false, `recap.${gone} is gone`);
   });
 });
 
@@ -330,7 +331,7 @@ describe("BRIEF-MOVES · recap edge cases", () => {
     assert.equal(brief(rows, { seen }).recap.replyCount, 0);
   });
 
-  it("should count roles Today is showing but not link them twice", () => {
+  it("should count roles Today is showing; the recap links no role at all", () => {
     const todaySrc = readFileSync(join(repoRoot, "today-data.js"), "utf8");
     const before = [card({ key: "0", stage: "applied", title: "Ops", company: "Acme", applied: "2026-05-10" })];
     const seen = brief(before).snapshot;
@@ -338,7 +339,7 @@ describe("BRIEF-MOVES · recap edge cases", () => {
     const doc = docOf(after);
     const v = load(doc, [todaySrc]).getDawnViewModel({ doc, now: NOW, seen });
     assert.equal(v.recap.replyCount, 1);
-    assert.equal(v.recap.replies.length, 0, "Today's reply band already links it");
+    assert.equal("replies" in v.recap, false, "Today's reply band is the one link to it");
   });
 });
 
@@ -373,7 +374,6 @@ describe("BRIEF-MOVES · board filters do not change the brief", () => {
     const { api } = loadLive([raw({ status: "Applied", company: "Cold", appliedDate: "2026-03-01" })], []);
     const v = api.getDawnViewModel({ now: NOW });
     assert.equal(v.pipelineEmpty, false);
-    assert.doesNotMatch(v.deckCopy, /empty pipeline/);
     assert.equal(v.letGo.items.length, 1);
   });
 });
@@ -429,8 +429,15 @@ describe("BRIEF-MOVES · renderer", () => {
     assert.equal(dawnRendererSrc.includes("Lead with these"), false);
   });
 
-  it("should render the recap, the week and the let-go list", () => {
-    assert.ok(dawnRendererSrc.includes("recapHtml(vm.recap)"));
+  it("should no longer draw a masthead or recap, and publish its view-model instead", () => {
+    for (const gone of ["recapHtml", "brief-masthead", "brief-recap", "brief-title", "brief-deck", "The Daily Brief</h1>"]) {
+      assert.equal(dawnRendererSrc.includes(gone), false, `${gone} is gone`);
+    }
+    assert.match(dawnRendererSrc, /getLastViewModel = function/);
+    assert.match(dawnRendererSrc, /"jb:brief:rendered"/);
+  });
+
+  it("should render the week and the let-go list", () => {
     assert.ok(dawnRendererSrc.includes("momentumHtml(vm.momentum)"));
     assert.ok(dawnRendererSrc.includes("letGoHtml(vm.letGo)"));
     assert.ok(dawnRendererSrc.includes("Apply while it\\u2019s fresh"));

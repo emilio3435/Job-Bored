@@ -252,6 +252,8 @@
     <script src="dawn.js" defer></script>
     <script src="today-data.js" defer></script>
     <script src="today.js" defer></script>
+    <script src="morning-data.js" defer></script>
+    <script src="morning.js" defer></script>
     <script src="flowing-store.js" defer></script>
     <script src="flowing-chrome.js" defer></script>
     <script src="hosted-api-auth.js" defer></script>
@@ -359,6 +361,15 @@
     <!-- Each region renders only when body.jb-v2 is set. Legacy markup -->
     <!-- remains in place outside these blocks for the off-flag fallback. -->
     <!-- ============================================================ -->
+
+    <!-- region:morning:start -->
+    <!-- W2 owns this block: the home page's head (the date, one h1),    -->
+    <!-- "What changed" and "Ready for your approval" (see morning.js /  -->
+    <!-- morning.css). Counts only; each points at the section that owns -->
+    <!-- those roles. W1's run controls draw into its                    -->
+    <!-- [data-morning-slot="inbox-controls"].                           -->
+    <section data-region="morning" id="region-morning" aria-label="This morning"></section>
+    <!-- region:morning:end -->
 
     <!-- region:today:start -->
     <!-- R3 owns this block: the Today attention queue.                -->

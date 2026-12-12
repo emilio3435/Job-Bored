@@ -41,7 +41,9 @@
   ];
   /* LEADTABS: one Leads view; its Filters / Chat toggle lives in leads.js. */
   var VIEW_REGIONS = {
-    today: ["today", "dawn"],
+    /* The home page: the morning region (date, What changed, Ready for
+       your approval), then Needs you today, then the Brief. */
+    today: ["morning", "today", "dawn"],
     pipeline: ["pipeline", "lattice"],
     leads: ["leads"],
     role: ["role", "scribe"],
