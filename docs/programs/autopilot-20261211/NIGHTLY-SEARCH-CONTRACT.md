@@ -133,3 +133,26 @@ Reason: the app's prepare run only knows the rows the page last sent, so the sam
   `writtenRows`. They are in the Sheet, so the prepare run should see them the same night.
 - **Caller follow-up (this program, after wave 5):** the timer posts `writtenRows` to `candidates/append` whenever the field is non-empty,
   on `done` and on `failed`, and the run log says which.
+
+## r5 as built by the worker (`a2ae775e`, 2026-12-12): its Sol round-1 fixes
+
+Reported by the discovery session; this program's proof branch re-runs against it.
+
+- **Refusals:** a request with an `Origin` and a tunnel or unlisted `Host` gets `403 origin_not_allowed`; with no `Origin`, those hosts
+  get `403 loopback_only`. `/webhook` rejects idempotency keys starting with `nightly_` or `nightly:` with `400`.
+- **Run ids:** nightly runs are `nightly_<sha256(sheetId, night)>`, a server-only namespace. The caller takes `runId` from the `POST
+  /runs` answer and never computes it.
+- **`GET /runs/:id`:** the contract fields (`state`, `found`, `written`, `finishedAt`, `kind`, `night`), `writtenRows` and
+  `uncertainRows` go only to a direct loopback caller with a valid `X-JobBored-Autopilot-Token`. Anyone else gets the plain run status.
+- **`uncertainRows`** (new): same row shape as `writtenRows`; rows from an append whose answer was lost and that a re-read found in the
+  Sheet. Not counted in `written`, not listed in `writtenRows`. For nightly runs `written = max(appended, writtenRows.length)`.
+- A zero-lead night whose DiscoveryRuns write got a 401 ends `failed` with the sign-in message.
+- **Launch proof:** `/health` with `x-jobbored-launch-challenge: <nonce>` answers `launchProof`, base64url (as in
+  `desktop/launch-proof.mjs` and `server/launch-proof.mjs`), nonce `^[A-Za-z0-9_-]{22,128}$`, token trimmed, only to a direct loopback caller.
+
+### Caller follow-ups (this program)
+
+- The timer posts `uncertainRows` to `candidates/append` together with `writtenRows` (they are in the Sheet), and the run log says how
+  many of each.
+- The supervisor checks the worker's launch proof (`proofKey.worker`), so a worker left by an earlier launch that still holds this
+  launch's token can be attached as this app's own; a worker that cannot prove it stays "not this app's" for the nightly path.
