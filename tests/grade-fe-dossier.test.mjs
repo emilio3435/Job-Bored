@@ -344,6 +344,49 @@ describe("GRADE-F FIX3-W1 · the held and FAIL confirms give focus back", () => 
   });
 });
 
+/* W9-C3 (e2e-visual U-3): since W2-S3 an Escape that nothing else used
+   closes the dossier (flowing-chrome.js escapeClosesRole). The Escape that
+   closes a Download menu or a confirm must be marked used, or the owner
+   loses the whole dossier with the menu. */
+describe("W9-C3 · an Escape that closes a menu or confirm stays in the row", () => {
+  const escapeOn = (target) => {
+    const ev = keydown(target, "Escape", { defaultPrevented: false });
+    ev.preventDefault = () => { ev.defaultPrevented = true; };
+    target.dispatchEvent(ev);
+    return ev;
+  };
+
+  it("W9-C3: Escape on an open Download menu closes it and marks the key used", async () => {
+    const env = boot();
+    await env.openRole();
+    const row = env.rowOf("resume");
+    const toggle = row.querySelector('[data-action="materials-download-menu"]');
+    toggle.dispatchEvent(click(toggle));
+    const menu = row.querySelector(".mat-dl__menu");
+    assert.equal(menu.hasAttribute("hidden"), false, "the menu opened");
+    const ev = escapeOn(env.doc.activeElement);
+    assert.equal(menu.hasAttribute("hidden"), true, "Escape closed the menu");
+    assert.ok(env.doc.activeElement === toggle, "focus is back on the toggle");
+    assert.equal(ev.defaultPrevented, true, "the dossier does not also close");
+  });
+
+  it("W9-C3: Escape on a held confirm marks the key used; with nothing open it is left for the dossier", async () => {
+    const env = boot();
+    await env.openRole();
+    const row = env.rowOf("cover_letter");
+    const toggle = row.querySelector('[data-action="materials-download-menu"]');
+    toggle.dispatchEvent(click(toggle));
+    const pdf = row.querySelector('.mat-dl__menu [data-gate="held"]');
+    pdf.dispatchEvent(click(pdf));
+    assert.ok(row.querySelector(".mat-confirm"), "the confirm opened");
+    const spent = escapeOn(env.doc.activeElement);
+    assert.equal(row.querySelector(".mat-confirm"), null, "Escape closed the confirm");
+    assert.equal(spent.defaultPrevented, true, "the dossier does not also close");
+    const free = escapeOn(toggle);
+    assert.equal(free.defaultPrevented, false, "nothing to close here: the dossier's Escape still works");
+  });
+});
+
 /* FIX3-W2 (walkthrough): a green "READY" file pill sat beside "Fails · …".
    A drafted document's pill says "Drafted", neutral; the verdict lives on
    the verdict button only. */
