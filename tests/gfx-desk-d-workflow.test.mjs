@@ -83,7 +83,11 @@ test("never publishes: --publish never on every build, drafts only, no tag push"
 test("signing is gated on MAC_CSC_LINK and workflow_dispatch", () => {
   const gate = jobs["build-mac"].steps.find((s) => s.id === "gate");
   assert.ok(gate, "a step with id: gate computes the SIGN output");
-  assert.equal(gate.env?.MAC_CSC_LINK, "${{ secrets.MAC_CSC_LINK }}");
+  // Sol W4-B1: the secret reaches the env only on a dispatch from main.
+  assert.equal(
+    gate.env?.MAC_CSC_LINK,
+    "${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && secrets.MAC_CSC_LINK || '' }}",
+  );
   assert.match(gate.run, /-n "\$MAC_CSC_LINK"/);
   assert.match(gate.run, /workflow_dispatch/);
   assert.match(String(jobs["build-mac"].outputs?.sign ?? ""), /steps\.gate\.outputs\.sign/);
