@@ -13,7 +13,6 @@ import {
   createHoldGate,
   holdFailures,
   resolveSmokeHold,
-  smokeHoldChildEnv,
   smokeReadyLine,
 } from "../smoke-hold.mjs";
 
@@ -68,11 +67,9 @@ test("artifacts folder and debugging port are read in hold mode and checked", ()
   }
 });
 
-test("smokeHoldChildEnv adds exactly one key: both loopback spellings of the dashboard", () => {
-  const env = smokeHoldChildEnv({ dashboard: 18580, api: 18581, worker: 18582 });
-  assert.deepEqual(Object.keys(env), ["COMMAND_CENTER_ALLOWED_ORIGINS"]);
-  assert.equal(env.COMMAND_CENTER_ALLOWED_ORIGINS, "http://localhost:18580,http://127.0.0.1:18580");
-  assert.throws(() => smokeHoldChildEnv({ dashboard: 0 }), TypeError);
+test("smoke-hold.mjs no longer exports smokeHoldChildEnv: the app's own port-following adds the origin allowance", async () => {
+  const mod = await import("../smoke-hold.mjs");
+  assert.equal(mod.smokeHoldChildEnv, undefined);
 });
 
 test("the READY line is one prefixed JSON line with ok:true", () => {
@@ -188,11 +185,13 @@ test("main.mjs wires hold mode into runSmoke and routes a held quit through the 
   const runSmoke = main.slice(main.indexOf("async function runSmoke()"), main.indexOf("// ---- lifecycle"));
   assert.match(runSmoke, /resolveSmokeHold\(process\.env\)/);
   assert.match(runSmoke, /createHoldGate\(/);
-  assert.match(runSmoke, /smokeHoldChildEnv\(ports\)/);
   assert.match(runSmoke, /smokeReadyLine\(/);
   assert.match(runSmoke, /holdFailures\(supervisor\.snapshot\(\)/);
-  // The children get the origin allowance only when holding: plain smoke is unchanged.
-  assert.match(runSmoke, /hold\.hold \? \{ \.\.\.childBaseEnv\(process\.env, tmp\), \.\.\.smokeHoldChildEnv\(ports\) \} : childBaseEnv\(process\.env, tmp\)/);
+  // Hold mode adds nothing to the children's env: runtime-env follows the
+  // dashboard port and adds the origin allowance itself (W3-S1, C-11).
+  assert.match(runSmoke, /baseEnv: childBaseEnv\(process\.env, tmp\),/);
+  assert.doesNotMatch(main, /smokeHoldChildEnv/);
+  assert.doesNotMatch(runSmoke, /COMMAND_CENTER_ALLOWED_ORIGINS/);
   const beforeQuit = main.slice(main.indexOf('app.on("before-quit"'), main.indexOf("app.whenReady()"));
   assert.match(beforeQuit, /if \(smoke && smokeHoldGate\) \{\s*\/\/[^\n]*\n\s*event\.preventDefault\(\);\s*smokeHoldGate\.release\("quit"\);/);
   // The hold branch comes before the old smoke early return.

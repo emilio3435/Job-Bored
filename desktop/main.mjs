@@ -39,7 +39,7 @@ import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
-import { createHoldGate, holdFailures, resolveSmokeHold, smokeHoldChildEnv, smokeReadyLine } from "./smoke-hold.mjs";
+import { createHoldGate, holdFailures, resolveSmokeHold, smokeReadyLine } from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -709,7 +709,9 @@ async function runSmoke() {
       autopilotToken,
       ports,
       runtimeEnv: await loadRuntimeEnv(appRoot),
-      baseEnv: hold.hold ? { ...childBaseEnv(process.env, tmp), ...smokeHoldChildEnv(ports) } : childBaseEnv(process.env, tmp),
+      // Hold or not, the children get the same base env; runtime-env adds the
+      // origin allowance for a dashboard on a non-default port (W3-S1, C-11).
+      baseEnv: childBaseEnv(process.env, tmp),
       onOutput: (service, chunk) => {
         tails[service] = (tails[service] + chunk).slice(-4_000);
         logs?.child(service, chunk);
