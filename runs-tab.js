@@ -427,6 +427,10 @@
   function normalizeJobDiscoveryRunState(raw) {
     var o = raw && raw.state && typeof raw.state === "object" ? raw.state : raw;
     if (!o || typeof o !== "object") return null;
+    // Run privacy: the live row shows only its owner's run, on its Sheet
+    // (discovery-run-tracker.js canPresentRun). Fails closed.
+    var rt = window.JobBoredDiscovery && window.JobBoredDiscovery.runTracker;
+    if (!rt || typeof rt.canPresentRun !== "function" || !rt.canPresentRun(o)) return null;
     var status = String(o.status || "").toLowerCase();
     var runId = String(o.runId || "").trim();
     if (!runId || !LOCAL_JOB_DISCOVERY_STATUSES[status]) return null;
@@ -2189,6 +2193,14 @@
       if (hadLiveRun) {
         loadRuns({ silent: false });
       }
+    });
+
+    // Run privacy: a Sheet switch, sign-out or account change re-reads the
+    // live row through the same gate, so another owner's run drops at once.
+    document.addEventListener("jobbored:run-viewer-changed", function () {
+      state.liveJobRun = readStoredJobDiscoveryRun();
+      syncLiveTick();
+      if (state.isOpen) rerender();
     });
   }
 
