@@ -11,6 +11,7 @@ import {
   PIPELINE_HEADERS,
   stageSignedInDisposableAuth,
 } from "../e2e-fixtures/hermetic-harness.mjs";
+import { INBOX_SAMPLE } from "./inbox-pass.mjs";
 
 export { DISPOSABLE_AUTH, PIPELINE_HEADERS };
 
@@ -34,7 +35,7 @@ export function sheetRow(fields) {
     Title: fields.title,
     Company: fields.company,
     Location: fields.location || "Remote",
-    Link: `https://jobs.example.test/${fields.company.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    Link: fields.link || `https://jobs.example.test/${fields.company.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
     Source: "Release check sample",
     "Fit Score": fields.fit == null ? "" : String(fields.fit),
     Status: fields.status,
@@ -56,7 +57,15 @@ export const DOSSIER_COMPANY = "Quarry Lane";
 export function sampleRows(now = new Date()) {
   return [
     sheetRow({ company: "Northwind Studio", title: "Growth Analyst", status: "New", fit: 9, found: localIso(0, now) }),
-    sheetRow({ company: "Cedar Relay", title: "Revenue Operations Lead", status: "Researching", fit: 8, found: localIso(-4, now) }),
+    // RC-8's role: the driver pastes its posting and a prepare run drafts it (inbox-pass.mjs).
+    sheetRow({
+      company: INBOX_SAMPLE.company,
+      title: INBOX_SAMPLE.title,
+      status: INBOX_SAMPLE.stage,
+      fit: INBOX_SAMPLE.fit,
+      link: INBOX_SAMPLE.link,
+      found: localIso(-4, now),
+    }),
     sheetRow({
       company: "Fieldroom",
       title: "Customer Analytics Lead",

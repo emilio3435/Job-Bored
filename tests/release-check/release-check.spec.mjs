@@ -4,6 +4,9 @@
  * the driver (scripts/desktop-release-check.mjs) already started on the check
  * ports. Run it through the driver, never alone.
  *
+ * RC-8 (W4-S6b) looks for the application the driver's inbox pass prepared
+ * with a real research and drafting run before the journey started.
+ *
  * Every check is its own test on a fresh page (finding F7): a failure in one
  * never skips another, so a canary can require the exact check it breaks to
  * run and fail. Each failure message starts with its check id and a reason
@@ -17,6 +20,7 @@ import { SEAMS, morningHead } from "./seams.mjs";
 import { CONFIG_OVERRIDES_KEY, DISPOSABLE_AUTH, DOSSIER_COMPANY, SAMPLE_COMPANIES, bootSignedIn } from "./fixtures.mjs";
 import { WINDOW_SHEETS_LOG, installWindowFence } from "./window-fence.mjs";
 import { describeAnswers, isRolesAnswer } from "./answers.mjs";
+import { INBOX_ITEM_ID, INBOX_ROLE_ID, INBOX_SAMPLE, INBOX_SHEET_ID } from "./inbox-pass.mjs";
 
 const ENV = process.env;
 const PORTS = {
@@ -25,6 +29,15 @@ const PORTS = {
   worker: Number(ENV.JOBBORED_RELEASE_CHECK_WORKER_PORT),
 };
 const DASHBOARD = `http://127.0.0.1:${PORTS.dashboard}`;
+const API = `http://127.0.0.1:${PORTS.api}`;
+/** The driver's inbox pass (inbox-pass.mjs prepareInboxSample), or null when it never ran. */
+const INBOX_PASS = (() => {
+  try {
+    return JSON.parse(ENV.JOBBORED_RELEASE_CHECK_INBOX || "null");
+  } catch {
+    return null;
+  }
+})();
 const VERSION = ENV.JOBBORED_RELEASE_CHECK_VERSION || "";
 const BUILD = ENV.JOBBORED_RELEASE_CHECK_BUILD || "";
 const OUT = ENV.JOBBORED_RELEASE_CHECK_OUT || "";
@@ -371,6 +384,68 @@ test("RC-7 Clean run", async ({ page, rc }) => {
   clean("assets", "a script or stylesheet failed to load from the dashboard", [...rc.assetFailures, ...earlier.assetFailures]);
   clean("network", "the page touched a live port or tried to send something", [...own, ...earlier.forbidden]);
   clean("server-egress", "the check stack tried to reach the outside", egress);
+});
+
+/** @param {string} url */
+async function apiJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  return { status: res.status, body: await res.json().catch(() => null) };
+}
+
+test("RC-8 Ready for your approval", async ({ page, rc }) => {
+  await boot(page);
+  // The real provider, registered by the page as shipped (not the fixture one).
+  const provider = await page.evaluate((name) => {
+    const p = window[name];
+    const cfg = window.COMMAND_CENTER_CONFIG || {};
+    return p
+      ? { version: p.version, getState: typeof p.getState === "function", act: typeof p.act === "function", fixture: cfg.roleWorkflowFixture === true }
+      : null;
+  }, SEAMS.inbox.provider);
+  expect(provider, "[RC-8:provider] window.JobBoredInbox is not registered").not.toBeNull();
+  expect(provider && provider.getState && provider.act && provider.version === 1, "[RC-8:provider] window.JobBoredInbox does not have the inbox contract (version 1, getState, act)").toBe(true);
+  expect(provider && provider.fixture, "[RC-8:provider] the page is in fixture mode, so its inbox is sample data").toBe(false);
+
+  // The driver's prepare run made real documents, or RC-8 says why not.
+  expect(INBOX_PASS, "[RC-8:documents] the driver's inbox pass did not run").not.toBeNull();
+  expect(INBOX_PASS && INBOX_PASS.ok, `[RC-8:documents] ${INBOX_PASS ? INBOX_PASS.detail : "no inbox pass"}`).toBe(true);
+  const run = await apiJson(`${API}/api/workflow/autopilot/runs/${encodeURIComponent(INBOX_PASS.runId)}`);
+  const byRun = (run.body?.roles || []).find((r) => r.roleId === INBOX_ROLE_ID);
+  expect(byRun && ["ready", "documents_ready"].includes(byRun.outcome), `[RC-8:run] the prepare run did not make ${INBOX_SAMPLE.company} ready (${byRun ? byRun.outcome : "not chosen"})`).toBe(true);
+  const inbox = await apiJson(`${API}/api/workflow/inbox?sheetId=${encodeURIComponent(INBOX_SHEET_ID)}`);
+  const served = (inbox.body?.items || []).find((i) => i.itemId === INBOX_ITEM_ID);
+  const pdf = served && served.packet ? served.packet.files.find((f) => f.format === "pdf") : null;
+  expect(pdf, "[RC-8:pdf] the prepared application has no PDF file").toBeTruthy();
+  const pdfUrl = new URL(pdf.url, API);
+  expect(pdfUrl.origin, "[RC-8:pdf] the PDF is not served by the check API").toBe(API);
+  const bytes = Buffer.from(await (await fetch(pdfUrl, { signal: AbortSignal.timeout(10_000) })).arrayBuffer());
+  expect(bytes.subarray(0, 5).toString("latin1"), "[RC-8:pdf] the PDF file is not a PDF").toBe("%PDF-");
+
+  // The card, in "Ready for your approval", for that role.
+  const card = page.locator(`${SEAMS.inbox.section} ${SEAMS.inbox.card(INBOX_ITEM_ID)}`);
+  await expect(card, `[RC-8:card] no card for ${INBOX_SAMPLE.company} in Ready for your approval`).toBeVisible({ timeout: 30_000 });
+  await expect(card, "[RC-8:card] the card is not in the ready state").toHaveAttribute(SEAMS.inbox.stateAttr, "ready");
+  await expect(card, "[RC-8:card] the card does not name the company").toContainText(INBOX_SAMPLE.company);
+  const item = await page.evaluate(
+    ({ name, id }) => (window[name].getState().items || []).find((i) => i.id === id) || null,
+    { name: SEAMS.inbox.provider, id: INBOX_ITEM_ID },
+  );
+  expect(item && item.kind, "[RC-8:card] the provider does not list the prepared application").toBe("application");
+  expect(item && item.sends, "[RC-8:card] the item says it sends something").toBe(false);
+  expect(item && item.verbs, "[RC-8:card] the card offers no Edit").toContain("edit");
+
+  // Edit opens the tabbed dossier on the documents tab.
+  await card.locator(SEAMS.inbox.action(INBOX_ITEM_ID, "edit")).click();
+  await expect(page.locator(SEAMS.role), "[RC-8:edit] Edit did not open the dossier").toBeVisible({ timeout: 15_000 });
+  await expect(page.locator(`${SEAMS.role} ${SEAMS.dossier}`), "[RC-8:edit] the tabbed dossier did not render").toHaveCount(1);
+  const tab = page.locator(`${SEAMS.dossierTabs}[${SEAMS.dossierTabAttr}="${SEAMS.inbox.documentsTab}"]`);
+  await expect(tab, "[RC-8:edit] Edit did not open the documents tab").toHaveAttribute("aria-current", "page", { timeout: 15_000 });
+  await expect(page.locator(SEAMS.dossierPage(SEAMS.inbox.documentsTab)), "[RC-8:edit] the documents panel is hidden").toBeVisible();
+
+  // Nothing left the Mac: no outside sends from the page, no server attempt.
+  const egress = EGRESS_LOG && existsSync(EGRESS_LOG) ? readFileSync(EGRESS_LOG, "utf8").trim().split("\n").filter(Boolean) : [];
+  expect.soft(rc.records.externalWritesBlocked, "[RC-8:fence] the page tried to send something outside").toEqual([]);
+  expect.soft(egress, "[RC-8:fence] the check stack tried to reach the outside").toEqual([]);
 });
 
 /**

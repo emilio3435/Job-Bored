@@ -36,7 +36,7 @@
 import { DISPOSABLE_AUTH, PIPELINE_HEADERS, SHEET_TABS, sampleRows } from "./fixtures.mjs";
 
 /** Canary breaks (canary.mjs). Read only here and by the source-mode driver. */
-export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress", "inbox-unregistered"]);
 /** The one packaged-mode break: RC-9's window is pointed where the bridge is withheld (canary.mjs). */
 export const PACKAGED_BREAKS = Object.freeze(["window-bridge-missing"]);
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
@@ -240,6 +240,11 @@ export async function installReleaseFence(where, ports, options = {}) {
             const body = `${await response.text()}\n;window.COMMAND_CENTER_CONFIG.roleWorkflowEnabled = false;\n`;
             records.configReplaced = true;
             return route.fulfill({ response, body });
+          }
+          if (url.pathname === "/inbox-data.js" && breakName === "inbox-unregistered") {
+            // Canary only: the inbox provider's script arrives empty, so
+            // window.JobBoredInbox is never registered. RC-8 must fail.
+            return route.fulfill({ status: 200, contentType: "application/javascript", body: "/* release check canary: inbox provider removed */\n" });
           }
           return pass(route);
         }

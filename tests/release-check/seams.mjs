@@ -44,7 +44,15 @@ export const SEAMS = Object.freeze({
   dossierPage: (/** @type {string} */ id) => `[data-case-page="${id}"]`,
   requiredTabs: Object.freeze(["posting", "fit", "drafts", "notes"]),
   offlineNotice: "Workflow API offline",
-  inbox: null, // W4-S6: W2's [data-morning-item] and [data-morning-action]
+  // W4-S6b (RC-8): W2's inbox card and verb hooks in the Ready section.
+  inbox: Object.freeze({
+    provider: "JobBoredInbox", // window global (PLAN 4.1)
+    section: '[data-morning-section="ready"]',
+    card: (/** @type {string} */ id) => `[data-morning-card][data-morning-item="${id}"]`,
+    action: (/** @type {string} */ id, /** @type {string} */ verb) => `[data-morning-action="${verb}"][data-morning-item="${id}"]`,
+    stateAttr: "data-morning-item-state",
+    documentsTab: "drafts", // "Résumé & letter", where Edit opens a ready application
+  }),
   // RC-9 (W4-S5): the sign-in / setup gate that covers the page until the
   // page holds a token and its rows; the bridge the app window exposes.
   signInGate: "#sheetAccessGateScreen",

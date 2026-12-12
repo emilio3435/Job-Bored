@@ -37,6 +37,7 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { prepareInboxSample } from "../tests/release-check/inbox-pass.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_OUT = join(REPO_ROOT, "desktop", "dist", "release-check");
@@ -44,7 +45,7 @@ export const CHECK_PORTS = Object.freeze({ dashboard: 18580, api: 18581, worker:
 export const SOURCE_VERSION = "0.0.0-source";
 export const SCHEMA = "jobbored-release-check.v1";
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
-export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress", "inbox-unregistered"]);
 /** A caller (the canary) names the run it is waiting for; the report carries it back. */
 export const RUN_ID_ENV = "JOBBORED_RELEASE_CHECK_RUN_ID";
 
@@ -81,6 +82,7 @@ export const CHECKS = Object.freeze([
   { id: "RC-5", title: "Tabbed dossier" },
   { id: "RC-6", title: "Workflow service live" },
   { id: "RC-7", title: "Clean run" },
+  { id: "RC-8", title: "Ready for your approval" },
   { id: "RC-9", title: "App window" },
 ]);
 /** Checks that need the packaged app's window; source mode reports them as not applicable. */
@@ -101,6 +103,7 @@ export const SOURCE_NOT_CHECKED = "the app's own window (RC-9 runs only on the p
 export const DIFFERENCES = Object.freeze([
   "The page's discovery worker address was re-pointed from the default port (8644) to the check worker; the page found its API on the check port by itself, and any request to 3847 failed the run.",
   "The data was five fictional sample rows; Google and the Sheet were stubbed in the browser.",
+  "For RC-8 the driver wrote synthetic résumé facts into the check HOME and pasted one sample posting through the app's own API; the sample role's link is a local (.localhost) address, which the app never reads, so no employer page was requested and the role was offered as \"Use these documents\".",
 ]);
 
 /** Said only for packaged runs: the app hands its servers a stripped env, so the driver cannot fence them. */
@@ -116,7 +119,7 @@ export const READY_PREFIX = "JOBBORED_DESKTOP_SMOKE_READY";
 export const RESULT_PREFIX = "JOBBORED_DESKTOP_SMOKE_RESULT";
 /** Longest wait for READY: a cold packaged start on a CI runner, plus the 90 s health budget. */
 export const READY_TIMEOUT_MS = 150_000;
-/** Long enough for seven checks with a CI retry each; the app's own ceiling is 900. */
+/** Long enough for the inbox pass and eight checks with a CI retry each; the app's own ceiling is 900. */
 export const PACKAGED_HOLD_SECONDS = 900;
 const RELEASE_WAIT_MS = 30_000;
 const TERM_WAIT_MS = 10_000;
@@ -691,7 +694,7 @@ export function readEgressLog(path) {
  * The report and its verdict. ok only if the stack started, the servers
  * answered as this build, every check ran and passed, the stack stopped and
  * freed its ports, every expected picture exists, and nothing tried to leave.
- * @param {{ mode: string, breakName?: string, app: any, ports: any, seconds: number, steps: Record<string, { ok: boolean, detail?: string }>, checks: any[], screenshots: any[], network: any, smoke?: any }} input
+ * @param {{ mode: string, breakName?: string, app: any, ports: any, seconds: number, steps: Record<string, { ok: boolean, detail?: string }>, checks: any[], screenshots: any[], network: any, smoke?: any, inbox?: any }} input
  */
 export function assembleReport(input) {
   const failures = [];
@@ -719,6 +722,7 @@ export function assembleReport(input) {
     screenshots: input.screenshots.map(({ file, bytes }) => ({ file, bytes })),
     network: input.network,
     smoke: input.smoke ?? null,
+    inbox: input.inbox ?? null,
     failures,
     differences: differencesFor(input.mode),
     notChecked: notCheckedFor(input.mode),
@@ -752,6 +756,9 @@ export function renderSummary(report) {
     `Network: ${n.repointed} requests re-pointed to the check ports; ${n.externalBlocked.length} outside reads blocked; ${n.hostWritesStubbed.length} host-acting calls answered by the fence; ` +
       `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`,
   );
+  if (report.inbox) {
+    lines.push("", `Inbox pass (RC-8): ${report.inbox.ok ? "a prepare run wrote documents" : "no documents"}; PDF browser: ${report.inbox.pdfBrowser || "none found"}.`);
+  }
   if (report.failures.length) lines.push("", "Why it failed:", "", ...report.failures.map((f) => `- ${f}`));
   lines.push("", "How this run differs from the shipped app:", "", ...report.differences.map((d) => `- ${d}`));
   lines.push("", `Not checked: ${report.notChecked.join(", ")}.`, "");
@@ -993,6 +1000,8 @@ export async function startPackagedStack({ executable, ports, cdpPort, logsDir }
 
   return {
     home,
+    /** The servers' JOBBORED_HOME inside the app's own throwaway HOME (runtime-env). */
+    jobboredHome: ready?.home ? join(ready.home, ".jobbored") : "",
     step,
     version: ready?.version || "",
     appRoot: ready?.appRoot || "",
@@ -1118,6 +1127,9 @@ export async function main(argv = process.argv.slice(2)) {
   process.once("SIGTERM", onSignal);
 
   let owned = /** @type {number[]} */ ([]);
+  let jobboredHome = "";
+  /** @type {any} */
+  let inbox = null;
   try {
     if (mode === "packaged" && bundle) {
       const plist = join(bundle.bundle, "Contents", "Info.plist");
@@ -1133,6 +1145,7 @@ export async function main(argv = process.argv.slice(2)) {
         },
       };
       smoke = app.smoke;
+      jobboredHome = app.jobboredHome;
       version = app.version;
       appInfo.version = app.version || bundleVersion;
       steps.stack = app.step;
@@ -1158,6 +1171,7 @@ export async function main(argv = process.argv.slice(2)) {
           return { ok: true, detail: "supervisor stopped" };
         },
       };
+      jobboredHome = join(src.home, ".jobbored");
       await src.supervisor.start();
       const { evaluateSmoke } = await loadAppConfig();
       const snap = src.supervisor.snapshot();
@@ -1176,6 +1190,12 @@ export async function main(argv = process.argv.slice(2)) {
       steps.ping = pre.ping;
       steps.desktopBuild = pre.desktopBuild;
       steps.workflowHealth = pre.workflowHealth;
+      // RC-8's setup: a real prepare run on one pasted sample posting. The
+      // journey runs either way, so RC-8 reports this step's reason itself.
+      inbox = pre.workflowHealth.ok && jobboredHome
+        ? await prepareInboxSample({ apiPort: ports.api, jobboredHome, log: (line) => process.stdout.write(`release check: ${line}\n`) })
+        : { ok: false, detail: "the workflow API is not mounted, so no application was prepared", pdfBrowser: "" };
+      steps.inbox = { ok: inbox.ok, detail: inbox.detail };
       // The journey runs even when a preflight failed, so every check reports
       // for itself (finding F7): the API-unmounted canary needs RC-6 to run.
       const run = await runPlaywright(
@@ -1191,6 +1211,7 @@ export async function main(argv = process.argv.slice(2)) {
           JOBBORED_RELEASE_CHECK_BROWSER_PROXY: browserProxy.url,
           // RC-9: packaged only; the spec skips the window check without it.
           JOBBORED_RELEASE_CHECK_CDP_PORT: cdpPort ? String(cdpPort) : "",
+          JOBBORED_RELEASE_CHECK_INBOX: JSON.stringify(inbox),
           [BREAK_ENV]: breakName,
         },
         join(logsDir, "playwright.log"),
@@ -1239,6 +1260,7 @@ export async function main(argv = process.argv.slice(2)) {
     screenshots: readScreenshots(out, mode),
     network,
     smoke,
+    inbox,
   });
   writeFileSync(join(out, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   writeFileSync(join(out, "release-check.md"), renderSummary(report));
