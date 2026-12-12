@@ -1554,6 +1554,15 @@
     );
   }
 
+  /* STEP F: at 600px and below the sort header row is visually hidden (it
+     stays for screen readers, css/runs-log.css), so its sort cells leave the
+     tab order there instead of being invisible Tab stops. */
+  function syncSortTabStops(scope, phone) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return;
+    var cells = scope.querySelectorAll("th[data-runs-sort]");
+    for (var i = 0; i < cells.length; i++) cells[i].setAttribute("tabindex", phone ? "-1" : "0");
+  }
+
   function initRunsTab() {
     var modal = document.getElementById("runsModal");
     var openBtn = document.getElementById("runsBtn");
@@ -1567,6 +1576,11 @@
     // Stash the original wrap HTML so we can restore the table after the
     // empty state replaces its contents.
     var originalTableWrapHtml = tableWrap ? tableWrap.innerHTML : "";
+
+    var phoneQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 600px)") : null;
+    function syncSortStops() { syncSortTabStops(modal, !!(phoneQuery && phoneQuery.matches)); }
+    syncSortStops();
+    if (phoneQuery && typeof phoneQuery.addEventListener === "function") phoneQuery.addEventListener("change", syncSortStops);
 
     var state = {
       rawRuns: [],
@@ -1662,6 +1676,7 @@
       if (!tableWrap.querySelector("#runsTable")) {
         tableWrap.innerHTML = originalTableWrapHtml;
         refreshTableRefs();
+        syncSortStops();
       }
     }
 
@@ -2221,6 +2236,7 @@
       triggerLabel: triggerLabel,
       filterHintText: filterHintText,
       describeRunsFailure: describeRunsFailure,
+      syncSortTabStops: syncSortTabStops,
     },
   };
 })();

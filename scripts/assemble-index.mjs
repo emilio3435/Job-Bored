@@ -91,8 +91,14 @@ function isLocalAssetUrl(url) {
   return true;
 }
 
+// STEP F: `rel` is read unquoted too (`<link rel=manifest href="m.json">` is
+// valid HTML); a quoted-only reader left such an install link unstamped.
 function relTokens(tag) {
-  const rel = tagAttribute(tag, "rel");
+  let rel = tagAttribute(tag, "rel");
+  if (rel == null) {
+    const bare = /\srel\s*=\s*([^\s"'=<>`]+)/i.exec(tag);
+    rel = bare ? bare[1].replace(/\/$/, "") : null;
+  }
   if (!rel) return [];
   return rel.split(/\s+/).filter(Boolean).map((token) => token.toLowerCase());
 }

@@ -7,8 +7,11 @@
    sheets-writeback.js (emitPipelineMoveSucceeded). Never jb:write:incident.
    The emitters add, through moveFields() below:
      sheetId       the Sheet the write went to, pinned at write time
-     roleKey       sheets-writeback.js jobKeyOf(job): "link::<url>",
-                   "synthetic::<company>::<title>" or a workflow role id
+     roleKey       sheets-writeback.js historyKeyOf(job): "link::<url>",
+                   "synthetic::<company>::<title>::<date found>" or a
+                   workflow role id
+     rekeyFrom     optional: the role's previous roleKey when this write
+                   gave it a Workflow ID; its entries move to roleKey
      fromStageKey, toStageKey   canonical stage-registry keys
      moveId        newMoveId(), unique per confirmed move
      undoOf        on an Undo, the moveId it reverses
@@ -18,6 +21,8 @@
      { v: 1, startedAt, droppedThrough, latest,
        log: [{ k, f, t, at, id }],          newest 2,000 kept
        firsts: { "phone-screen"|"interviewing"|"offer": { k, at, id } } }
+   A firsts entry { unknown: true } means an Undo removed a first that had
+   aged out of the log: no first is claimed for that kind again.
    k is a hash of roleKey: no titles or company names are stored. firsts is
    never dropped by the cap; droppedThrough is the newest dropped instant.
 
@@ -84,6 +89,8 @@
     var rk = typeof i.roleKey === "string" ? i.roleKey : "";
     if (sid) out.sheetId = sid;
     if (rk) out.roleKey = rk;
+    var rf = typeof i.rekeyFrom === "string" ? i.rekeyFrom : "";
+    if (rf && rk && rf !== rk) out.rekeyFrom = rf;
     var f = stageKey(i.fromStage);
     var t = stageKey(i.toStage);
     if (f) out.fromStageKey = f;
@@ -152,6 +159,14 @@
     return s;
   }
 
+  /* STEP F: the role's identity changed (a Workflow ID was assigned):
+     its earlier entries move from the old key to the new one. */
+  function rekey(s, fromKey, toKey) {
+    var a = hashKey(fromKey), b = hashKey(toKey);
+    s.log.forEach(function (e) { if (e.k === a) e.k = b; });
+    Object.keys(s.firsts).forEach(function (kind) { if (s.firsts[kind] && s.firsts[kind].k === a) s.firsts[kind].k = b; });
+  }
+
   function recomputeFirst(s, kind) {
     var best = null;
     s.log.forEach(function (e) { if (e.t === kind && (!best || e.at < best.at)) best = e; });
@@ -163,11 +178,24 @@
   function apply(state, detail, now) {
     var s = state;
     if (!detail || detail.kind !== "pipeline:move") return s;
+    if (detail.rekeyFrom && detail.roleKey && detail.rekeyFrom !== detail.roleKey) rekey(s, detail.rekeyFrom, detail.roleKey);
     if (detail.undo) {
       if (!detail.undoOf) return s;
       var gone = null;
       s.log = s.log.filter(function (e) { if (e.id === detail.undoOf) { gone = e; return false; } return true; });
       if (gone && s.firsts[gone.t] && s.firsts[gone.t].id === gone.id) recomputeFirst(s, gone.t);
+      /* STEP F: the undone move was a first that aged out of the capped log.
+         An earlier entry into that stage may have been dropped too, so the
+         next earliest cannot be established: no first is claimed again. */
+      if (!gone) {
+        FIRST_KINDS.forEach(function (kind) {
+          var f = s.firsts[kind];
+          if (f && f.id === detail.undoOf) {
+            if (s.droppedThrough == null) recomputeFirst(s, kind);
+            else s.firsts[kind] = { k: null, at: null, id: null, unknown: true };
+          }
+        });
+      }
       return s;
     }
     if (!detail.roleKey || !detail.moveId) return s;
@@ -226,7 +254,7 @@
   var firstInto = safe(function (kind) {
     var s = current();
     var k = stageKey(kind);
-    if (!s || FIRST_KINDS.indexOf(k) === -1 || !s.firsts[k]) return null;
+    if (!s || FIRST_KINDS.indexOf(k) === -1 || !s.firsts[k] || s.firsts[k].unknown) return null;
     var f = s.firsts[k];
     return { at: f.at, day: localDate(f.at), moveId: f.id, roleKey: f.k };
   }, null);
