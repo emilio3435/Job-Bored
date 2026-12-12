@@ -149,8 +149,10 @@ describe("W1-INT · index.html registers the inbox", () => {
 
   it("typecheck:repo syntax-checks both scripts", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.match(pkg.scripts["typecheck:repo"], /node --check inbox-data\.js/);
-    assert.match(pkg.scripts["typecheck:repo"], /node --check inbox-controls\.js/);
+    // main's typecheck:repo passes root scripts to check-syntax-parallel.mjs as one list.
+    const checked = pkg.scripts["typecheck:repo"].split(/\s+/);
+    assert.ok(checked.includes("inbox-data.js"));
+    assert.ok(checked.includes("inbox-controls.js"));
   });
 });
 

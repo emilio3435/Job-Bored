@@ -43,6 +43,8 @@ const DYNAMIC_SITES = {
   "discovery-readiness.js": { storageKey: { wrappers: ["readDiscoveryScheduleStateForPayload"] } },
   "discovery-run-tracker.js": { "this._key": { keys: ["command_center_discovery_run_state"] } },
   "discovery-wizard-probes.js": { key: { wrappers: ["readJsonLocalStorage"] } },
+  // W1-INT's per-Sheet skip list (WAVE3 contract 4), merged into train 4.
+  "inbox-data.js": { skipKey: { keys: ["jobBored:inbox:skip:v1:"] } },
   "jb-milestones.js": { key: { keys: ["jb-toy-milestones:", "jb-toy-milestones", "jb-toy-moves"] } },
   "jb-momentum.js": { key: { keys: ["jb-toy-momentum:", "jb-toy-momentum"] } },
   "oneflow-beat-fit.js": { key: { keys: ["jobbored.oneflow.commitId:"] } },
