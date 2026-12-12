@@ -1,9 +1,10 @@
-/* W1-SRV-A: the unattended run against a real workflow service in a temp folder with fake operations. Operation
-   calls are counted to prove a restart, a second request or a second night repeats nothing it finished. */
+/* W1-SRV-A and W1-SRV-B: the unattended run against a real workflow service in a temp folder with fake operations.
+   Operation calls are counted to prove a restart, a second request or a second night repeats nothing it finished.
+   With a PDF check that found a browser, the run goes on to draft and check (spec S4). */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { nightKey, normalizeSettings } from "../server/autopilot-plan.mjs";
-import { CEDAR, GROWTH, HARBOR, SHEET, fakeOperations, never, row, runToEnd, setupRun, waitFor } from "./autopilot-fixtures.mjs";
+import { CEDAR, GROWTH, HARBOR, SHEET, fakeOperations, never, pdfOk, row, runToEnd, setupRun, waitFor } from "./autopilot-fixtures.mjs";
 
 /** A clock the test moves by hand. @param {Date} start */
 function manualClock(start) {
@@ -31,7 +32,7 @@ test("a manual run researches the chosen roles, leaves the rest, and writes a re
     row("posting:https://example.invalid/jobs/low-fit", { fitScore: 5 }),
     row("posting:https://www.linkedin.com/jobs/view/42", { url: "https://www.linkedin.com/jobs/view/42", fitScore: 9.5 }),
   ], new Date());
-  const answer = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
+  const answer = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
   assert.equal(answer.status, 201);
   const runId = answer.body.run.id;
   assert.match(runId, /^manual-[0-9a-f-]{36}$/);
@@ -61,8 +62,10 @@ test("a manual run while another is active returns the active run", async (t) =>
   operations.researchFor.set(GROWTH, () => never());
   const fixture = await setupRun(t, { operations });
   sendRows(fixture, [row(GROWTH)], new Date());
-  const first = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
-  const second = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
+  /* Both requests are in flight together: only one may claim a run. */
+  const [first, second] = await Promise.all([
+    fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }), fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }),
+  ]);
   assert.equal(second.status, 200);
   assert.equal(second.body.run.id, first.body.run.id);
 });
@@ -72,22 +75,22 @@ test("nightly: off until turned on; one run per night; an older night is refused
   const fixture = await setupRun(t, { clock });
   sendRows(fixture, [row(GROWTH)], clock());
   const slotKey = nightKey(clock(), 2);
-  assert.deepEqual(fixture.autopilot.start({ trigger: "nightly", slotKey }).body.skipped, "off");
+  assert.deepEqual((await fixture.autopilot.start({ trigger: "nightly", slotKey })).body.skipped, "off");
   assert.equal(fixture.store.runs(5).length, 0, "a night is not claimed while nightly work is off");
   turnOn(fixture);
-  const first = fixture.autopilot.start({ trigger: "nightly", slotKey });
+  const first = await fixture.autopilot.start({ trigger: "nightly", slotKey });
   assert.equal(first.status, 201);
   assert.equal(first.body.run.id, slotKey);
-  const again = fixture.autopilot.start({ trigger: "nightly", slotKey });
+  const again = await fixture.autopilot.start({ trigger: "nightly", slotKey });
   assert.equal(again.status, 200);
   assert.equal(again.body.run.id, slotKey);
   await runToEnd(fixture, slotKey);
-  assert.equal(fixture.autopilot.start({ trigger: "nightly", slotKey }).body.run.id, slotKey, "after it finished, the same night is still the same run");
+  assert.equal((await fixture.autopilot.start({ trigger: "nightly", slotKey })).body.run.id, slotKey, "after it finished, the same night is still the same run");
   assert.equal(fixture.store.runs(5).length, 1);
   assert.equal(fixture.operations.count(GROWTH), 1);
-  const older = fixture.autopilot.start({ trigger: "nightly", slotKey: "night-2026-12-10" });
+  const older = await fixture.autopilot.start({ trigger: "nightly", slotKey: "night-2026-12-10" });
   assert.equal(older.body.skipped, "older_night");
-  assert.throws(() => fixture.autopilot.start({ trigger: "nightly", slotKey: "tonight" }), { code: "autopilot_bad_night" });
+  await assert.rejects(fixture.autopilot.start({ trigger: "nightly", slotKey: "tonight" }), { code: "autopilot_bad_night" });
 });
 
 test("closing mid-run and opening again finishes the run; completed research is not repeated and interrupted research is replayed at most once", async (t) => {
@@ -98,7 +101,7 @@ test("closing mid-run and opening again finishes the run; completed research is 
   turnOn(fixture);
   sendRows(fixture, [row(GROWTH, { fitScore: 9 }), row(CEDAR, { fitScore: 8 })], clock());
   const slotKey = nightKey(clock(), 2);
-  fixture.autopilot.start({ trigger: "nightly", slotKey });
+  await fixture.autopilot.start({ trigger: "nightly", slotKey });
   await fixture.autopilot.tick();
   await waitFor(() => fixture.service.get(SHEET, CEDAR)?.dossier && fixture.service.get(SHEET, GROWTH)?.jobs.research?.status === "running");
   await fixture.autopilot.tick();
@@ -124,7 +127,7 @@ test("a run left from an earlier night is closed as timed out at the next start"
   const fixture = await setupRun(t, { clock, operations });
   turnOn(fixture);
   sendRows(fixture, [row(GROWTH)], clock());
-  fixture.autopilot.start({ trigger: "nightly", slotKey: nightKey(clock(), 2) });
+  await fixture.autopilot.start({ trigger: "nightly", slotKey: nightKey(clock(), 2) });
   await fixture.autopilot.tick();
   clock.advance(24 * HOUR);
   operations.researchFor.delete(GROWTH);
@@ -145,7 +148,7 @@ test("a retryable failure is tried again the next night, and not after two faile
   /** @param {string} slotKey */
   const night = async (slotKey) => {
     sendRows(fixture, [row(GROWTH, { fitScore: 9 }), row(CEDAR, { fitScore: 8 })], clock());
-    const answer = fixture.autopilot.start({ trigger: "nightly", slotKey });
+    const answer = await fixture.autopilot.start({ trigger: "nightly", slotKey });
     if ("skipped" in answer.body) return answer.body;
     return runToEnd(fixture, slotKey);
   };
@@ -165,10 +168,10 @@ test("a retryable failure is tried again the next night, and not after two faile
 test("a row list older than 72 hours is skipped with a log line; no list at all is skipped too", async (t) => {
   const clock = manualClock(new Date(2026, 11, 11, 3, 0));
   const fixture = await setupRun(t, { clock });
-  assert.equal(fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }).body.skipped, "no_rows");
+  assert.equal((await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.skipped, "no_rows");
   sendRows(fixture, [row(GROWTH)], clock());
   clock.advance(73 * HOUR);
-  const answer = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
+  const answer = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
   assert.equal(answer.status, 200);
   assert.equal(answer.body.skipped, "stale_rows");
   assert.ok(fixture.store.events(null).some((event) => event.code === "skipped_stale_rows" && /more than 3 days old/.test(event.message)));
@@ -182,7 +185,7 @@ test("the working-time cap stops the run and marks the rest not reached; two rol
   const fixture = await setupRun(t, { operations, tickMs: 60_000 });
   fixture.store.saveSettings(normalizeSettings({ activeMinutes: 5 }));
   sendRows(fixture, ids.map((id, index) => row(id, { fitScore: 9 - index })), new Date());
-  const runId = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }).body.run.id;
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
   await fixture.autopilot.tick();
   await waitFor(() => ids.filter((id) => fixture.service.get(SHEET, id)?.jobs.research).length === 2);
   assert.equal(fixture.service.get(SHEET, HARBOR), null, "the third role waits for a free place");
@@ -201,7 +204,7 @@ test("stop queues nothing more and closes the run", async (t) => {
   operations.researchFor.set(GROWTH, () => never());
   const fixture = await setupRun(t, { operations });
   sendRows(fixture, [row(GROWTH, { fitScore: 9 }), row(CEDAR), row(HARBOR)], new Date());
-  const runId = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }).body.run.id;
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
   const stopped = fixture.autopilot.stop(runId);
   assert.equal(stopped.state, "stopped");
   await fixture.autopilot.tick();
@@ -214,8 +217,146 @@ test("a role the owner skipped is never prepared", async (t) => {
   const fixture = await setupRun(t);
   fixture.store.putDecision({ sheetId: SHEET, itemId: `application:${GROWTH}`, decision: "skipped", basis: "", decidedAt: new Date().toISOString() });
   sendRows(fixture, [row(GROWTH, { fitScore: 10 }), row(CEDAR)], new Date());
-  const runId = fixture.autopilot.start({ trigger: "manual", sheetId: SHEET }).body.run.id;
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
   await runToEnd(fixture, runId);
   assert.equal(fixture.service.get(SHEET, GROWTH), null);
   assert.equal(fixture.operations.count(GROWTH), 0);
+});
+
+/* ---- W1-SRV-B: drafting and checks ---- */
+
+/** @param {any} fixture @param {string} runId */
+const outcomesOf = (fixture, runId) => Object.fromEntries(fixture.store.outcomes(runId).map((/** @type {any} */ entry) => [entry.roleId, entry.outcome]));
+
+/** A second Sheet row for the fixture's readable posting (only Growth's posting reads cleanly). @param {string} roleId @param {Record<string, unknown>} extra */
+const sameAsGrowth = (roleId, extra) => row(roleId, { title: "Growth Analyst", company: "Northwind Studio", url: GROWTH.slice(8), ...extra });
+
+/** A form check that could not read the form: the documents are still good. @param {any} args */
+const blockedForm = async (args) => ({
+  status: "blocked", detail: "The application form needs a sign-in, so check its questions yourself.",
+  checkedAt: new Date().toISOString(), fields: [], files: [], decisions: [], destination: args.role.url,
+});
+
+test("the fixture posting ends ready with a ready-for-review handoff; a blocked form ends documents_ready", async (t) => {
+  const operations = fakeOperations();
+  operations.formFor.set(HARBOR, blockedForm);
+  const fixture = await setupRun(t, { operations, probePdf: pdfOk });
+  sendRows(fixture, [row(GROWTH, { fitScore: 9 }), sameAsGrowth(HARBOR, { fitScore: 8 })], new Date());
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
+  const run = await runToEnd(fixture, runId);
+  assert.equal(run.state, "finished");
+  assert.deepEqual(outcomesOf(fixture, runId), { [GROWTH]: "ready", [HARBOR]: "documents_ready" });
+  const growth = fixture.service.get(SHEET, GROWTH);
+  assert.equal(growth.stage, "New", "still New: the run never moves a role");
+  assert.equal(growth.applying.handoff.status, "ready-for-review");
+  assert.ok(growth.applying.handoff.version);
+  assert.equal(growth.packet.dossierVersion, growth.dossier.version);
+  assert.match(growth.jobs.draft.actionId, /^ap\.manual-[0-9a-f-]+\.[0-9a-f]{16}\.draft$/);
+  assert.match(growth.applying.attemptId, /^ap\.manual-[0-9a-f-]+\.[0-9a-f]{16}\.check$/);
+  assert.equal(fixture.service.get(SHEET, HARBOR).applying.audit.status, "verified");
+  const summary = fixture.autopilot.detail(runId).run;
+  assert.equal(summary.ready, 1);
+  assert.equal(summary.documentsReady, 1);
+  assert.equal(summary.drafted, 2);
+  const log = fixture.store.events(runId).map((/** @type {any} */ event) => event.message);
+  assert.ok(log.includes("Northwind Studio, Growth Analyst: documents and application ready for your approval."), log.join("\n"));
+  assert.ok(log.some((line) => /^Northwind Studio, Growth Analyst: documents ready\. The application form needs a sign-in/.test(line)), log.join("\n"));
+  assert.ok(log.some((line) => /^Will write documents for up to 5 roles \(PDF files with Test Chromium\)\.$/.test(line)), log.join("\n"));
+
+  /* Checked documents are done: the next run has nothing left to do and writes nothing again. */
+  const again = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET });
+  assert.equal(again.body.skipped, "nothing_to_do");
+  assert.equal(operations.draftCount(GROWTH), 1);
+  assert.equal(operations.draftCount(HARBOR), 1);
+});
+
+test("the documents cap is respected: later roles end researched", async (t) => {
+  const fixture = await setupRun(t, { probePdf: pdfOk });
+  fixture.store.saveSettings(normalizeSettings({ maxDrafts: 1 }));
+  sendRows(fixture, [row(GROWTH, { fitScore: 9 }), sameAsGrowth(HARBOR, { fitScore: 8 })], new Date());
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
+  await runToEnd(fixture, runId);
+  assert.deepEqual(outcomesOf(fixture, runId), { [GROWTH]: "ready", [HARBOR]: "researched" });
+  assert.equal(fixture.operations.draftCount(HARBOR), 0);
+  assert.equal(fixture.store.outcomes(runId).find((/** @type {any} */ entry) => entry.roleId === HARBOR).detail, "The documents limit for this run was reached.");
+});
+
+test("closing mid-draft and opening again finishes the run without a second draft", async (t) => {
+  const clock = manualClock(new Date(2026, 11, 11, 3, 0));
+  const operations = fakeOperations();
+  const draft = operations.draft;
+  let hold = true;
+  operations.draft = async (/** @type {any} */ args) => {
+    if (hold) {
+      operations.drafts.set(args.role.id, (operations.drafts.get(args.role.id) ?? 0) + 1);
+      return never();
+    }
+    return draft(args);
+  };
+  const fixture = await setupRun(t, { clock, operations, probePdf: pdfOk });
+  turnOn(fixture);
+  sendRows(fixture, [row(GROWTH)], clock());
+  const slotKey = nightKey(clock(), 2);
+  await fixture.autopilot.start({ trigger: "nightly", slotKey });
+  for (let index = 0; index < 400 && fixture.service.get(SHEET, GROWTH)?.jobs.draft?.status !== "running"; index += 1) {
+    await fixture.autopilot.tick();
+    await new Promise((done) => setTimeout(done, 10));
+  }
+  assert.equal(fixture.service.get(SHEET, GROWTH).jobs.draft.status, "running");
+  hold = false;
+  fixture.reopen();
+  const run = await runToEnd(fixture, slotKey);
+  assert.equal(run.state, "finished");
+  assert.equal(outcomesOf(fixture, slotKey)[GROWTH], "ready");
+  assert.equal(operations.count(GROWTH), 1, "research is not repeated");
+  assert.equal(operations.draftCount(GROWTH), 2, "the draft killed with the app is written once more, under the same action id");
+  assert.equal(fixture.service.get(SHEET, GROWTH).jobs.draft.actionId, `ap.${slotKey}.${fixture.service.get(SHEET, GROWTH).jobs.draft.actionId.split(".")[2]}.draft`);
+});
+
+test("a draft refused because the dossier changed is tried once more as .draft2", async (t) => {
+  const fixture = await setupRun(t, { probePdf: pdfOk });
+  sendRows(fixture, [row(GROWTH)], new Date());
+  const act = fixture.service.act;
+  /** @type {string[]} */
+  const ids = [];
+  fixture.service.act = async (/** @type {any} */ body) => {
+    ids.push(body.actionId);
+    if (body.actionId.endsWith(".draft")) throw Object.assign(new Error("Reload the current dossier before drafting."), { code: "workflow_dossier_changed", workflowError: true });
+    return act(body);
+  };
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
+  await runToEnd(fixture, runId);
+  assert.deepEqual(ids.map((id) => id.split(".").pop()), ["prepare", "draft", "draft2", "check"]);
+  assert.equal(outcomesOf(fixture, runId)[GROWTH], "ready");
+});
+
+test("defect W1-5: a prepared New role, moved to Researching, accepts approval of the handoff the run prepared", async (t) => {
+  const fixture = await setupRun(t, { probePdf: pdfOk });
+  sendRows(fixture, [row(GROWTH)], new Date());
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
+  await runToEnd(fixture, runId);
+  const prepared = fixture.service.get(SHEET, GROWTH);
+  assert.equal(prepared.stage, "New");
+  const handoff = prepared.applying.handoff;
+  assert.equal(handoff.status, "ready-for-review");
+  /* Approve refuses a New role: only the owner's move to Researching opens it. */
+  await assert.rejects(fixture.service.act({
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-too-early", type: "approval", input: { version: handoff.version, grants: handoff.requiredGrants },
+  }), { code: /workflow_|approval/ });
+  const moved = await fixture.service.act({
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-move-researching-1", type: "transition", from: "New", to: "Researching",
+    role: { title: "Growth Analyst", company: "Northwind Studio", url: GROWTH.slice(8), stage: "Researching" },
+  });
+  assert.equal(moved.role.stage, "Researching");
+  assert.equal(moved.role.jobs.research.actionId, prepared.jobs.research.actionId, "the move queued no new research");
+  assert.equal(moved.role.dossier.version, prepared.dossier.version, "the dossier the documents came from is kept");
+  assert.equal(moved.role.packet.version, prepared.packet.version);
+  assert.equal(moved.role.applying.handoff.version, handoff.version, "the handoff version survives the move");
+  const approved = await fixture.service.act({
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-0123456789abcdef", type: "approval",
+    input: { version: handoff.version, grants: handoff.requiredGrants },
+  });
+  assert.equal(approved.duplicate, false);
+  assert.equal(approved.role.applying.approval.version, handoff.version, "the approval carrying the earlier handoff version is accepted");
+  assert.equal(fixture.operations.count(GROWTH), 1, "approving did not read the posting again");
 });

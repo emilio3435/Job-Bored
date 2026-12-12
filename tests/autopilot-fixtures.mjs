@@ -40,11 +40,21 @@ export function fakeOperations() {
   const calls = new Map();
   /** @type {Map<string, (args: any) => Promise<any>>} */
   const researchFor = new Map();
+  /** @type {Map<string, (args: any) => Promise<any>>} */
+  const formFor = new Map();
+  /** @type {Map<string, number>} */
+  const drafts = new Map();
   const operations = {
     calls,
     researchFor,
+    formFor,
+    drafts,
+    /** The approved evidence version drafting would use now; null means no evidence files. @type {string|null} */
+    evidence: /** @type {string|null} */ ("test-evidence"),
     /** @param {string} roleId */
     count(roleId) { return calls.get(roleId) ?? 0; },
+    /** @param {string} roleId */
+    draftCount(roleId) { return drafts.get(roleId) ?? 0; },
     /** @param {any} args */
     research(args) {
       calls.set(args.role.id, (calls.get(args.role.id) ?? 0) + 1);
@@ -53,7 +63,8 @@ export function fakeOperations() {
       return buildRoleDossier({ ...args, fetchImpl: fetchWorkflowPreview });
     },
     /** @param {any} args */
-    async draft({ dossier, workDir, version, packetId }) {
+    async draft({ role, dossier, workDir, version, packetId }) {
+      drafts.set(role.id, (drafts.get(role.id) ?? 0) + 1);
       const files = [];
       await mkdir(workDir, { recursive: true });
       for (const kind of ["resume", "coverLetter"]) {
@@ -65,16 +76,16 @@ export function fakeOperations() {
           files.push({ id, name, kind, format, sha256: hashValue(bytes) });
         }
       }
-      return { id: packetId, version, evidenceVersion: "test-evidence", dossierVersion: dossier.version, files };
+      return { id: packetId, version, evidenceVersion: operations.evidence ?? "test-evidence", dossierVersion: dossier.version, files };
     },
     /** @param {any} args */
-    form: (args) => inspectWorkflowForm({ ...args, fetchImpl: fetchWorkflowPreview }),
+    form: (args) => formFor.get(args.role.id)?.(args) ?? inspectWorkflowForm({ ...args, fetchImpl: fetchWorkflowPreview }),
     /** @param {any} args */
     audit: async ({ packet, dossier, answers }) => ({
       status: "verified", packetVersion: packet.version, evidenceRevision: packet.evidenceVersion, dossierVersion: dossier.version,
       files: packet.files, answers, ownerWording: 0,
     }),
-    activeEvidenceVersion: async () => "test-evidence",
+    activeEvidenceVersion: async () => operations.evidence,
     composeHandoff: composeWorkflowHandoff,
     validateApproval: validateWorkflowApproval,
     validateReceipt: validateWorkflowReceipt,
@@ -86,16 +97,17 @@ export function fakeOperations() {
  * A real workflow service and a real autopilot store in a temp folder. `reopen` closes everything and opens it
  * again on the same folder, as an app restart would.
  * @param {import("node:test").TestContext} t
- * @param {{ operations?: ReturnType<typeof fakeOperations>, clock?: () => Date, tickMs?: number }} [options]
+ * @param {{ operations?: ReturnType<typeof fakeOperations>, clock?: () => Date, tickMs?: number, probePdf?: import("../server/autopilot.mjs").PdfProbe }} [options]
+ *   Without `probePdf` the run has no PDF check and writes no documents.
  */
-export async function setupRun(t, { operations = fakeOperations(), clock = () => new Date(), tickMs = 5000 } = {}) {
+export async function setupRun(t, { operations = fakeOperations(), clock = () => new Date(), tickMs = 5000, probePdf } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "jobbored-autopilot-test-"));
   /** @type {string[]} */
   const logs = [];
   const open = () => {
     const service = createWorkflowService({ directory, operations, clock: () => clock().toISOString() });
     const store = createAutopilotStore(directory);
-    const autopilot = createAutopilot({ service, store, clock, intervalMs: 0, tickMs, log: (line) => logs.push(line) });
+    const autopilot = createAutopilot({ service, store, clock, intervalMs: 0, tickMs, log: (line) => logs.push(line), probePdf });
     return { service, store, autopilot };
   };
   let current = open();
@@ -147,6 +159,9 @@ export async function waitFor(read, tries = 200) {
   }
   assert.fail("The expected state did not settle.");
 }
+
+/** A PDF check that found a browser, without launching one. @type {import("../server/autopilot.mjs").PdfProbe} */
+export const pdfOk = async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } });
 
 /** @returns {Promise<never>} */
 export const never = () => new Promise(() => {});

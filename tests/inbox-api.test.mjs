@@ -200,7 +200,9 @@ async function startInProcess(t, directory, env = {}) {
   app.use(express.json());
   const service = await registerWorkflowApi(app, {
     env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, ...env }, host: "127.0.0.1", port,
-    operations: /** @type {any} */ (fakeOperations()), autopilot: { intervalMs: 10, log: () => {} },
+    operations: /** @type {any} */ (fakeOperations()),
+    /* A stand-in PDF check: no browser is launched by this test. */
+    autopilot: { intervalMs: 10, log: () => {}, probePdf: async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } }) },
   });
   const server = app.listen(port, "127.0.0.1");
   await new Promise((done) => server.once("listening", done));
@@ -227,7 +229,7 @@ test("a skip survives a restart and 'restored' removes it; the inbox lists work 
   await call(`${api.base}/api/workflow/autopilot/candidates`, { method: "PUT", body: { sheetId: SHEET, rows: [row(GROWTH, { fitScore: 9 })] } });
   const started = await call(`${api.base}/api/workflow/autopilot/runs`, { method: "POST", body: { trigger: "manual", sheetId: SHEET } });
   await waitFor(() => api.service.autopilot.active() === null, 500);
-  assert.equal(api.service.autopilot.detail(started.body.run.id).roles[0].outcome, "researched");
+  assert.equal(api.service.autopilot.detail(started.body.run.id).roles[0].outcome, "ready", "the run drafted and checked it");
   const before = await call(`${api.base}/api/workflow/inbox?sheetId=${SHEET}`);
   assert.equal(before.body.contract, "job-bored-inbox.v1");
   assert.equal(before.body.items[0].state, "ready");
@@ -248,7 +250,11 @@ test("a skip survives a restart and 'restored' removes it; the inbox lists work 
   assert.equal((await call(`${api.base}/api/workflow/autopilot/runs?limit=3`)).body.runs.length, 1);
   const health = await call(`${api.base}/api/workflow/autopilot/health`);
   assert.equal(health.body.evidence, "ok");
-  assert.equal(health.body.pdfEngine, "unchecked");
+  assert.equal(health.body.pdfEngine, "unchecked", "the restarted API has not checked the PDF browser yet");
+  const probed = await call(`${api.base}/api/workflow/autopilot/health?probe=1`);
+  assert.equal(probed.body.pdfEngine, "ok");
+  assert.deepEqual(probed.body.pdfBrowser, { name: "Test Chromium", source: "playwright" });
+  assert.equal(health.body.drafting, true);
   assert.ok(health.body.candidatesAt);
 });
 

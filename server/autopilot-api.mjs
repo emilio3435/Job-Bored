@@ -5,6 +5,7 @@ import {
 } from "./autopilot-plan.mjs";
 import { createAutopilotStore } from "./autopilot-store.mjs";
 import { buildInboxItems } from "./inbox-model.mjs";
+import { probePdfBrowser } from "./materials-pdf.mjs";
 import { normalizeWorkflowScope } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
 
@@ -58,11 +59,14 @@ const text = (value, max) => typeof value === "string" ? value.trim().slice(0, m
  * Mount the inbox and the unattended run. Called by registerWorkflowApi once the workflow service exists,
  * so every route inherits its rule: loopback host and an explicit state folder.
  * @param {Pick<import("express").Application,"get"|"post"|"put">} app
- * @param {{ env: NodeJS.ProcessEnv, service: InboxService, directory: string, clock?: () => Date, intervalMs?: number, tickMs?: number, log?: (line: string) => void }} options
+ * @param {{ env: NodeJS.ProcessEnv, service: InboxService, directory: string, clock?: () => Date, intervalMs?: number, tickMs?: number, log?: (line: string) => void, probePdf?: import("./autopilot.mjs").PdfProbe }} options
  */
-export function registerAutopilotApi(app, { env, service, directory, clock = () => new Date(), intervalMs, tickMs, log }) {
+export function registerAutopilotApi(app, {
+  env, service, directory, clock = () => new Date(), intervalMs, tickMs, log,
+  probePdf = () => probePdfBrowser({ timeoutMs: 15_000 }),
+}) {
   const store = createAutopilotStore(directory);
-  const autopilot = createAutopilot({ service, store, clock, intervalMs, tickMs, log });
+  const autopilot = createAutopilot({ service, store, clock, intervalMs, tickMs, log, probePdf });
   const timerToken = text(env.JOBBORED_AUTOPILOT_TOKEN, 400);
 
   /** @param {(req:Request,res:Response)=>unknown} handler @returns {import("express").RequestHandler} */
@@ -138,7 +142,7 @@ export function registerAutopilotApi(app, { env, service, directory, clock = () 
     res.json({ stored: rows.length, receivedAt });
   }));
 
-  app.post(`${AUTOPILOT_PATH}/runs`, route((req, res) => {
+  app.post(`${AUTOPILOT_PATH}/runs`, route(async (req, res) => {
     /** @type {Record<string, any>} */
     const body = req.body && typeof req.body === "object" ? req.body : {};
     /* Only the Mac app's timer claims a night. A page always sends an Origin, so it can start a manual run
@@ -149,7 +153,7 @@ export function registerAutopilotApi(app, { env, service, directory, clock = () 
         throw workflowError("autopilot_nightly_refused", "Only the JobBored app starts the nightly run.", 403);
       }
     }
-    const answer = autopilot.start(body);
+    const answer = await autopilot.start(body);
     res.status(answer.status).json(answer.body);
   }));
 
@@ -171,15 +175,18 @@ export function registerAutopilotApi(app, { env, service, directory, clock = () 
     res.json({ settings });
   }));
 
-  app.get(`${AUTOPILOT_PATH}/health`, route(async (_req, res) => {
+  /* `?probe=1` launches and closes the PDF browser now (a second or two); without it the answer is the
+     last check, from a run or an earlier probe, so a plain health read never starts a browser. */
+  app.get(`${AUTOPILOT_PATH}/health`, route(async (req, res) => {
     const sheetId = store.latestSheetId();
     const evidence = await service.evidenceVersion(sheetId ?? "autopilot-health", "autopilot:health").catch(() => null);
+    const pdf = await autopilot.pdfEngine({ probe: req.query.probe === "1" });
     res.json({
       ok: true, contract: AUTOPILOT_CONTRACT, nightly: store.settings().nightly,
       evidence: evidence ? "ok" : "missing",
-      /* The PDF engine is probed when drafting is built (W1-SRV-B); this run writes no documents yet. */
-      pdfEngine: "unchecked",
-      drafting: false,
+      pdfEngine: pdf.state, pdfBrowser: pdf.browser, pdfCheckedAt: pdf.at,
+      ...(pdf.state === "unavailable" ? { pdfDetail: pdf.detail } : {}),
+      drafting: true,
       candidatesAt: sheetId ? store.candidatesAt(sheetId) : null,
     });
   }));

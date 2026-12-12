@@ -60,6 +60,8 @@ export type OperationArgs = {
   role: RoleSnapshot & { id: string; sheetId: string }; previous: Dossier | null; dossier: Dossier | null;
   packet: WorkflowPacket | null; answers: WorkflowAnswer[]; input: ActionInput;
   signal: AbortSignal; pinned: ApprovedPaths | null;
+  /** The action that queued this work; `ap.` ids come from the unattended run. */
+  actionId?: string;
 };
 export type HandoffArgs = Pick<OperationArgs, "role" | "dossier" | "packet" | "answers"> & { form: Form | null; audit: WorkflowAudit | null };
 export type ApprovalOps = {

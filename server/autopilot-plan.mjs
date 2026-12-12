@@ -17,11 +17,16 @@ import { workflowError } from "./workflow-store.mjs";
  *   fitThreshold: number, activeMinutes: number,
  * }} AutopilotSettings
  */
-/** @typedef {"researched"|"needs_you"|"left_alone"|"not_reached"|"failed"} Outcome */
+/** @typedef {"ready"|"documents_ready"|"researched"|"needs_you"|"left_alone"|"not_reached"|"failed"} Outcome */
+/** @typedef {"prepare"|"draft"|"draft2"|"check"} StepName */
 /**
- * @typedef {{ act: { type: "prepare", actionId: string } } |
+ * @typedef {{ act: { type: "prepare"|"draft"|"applying", actionId: string, step: StepName, input: Record<string, unknown> } } |
  *   { wait: true } |
  *   { outcome: Outcome, detail: string, retryable?: boolean }} Step
+ */
+/**
+ * Whether this run may write documents now, and why not when it may not.
+ * @typedef {{ allowed: boolean, left: number, reason: string }} Drafting
  */
 
 export const AUTOPILOT_CONTRACT = "job-bored-autopilot.v1";
@@ -35,6 +40,21 @@ export const MAX_IN_PROGRESS = 2;
 export const MAX_FAILED_RUNS = 2;
 /** The only workflow actions the unattended run may send. Approval, receipts and stage moves stay the owner's. */
 export const RUN_ACTION_TYPES = Object.freeze(["prepare", "draft", "applying"]);
+/**
+ * The run's one exit to the workflow passes here: anything but prepare, draft or applying (an approval, a
+ * receipt, a stage move, answers, a decision) is refused before it reaches the service.
+ * @param {unknown} type
+ */
+export function assertRunAction(type) {
+  if (typeof type !== "string" || !RUN_ACTION_TYPES.includes(type)) {
+    throw workflowError("autopilot_action_refused", `The unattended run may not send ${typeof type === "string" ? type : "that"}.`, 500);
+  }
+}
+/** What an unattended draft asks for: a job application in the approved Office style. */
+export const RUN_DRAFT_INPUT = Object.freeze({ audience: "job", style: "office-v3" });
+/** Safe default S-6 and 3.9: the sentences the log and the inbox show when drafting cannot start. */
+export const NO_EVIDENCE = "JobBored has no approved résumé facts to write from, so it wrote nothing.";
+export const NO_PDF = "JobBored could not create the PDF files. Details are in the log.";
 
 /** @type {AutopilotSettings} */
 export const DEFAULT_SETTINGS = Object.freeze({
@@ -132,7 +152,7 @@ export function roleKey(sheetId, roleId) {
   return createHash("sha256").update(`${sheetId}\0${roleId}`).digest("hex").slice(0, 16);
 }
 
-/** @param {string} runId @param {string} key @param {"prepare"|"draft"|"draft2"|"check"} step */
+/** @param {string} runId @param {string} key @param {StepName} step */
 export function runActionId(runId, key, step) {
   return `ap.${runId}.${key}.${step}`;
 }
@@ -180,9 +200,10 @@ function ownerJobActive(role) {
  *   skipped: Set<string>,
  *   failures: (roleId: string, url: string) => number,
  *   settings: AutopilotSettings,
- * }} input
+ *   drafting?: boolean,
+ * }} input `drafting`: this run can write documents, so a researched role still has work left
  */
-export function selectRoles({ candidates, roles, skipped, failures, settings }) {
+export function selectRoles({ candidates, roles, skipped, failures, settings, drafting = false }) {
   const counts = {
     considered: 0, jobBoard: 0, badLink: 0, noScore: 0, belowFit: 0, skippedByYou: 0, sentBack: 0,
     decided: 0, busy: 0, failedTwice: 0, needsYou: 0, alreadyDone: 0, otherStage: 0,
@@ -209,8 +230,10 @@ export function selectRoles({ candidates, roles, skipped, failures, settings }) 
     if (role?.dossier && role.dossier.status !== "ready" && !role.dossier.retryable && role.dossier.role?.url === row.url && !ACTIVE.has(role.jobs.research?.status ?? "")) {
       counts.needsYou += 1; continue;
     }
-    /* With drafting not built yet, a ready dossier is as far as the run can take a role. */
-    if (role?.dossier?.status === "ready" || role?.packet) { counts.alreadyDone += 1; continue; }
+    /* Done means checked documents for the current posting. Without drafting (no evidence, no PDF browser,
+       or a documents cap of 0) a ready dossier is as far as the run can go, so it is done too; choosing it
+       again would only fill the run with roles it cannot move. */
+    if (role && (checked(role) || (!drafting && (role.dossier?.status === "ready" || role.packet)))) { counts.alreadyDone += 1; continue; }
     eligible.push(row);
   }
   eligible.sort((a, b) => {
@@ -227,31 +250,93 @@ export function selectRoles({ candidates, roles, skipped, failures, settings }) 
   return { chosen: eligible.slice(0, settings.maxRoles), eligible: eligible.length, counts };
 }
 
+/** The role's packet was written from its current dossier. @param {StoredRole|null|undefined} role */
+export function currentPacket(role) {
+  return Boolean(role?.packet && role.dossier?.status === "ready" && role.packet.dossierVersion === role.dossier.version);
+}
+
+/** An Applying attempt that is not superseded. @param {StoredRole|null|undefined} role */
+const openApplying = (role) => Boolean(role?.applying && role.applying.status !== "superseded");
+
+/** Current documents whose checks finished: nothing is left for the run to do. @param {StoredRole} role */
+function checked(role) {
+  return currentPacket(role) && openApplying(role) && role.applying?.status !== "preparing" &&
+    ![role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE.has(job.status));
+}
+
 /**
  * The reconciler: look at one chosen role's saved state and say what to do next. A fixed action id per run,
  * role and step means a repeated tick, a restart or a second request re-sends the same id and the workflow
- * answers "duplicate".
+ * answers "duplicate". Steps: prepare (research), draft (or draft2 once, when the dossier changed under the
+ * first draft), check (the read-only form check and the fact check). Nothing else can leave the run.
  * @param {StoredRole|null} role
- * @param {{ runId: string, key: string, sent: boolean }} context `sent`: this run's prepare was already accepted
+ * @param {{ runId: string, key: string, sent: boolean, drafting?: Drafting }} context
+ *   `sent`: this run's prepare was already accepted; `drafting`: whether a new draft may start now
  * @returns {Step}
  */
-export function nextStep(role, { runId, key, sent }) {
+export function nextStep(role, { runId, key, sent, drafting = { allowed: false, left: 0, reason: "" } }) {
   const prepareId = runActionId(runId, key, "prepare");
+  const draftId = runActionId(runId, key, "draft");
+  const draft2Id = runActionId(runId, key, "draft2");
+  const checkId = runActionId(runId, key, "check");
   if (role && role.stage !== "New" && role.stage !== "Researching") {
     return { outcome: "left_alone", detail: "It left New and Researching, so it was left alone." };
   }
   if (ownerJobActive(role)) return { outcome: "left_alone", detail: "You are working on it, so it was left alone." };
-  if (role?.dossier?.status === "ready") return { outcome: "researched", detail: "" };
   const research = role?.jobs.research ?? null;
   if (research && ACTIVE.has(research.status)) return { wait: true };
   const ours = research?.actionId === prepareId;
-  if (!ours && !sent) return { act: { type: "prepare", actionId: prepareId } };
-  if (research?.status === "failed") {
-    return { outcome: "needs_you", detail: research.error || "JobBored could not read the posting.", retryable: true };
+  const ready = role?.dossier?.status === "ready";
+  /* A prepared New role is workable; a New role without the mark is not, even with a ready dossier. */
+  if (!sent && (ready ? role?.stage === "New" && !role.prepare : !ours)) {
+    return { act: { type: "prepare", actionId: prepareId, step: "prepare", input: { runId } } };
   }
-  if (research?.status === "superseded") return { outcome: "left_alone", detail: "Its research was replaced, so it was left alone." };
-  if (role?.dossier) {
-    return { outcome: "needs_you", detail: role.dossier.reason || "JobBored could not read the posting.", retryable: Boolean(role.dossier.retryable) };
+  if (!role || !ready) {
+    if (research?.status === "failed") {
+      return { outcome: "needs_you", detail: research.error || "JobBored could not read the posting.", retryable: true };
+    }
+    if (research?.status === "superseded") return { outcome: "left_alone", detail: "Its research was replaced, so it was left alone." };
+    if (role?.dossier) {
+      return { outcome: "needs_you", detail: role.dossier.reason || "JobBored could not read the posting.", retryable: Boolean(role.dossier.retryable) };
+    }
+    return { outcome: "needs_you", detail: "JobBored could not read the posting.", retryable: true };
   }
-  return { outcome: "needs_you", detail: "JobBored could not read the posting.", retryable: true };
+  const dossier = /** @type {NonNullable<StoredRole["dossier"]>} */ (role.dossier);
+  const draft = role.jobs.draft;
+  if (draft && ACTIVE.has(draft.status)) return { wait: true };
+  if (!currentPacket(role)) {
+    const ourDraft = draft && (draft.actionId === draftId || draft.actionId === draft2Id) ? draft : null;
+    if (ourDraft && (ourDraft.status === "failed" || ourDraft.status === "blocked")) {
+      return { outcome: "needs_you", detail: ourDraft.error || "JobBored could not write the documents.", retryable: true };
+    }
+    if (ourDraft?.actionId === draft2Id) {
+      return { outcome: "needs_you", detail: "The posting changed while the documents were being written. Open the role to write them again.", retryable: true };
+    }
+    if (!drafting.allowed || drafting.left <= 0) {
+      return { outcome: "researched", detail: drafting.allowed ? "The documents limit for this run was reached." : drafting.reason };
+    }
+    /* The first draft lost to a newer dossier: one more try against the current one, under its own id. */
+    const step = ourDraft ? "draft2" : "draft";
+    return {
+      act: {
+        type: "draft", actionId: step === "draft2" ? draft2Id : draftId, step,
+        input: { ...RUN_DRAFT_INPUT, dossierVersion: String(dossier.version ?? "") },
+      },
+    };
+  }
+  if (!openApplying(role)) {
+    const checkedBefore = role.applying?.attemptId === checkId;
+    if (checkedBefore) return { outcome: "needs_you", detail: "The application checks were stopped. Open the role to check it again." };
+    return { act: { type: "applying", actionId: checkId, step: "check", input: {} } };
+  }
+  const applying = /** @type {NonNullable<StoredRole["applying"]>} */ (role.applying);
+  if (applying.status === "preparing" || [role.jobs.form, role.jobs.audit].some((job) => job && ACTIVE.has(job.status))) return { wait: true };
+  if (applying.handoff?.status === "ready-for-review") return { outcome: "ready", detail: "" };
+  if (applying.audit?.status === "verified" && applying.form?.status !== "verified") {
+    return { outcome: "documents_ready", detail: applying.form?.detail || "JobBored could not read the application form, so check its questions yourself." };
+  }
+  if (applying.audit && applying.audit.status !== "verified") {
+    return { outcome: "needs_you", detail: "The fact check found wording it could not back up." };
+  }
+  return { outcome: "needs_you", detail: applying.handoff?.detail || role.jobs.form?.error || "The application needs your review." };
 }
