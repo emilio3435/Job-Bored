@@ -29,11 +29,13 @@
     <meta name="twitter:image" content="https://jobbored.elioai.app/assets/brand/og-image.png" />
     <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
          the first stylesheet paints, so Night shift never flashes Paper.
+         Nothing stored follows the system (STEP B).
          Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
     <script>
       (function () {
         try {
           var t = localStorage.getItem("jb-theme");
+          if (t !== "paper" && t !== "night") t = "system";
           var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
           if (dark) document.documentElement.setAttribute("data-theme", "night");
         } catch (e) { /* storage blocked: Paper */ }

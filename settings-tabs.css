@@ -949,3 +949,45 @@
     display: none;
   }
 }
+
+/* STEP B: the Install row, inside the Appearance group. Shown only while
+   the browser offers installation (settings-jb-v2-tab.js). A nested row:
+   a hairline above it, no edge or shadow of its own; the kit button
+   (.jb-btn) carries the group's one solid shadow. */
+#settingsModal .settings-install-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--jb-space-3);
+  margin-top: var(--jb-space-3);
+  padding-top: var(--jb-space-3);
+  border-top: 1px solid var(--jb-line);
+}
+
+#settingsModal .settings-install-row__copy {
+  min-width: 0;
+}
+
+#settingsModal .settings-install-row__label {
+  margin: 0;
+  color: var(--jb-ink);
+  font-size: var(--jb-type-small);
+  font-weight: 600;
+}
+
+#settingsModal .settings-install-row__hint {
+  margin: 2px 0 0;
+  color: var(--jb-ink-2);
+  font-size: var(--jb-type-small);
+}
+
+#settingsModal .settings-install-row__btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  #settingsModal .settings-install-row {
+    flex-wrap: wrap;
+  }
+}

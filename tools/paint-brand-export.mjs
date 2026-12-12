@@ -27,7 +27,9 @@ const JOBS = [
   ["assets/brand/favicon.svg", "assets/brand/favicon-32.png", 32, 32],
   ["assets/brand/favicon-16.svg", "assets/brand/favicon-16.png", 16, 16],
   ["assets/brand/app-tile.svg", "assets/brand/apple-touch-icon.png", 180, 180],
+  ["assets/brand/app-tile.svg", "assets/brand/icon-192.png", 192, 192],
   ["assets/brand/app-tile.svg", "assets/brand/icon-512.png", 512, 512],
+  ["assets/brand/app-tile-maskable.svg", "assets/brand/icon-maskable-512.png", 512, 512],
   ["assets/brand/og-image.svg", "assets/brand/og-image.png", 1200, 630],
 ];
 
