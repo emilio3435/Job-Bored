@@ -7,7 +7,7 @@ This program builds the caller (slice W1-S6: `desktop/autopilot-timer.mjs` and t
 ## Sequence for one night
 
 1. The Mac app's timer fires at 02:00 local on Monday to Friday, if the owner turned nightly work on. It never wakes the Mac; after sleep it catches up once.
-2. Timer → worker: `POST /runs` (below). It then polls `GET /runs/:id` every 30 s, for at most 40 minutes.
+2. Timer → worker: `POST /runs` (below), carrying a short-lived Google access token the app's main process mints from the owner's kept sign-in (see "Google access"). It then polls `GET /runs/:id` every 30 s, for at most 40 minutes.
 3. When the search is `done` (or `failed`, or the wait ran out), timer → API: `POST /api/workflow/autopilot/runs` (the existing prepare run: research and documents for roles in the Sheet that qualify, new ones included). A failed search never blocks the prepare run; the run log says what happened.
 4. Morning: the inbox shows what is ready. The run log names the search result in plain words.
 
@@ -25,21 +25,23 @@ Request body:
 - **Idempotent per `sheetId` + `night`:** a second POST for the same pair returns the first run, with `"reused": true`. It never starts a second search.
 - `maxLeads` is a ceiling; the worker's own daily cap still applies, whichever is lower.
 
-Response `200`:
+Response `200` (`state` is usually `running` straight away):
 
 ```json
-{ "runId": "<id>", "state": "queued", "reused": false }
+{ "runId": "<id>", "state": "running", "reused": false }
 ```
 
 Refusals, each with `{ "error": "<plain sentence>", "code": "<code>" }`:
-`401 token_required` (missing or wrong token), `403 origin_not_allowed` (request carries an Origin), `409 google_access_missing`
-(the worker cannot write the Sheet: no run is created), `409 busy` (a manual run is in progress; include its `runId`), `422 invalid_request`.
+`401 token_required` (missing or wrong app token), `403 origin_not_allowed` (request carries an Origin), `403 loopback_only`
+(the worker runs hosted, the Host is a tunnel host, or forwarding headers are present), `409 google_access_missing`
+(the request carries no Google access token: no run is created), `409 busy` (a manual run is in progress; include its `runId`;
+a re-POST for the same night during its own run returns `reused: true`, not busy), `422 invalid_request`.
 
 ### `GET /runs/:id`
 
 ```json
 {
-  "runId": "<id>", "trigger": "nightly", "night": "2026-12-14",
+  "runId": "<id>", "trigger": "scheduled", "kind": "nightly", "night": "2026-12-14",
   "state": "queued | running | done | failed",
   "found": 0, "written": 0,
   "startedAt": "<ISO or null>", "finishedAt": "<ISO or null>",
@@ -47,11 +49,26 @@ Refusals, each with `{ "error": "<plain sentence>", "code": "<code>" }`:
 }
 ```
 
-`found` = roles the search surfaced; `written` = new Pipeline rows. `message` is required on `failed`.
+`trigger` stays within run-status.v1 (`"manual" | "scheduled"`): a nightly run is `"scheduled"` and adds `kind: "nightly"` and `night`.
+The caller matches on `runId` (or `kind` + `night`), never on `trigger`.
+`found` = qualified candidates; `written` = rows appended to Pipeline. `message` is required on `failed`
+(for an expired or rejected Google token: "Google sign-in expired. Open JobBored and sign in again.").
 
-### `GET /health` (addition)
+## Google access
 
-Add `"googleAccess": "ok" | "missing" | "expired"`. The app's turn-on card reads it and says plainly when the nightly search cannot write to the Sheet.
+The worker holds **no** Google credential of its own on a Mac install, and this contract keeps it that way.
+
+- The Mac app's main process keeps the owner's sign-in (decision D-4: encrypted on disk with a key in the login keychain).
+  The refresh token never leaves the main process.
+- For each nightly `POST /runs` the timer asks the sign-in store for a fresh **access token** (about one hour of life) and
+  sends it the same way the dashboard sends its token on a manual run today: **same header or body field, same format**,
+  so the worker's Sheet code path is unchanged. (Discovery session: name that field in your reply; this file is updated to match.)
+- The worker uses the token for that run only, keeps it in memory only, and never logs it or writes it to a run record.
+- No token in the request → `409 google_access_missing`, no run. Google rejects the token mid-run → the run ends `failed`
+  with the sign-in message above; rows already written stay.
+- `/health` needs **no** `googleAccess` field: the worker cannot know. The app's turn-on card reads sign-in state from the
+  app itself and says plainly when nightly search cannot run because nobody is signed in.
+- A search that outlives its token fails honestly; this contract adds no token refresh call.
 
 ## Who may call
 
@@ -61,12 +78,15 @@ Add `"googleAccess": "ok" | "missing" | "expired"`. The app's turn-on card reads
 
 ## Rules both sides keep
 
-- The worker writes the Sheet with its own Google access. This program's unattended code never holds a Sheet write token.
+- The worker writes the Sheet with the per-run access token above. The unattended prepare run (the API's research and
+  drafting) still never holds a Sheet token and never writes the Sheet.
+- The night uses the worker's saved per-Sheet search settings (`worker-config.json`), not the dashboard's live profile.
+- `maxLeads` maps to the per-run cap, whichever is lower; there is no per-day counter, so a manual run the same day has its own cap.
 - No paid model call is added by the nightly trigger beyond what a manual "Find jobs" run already makes; if a run's cost differs, the worker says so in `message`.
 - The search never contacts an employer beyond reading public postings.
 - New rows carry what manual runs write today (fit score, link, title, company, the optional Summary in column AD). The prepare run reads them like any other row.
 
 ## Tests each side owes
 
-- Worker: same `sheetId` + `night` twice returns one run; a POST with an Origin is refused; a POST without the token is refused; `google_access_missing` creates no run; a failed search reports `failed` with a message.
-- Caller: weekday filter (no run on Saturday or Sunday mornings); one search per night across sleep and relaunch; a failed or slow search still leads to the prepare run; the token header is sent; nothing is posted when the worker is not this build's own (`snapshot().worker.own`).
+- Worker: same `sheetId` + `night` twice returns one run (also across a worker restart); a POST with an Origin is refused; a POST without the app token is refused; a POST without a Google token gets `google_access_missing` and creates no run; a rejected Google token ends the run `failed` with the sign-in message; the Google token appears in no log line and no run record.
+- Caller: weekday filter (no run on Saturday or Sunday mornings); one search per night across sleep and relaunch; a failed or slow search still leads to the prepare run; the app token header is sent; the Google access token is minted in the main process, sent once, and never logged; with nobody signed in no search is posted and the run log says so; nothing is posted when the worker is not this build's own (`snapshot().worker.own`).
