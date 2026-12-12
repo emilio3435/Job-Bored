@@ -213,7 +213,10 @@ function fullPipeline() {
     ...extra,
   });
   return [
-    row("Senior Product Designer", "Lumen Labs", "New", { location: "Remote (US)", salary: "$170–210k", tags: "Design, Systems, Figma" }),
+    row("Senior Product Designer", "Lumen Labs", "New", {
+      location: "Remote (US)", salary: "$170–210k", tags: "Design, Systems, Figma",
+      summary: "Shape the <b>design system</b> behind Lumen's scheduling tools, from research to shipped components.",
+    }),
     row("Staff Frontend Engineer", "Kestrel", "Researching", { location: "Remote", salary: "$190–240k" }),
     row("Product Engineer", "Juniper Bank", "Applied", { location: "Brooklyn", salary: "$160–200k", appliedDate: "2026-09-19" }),
     row("Frontend Engineer", "Tidewater", "Phone Screen", { location: "Boston, hybrid", salary: "" }),
@@ -292,7 +295,7 @@ test("should keep the hover tools clear of a card's title and facts (pipeline-ca
       const visible = (n) => { const r = n.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(n).visibility !== "hidden"; };
       const pick = (sel) => [...el.querySelectorAll(sel)].filter(visible).map((n) => ({ sel, ...rect(n) }));
       return {
-        content: pick(".pipe-sticker__role, .pipe-sticker__meta, .pipe-sticker__detail > span, .jb-applied-age"),
+        content: pick(".pipe-sticker__role, .pipe-sticker__meta, .pipe-sticker__summary, .pipe-sticker__why, .pipe-sticker__detail > span, .pipe-sticker__triage .jb-btn, .jb-applied-age"),
         tools: pick('.pipe-sticker__edit, .pipe-sticker__favorite, [data-action="move-to-stage"]'),
       };
     });
@@ -305,4 +308,25 @@ test("should keep the hover tools clear of a card's title and facts (pipeline-ca
       }
     }
   }
+});
+
+test("should show a Discovered card's summary as text, why it matched, and Keep / Skip in a 220 px column", async ({ page }) => {
+  await bootBoard(page, { width: 1440, height: 900, rows: fullPipeline() });
+  const card = page.locator(`${REGION} .pipe-sticker[data-stage="new"]`).first();
+  await card.scrollIntoViewIfNeeded();
+  const summary = card.locator(".pipe-sticker__summary");
+  await expect(summary).toHaveText("Shape the <b>design system</b> behind Lumen's scheduling tools, from research to shipped components.");
+  await expect(summary.locator("b")).toHaveCount(0);
+  const lines = await summary.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
+  expect(lines, "the summary clamps at two lines").toBeLessThanOrEqual(2);
+  await expect(card.locator(".pipe-sticker__why")).toHaveText(/Why it matched: Fit 8 · matches Design, Systems/);
+  const keep = card.getByRole("button", { name: /^Keep: Senior Product Designer at Lumen Labs$/ });
+  const skip = card.getByRole("button", { name: /^Skip: Senior Product Designer at Lumen Labs$/ });
+  await expect(keep).toBeVisible();
+  await expect(skip).toBeVisible();
+  await expect(keep).toHaveAttribute("aria-keyshortcuts", "K");
+  await expect(skip).toHaveAttribute("aria-keyshortcuts", "X");
+  const [k, x] = [await keep.boundingBox(), await skip.boundingBox()];
+  expect(Math.abs(k.y - x.y), "Keep and Skip stay on one line in a 220 px column").toBeLessThanOrEqual(1);
+  await expect(page.locator(`${REGION} .pipe-sticker[data-stage="researching"] .pipe-sticker__triage`)).toHaveCount(0);
 });

@@ -1193,6 +1193,10 @@
     var isNew = stageKey === "new";
     var chips = isNew ? cardChips(job, 2) : null;
     if (isNew) hasMeta = chips.shown.length > 0;
+    /* Discovered triage aids: the posting's summary (column AD), a short
+       "why it matched", and Keep / Skip. All text is escaped. */
+    var summary = isNew ? cardSummary(job) : "";
+    var whyLine = isNew ? cardWhyLine(job) : "";
     var materials = materialsBadgeData(card, job);
 
     /* AX-13 / TR-23: the article is no longer a role=button wrapping eleven
@@ -1249,6 +1253,12 @@
       metaLine
         ? '<p class="pipe-sticker__meta">' + escapeHtml(metaLine) + '</p>'
         : '',
+      summary
+        ? '<p class="pipe-sticker__summary">' + escapeHtml(summary) + '</p>'
+        : '',
+      whyLine
+        ? '<p class="pipe-sticker__why"><span class="jb-a11y-visually-hidden">Why it matched: </span>' + escapeHtml(whyLine) + '</p>'
+        : '',
       hasMeta && isNew
         ? '<div class="pipe-sticker__detail">' + chipsHtml(chips) + '</div>'
         : hasMeta
@@ -1263,6 +1273,7 @@
         (note ? '<span class="pipe-sticker__note">' + escapeHtml(note) + '</span>' : '') +
         appliedAgeHtml +
         '</footer>' : '',
+      isNew ? triageHtml(cardKey, who) : '',
     ].join("");
     var recruiter = {
       jobKey: card.jobKey,
@@ -1409,9 +1420,77 @@
         : '');
   }
 
+  /** The posting's one-line summary (Sheet column AD, read by header only),
+   *  as plain text. Empty when the row has none. */
+  function cardSummary(job) {
+    return job && job.summary ? String(job.summary).replace(/\s+/g, " ").trim() : "";
+  }
+
+  var WHY_MAX = 70;
+  var WHY_MODE_WORD = { remote: "remote", hybrid: "hybrid", onsite: "on-site" };
+
+  /** Matched terms the row already holds: the scorer's "Matches: a · b."
+   *  in Fit Assessment (K) first, else the row's Tags (J). */
+  function whyTerms(job) {
+    var fit = job && job.fitAssessment ? String(job.fitAssessment) : "";
+    var m = /\bMatches:\s*([^\n]+?)(?:\.\s|\.$|$)/i.exec(fit);
+    var raw = m ? m[1].split(/\s+·\s+|;|\|/) : (job && job.tags ? String(job.tags).split(/[,;|]/) : []);
+    var seen = new Set();
+    return raw.map(function (t) { return String(t).replace(/\s+/g, " ").trim(); })
+      .filter(function (t) {
+        var k = t.toLowerCase();
+        if (!t || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+  }
+
+  /** "Fit 8 · matches React, TypeScript · remote": why a Discovered role is
+   *  here, from data already on the row (no model call). "" when the row
+   *  names nothing it matched — the fit ring already shows a bare score. */
+  function cardWhyLine(job) {
+    var terms = whyTerms(job);
+    if (!terms.length) return "";
+    var score = job && job.fitScore != null && job.fitScore !== "" ? Number(job.fitScore) : NaN;
+    var fitPart = Number.isFinite(score) ? "Fit " + score : "";
+    var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
+    var modePart = Object.prototype.hasOwnProperty.call(WHY_MODE_WORD, mode) ? WHY_MODE_WORD[mode] : "";
+    var compose = function (n, withMode) {
+      return [fitPart, "matches " + terms.slice(0, n).join(", "), withMode ? modePart : ""]
+        .filter(Boolean).join(" · ");
+    };
+    for (var n = Math.min(3, terms.length); n >= 1; n--) {
+      if (modePart && compose(n, true).length <= WHY_MAX) return compose(n, true);
+      if (compose(n, false).length <= WHY_MAX) return compose(n, false);
+    }
+    var line = compose(1, false);
+    var cut = Array.from(line).slice(0, WHY_MAX - 1).join("").replace(/[\s,·]+$/, "");
+    return cut + "…";
+  }
+
+  /* One-tap triage on a Discovered card: Keep moves the role to the next
+     stage the board uses (Researching); Skip to Passed, the stage "Let it
+     go" and the stage menu already write. Both go through emitBoardMove, the
+     same adapter the stage menu and a drag use, so the adapter's own toast
+     carries Undo and jb:write:succeeded fires exactly as for any move. */
+  var TRIAGE_TO = { keep: "researching", skip: "passed" };
+
+  function triageHtml(cardKey, who) {
+    return '<div class="pipe-sticker__triage" role="group" aria-label="' + escapeHtml("Triage: " + who) + '">' +
+      '<button type="button" class="jb-btn jb-btn--secondary jb-btn--sm" data-card-action="triage-keep"' +
+      ' data-key="' + escapeHtml(cardKey) + '" aria-keyshortcuts="K"' +
+      ' aria-label="' + escapeHtml("Keep: " + who) + '" title="Keep (K): move to Researching">Keep</button>' +
+      '<button type="button" class="jb-btn jb-btn--ghost jb-btn--sm" data-card-action="triage-skip"' +
+      ' data-key="' + escapeHtml(cardKey) + '" aria-keyshortcuts="X"' +
+      ' aria-label="' + escapeHtml("Skip: " + who) + '" title="Skip (X): move to Passed">Skip</button>' +
+      '</div>';
+  }
+
   root.JobBoredPipeline = root.JobBoredPipeline || {};
   root.JobBoredPipeline.cardMetaLine = cardMetaLine;
   root.JobBoredPipeline.cardChips = cardChips;
+  root.JobBoredPipeline.cardSummary = cardSummary;
+  root.JobBoredPipeline.cardWhyLine = cardWhyLine;
 
   /* PAINT P: an empty column is a small .jb-empty — a sleepy bean over its
      one-line next step. Same <p class="pipe-col__empty"> contract. */
@@ -1850,6 +1929,7 @@
         cssEscape(key) + '"] [data-action="move-to-stage"]');
       if (replacement?.focus) replacement.focus({ preventScroll: true });
     }
+    restoreTriageFocus(region);
   }
 
   function applyView(region, state) {
@@ -2199,6 +2279,15 @@
         return;
       }
       if (e.target.closest(".pipe-sticker__chip-pop")) return;
+      var triageBtn = e.target.closest('[data-card-action="triage-keep"], [data-card-action="triage-skip"]');
+      if (triageBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (triageBtn.disabled) return;
+        triageCard(region, triageBtn.closest(".pipe-sticker"),
+          triageBtn.getAttribute("data-card-action") === "triage-keep" ? "keep" : "skip");
+        return;
+      }
       var draftBtn = e.target.closest('[data-card-action="start-draft"]');
       if (draftBtn) {
         e.preventDefault();
@@ -2324,6 +2413,22 @@
       if (key != null && key !== "") openRoleAndScroll(String(key), stageKey);
     }, on);
 
+    // Keyboard triage: with focus on a Discovered card, K keeps and X skips.
+    // Unmodified letters only, never while typing, and never inside the open
+    // stage menu or the "+N" list, which own their keys.
+    region.addEventListener("keydown", function (e) {
+      if (e.defaultPrevented || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      var letter = String(e.key || "").toLowerCase();
+      var action = letter === "k" ? "keep" : letter === "x" ? "skip" : "";
+      if (!action || isTypingTarget(e.target)) return;
+      var sticker = e.target.closest && e.target.closest('.pipe-sticker[data-stage="new"][data-stable-key]');
+      if (!sticker) return;
+      if (e.target.closest(".jb-a11y-stage-menu__list, .pipe-sticker__chip-pop, [role='menu'], [role='listbox']")) return;
+      if (sticker.querySelector('[data-action="move-to-stage"][aria-expanded="true"]')) return;
+      e.preventDefault();
+      triageCard(region, sticker, action);
+    }, on);
+
     // Drag and drop via pointer events.
     bindPointerDrag(region, state);
 
@@ -2388,6 +2493,78 @@
         },
       });
     }, on);
+  }
+
+  /** Keep or Skip a Discovered card through the board's one move path.
+   *  Like the stage menu there is no optimistic shuffle: the card dims while
+   *  the write runs and settles when jb:write:succeeded re-renders the board.
+   *  Focus goes to the next Discovered card so a run of triage stays on the
+   *  keyboard. */
+  function triageCard(region, sticker, action) {
+    var toStage = TRIAGE_TO[action];
+    if (!toStage || !sticker || sticker.getAttribute("data-stage") !== "new") return null;
+    if (sticker.getAttribute("data-triage-pending") === "true") return null;
+    var key = liveKeyForCard(sticker.getAttribute("data-stable-key"), sticker.__pipeJobRef);
+    if (key == null || key === "") return null;
+    var siblings = sticker.parentNode
+      ? Array.prototype.filter.call(sticker.parentNode.children, function (n) {
+          return n.matches && n.matches(".pipe-sticker[data-stable-key]");
+        })
+      : [];
+    var at = siblings.indexOf(sticker);
+    var next = siblings[at + 1] || siblings[at - 1] || null;
+    var hadFocus = sticker.contains(document.activeElement);
+    region.__pipeTriageFocus = hadFocus && next ? next.getAttribute("data-stable-key") : null;
+    var buttons = sticker.querySelectorAll('[data-card-action="triage-keep"], [data-card-action="triage-skip"]');
+    sticker.setAttribute("data-triage-pending", "true");
+    buttons.forEach(function (b) { b.disabled = true; });
+    var onBoard = function () { return document.contains(sticker); };
+    var settle = function () {
+      if (!onBoard()) return;
+      sticker.removeAttribute("data-triage-pending");
+      buttons.forEach(function (b) { b.disabled = false; });
+    };
+    return Promise.resolve(
+      emitBoardMove({ jobKey: String(key), jobRef: sticker.__pipeJobRef, fromStage: "new", toStage: toStage })
+    ).then(function (result) {
+      // A planned write that landed re-renders the card into its new stage.
+      // A hand-off (another writer owns it) or a refusal leaves it here, live.
+      var landed = !!(result && result.ok && !result.fellBack && !result.mocked);
+      if (!landed) settle();
+      if (result && result.ok === false) {
+        region.__pipeTriageFocus = null;
+        if (hadFocus && onBoard()) {
+          var again = sticker.querySelector('[data-card-action="triage-' + action + '"]');
+          if (again && typeof again.focus === "function") again.focus();
+        }
+      }
+      return result;
+    }, function () {
+      region.__pipeTriageFocus = null;
+      settle();
+      return { ok: false };
+    });
+  }
+
+  /** After a render that removed the triaged card, focus the next one. */
+  function restoreTriageFocus(region) {
+    var key = region.__pipeTriageFocus;
+    if (!key) return;
+    // Still settling: the triaged card is on the board, holding focus.
+    if (region.querySelector('.pipe-sticker[data-triage-pending="true"]')) return;
+    region.__pipeTriageFocus = null;
+    // Only take focus back from nowhere; never from where the person moved it.
+    var active = document.activeElement;
+    if (active && active !== document.body) return;
+    var target = region.querySelector('.pipe-sticker[data-stage="new"][data-stable-key="' + cssEscape(key) + '"] [data-card-action="open"]');
+    if (target && typeof target.focus === "function") target.focus();
+  }
+
+  function isTypingTarget(t) {
+    if (!t) return false;
+    if (t.isContentEditable) return true;
+    var tag = String(t.tagName || "").toUpperCase();
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
   }
 
   function matchesMove(move, result) {

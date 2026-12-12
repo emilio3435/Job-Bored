@@ -1886,6 +1886,95 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker__chip-more:focus-visible {
   }
 }
 
+/* Discovered triage aids: the posting's one-line summary (column AD), a
+   short "why it matched", and Keep / Skip. The summary reads in ink and
+   clamps at two lines (it opens in full on the selected card); the why line
+   is a quieter single line. No new colours: kit buttons and ink tokens. */
+body.jb-v2 [data-region="pipeline"] .pipe-sticker__summary {
+  margin: 6px 0 0;
+  font: 400 var(--jb-type-small)/1.4 var(--jb-font-body);
+  color: var(--jb-ink);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-selected="true"] .pipe-sticker__summary {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker__why {
+  margin: 4px 0 0;
+  font: 400 var(--jb-text-xs)/1.35 var(--jb-font-body);
+  color: var(--jb-ink-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker__triage {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block-start: 10px;
+}
+
+body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-triage-pending="true"] {
+  opacity: 0.6;
+}
+
+@media (pointer: coarse) {
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker__triage .jb-btn {
+    min-height: var(--jb-touch-min, 44px);
+    min-width: var(--jb-touch-min, 44px);
+  }
+}
+
+/* On a fine pointer the resting card keeps a strip at its foot for the
+   hover tools (edit, favorite, Move). A Discovered card puts Keep / Skip on
+   that same line, left of the tools, instead of adding a row. An empty
+   spacer as wide as the tools ends the row; on a narrow column it wraps to
+   a line of its own, so Keep and Skip stay together and the tools never
+   sit on top of them. */
+@media (pointer: fine) {
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"]:not([data-selected="true"]) {
+    padding-block-end: 8px;
+  }
+
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"]:not([data-selected="true"]) .pipe-sticker__triage::after {
+    content: "";
+    flex: 0 0 120px;
+    height: 28px;
+    margin-inline-start: auto;
+  }
+
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"]:not([data-selected="true"]) .pipe-sticker__triage .jb-btn {
+    --jb-btn-h: 28px;
+  }
+
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker[data-stage="new"]:not([data-selected="true"]) {
+    padding-block-end: 8px;
+  }
+
+  body.jb-v2 [data-region="pipeline"][data-view="list"] .pipe-sticker[data-stage="new"]:not([data-selected="true"]) .pipe-sticker__triage::after {
+    flex-basis: calc(2 * (var(--pipe-tool-size) + var(--pipe-tool-gap)) + 64px);
+    height: var(--pipe-tool-size);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker__triage .jb-btn {
+    transition: none;
+  }
+}
+
 /* #181 follow-up 1: the "+N" opens a small floating list of what it hid. */
 body.jb-v2 [data-region="pipeline"] .pipe-sticker__chip-pop {
   position: absolute;
