@@ -11,7 +11,8 @@
  * process, and an answer is useless for any other challenge.
  *
  * desktop/launch-proof.mjs computes the same value on the app's side; the
- * two are kept equal by tests/w3-launch-proof.test.mjs.
+ * two are kept equal by tests/w3-launch-proof.test.mjs. It lives in server/
+ * so the server-only image (server/ copied alone) still boots.
  */
 
 import { createHmac } from "node:crypto";

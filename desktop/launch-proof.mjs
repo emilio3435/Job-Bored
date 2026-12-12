@@ -1,8 +1,8 @@
 /**
  * The app's side of the launch proof (Sol autopilot-w3-train-B1, B7):
  * a fresh challenge per probe and a constant-time check of the answer.
- * The servers compute the answer in scripts/lib/launch-proof.mjs; this copy
- * lives in the app bundle, which does not ship scripts/, and a test keeps
+ * The servers compute the answer in server/launch-proof.mjs; this copy
+ * lives in the app bundle, which does not ship server/, and a test keeps
  * the two equal.
  */
 

@@ -102,7 +102,7 @@ import { leadsChatHandler } from "./leads-chat.mjs";
 import { createRouteLimiter, limitFromEnv } from "./route-limits.mjs";
 import { atsFailureResponse } from "./ats-route-errors.mjs";
 import { deepHealth } from "./health-deep.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../scripts/lib/launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./launch-proof.mjs";
 
 const PORT = Number(process.env.PORT) || 3847;
 /** 127.0.0.1 for local dev; set LISTEN_HOST=0.0.0.0 on Render/Fly/Docker so the service accepts external traffic. */

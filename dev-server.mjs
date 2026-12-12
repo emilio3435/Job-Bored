@@ -60,7 +60,7 @@ import {
 } from "./scripts/lib/browser-csp-policy.mjs";
 import { checkLoopbackRequestHost } from "./server/security-boundaries.mjs";
 import { handlePendingHandoffRoute } from "./scripts/lib/desktop-handoff-pending.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./scripts/lib/launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./server/launch-proof.mjs";
 import {
   buildDashboardRelayTokenResponse,
   readRelayCredential,

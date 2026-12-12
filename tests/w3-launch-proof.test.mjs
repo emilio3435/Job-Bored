@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveDevServerEnv, resolveScraperEnv } from "../scripts/lib/runtime-env.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../scripts/lib/launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../server/launch-proof.mjs";
 import {
   LAUNCH_CHALLENGE_HEADER as APP_HEADER,
   expectedLaunchProof,

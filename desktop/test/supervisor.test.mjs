@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
 import { createSupervisor, decideSupervisorExit, parseLsofFields } from "../supervisor.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../../scripts/lib/launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../../server/launch-proof.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HOME = "/Users/tester";
@@ -31,7 +31,7 @@ const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "-
  * `build` is the fingerprint the server echoes (none: an older or source
  * JobBored); `workflow` is the API's dossier service; `secret` is the
  * launch secret it holds and proves on a challenge, as the real servers do
- * (scripts/lib/launch-proof.mjs): the dashboard's launch key, the API's
+ * (server/launch-proof.mjs): the dashboard's launch key, the API's
  * timer token.
  * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string }} Listener
  */
