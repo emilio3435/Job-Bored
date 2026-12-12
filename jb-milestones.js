@@ -60,10 +60,17 @@
     try { root.localStorage.removeItem(key); } catch (_) { /* storage blocked */ }
   }
 
-  /** Signed in: app-bootstrap.js mirrors the shown dashboard onto body.jb-authed. */
+  /** Signed in: the dashboard is shown (app-bootstrap.js mirrors it onto
+   *  body.jb-authed) and a live session holds a token. Both, because after a
+   *  sign-out with no OAuth client the demo board can show the dashboard
+   *  again in the same task. */
   function authed() {
     var b = doc && doc.body;
-    return !!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"));
+    if (!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"))) return false;
+    try {
+      var api = root.JobBored;
+      return !!(api && typeof api.getAccessToken === "function" && api.getAccessToken());
+    } catch (_) { return false; }
   }
   /** The open Sheet's id, or "" (nothing is stored without one). */
   function sheetId() {

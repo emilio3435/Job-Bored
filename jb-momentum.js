@@ -51,10 +51,17 @@
   }
   function validKey(k) { return typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k); }
 
-  /** Signed in: app-bootstrap.js mirrors the shown dashboard onto body.jb-authed. */
+  /** Signed in: the dashboard is shown (app-bootstrap.js mirrors it onto
+   *  body.jb-authed) and a live session holds a token. Both, because after a
+   *  sign-out with no OAuth client the demo board can show the dashboard
+   *  again in the same task. */
   function authed() {
     var b = doc && doc.body;
-    return !!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"));
+    if (!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"))) return false;
+    try {
+      var api = root.JobBored;
+      return !!(api && typeof api.getAccessToken === "function" && api.getAccessToken());
+    } catch (_) { return false; }
   }
   /** The open Sheet's id, or "" (nothing is read or stored without one). */
   function sheetId() {
@@ -163,9 +170,10 @@
   }
 
   var render = safe(function (justKey) {
+    if (!authed()) { clear(); return; }
     var host = hostEl();
     if (!host) return;
-    var markup = authed() ? html(view(read(), Date.now()), justKey) : "";
+    var markup = html(view(read(), Date.now()), justKey);
     // Compare with what we last wrote (jb-bean expands its own markup, so
     // host.innerHTML never equals the string we set).
     if (!justKey && host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
@@ -239,6 +247,7 @@
     doc.addEventListener("jb:write:succeeded", onWrite);
     // A different Sheet loaded while signed in: show that Sheet's days.
     doc.addEventListener("jb:data:loaded", function () { render(); });
+    doc.addEventListener("jb:pipeline:rendered", function () { if (!authed()) clear(); });
     if (typeof root.addEventListener === "function") {
       root.addEventListener("storage", safe(function (e) { if (!e || e.key === null || e.key === scopedKey()) render(); }));
     }

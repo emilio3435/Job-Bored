@@ -82,7 +82,7 @@ function makeWindow(opts = {}) {
     clearTimeout: () => {},
     setInterval: () => 0,
     // PAINT V: toy storage is scoped to the open Sheet.
-    JobBored: Object.assign({ getSheetId: () => "sheet-T" }, opts.JobBored || {}),
+    JobBored: Object.assign({ getSheetId: () => "sheet-T", getAccessToken: () => "tok" }, opts.JobBored || {}),
     JobBoredApp: opts.JobBoredApp,
   };
   return {

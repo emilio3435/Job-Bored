@@ -1,0 +1,31 @@
+{
+  "head": "35372cec2f84a1a50bb2a059f9360205b031d138",
+  "timestamp": "2026-12-12T00:16:04.044Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 153.0.8010.12",
+  "theme": null,
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "v-signout"
+  ],
+  "shots": [
+    {
+      "id": "v-signout",
+      "width": 1440,
+      "file": "v-signout-1440.png",
+      "ok": true,
+      "note": "v probe"
+    },
+    {
+      "id": "v-signout",
+      "width": 390,
+      "file": "v-signout-390.png",
+      "ok": true,
+      "note": "v probe"
+    }
+  ]
+}

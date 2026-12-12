@@ -69,6 +69,7 @@ function makeWindow(opts = {}) {
   let tid = 0;
   const timers = new Map();
   let sheet = opts.sheetId === undefined ? "sheet-A" : opts.sheetId;
+  let token = opts.authed === false ? "" : "tok";
   const body = { classList: { contains: (c) => classes.has(c) } };
   const document = {
     readyState: "complete",
@@ -83,7 +84,7 @@ function makeWindow(opts = {}) {
     },
     createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => {}, set: () => true }), toDataURL: () => "data:badged-icon" }),
   };
-  const JobBored = Object.assign({ getSheetId: () => sheet }, opts.JobBored || {});
+  const JobBored = Object.assign({ getSheetId: () => sheet, getAccessToken: () => token }, opts.JobBored || {});
   const win = {
     document,
     localStorage: opts.storage || fakeStorage(),
@@ -111,10 +112,16 @@ function makeWindow(opts = {}) {
     fire(type, detail) { (listeners[type] || []).forEach((fn) => fn({ type, detail })); },
     flush() { let n = 0; while (timers.size && n++ < 50) { const [id, fn] = timers.entries().next().value; timers.delete(id); fn(); } },
     setAuthed(on) {
+      token = on ? "tok" : "";
       if (on) classes.add("jb-authed"); else classes.delete("jb-authed");
       observers.filter((o) => o.target === body && o.o && o.o.attributes).forEach((o) => o.cb([{ type: "attributes", attributeName: "class" }]));
     },
     setSheet(id) { sheet = id; },
+    /** Sign-out that lands on the demo board: the token goes, but the
+     *  dashboard is shown again in the same task, so body.jb-authed ends
+     *  where it started (seen in the hermetic app, no OAuth client id). */
+    dropTokenOnly() { token = ""; },
+    touchBody() { observers.filter((o) => o.target === body && o.o && o.o.attributes).forEach((o) => o.cb([{ type: "attributes", attributeName: "class" }])); },
   };
 }
 
@@ -204,6 +211,20 @@ describe("PAINT-B1: toys end with the authed state and are scoped per Sheet", ()
     b.env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 5, fromStage: "applied", toStage: "interviewing" });
     assert.match(b.env.hosts.milestone.innerHTML, /Role 5 at Co 5/, "sheet B has its own one-time state");
     for (const key of storage.map.keys()) assert.match(key, /:(sheet-A|sheet-B)$/, "every toy key is Sheet-scoped: " + key);
+  });
+
+  it("B1: a sign-out that re-shows the dashboard (demo board) still clears every toy", () => {
+    const { env, jobs } = bootAll();
+    jobs[3].status = "Interviewing";
+    env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 3, fromStage: "applied", toStage: "interviewing" });
+    assert.match(env.hosts.milestone.innerHTML, /Role 3 at Co 3/);
+    env.dropTokenOnly();
+    // The class flipped off and on within one task: observers see it present.
+    env.touchBody();
+    // endSessionLocally empties the rows and re-renders the board.
+    env.fire("jb:pipeline:rendered", {});
+    for (const k of ["milestone", "recap", "momentum"]) assert.equal(env.hosts[k].innerHTML, "", k + " host emptied");
+    assert.equal(env.icon.getAttribute("href"), "data:plain-icon");
   });
 
   it("B1: a Sheet switch while signed in clears the open milestone", () => {
