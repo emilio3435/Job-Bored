@@ -217,13 +217,16 @@ test("legacy header upgrades ensure the grid once while preserving occupied Z", 
   assert.equal(routed.cells.get(25), "Custom Z");
 });
 
-test("Google header error detail and its message duplicate are capped at 2048 characters", async () => {
+test("Google header error detail and its message carry no provider body and stay within 2048 characters", async () => {
   const body = "RAW_GOOGLE_BODY:" + "x".repeat(4096) + "UNCAPPED_TAIL";
   for (const failure of [{ metaStatus: 400, metaBody: body }, { z1Status: 400, z1Body: body }]) {
     const routed = createRoutedFetch({ headerRow: missingWorkModeHeader(), gridColumns: 26, ...failure });
     await assert.rejects(createPipelineWriter(runtimeConfig, { fetchImpl: routed.fetchImpl, retries: 0 }).write("sheet_123", []), (error: unknown) => {
       assert.ok(error instanceof SheetWriteError);
-      assert.equal(error.detail, body.slice(0, 2048));
+      // Sol nightly-worker-B3: the provider body is never carried.
+      assert.ok((error.detail || "").length <= 2048);
+      assert.doesNotMatch(error.detail || "", /RAW_GOOGLE_BODY/);
+      assert.doesNotMatch(error.message, /RAW_GOOGLE_BODY/);
       assert.ok(error.message.length <= 2048);
       assert.doesNotMatch(error.message, /UNCAPPED_TAIL/);
       return true;
@@ -253,7 +256,7 @@ test("a wider grid is never shrunk", async () => {
   assert.equal(z1Calls(calls).length, 1);
 });
 
-test("a grid-metadata failure yields a phase update error containing the body", async () => {
+test("a grid-metadata failure yields a phase update error with Google's status code, not its body", async () => {
   const body = JSON.stringify({
     error: { code: 400, message: "GRID_READ_BOOM", status: "INVALID_ARGUMENT" },
   });
@@ -271,11 +274,13 @@ test("a grid-metadata failure yields a phase update error containing the body", 
   assert.equal(error.phase, "update");
   assert.equal(error.httpStatus, 400);
   assert.match(error.message, /header grid upgrade/);
-  assert.match(error.message, /GRID_READ_BOOM/);
-  assert.match(error.detail || "", /GRID_READ_BOOM/);
+  // Sol nightly-worker-B3: Google's status code, never its message text.
+  assert.match(error.message, /HTTP 400 - INVALID_ARGUMENT/);
+  assert.doesNotMatch(error.message, /GRID_READ_BOOM/);
+  assert.doesNotMatch(error.detail || "", /GRID_READ_BOOM/);
 });
 
-test("a grid-grow failure yields a phase update error containing the body", async () => {
+test("a grid-grow failure yields a phase update error with Google's status code, not its body", async () => {
   const body = JSON.stringify({
     error: { code: 400, message: "GRID_GROW_BOOM", status: "INVALID_ARGUMENT" },
   });
@@ -293,8 +298,10 @@ test("a grid-grow failure yields a phase update error containing the body", asyn
   assert.ok(error instanceof SheetWriteError);
   assert.equal(error.phase, "update");
   assert.equal(error.httpStatus, 400);
-  assert.match(error.message, /GRID_GROW_BOOM/);
-  assert.match(error.detail || "", /GRID_GROW_BOOM/);
+  // Sol nightly-worker-B3: Google's status code, never its message text.
+  assert.match(error.message, /HTTP 400 - INVALID_ARGUMENT/);
+  assert.doesNotMatch(error.message, /GRID_GROW_BOOM/);
+  assert.doesNotMatch(error.detail || "", /GRID_GROW_BOOM/);
 });
 
 test("a missing Pipeline tab in metadata fails the header upgrade", async () => {
@@ -312,7 +319,7 @@ test("a missing Pipeline tab in metadata fails the header upgrade", async () => 
   assert.match(error.message, /Pipeline/);
 });
 
-test("a Z1-write 400 carries Google's response body", async () => {
+test("a Z1-write 400 carries Google's status code, not its body", async () => {
   const body = JSON.stringify({
     error: {
       code: 400,
@@ -335,11 +342,13 @@ test("a Z1-write 400 carries Google's response body", async () => {
   assert.equal(error.phase, "update");
   assert.equal(error.httpStatus, 400);
   assert.match(error.message, /Work Mode header upgrade: HTTP 400/);
-  assert.match(error.message, /Z1_WRITE_BOOM/);
-  assert.match(error.detail || "", /Z1_WRITE_BOOM/);
+  // Sol nightly-worker-B3: Google's status code, never its message text.
+  assert.match(error.message, /HTTP 400 - INVALID_ARGUMENT/);
+  assert.doesNotMatch(error.message, /Z1_WRITE_BOOM/);
+  assert.doesNotMatch(error.detail || "", /Z1_WRITE_BOOM/);
 });
 
-test("an A1:Y1-write 400 carries Google's response body", async () => {
+test("an A1:Y1-write 400 carries Google's status code, not its body", async () => {
   const body = JSON.stringify({
     error: {
       code: 400,
@@ -362,6 +371,8 @@ test("an A1:Y1-write 400 carries Google's response body", async () => {
   assert.equal(error.phase, "update");
   assert.equal(error.httpStatus, 400);
   assert.match(error.message, /header upgrade: HTTP 400/);
-  assert.match(error.message, /A1Y1_WRITE_BOOM/);
-  assert.match(error.detail || "", /A1Y1_WRITE_BOOM/);
+  // Sol nightly-worker-B3: Google's status code, never its message text.
+  assert.match(error.message, /HTTP 400 - INVALID_ARGUMENT/);
+  assert.doesNotMatch(error.message, /A1Y1_WRITE_BOOM/);
+  assert.doesNotMatch(error.detail || "", /A1Y1_WRITE_BOOM/);
 });

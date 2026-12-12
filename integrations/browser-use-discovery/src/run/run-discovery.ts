@@ -86,6 +86,7 @@ import {
 import { runPreFilter } from "../normalize/profile-aware-scorer.ts";
 import { SheetWriteError, type PipelineWriter } from "../sheets/pipeline-writer.ts";
 import { GoogleTransportError } from "../sheets/sheets-client.ts";
+import { redactCredentials } from "../sheets/redact-credentials.ts";
 import {
   createBudgetTracker,
   type BudgetCheckpoint,
@@ -229,6 +230,12 @@ export type RunDiscoveryResult = {
   writeResult: PipelineWriteResult;
   warnings: string[];
   runStats?: DiscoveryRunStats;
+  /**
+   * Nightly search (Sol nightly-worker-B5): Google refused the run's access
+   * token on the DiscoveryRuns history write. Other history failures stay
+   * best-effort and leave this unset.
+   */
+  historyCredentialRejected?: boolean;
 };
 
 // DISCAT D8/D9: run-internal extras beside the contract summary. They feed
@@ -2011,7 +2018,11 @@ export async function runDiscovery(
         cause = cause.cause;
       }
       const transport = cause instanceof GoogleTransportError ? cause : null;
-      const message = (error instanceof Error ? error.message : String(error)).slice(0, 2048);
+      // Sol nightly-worker-B3: provider error text can echo the request's
+      // credential; it is redacted before any log line, record or response.
+      const credentials = [dependencies.runtimeConfig?.googleAccessToken];
+      const redact = (text: string) => redactCredentials(text, credentials);
+      const message = redact(error instanceof Error ? error.message : String(error)).slice(0, 2048);
       if (error instanceof SheetWriteError) {
         dependencies.log?.("discovery.run.write_failed", {
           runId,
@@ -2036,15 +2047,27 @@ export async function runDiscovery(
                 skippedLinks: partialResult.skippedLinks || [],
               }
             : {}),
+          // Nightly search r4.1: rows Google accepted before the failure.
+          ...(partialResult?.appendedRows?.length
+            ? { appendedRows: partialResult.appendedRows }
+            : {}),
+          // Nightly search B6: rows whose append outcome is unknown.
+          ...(partialResult?.uncertainRows?.length
+            ? { uncertainRows: partialResult.uncertainRows }
+            : {}),
+          // Nightly search B6 (round 2): rows no successful read confirmed.
+          ...(partialResult?.unconfirmedRows?.length
+            ? { unconfirmedRows: partialResult.unconfirmedRows }
+            : {}),
           warnings: [
-            ...(partialResult?.warnings ?? []).map((warning) => warning.slice(0, 2048)),
+            ...(partialResult?.warnings ?? []).map((warning) => redact(warning).slice(0, 2048)),
             `Sheet write failed during ${error.phase} phase: ${message}`.slice(0, 2048),
           ],
           writeError: {
             phase: error.phase,
             message,
             httpStatus: error.httpStatus,
-            detail: error.detail?.slice(0, 2048),
+            detail: error.detail === undefined ? undefined : redact(error.detail).slice(0, 2048),
             ...(transport ? { code: transport.code, host: transport.host } : {}),
           },
         };
@@ -2576,7 +2599,10 @@ export async function runDiscovery(
   throwIfRunCancelled(dependencies.abortSignal);
 
   // DiscoveryRuns sheet log (contract §3 / docs/INTERFACE-DISCOVERY-RUNS.md).
-  // Best-effort: a logging failure must never fail the run itself.
+  // Best-effort: a logging failure must never fail the run itself. The one
+  // exception the run reports is Google refusing the token (Sol
+  // nightly-worker-B5): a nightly run must not end `done` on a dead sign-in.
+  let historyCredentialRejected = false;
   if (dependencies.discoveryRunsLogger) {
     try {
       const durationS = Math.max(
@@ -2603,9 +2629,11 @@ export async function runDiscovery(
         logRow,
       );
       if (!logResult.ok) {
+        if (logResult.credentialRejected) historyCredentialRejected = true;
         dependencies.log?.("discovery.runs_log.append_skipped", {
           runId,
-          reason: logResult.reason,
+          reason: redactCredentials(logResult.reason, [dependencies.runtimeConfig?.googleAccessToken]),
+          ...(logResult.credentialRejected ? { credentialRejected: true } : {}),
         });
       } else if (logResult.created) {
         dependencies.log?.("discovery.runs_log.tab_created", {
@@ -2616,7 +2644,7 @@ export async function runDiscovery(
     } catch (error) {
       dependencies.log?.("discovery.runs_log.append_crashed", {
         runId,
-        message: formatError(error),
+        message: redactCredentials(formatError(error), [dependencies.runtimeConfig?.googleAccessToken]),
       });
     }
   }
@@ -2654,6 +2682,7 @@ export async function runDiscovery(
     writeResult,
     warnings,
     ...(runStats ? { runStats } : {}),
+    ...(historyCredentialRejected ? { historyCredentialRejected: true } : {}),
   };
   } catch (error) {
     const flush = flushCatalogOnFailure;

@@ -22,7 +22,8 @@ import {
 } from "../contracts.ts";
 import type { DiscoveryRunStatusPayload } from "../contracts.ts";
 import { resolveAccessToken } from "./pipeline-writer.ts";
-import { getSheetValues, sendWithRetry, type RetryOptions } from "./sheets-client.ts";
+import { getSheetValues, sendWithRetry, SheetsHttpError, type RetryOptions } from "./sheets-client.ts";
+import { readErrorSummary, redactCredentials } from "./redact-credentials.ts";
 import {
   isLegacyDiscoveryRunsHeader,
   migrateLegacyDiscoveryRunsTab,
@@ -47,7 +48,20 @@ export type AppendDiscoveryRunRowDependencies = {
 
 export type AppendDiscoveryRunRowResult =
   | { ok: true; created: boolean }
-  | { ok: false; reason: string };
+  | {
+      ok: false;
+      /** Redacted: never carries the request's credential (Sol nightly-worker-B3). */
+      reason: string;
+      /** The Sheets HTTP status behind the failure, when one answered. */
+      httpStatus?: number;
+      /**
+       * Google refused the access token (HTTP 401). The run reports this
+       * (Sol nightly-worker-B5); every other history failure stays best-effort.
+       */
+      credentialRejected?: boolean;
+    };
+
+type StepFailure = { ok: false; reason: string; httpStatus?: number };
 
 export type DiscoveryRunsLogger = {
   append(
@@ -324,6 +338,38 @@ export async function appendDiscoveryRunRow(
   row: DiscoveryRunLogRow,
   dependencies: AppendDiscoveryRunRowDependencies,
 ): Promise<AppendDiscoveryRunRowResult> {
+  // Sol nightly-worker-B3: Sheets error text can echo the credential. Every
+  // reason and log detail leaving this writer is redacted with the token the
+  // request used (known once resolved) and the bearer-token patterns.
+  const secrets: string[] = [String(dependencies.runtimeConfig?.googleAccessToken || "")];
+  const clean = (text: string) => redactCredentials(text, secrets);
+  const log = dependencies.log
+    ? (event: string, details: Record<string, unknown>) =>
+        dependencies.log!(event, Object.fromEntries(
+          Object.entries(details).map(([key, value]) => [key, typeof value === "string" ? clean(value) : value]),
+        ))
+    : undefined;
+  const result = await appendDiscoveryRunRowUnredacted(
+    sheetId,
+    row,
+    { ...dependencies, log },
+    (token) => secrets.push(token),
+  );
+  if (result.ok) return result;
+  return {
+    ok: false,
+    reason: clean(result.reason),
+    ...(result.httpStatus !== undefined ? { httpStatus: result.httpStatus } : {}),
+    ...(result.httpStatus === 401 ? { credentialRejected: true } : {}),
+  };
+}
+
+async function appendDiscoveryRunRowUnredacted(
+  sheetId: string,
+  row: DiscoveryRunLogRow,
+  dependencies: AppendDiscoveryRunRowDependencies,
+  rememberToken: (token: string) => void,
+): Promise<{ ok: true; created: boolean } | StepFailure> {
   const fetchImpl = dependencies.fetchImpl || globalThis.fetch;
   if (typeof fetchImpl !== "function") {
     return { ok: false, reason: "fetch is not available in this runtime" };
@@ -349,6 +395,7 @@ export async function appendDiscoveryRunRow(
     dependencies.log?.("discovery.runs_log.token_failed", { message });
     return { ok: false, reason: `token resolution failed: ${message}` };
   }
+  rememberToken(token);
 
   // Profile-refresh history does not have a worker run-status snapshot, but
   // still gets a stable row identity for the Sheet-side history join.
@@ -360,7 +407,7 @@ export async function appendDiscoveryRunRow(
     dependencies.log,
     retry,
   );
-  if (!created.ok) return { ok: false, reason: created.reason };
+  if (!created.ok) return created;
 
   const appendUrl = new URL(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -398,15 +445,22 @@ export async function appendDiscoveryRunRow(
     } catch (retryError) {
       const message = formatError(retryError);
       dependencies.log?.("discovery.runs_log.append_failed", { message });
-      return { ok: false, reason: `append request failed: ${message}` };
+      // Sol nightly #3: a 401 on the Run ID read keeps its status, so the
+      // run still learns Google refused the token.
+      return {
+        ok: false,
+        reason: `append request failed: ${message}`,
+        ...(retryError instanceof SheetsHttpError ? { httpStatus: retryError.status } : {}),
+      };
     }
   }
 
   if (!appendResponse.ok) {
-    const detail = await appendResponse.text().catch(() => "");
+    // Sol nightly-worker-B3: a structured summary, never the provider's body.
+    const detail = await readErrorSummary(appendResponse);
     const message = `HTTP ${appendResponse.status}${detail ? ` - ${detail}` : ""}`;
     dependencies.log?.("discovery.runs_log.append_failed", { message });
-    return { ok: false, reason: message };
+    return { ok: false, reason: message, httpStatus: appendResponse.status };
   }
 
   return { ok: true, created: created.created };
@@ -445,7 +499,7 @@ async function ensureTabExists(
   fetchImpl: FetchLike,
   log?: (event: string, details: Record<string, unknown>) => void,
   retry: RetryOptions = {},
-): Promise<{ ok: true; created: boolean } | { ok: false; reason: string }> {
+): Promise<{ ok: true; created: boolean } | StepFailure> {
   const headerRange = `${DISCOVERY_RUNS_SHEET_NAME}!A1:${LAST_COLUMN_LETTER}1`;
   const headerUrl = new URL(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -489,7 +543,7 @@ async function ensureTabExists(
   // BEAUDIT D13: only 400 "Unable to parse range" means the tab is missing;
   // 401/403/429 are auth or quota answers and must not create a tab.
   const missingTabDetail =
-    headerResponse.status === 400 ? await headerResponse.clone().text().catch(() => "") : "";
+    headerResponse.status === 400 ? await readErrorSummary(headerResponse.clone()) : "";
   // 4xx typically means the tab doesn't exist yet — create it then write header.
   if (headerResponse.status === 400 && /Unable to parse range/i.test(missingTabDetail)) {
     const created = await addSheetTab(sheetId, token, fetchImpl, retry);
@@ -503,10 +557,11 @@ async function ensureTabExists(
     return { ok: true, created: true };
   }
 
-  const detail = await headerResponse.text().catch(() => "");
+  const detail = await readErrorSummary(headerResponse);
   return {
     ok: false,
     reason: `header read HTTP ${headerResponse.status}${detail ? ` - ${detail}` : ""}`,
+    httpStatus: headerResponse.status,
   };
 }
 
@@ -515,7 +570,7 @@ async function addSheetTab(
   token: string,
   fetchImpl: FetchLike,
   retry: RetryOptions,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true } | StepFailure> {
   const url = new URL(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sheetId)}:batchUpdate`,
   );
@@ -544,14 +599,15 @@ async function addSheetTab(
   // If the tab already exists (race with a concurrent writer), Sheets returns
   // 400 — treat as success since the subsequent header write will correct state.
   if (response.status === 400) {
-    const detail = await response.text().catch(() => "");
+    const detail = await readErrorSummary(response);
     if (detail.toLowerCase().includes("already exists")) return { ok: true };
-    return { ok: false, reason: `addSheet HTTP 400 - ${detail}` };
+    return { ok: false, reason: `addSheet HTTP 400 - ${detail}`, httpStatus: 400 };
   }
-  const detail = await response.text().catch(() => "");
+  const detail = await readErrorSummary(response);
   return {
     ok: false,
     reason: `addSheet HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
+    httpStatus: response.status,
   };
 }
 
@@ -560,7 +616,7 @@ async function writeHeaderRow(
   token: string,
   fetchImpl: FetchLike,
   retry: RetryOptions,
-): Promise<{ ok: true } | { ok: false; reason: string }> {
+): Promise<{ ok: true } | StepFailure> {
   const range = `${DISCOVERY_RUNS_SHEET_NAME}!A1:${LAST_COLUMN_LETTER}1`;
   const url = new URL(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
@@ -587,10 +643,11 @@ async function writeHeaderRow(
     return { ok: false, reason: `header write failed: ${formatError(error)}` };
   }
   if (response.ok) return { ok: true };
-  const detail = await response.text().catch(() => "");
+  const detail = await readErrorSummary(response);
   return {
     ok: false,
     reason: `header write HTTP ${response.status}${detail ? ` - ${detail}` : ""}`,
+    httpStatus: response.status,
   };
 }
 
