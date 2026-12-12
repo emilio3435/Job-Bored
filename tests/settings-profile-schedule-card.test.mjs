@@ -102,6 +102,11 @@ async function loadScheduleModule(overrides = {}) {
     "utf8",
   );
   vm.createContext(context);
+  // C6: the tab asks page-leaving.js (the first page script in index.html)
+  // before acting on a failed request.
+  vm.runInContext(await readFile(join(repoRoot, "page-leaving.js"), "utf8"), context, {
+    filename: "page-leaving.js",
+  });
   vm.runInContext(configOverridesSource, context, {
     filename: "config-overrides.js",
   });
