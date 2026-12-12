@@ -118,6 +118,14 @@ export function mountPage({ rows, inbox = null, auth = false, bridge = false, ad
       const r = box.rows[Number(i)];
       return r && r._rawIndex != null ? r._rawIndex + 2 : null;
     },
+    /* app.js -> pipeline-controller.js: the bridge's local sync after its
+       own Status write, by index, as the real one does. */
+    applyPipelineStageWrite: (key, label) => {
+      const r = box.rows[Number(key)];
+      if (!r) return false;
+      r.status = String(label);
+      return true;
+    },
   };
   w.JBRoleWorkflow = { roleIdFor, enabled: () => false };
   const announced = [];

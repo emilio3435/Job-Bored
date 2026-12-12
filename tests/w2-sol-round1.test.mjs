@@ -382,7 +382,7 @@ describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder f
     t.document.addEventListener("jb:write:succeeded", (e) => events.push(plain({ jobKey: e.detail.jobKey, originalJobKey: e.detail.originalJobKey })));
     t.document.addEventListener("jb:pipeline:move", (e) => {
       const d = e.detail;
-      adapter.move({ jobKey: d.jobKey, jobRef: d.jobRef, fromStage: d.fromStage, toStage: d.toStage, source: d.source, handOff: false });
+      adapter.move({ jobKey: d.jobKey, jobRef: d.jobRef, fromStage: d.fromStage, toStage: d.toStage, source: d.source, handOff: false, opId: d.opId });
     });
     return { answers, events };
   }
@@ -413,11 +413,13 @@ describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder f
 
   it("should free A's card and say so when the move fails after a reorder", async () => {
     const t = mountPage({ rows: twoFresh, writer: true });
+    const moves = [];
+    t.document.addEventListener("jb:pipeline:move", (e) => moves.push(e.detail));
     const [a, b] = t.box.rows;
     t.q('[data-region="dawn"] [data-lead-key="0"] [data-lead-action="pass"]').click();
     t.flush();
     t.reorder([b, a]);
-    emit(t, "jb:write:failed", { jobKey: 1, originalJobKey: "0", kind: "pipeline:move" });
+    emit(t, "jb:write:failed", { jobKey: 1, originalJobKey: "0", kind: "pipeline:move", opId: moves[0].opId });
     emit(t, "jb:pipeline:rendered");
     assert.equal(t.q('[data-region="dawn"] [aria-busy="true"]') === null, true);
     const aCard = t.q('[data-region="dawn"] [data-lead-key="1"]');

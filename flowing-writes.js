@@ -533,10 +533,23 @@
           note: detail.note,
           source: detail.source || "flowing-writes",
           handOff: false,
+          opId: detail.opId,
         });
-        if (planned && (planned.ok || planned.cancelled)) return;
         var code = planned && planned.code;
+        /* A move that ends here without the adapter having answered it (a
+           cancelled Applied dialog, a planner refusal handed back to this
+           fallback) still owes the page that started it an answer, or its
+           card stays saving for good. */
+        var unanswered = !planned || planned.handled === false || planned.cancelled;
+        if (planned && planned.ok) return;
+        if (planned && planned.cancelled) {
+          if (detail.opId) emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", reason: "cancelled", error: "cancelled" }, jobKey, detail));
+          return;
+        }
         if (useWorkflow || (code !== "missing_row" && code !== "missing_patch_api" && code !== "no_writer")) {
+          if (unanswered && detail.opId) {
+            emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", reason: code || "not_saved", error: (planned && planned.message) || code || "not saved" }, jobKey, detail));
+          }
           // The adapter (or the Applied dialog) already reported the failure
           // with jb:write:failed; name it once for the person.
           if (planned && !planned.applied && code !== "applied_not_saved" &&
@@ -555,20 +568,24 @@
         });
         return;
       }
-      var row = await resolveSheetRow(jobKey);
+      var key = liveKeyOf(jobKey, detail.jobRef);
+      if (key == null) throw new Error(GONE_MESSAGE);
+      var row = await resolveSheetRow(key);
       var range = "Pipeline!" + STATUS_COLUMN + row;
       await sheetsValuesUpdate(range, [[label]]);
-      syncStageToApp(jobKey, label);
-      emitResult("succeeded", {
-        jobKey: jobKey,
+      /* Re-read after the await: the local row to sync is the role's, wherever it sits now. */
+      var synced = liveKeyOf(jobKey, detail.jobRef);
+      if (synced != null) syncStageToApp(synced, label);
+      emitResult("succeeded", tagged({
+        jobKey: synced == null ? key : synced,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      });
+      }, jobKey, detail));
     } catch (err) {
       var msg = (err && err.message) || String(err);
-      emitResult("failed", { jobKey: jobKey, kind: "pipeline:move", error: msg });
+      emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", error: msg }, jobKey, detail));
       safeToast("Couldn't save stage change: " + msg, "error");
     }
   }
