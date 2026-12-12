@@ -18,6 +18,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import inspector from "node:inspector";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -57,7 +58,7 @@ import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
-import { createHoldGate, holdFailures, resolveSmokeHold, smokeCdpSwitches, smokeReadyLine } from "./smoke-hold.mjs";
+import { applyDebuggingSwitches, createHoldGate, holdFailures, resolveSmokeHold, smokeReadyLine } from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -80,8 +81,9 @@ if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
 
 /* W4-S5: the release check drives the hidden smoke window over Chromium's
    debugging port. Only hold mode with JOBBORED_SMOKE_CDP_PORT gets one
-   (smokeCdpSwitches); it must be on before 'ready'. */
-for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);
+   (smokeCdpSwitches); every debugging switch the launch inherited is
+   removed first (Sol B5). Both must happen before 'ready'. */
+const debugging = applyDebuggingSwitches(app.commandLine, process.env, inspector);
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -113,6 +115,12 @@ const autopilotToken = randomBytes(32).toString("base64url");
 let googleClientId = /** @type {string | null} */ (null);
 
 const log = (/** @type {string} */ line) => logs?.event(line);
+
+/** Says once, in the log, that a debugging switch the launch inherited was dropped. */
+function logDebuggingCleanup() {
+  if (debugging.removed.length) log(`removed inherited debugging switches: ${debugging.removed.join(", ")}`);
+  if (debugging.inspectorClosed) log("closed an inherited Node inspector");
+}
 
 // ---- jobbored:// (registered before `ready`, R21) -------------------------
 
@@ -711,6 +719,7 @@ async function runApp() {
   appHome = home;
   logs = createLogSink(join(home, ".jobbored", "logs"));
   log(`JobBored ${app.getVersion()} starting (${app.isPackaged ? "packaged" : "unpackaged"})`);
+  logDebuggingCleanup();
 
   if (app.isPackaged) app.setAsDefaultProtocolClient("jobbored");
   else log("unpackaged run: not registering jobbored:// (the packaged app's Info.plist does)");
@@ -909,6 +918,7 @@ async function runSmoke() {
   const home = /** @type {string} */ (smokeHome);
   googleClientId = await loadGoogleClientId(home);
   logs = createLogSink(join(home, ".jobbored", "logs"));
+  logDebuggingCleanup();
   /** @type {Record<string, string>} */
   const tails = { dashboard: "", api: "", worker: "" };
   try {
