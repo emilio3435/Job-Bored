@@ -1488,6 +1488,15 @@ function endSessionLocally(message) {
   } catch (e) {
     /* best effort: the flowing store may not be on this page */
   }
+  // W1 B5: the workflow has no Sheet while signed out, so its poll reads
+  // nothing and fires nothing; the roles it read and its answers still on
+  // the way belong to the ended session.
+  try {
+    window.JobBoredApp?.sheetsWrite?.endWorkflowSession?.();
+    window.JBRoleWorkflow?.endSession?.();
+  } catch (e) {
+    /* best effort: the workflow may not be on this page */
+  }
   // W1 B5: the inbox holds prepared roles, their run and its log for this Sheet.
   try {
     const inbox = window.JobBoredInbox;

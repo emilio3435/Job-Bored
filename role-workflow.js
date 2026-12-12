@@ -8,6 +8,9 @@
   const runs = new Map();
   const locks = new Map();
   let started = false;
+  /* Bumped by sign-out: an answer that started in an ended session is dropped
+     (W1 B5), even when the same Sheet is open again by the time it lands. */
+  let session = 0;
 
   function localHost(hostname) {
     return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
@@ -107,6 +110,8 @@
   }
 
   function emit(sid, roleId) {
+    // While signed out there is no workflow Sheet, and nothing is announced (W1 B5).
+    if (!sheetId()) return;
     if (root.document && typeof root.CustomEvent === "function") {
       root.document.dispatchEvent(new root.CustomEvent(EVENT, { detail: { sheetId: sid, roleId } }));
     }
@@ -251,11 +256,11 @@
     return response.json();
   }
 
-  async function deliver(sid) {
+  async function deliver(sid, mine) {
     const writer = sheets();
     const behind = new Set();
     for (const stored of readEntries(sid)) {
-      if (sheetId() !== sid) return;
+      if (sheetId() !== sid || mine !== session) return;
       const item = stored.action;
       if (stored.status === "failed" || behind.has(item.roleId)) continue;
       let entry = stored;
@@ -277,7 +282,7 @@
       if (!stillQueued(item.actionId)) continue;
       try {
         const result = await api("/actions", item);
-        if (result.role) cache(sid).roles.set(item.roleId, result.role);
+        if (result.role && mine === session) cache(sid).roles.set(item.roleId, result.role);
         remove(entry);
         /* A later action of the same slot that went through supersedes an
            earlier failure, so its recovery advice stops showing; a failure
@@ -287,14 +292,14 @@
             try { remove(older); } catch (_) {}
           }
         }
-        emit(sid, item.roleId);
+        if (mine === session) emit(sid, item.roleId);
         if (entry.receipt && writer && typeof writer.removeWorkflowReceipt === "function") {
           void writer.removeWorkflowReceipt(sid, item.actionId).catch(() => {});
         }
       } catch (error) {
         if (![400, 409, 422].includes(error.status)) throw error;
         try { write({ ...entry, status: "failed", error: error.message }); } catch (_) {}
-        emit(sid, item.roleId);
+        if (mine === session) emit(sid, item.roleId);
       }
     }
   }
@@ -302,17 +307,19 @@
   function sync(sid = sheetId()) {
     if (!enabled() || !sid || sid !== sheetId()) return Promise.resolve();
     if (runs.has(sid)) return runs.get(sid);
+    const mine = session;
     const run = Promise.resolve().then(async () => {
       try {
-        await deliver(sid);
-        if (sheetId() !== sid) return;
+        await deliver(sid, mine);
+        if (sheetId() !== sid || mine !== session) return;
         const result = await api("/roles?sheetId=" + encodeURIComponent(sid));
+        if (mine !== session) return;
         if (Array.isArray(result.roles)) replaceRoles(sid, result.roles);
         setOffline(sid, false);
       } catch (_) {
-        setOffline(sid, true);
+        if (mine === session) setOffline(sid, true);
       }
-    }).finally(() => runs.delete(sid));
+    }).finally(() => { if (runs.get(sid) === run) runs.delete(sid); });
     runs.set(sid, run);
     return run;
   }
@@ -493,6 +500,14 @@
     return currentIndex >= 0 ? request(currentIndex, "recorded", { receiptId }) : { ok: true, queued: true };
   }
 
+  /** Sign-out (auth-session.js endSessionLocally): the roles read for the
+   *  ended session are forgotten, and its answers still on the way are dropped. */
+  function endSession() {
+    session += 1;
+    bySheet.clear();
+    runs.clear();
+  }
+
   function start() {
     if (started || !enabled()) return;
     started = true;
@@ -512,5 +527,6 @@
   root.JBRoleWorkflow = {
     enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, actionState, clearFailures, roleIdFor, projectStage,
     stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id, forgetActions,
+    endSession,
   };
 })(window);

@@ -31,6 +31,30 @@
     return !!(workflowFixture() || host().getAccessToken());
   }
 
+  /* Set by sign-out (auth-session.js endSessionLocally). The preview Sheet
+     needs no Google token, so without it a signed-out preview would still
+     have a workflow Sheet. A real sign-in brings a token, which reopens. */
+  let previewEnded = false;
+
+  function workflowSessionOpen() {
+    try {
+      if (host().getAccessToken()) return true;
+    } catch (_) {}
+    return !!workflowFixture() && !previewEnded;
+  }
+
+  /* W1 B5: the Sheet the browser's workflow reads and posts for. The
+     configured Sheet id outlives a sign-out; answering it then let the
+     outbox's poll read the ended session's roles back (Sol round 2). While
+     signed out there is no workflow Sheet, so nothing is read or fired. */
+  function workflowSheetId() {
+    return workflowSessionOpen() ? sheetId() : "";
+  }
+
+  function endWorkflowSession() {
+    previewEnded = true;
+  }
+
   function fetchSheets(url, options) {
     const fixture = workflowFixture();
     return fixture ? fixture.fetch(url, options) : fetch(url, options);
@@ -2686,7 +2710,8 @@ async function updateJobResponseFlag(dataIndex, value) {
     getSheetRow,
     jobRefAt: writeTarget,
     indexOfJobRef: liveIndex,
-    getWorkflowSheetId: sheetId,
+    getWorkflowSheetId: workflowSheetId,
+    endWorkflowSession,
     applyWorkflowTransition,
     verifyWorkflowResearching,
     hydrateWorkflowRoleIds,
