@@ -195,8 +195,9 @@ async function settleOwner(data, asked) {
   } catch (_) {
     /* best effort */
   }
-  // The tag rides with the token in this tab's runtime session, for a reload.
-  if (tag && records.question() === asked && accessToken) persistRuntimeOAuthSession();
+  // The tag rides with the token in this tab's runtime session, for a reload; so does the account an
+  // answer for the token before a refresh named (remembered()), whose records a reload keeps unread.
+  if (tag && accessToken) persistRuntimeOAuthSession();
 }
 
 function normalizeOauthScopes(raw) {

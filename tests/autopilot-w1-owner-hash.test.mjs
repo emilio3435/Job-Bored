@@ -335,6 +335,29 @@ describe("address-only owner tag: a silent refresh while the first token's hash 
     assert.deepEqual(await pollEverything(h), []);
   });
 
+  it("a reload after the first token was named but before the refreshed one: A's move stays hidden through a failed userinfo, and posts once when A is named", async () => {
+    const { h, digest: hashA } = addressOnlyPage();
+    await h.signIn("tok-a");
+    await queueMove(h);
+    heldDigest(h); // the refreshed token's hash never lands on this page
+    await silentRefresh(h, "tok-a2");
+    hashA.open();
+    await h.settle();
+    assert.deepEqual(outboxOwners(h), [A_TAG], "named A's by its own token's answer");
+    h.net.userinfo = "down"; // the same Google for the reloaded page: its userinfo fails
+    const reloaded = signOutWall({ from: h, reload: true });
+    answeringDigest(reloaded);
+    await reloaded.settle();
+    assert.equal(reloaded.auth.getAccessToken(), "tok-a2");
+    assert.deepEqual(await pollEverything(reloaded), [], "unread: the reloaded token is not named yet");
+    assert.deepEqual(outboxOwners(reloaded), [A_TAG], "and NOT deleted by a network blip");
+    reloaded.net.userinfo = "no-sub";
+    await silentRefresh(reloaded, "tok-a2");
+    await reloaded.settle();
+    assert.equal(owner(reloaded).current(), A_TAG);
+    assert.deepEqual(await pollEverything(reloaded), ["Growth Analyst"], "posted once when Google names A");
+  });
+
   it("a reload after the refresh, the first token's hash still pending: the first token's move is not adopted on the new page", async () => {
     const { h } = addressOnlyPage();
     await h.signIn("tok-a");
