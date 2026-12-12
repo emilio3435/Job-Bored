@@ -1718,6 +1718,13 @@ function emitPipelineMoveSucceeded(jobKey, fromStage, toStage) {
     return;
   }
   try {
+    // STEP A move contract: jobKey is the live index (liveIndex), whose Sheet
+    // liveJob already checked against the target pinned before the write.
+    const ref = writeTarget(jobKey);
+    const history = window.JobBoredHistory;
+    const contract = history && typeof history.moveFields === "function"
+      ? history.moveFields({ sheetId: ref ? ref.sid : "", roleKey: ref ? ref.key : "", fromStage, toStage })
+      : {};
     document.dispatchEvent(new CustomEvent("jb:write:succeeded", {
       detail: {
         jobKey,
@@ -1725,6 +1732,7 @@ function emitPipelineMoveSucceeded(jobKey, fromStage, toStage) {
         fromStage,
         toStage,
         status: toStage,
+        ...contract,
       },
     }));
   } catch (err) {
@@ -1951,6 +1959,7 @@ async function updateJobResponseFlag(dataIndex, value) {
     getSheetRow,
     jobRefAt: writeTarget,
     indexOfJobRef: liveIndex,
+    jobKeyOf, // STEP A: the roleKey every move event carries (read-only)
     getWorkflowSheetId: sheetId,
     applyWorkflowTransition,
     verifyWorkflowResearching,
