@@ -211,13 +211,18 @@ export function runActionId(runId, key, step) {
 const two = (value) => String(value).padStart(2, "0");
 
 /**
- * The night a moment belongs to: the local date of (now minus `hour` hours). A run is due once 02:00 has
- * passed and stays due until the next night starts, so a Mac that slept through 02:00 catches up once.
+ * The night a moment belongs to, read from the local wall clock: before `hour` o'clock it is still the
+ * previous date's night. A run is due once the hour has passed and stays due until the next night starts,
+ * so a Mac that slept through it catches up once. The same calculation as the Mac app's timer
+ * (desktop/autopilot-timer.mjs nightKeyFor): "now minus N hours" disagreed with it in the repeated autumn
+ * hour, and a restart then closed a run that still belonged to tonight (W1 S2).
  * @param {Date} now @param {number} hour
  */
 export function nightKey(now, hour) {
-  const shifted = new Date(now.getTime() - hour * 60 * 60 * 1000);
-  return `night-${shifted.getFullYear()}-${two(shifted.getMonth() + 1)}-${two(shifted.getDate())}`;
+  let date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  /* Noon, so a zone whose midnight is skipped by daylight saving still has the date. */
+  if (now.getHours() < hour) date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+  return `night-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 /** @param {unknown} value @returns {value is string} */
