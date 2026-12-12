@@ -147,6 +147,56 @@ export function normalizeCandidates(rows) {
   return [...byId.values()];
 }
 
+/** The most rows one nightly search may hand the API (NIGHTLY-SEARCH-CONTRACT r4). */
+export const MAX_APPENDED_ROWS = 200;
+/* Tracking parameters the page drops from a Link (sheets-writeback.js normalizeLeadUrlClient). */
+const STRIP_PARAMS = /^(utm_.+|ref|source|src|gh_src|lever-source|fbclid|gclid|trk)$/i;
+
+/**
+ * The page's role id for a posting link: "posting:" + the link as the page normalizes it
+ * (role-workflow.js roleIdFor), or "" when the link is not a plain http(s) address. Kept in step with
+ * normalizeLeadUrlClient, so a row the search wrote and the same row the page later sends are one role.
+ * @param {unknown} link
+ */
+export function postingRoleId(link) {
+  const trimmed = typeof link === "string" ? link.trim() : "";
+  if (!trimmed) return "";
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return "";
+  url.hash = "";
+  if ((url.protocol === "http:" && url.port === "80") || (url.protocol === "https:" && url.port === "443")) url.port = "";
+  const params = new URLSearchParams();
+  for (const [key, value] of url.searchParams) if (!STRIP_PARAMS.test(key)) params.append(key, value);
+  url.search = params.toString() ? `?${params.toString()}` : "";
+  if (url.pathname && url.pathname !== "/") url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const roleId = `posting:${url.toString()}`;
+  return validRoleId(roleId) ? roleId : "";
+}
+
+/**
+ * Rows the nightly search wrote to the Sheet, as candidates. A row without a usable link is dropped: the
+ * page could not name it either, and the run prepares only roles with a posting to read.
+ * @param {unknown} rows @returns {Candidate[]}
+ */
+export function normalizeWrittenRows(rows) {
+  if (!Array.isArray(rows)) throw workflowError("autopilot_bad_rows", "Send the rows the search wrote as a list.", 400);
+  if (rows.length > MAX_APPENDED_ROWS) throw workflowError("autopilot_too_many_rows", `Send at most ${MAX_APPENDED_ROWS} rows.`, 400);
+  return normalizeCandidates(rows.flatMap((raw) => {
+    if (!isRecord(raw)) return [];
+    const roleId = postingRoleId(raw.link);
+    if (!roleId) return [];
+    return [{
+      roleId, title: raw.title, company: raw.company, url: roleId.slice("posting:".length), stage: raw.status || "New",
+      fitScore: raw.fitScore, favorite: false, dateFound: raw.dateFound, dismissed: false, location: raw.location, source: raw.source,
+    }];
+  }));
+}
+
 /** First 16 hex characters of sha256(sheetId + NUL + roleId): short, fixed per role, and safe in an action id. @param {string} sheetId @param {string} roleId */
 export function roleKey(sheetId, roleId) {
   return createHash("sha256").update(`${sheetId}\0${roleId}`).digest("hex").slice(0, 16);
@@ -161,13 +211,18 @@ export function runActionId(runId, key, step) {
 const two = (value) => String(value).padStart(2, "0");
 
 /**
- * The night a moment belongs to: the local date of (now minus `hour` hours). A run is due once 02:00 has
- * passed and stays due until the next night starts, so a Mac that slept through 02:00 catches up once.
+ * The night a moment belongs to, read from the local wall clock: before `hour` o'clock it is still the
+ * previous date's night. A run is due once the hour has passed and stays due until the next night starts,
+ * so a Mac that slept through it catches up once. The same calculation as the Mac app's timer
+ * (desktop/autopilot-timer.mjs nightKeyFor): "now minus N hours" disagreed with it in the repeated autumn
+ * hour, and a restart then closed a run that still belonged to tonight (W1 S2).
  * @param {Date} now @param {number} hour
  */
 export function nightKey(now, hour) {
-  const shifted = new Date(now.getTime() - hour * 60 * 60 * 1000);
-  return `night-${shifted.getFullYear()}-${two(shifted.getMonth() + 1)}-${two(shifted.getDate())}`;
+  let date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  /* Noon, so a zone whose midnight is skipped by daylight saving still has the date. */
+  if (now.getHours() < hour) date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12);
+  return `night-${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
 }
 
 /** @param {unknown} value @returns {value is string} */

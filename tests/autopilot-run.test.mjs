@@ -382,3 +382,37 @@ test("W1-S6: the night's search sentence from the timer is the first line of the
   assert.ok(manualId, JSON.stringify(manual.body));
   assert.ok(!fixture.store.events(manualId).some((event) => event.code === "search"), "only the nightly run takes the sentence");
 });
+
+test("autopilot-w1-train-B10: a stop confirmed while an action is in flight queues and releases nothing more", async (t) => {
+  const fixture = await setupRun(t);
+  sendRows(fixture, [row(GROWTH, { fitScore: 9 }), row(CEDAR, { fitScore: 8 }), row(HARBOR, { fitScore: 7 })], new Date());
+  const runId = (await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET })).body.run.id;
+  const service = fixture.service;
+  const realAct = service.act.bind(service);
+  /** @type {(value?: unknown) => void} */
+  let release = () => {};
+  const paused = new Promise((resolve) => { release = resolve; });
+  /** @type {string[]} */
+  const sentAfterStop = [];
+  let stopped = false;
+  let first = true;
+  service.act = async (/** @type {any} */ body) => {
+    if (stopped) sentAfterStop.push(`${body.roleId}:${body.type}`);
+    if (first) {
+      first = false;
+      await paused;
+    }
+    return realAct(body);
+  };
+  const ticking = fixture.autopilot.tick();
+  await waitFor(() => !first);
+  assert.equal(fixture.autopilot.stop(runId).state, "stopped");
+  stopped = true;
+  release();
+  await ticking;
+  await fixture.autopilot.tick();
+  assert.deepEqual(sentAfterStop, [], "nothing is sent after the stop is confirmed");
+  assert.equal(fixture.service.get(SHEET, CEDAR), null, "the second role was not queued");
+  assert.equal(fixture.store.run(runId).state, "stopped", "the stopped run is not finished again");
+  assert.equal(fixture.store.events(runId).filter((event) => event.code === "finished").length, 1);
+});

@@ -85,6 +85,9 @@ function world({
     worker, sheetId,
     search: shared?.search ?? fakeWorker(),
     mints: 0,
+    /** Bodies the timer posted to /candidates/append; `appendStatus` other than 200 refuses them. @type {any[]} */
+    appended: [],
+    appendStatus: 200,
   };
   if (shared) state.runs = shared.runs;
   /** @type {any[]} */
@@ -103,6 +106,12 @@ function world({
     if (Number(u.port) === WORKER_PORT) return workerAnswer(u, init, json);
     if (u.pathname === "/api/workflow/autopilot/settings") {
       return json({ settings: { nightly: state.nightly, hour: state.hour }, ...(state.sheetId ? { sheetId: state.sheetId } : {}) });
+    }
+    if (u.pathname === "/api/workflow/autopilot/candidates/append" && init.method === "POST") {
+      if (state.appendStatus !== 200) return json({ error: "Refused.", code: "autopilot_append_refused" }, state.appendStatus);
+      const body = JSON.parse(init.body);
+      state.appended.push(body);
+      return json({ appended: body.rows.length, kept: 0 });
     }
     if (u.pathname === "/api/workflow/autopilot/runs" && init.method === "POST") {
       if (state.failPosts > 0) {
@@ -427,6 +436,7 @@ test("token: every request carries X-JobBored-Autopilot-Token and no Origin", as
   assert.deepEqual(JSON.parse(post.init.body), {
     trigger: "nightly", slotKey: "night-2026-12-11",
     search: "Nightly search did not run: the search helper on this Mac is not this app's own.",
+    sheetId: SHEET_ID,
   });
   w.timer.stop();
 });
@@ -729,7 +739,8 @@ test("weekday: search first with the contract's body and header, read every 30 s
   assert.equal(reads[0].url, `http://127.0.0.1:${WORKER_PORT}/runs/nightly-2026-12-14`);
   assert.equal(reads[1].at - reads[0].at, SEARCH_POLL_MS, "read every 30 s");
   assert.deepEqual(w.postedNights().slice(before), ["night-2026-12-14"], "then the prepare run, once");
-  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  /* This worker lists no writtenRows (an older build), so the new roles wait for the next night (W1 B7). */
+  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
   assert.equal(w.state.runs.get("night-2026-12-14").search, searchSaid(w), "the API got the sentence for its run log");
   assert.equal(w.state.mints, 1, "the token is requested once");
   assertTokenOnlyInWorkerPost(w);
@@ -1000,3 +1011,71 @@ test("relaunch mid-search (quit before the prepare run): the worker answers reus
   assert.match(searchSaid(second), /found 3 new roles/);
   second.timer.stop();
 });
+
+// ---- Wave 5 fixes: autopilot-w1-train-B6 and B7 ------------------------------------
+
+/** Two rows as the worker wrote them (NIGHTLY-SEARCH-CONTRACT r4). */
+const WRITTEN_ROWS = [
+  { title: "Growth Analyst", company: "Northwind Studio", link: "https://example.invalid/jobs/growth", location: "Remote", source: "Nightly search", salary: "", fitScore: 9, status: "New", dateFound: "2026-12-14", summary: "" },
+  { title: "Data Lead", company: "Cedar Relay", link: "https://example.invalid/jobs/data-lead", location: "Remote", source: "Nightly search", salary: "", fitScore: 8, status: "New", dateFound: "2026-12-14", summary: "" },
+];
+
+test("autopilot-w1-train-B7: after a done search the written rows go to the API before the prepare run, which names the Sheet", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { ...w.state.search.final, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1, "the rows were handed to the API once");
+  assert.deepEqual(w.state.appended[0], { sheetId: SHEET_ID, rows: WRITTEN_ROWS });
+  const append = w.state.requests.find((r) => new URL(r.url).pathname === "/api/workflow/autopilot/candidates/append");
+  assert.equal(append?.init.headers[TOKEN_HEADER], TOKEN, "with the app's token");
+  assert.equal(Object.keys(append?.init.headers ?? {}).some((k) => k.toLowerCase() === "origin"), false, "and no Origin");
+  const claim = w.posts()[0];
+  assert.ok(append && claim && w.state.requests.indexOf(append) < w.state.requests.indexOf(claim), "appended before the prepare run is asked for");
+  assert.equal(JSON.parse(claim.init.body).sheetId, SHEET_ID, "the claim is pinned to the searched Sheet");
+  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assertTokenOnlyInWorkerPost(w);
+  w.timer.stop();
+});
+
+test("autopilot-w1-train-B7: a search that wrote rows but did not list them says when they will be prepared", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 0, "nothing to hand over");
+  assert.equal(w.posts().length, 1, "the prepare run starts as before");
+  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet. The new roles will be prepared the next night, or after you open JobBored.");
+  w.timer.stop();
+});
+
+test("autopilot-w1-train-B7: an API that refuses the rows still gets the prepare run, and the log says when they will be prepared", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { ...w.state.search.final, writtenRows: WRITTEN_ROWS };
+  w.state.appendStatus = 403;
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.match(searchSaid(w), /The new roles will be prepared the next night, or after you open JobBored\.$/);
+  w.timer.stop();
+});
+
+for (const status of [404, 405]) {
+  test(`autopilot-w1-train-B6: a search helper without the nightly route (${status}) is named in plain words and the prepare run starts`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.refuse = { status, body: { ok: false, message: status === 405 ? "Method not allowed" : "Not found" } };
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerPosts().length, 1, "asked once");
+    assert.equal(w.workerReads().length, 0);
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.equal(searchSaid(w), "Nightly search did not run: this build's search helper cannot run a nightly search yet. JobBored prepared the roles already in your Sheet.");
+    assertTokenOnlyInWorkerPost(w);
+    w.timer.stop();
+  });
+}

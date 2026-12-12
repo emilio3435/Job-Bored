@@ -193,6 +193,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         unschedule();
         return;
       }
+      /* A stop (or a close) can land during any await below; after it is confirmed nothing more may be queued. */
+      const live = () => !closed && activeId === run.runId && store.run(run.runId)?.state === "running";
       /* Working time is counted in ticks, so time the Mac spends asleep does not use it up. */
       const budget = Math.ceil((run.limits.activeMinutes * 60_000) / tickMs);
       store.transaction(() => store.useTick(run.runId));
@@ -203,7 +205,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       let drafting = draftingByRun.get(run.runId);
       if (!drafting) {
         drafting = await decideDrafting(run.sheetId, run.limits);
-        if (closed || activeId !== run.runId) return;
+        if (!live()) return;
         draftingByRun.set(run.runId, drafting);
       }
       const done = new Set(store.outcomes(run.runId).map((entry) => entry.roleId));
@@ -212,7 +214,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       let draftsUsed = run.selection.filter((row) => ownDraft(service.get(run.sheetId, row.roleId))).length;
       let inProgress = 0;
       for (const row of run.selection) {
-        if (closed) return;
+        if (!live()) return;
         if (done.has(row.roleId)) continue;
         const key = roleKey(run.sheetId, row.roleId);
         const snapshot = { title: row.title, company: row.company, url: row.url, stage: row.stage, location: row.location, source: row.source };
@@ -233,6 +235,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
             } catch (error) {
               /* The dossier changed between reading it and drafting: read it again and try once more. */
               if (/** @type {{code?:string}} */ (error)?.code !== "workflow_dossier_changed" || act.step !== "draft") throw error;
+              if (!live()) return;
               const fresh = service.get(run.sheetId, row.roleId);
               if (fresh?.dossier?.status !== "ready") throw error;
               answer = await send({
@@ -241,10 +244,12 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
               });
             }
             if (act.type === "prepare") sent.add(`${run.runId}:${key}`);
+            if (!live()) return;
             if (act.type === "draft" && !ownDraft(role)) draftsUsed += 1;
             role = answer.duplicate ? service.get(run.sheetId, row.roleId) : answer.role;
             step = plan(role, sent.has(`${run.runId}:${key}`));
           } catch (error) {
+            if (!live()) return;
             const known = /** @type {{code?:string,message?:string,workflowError?:boolean}} */ (error);
             if (known?.code === "workflow_stage_changed") {
               step = { outcome: "left_alone", detail: "It left New and Researching, so it was left alone." };
@@ -262,7 +267,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
         done.add(row.roleId);
         note(run.runId, row.roleId, step.outcome, describe(row, step.outcome, step.detail, role), step.outcome === "failed" ? "warn" : "info");
       }
-      if (run.selection.every((row) => done.has(row.roleId))) finish(run, "finished");
+      if (live() && run.selection.every((row) => done.has(row.roleId))) finish(run, "finished");
     } finally {
       ticking = false;
     }
@@ -291,7 +296,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
    * Start a run, or answer with the run that already covers this request. Whether the run may write
    * documents is decided first (it reads the evidence and launches the PDF browser once), then every
    * check is made again with no wait before the run is claimed, so two requests cannot both claim it.
-   * @param {unknown} body `{ trigger: "nightly", slotKey, search? }` or `{ trigger: "manual", sheetId }`; `search` is
+   * @param {unknown} body `{ trigger: "nightly", slotKey, search?, sheetId? }` or `{ trigger: "manual", sheetId }`; `search` is
    *   the timer's one plain sentence about the night's search, written first in the run's log
    * @returns {Promise<StartAnswer>}
    */
@@ -326,7 +331,10 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       if (!settings.nightly) return skip("off", "Nightly work is off.");
       const latest = store.latestSlotKey();
       if (latest && slotKey < latest) return skip("older_night", `A later night (${latest}) already ran.`);
-      sheetId = store.latestSheetId() ?? "";
+      /* The timer names the Sheet it searched and appended to, so a page that sends another Sheet's rows in
+         between does not move the night onto that Sheet (W1 B7). */
+      sheetId = typeof request.sheetId === "string" && request.sheetId.trim()
+        ? normalizeWorkflowScope(request.sheetId.trim()).sheetId : store.latestSheetId() ?? "";
       if (!sheetId) return skip("no_rows", "The page has not sent its rows yet. Open JobBored once so it can.");
     } else {
       sheetId = normalizeWorkflowScope(request.sheetId).sheetId;
@@ -414,9 +422,9 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       const run = activeId ? store.run(activeId) : null;
       return run ? summarize(run, store.outcomes(run.runId)) : null;
     },
-    /** @param {number} limit */
-    list(limit) {
-      return store.runs(limit).map((run) => summarize(run, store.outcomes(run.runId)));
+    /** @param {number} limit @param {string|null} [sheetId] only that Sheet's runs */
+    list(limit, sheetId = null) {
+      return store.runs(limit, sheetId).map((run) => summarize(run, store.outcomes(run.runId)));
     },
     /** @param {string} runId */
     detail(runId) {

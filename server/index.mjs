@@ -385,7 +385,10 @@ app.get("/health", (req, res, next) => {
   /* HOLES: readiness names what this host has installed, so a hosted
    * listener asks for the token; shallow /health stays public. */
   return requireApiAuth(req, res, () => {
-    deepHealth().then((deep) => {
+    /* A loopback GET needs no token, and any web page can fire one from an <img> tag, so it only reads the
+     * last PDF browser check; a hosted caller has shown the API token here, which no such tag can add.
+     * On this Mac the launch itself is POST /api/workflow/autopilot/health/probe (W1 B1). */
+    deepHealth({ probe: REQUIRE_API_AUTH }).then((deep) => {
       if (deep.ok) return res.json({ ...shallow, checks: deep.checks });
       const failed = Object.entries(deep.checks)
         .filter(([name, check]) => !check.ok && ["schemas", "templates", "fonts"].includes(name))

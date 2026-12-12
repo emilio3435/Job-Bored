@@ -194,7 +194,7 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.deepEqual(env.sw.listWriteIncidents(), [], "the incident is settled");
   });
 
-  it("the other role changed since the page loaded: not restored, the incident names company, title, columns and values", async () => {
+  it("the other role changed since the page loaded: not restored, the incident names company, title, columns and values; Put back uses the row's own earlier values", async () => {
     const { fake, env, ref } = setup();
     // Beta's Notes changed in the Sheet after the page loaded, so the
     // page's copy of Beta is stale.
@@ -208,13 +208,59 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.equal(incident.landed.title, "Beta Engineer");
     assert.equal(incident.intended.company, "Acme");
     assert.deepEqual(incident.cells.map((c) => [c.column, c.wrote]), [["R", "2026-12-11"]]);
-    assert.equal(incident.canPutBack, false, "no Put back from a stale copy");
+    /* W1 B3: Put back never writes the page's stale copy; it writes the row's own values from the save's
+       check, read just before the write, so it can be offered here. */
+    assert.equal(incident.canPutBack, true);
+    assert.deepEqual(incident.before, { R: "" });
     const toast = env.toasts.find((x) => /landed on row 2/.test(x.message));
     assert.match(toast.message, /Last contact set to “2026-12-11”/);
-    assert.match(toast.message, /Open the Sheet/);
-    const refused = await env.sw.putBackWriteIncident(incident.id);
-    assert.equal(refused.ok, false);
-    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "2026-12-11");
+    assert.match(toast.message, /Put back restores what that row held before the save/);
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+    assert.equal(rowByLink(fake, B)[COL.notes], "Recruiter called", "the newer note is untouched");
+  });
+
+  it("autopilot-w1-train-B3: Put back restores the row's values from before the save, not the page's older copy", async () => {
+    const { fake, env, ref } = setup();
+    // Beta's follow-up moved to 2026-12-21 in the Sheet after the page loaded (the page still shows 2026-12-03).
+    fake.rows("Pipeline")[2][COL.followUpDate] = "2026-12-21";
+    shiftUnderTheSave(fake);
+    const result = await env.sw.commitRow(ref(A), { set: { R: "2026-12-11", P: "2026-12-18" } });
+    assert.equal(result.code, "wrong_row");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.canPutBack, true, "the row's values before the save are known exactly");
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.followUpDate], "2026-12-21", "the newer Sheet value comes back, not 2026-12-03");
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+  });
+
+  it("autopilot-w1-train-B3: Put back leaves a cell someone changed after the bad save, and names both values", async () => {
+    const { fake, env, ref } = setup();
+    shiftUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { R: "2026-12-11", P: "2026-12-18" } });
+    const [incident] = env.sw.listWriteIncidents();
+    fake.rows("Pipeline")[1][COL.followUpDate] = "2026-12-24"; // Beta, now on row 2: its follow-up edited again
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true);
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "", "the cell still holding the bad value is restored");
+    assert.equal(rowByLink(fake, B)[COL.followUpDate], "2026-12-24", "the newer value is kept");
+    assert.match(back.message, /Follow-up Date/);
+    assert.match(back.message, /2026-12-24/);
+    assert.match(back.message, /2026-12-18/);
+  });
+
+  it("autopilot-w1-train-B5: open incidents are not readable signed out, nor from another Sheet", async () => {
+    const { fake, env, ref } = setup();
+    shiftUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { R: "2026-12-11" } });
+    assert.equal(env.sw.listWriteIncidents().length, 1);
+    env.state.token = ""; // signed out
+    assert.equal(env.sw.listWriteIncidents().length, 0, "no titles or companies without a session");
+    env.state.token = "test-token";
+    env.host.getActiveSheetId = () => "sheet-other";
+    assert.equal(env.sw.listWriteIncidents().length, 0, "another Sheet's incident is not shown");
   });
 
   it("Put back refuses when the landed row changed again since the incident", async () => {
@@ -447,5 +493,71 @@ describe("W1-S0 · a stage move proves its row too", () => {
     assert.equal(wrong.store.actions.size, 0, "a receipt on another role's row is not delivered");
     assert.equal(wrong.outbox().length, 1, "the action stays unresolved for the owner");
     assert.equal(wrong.outbox()[0].status, "verifying");
+  });
+});
+
+describe("autopilot-w1-train-B2 · a metadata-backed save is checked against the role it was meant for", () => {
+  const ROLE_KEY = "jobBored.workflow.role.v1";
+  /** Northwind (row 2) and Cedar (row 3) lose their links, so each needs a manual role marker. */
+  async function linkless() {
+    const h = workflowHarness();
+    await h.load();
+    const key = "jobBored:fixtureSheet:" + h.fixture.sheetId;
+    const state = JSON.parse(h.window.localStorage.getItem(key));
+    state.tabs.Pipeline[1][4] = "";
+    state.tabs.Pipeline[2][4] = "";
+    h.window.localStorage.setItem(key, JSON.stringify(state));
+    const jobs = await h.load();
+    return { h, jobs, key };
+  }
+  const roleMarkers = (h) => h.sheet().metadata.filter((item) => item.metadataKey === ROLE_KEY);
+
+  it("rows that move just before the marker is created: the marker is not adopted, and no save reaches the other role", async () => {
+    const { h, jobs, key } = await linkless();
+    const send = h.fixture.fetch;
+    h.fixture.fetch = async (url, options) => {
+      const body = options?.body && JSON.parse(options.body);
+      if (body?.requests?.some((r) => r.createDeveloperMetadata?.developerMetadata?.metadataKey === ROLE_KEY)) {
+        // Northwind and Cedar trade rows in the instant before the marker lands.
+        const state = JSON.parse(h.window.localStorage.getItem(key));
+        const p = state.tabs.Pipeline;
+        [p[1], p[2]] = [p[2], p[1]];
+        h.window.localStorage.setItem(key, JSON.stringify(state));
+        h.fixture.fetch = send;
+      }
+      return send(url, options);
+    };
+    const roleId = await h.writer.ensureWorkflowRoleId(jobs[0]);
+    assert.equal(roleId, "", "a marker that landed on Cedar's row is not adopted for Northwind");
+    assert.deepEqual(roleMarkers(h), [], "and it is removed");
+    assert.equal(jobs[0]._workflowRoleId || "", "");
+    const cedarBefore = h.sheet().tabs.Pipeline[1].slice();
+    assert.equal(cedarBefore[2], "Cedar Relay");
+    const ref = h.writer.jobRefAt(0);
+    const check = await h.writer.checkRow(ref, {});
+    if (check.ok) assert.equal(check.cells[2], "Northwind Studio", "a passing check is Northwind's row");
+    const saved = await h.writer.commitRow(ref, { set: { R: "2026-12-11" } });
+    assert.deepEqual(h.sheet().tabs.Pipeline[1], cedarBefore, "Cedar's row is untouched");
+    if (saved.ok) assert.equal(h.sheet().tabs.Pipeline[2][17], "2026-12-11", "the save went to Northwind");
+  });
+
+  it("a marker that sits on another role's row: checkRow and commitRow refuse, nothing is written", async () => {
+    const { h, jobs, key } = await linkless();
+    // A marker for Northwind now on row 3 (Cedar's row), as after rows moved under an older marker.
+    const state = JSON.parse(h.window.localStorage.getItem(key));
+    state.metadata.push({
+      metadataKey: ROLE_KEY, metadataValue: "manual:b2-northwind", visibility: "DOCUMENT", metadataId: 999,
+      location: { dimensionRange: { sheetId: 100, dimension: "ROWS", startIndex: 2, endIndex: 3 } },
+    });
+    h.window.localStorage.setItem(key, JSON.stringify(state));
+    jobs[0]._workflowRoleId = "manual:b2-northwind";
+    const ref = h.writer.jobRefAt(0);
+    assert.equal(ref.roleId, "manual:b2-northwind");
+    const before = JSON.stringify(h.sheet().tabs.Pipeline);
+    const check = await h.writer.checkRow(ref, {});
+    assert.equal(check.ok, false, "the row at the marker holds Cedar, not Northwind");
+    const saved = await h.writer.commitRow(ref, { set: { R: "2026-12-11" } });
+    assert.equal(saved.ok, false);
+    assert.equal(JSON.stringify(h.sheet().tabs.Pipeline), before, "nothing was written");
   });
 });

@@ -13,9 +13,10 @@ The routes live under `/api/workflow/` rather than `/api/inbox` and `/api/autopi
 | `GET /api/workflow/inbox?sheetId=` | | `{ contract: "job-bored-inbox.v1", generatedAt, sheetId, items: ServerItem[], run: { active, last } }` |
 | `POST /api/workflow/inbox/decisions` | `{ sheetId, itemId: "application:<roleId>", decision: "skipped" \| "restored" \| "approved", basis }` | `{ decision }`; `restored` deletes and answers `{ decision: null }`; `approved` needs `basis` (the packet version) |
 | `PUT /api/workflow/autopilot/candidates` | `{ sheetId, rows[] }`, at most 2,000 rows | `{ stored, receivedAt }` |
-| `POST /api/workflow/autopilot/runs` | `{ trigger: "nightly", slotKey: "night-YYYY-MM-DD" }` or `{ trigger: "manual", sheetId }` | `201 { run }` created, `200 { run }` existing, or `200 { skipped, reason }` |
-| `GET /api/workflow/autopilot/runs?limit=` | 1 to 50, default 7 | `{ runs: RunSummary[] }`, newest first |
-| `GET /api/workflow/autopilot/runs/:id` | | `{ run, roles[], events[] }` |
+| `POST /api/workflow/autopilot/candidates/append` | `{ sheetId, rows[] }`, at most 200 rows as the nightly search wrote them (`title, company, link, location, source, salary, fitScore, status, dateFound, summary`). No `Origin`; the app's timer token is required. A row whose link names a role already stored is kept as stored, never duplicated or overwritten | `{ appended, kept }` |
+| `POST /api/workflow/autopilot/runs` | `{ trigger: "nightly", slotKey: "night-YYYY-MM-DD", sheetId? }` (the timer names the Sheet it searched; default the Sheet the page last sent rows for) or `{ trigger: "manual", sheetId }` | `201 { run }` created, `200 { run }` existing, or `200 { skipped, reason }` |
+| `GET /api/workflow/autopilot/runs?limit=&sheetId=` | 1 to 50, default 7. A page (any request with an `Origin`) must name `sheetId` and sees only that Sheet's runs | `{ runs: RunSummary[] }`, newest first |
+| `GET /api/workflow/autopilot/runs/:id?sheetId=` | A page must name `sheetId`; a run of another Sheet answers 404 | `{ run, roles[], events[] }` |
 | `POST /api/workflow/autopilot/runs/:id/stop` | | `{ run }`. Nothing more is queued; work already queued finishes |
 | `GET /api/workflow/autopilot/settings` | | `{ settings, defaults, bounds }` |
 | `PUT /api/workflow/autopilot/settings` | partial settings | `{ settings }`; out-of-range or unknown keys are 400, never clamped |

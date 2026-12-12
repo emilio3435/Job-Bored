@@ -118,6 +118,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
       const body = options.body ? JSON.parse(options.body) : null;
       if (path === "/inbox" && method === "GET") {
         net.inboxGets += 1;
+        if (net.holdInbox) await net.holdInbox;
         if (net.helper === "broken") return json(500, { error: "The workflow store is locked.", code: "store_locked" });
         return json(200, {
           contract: "job-bored-inbox.v1", generatedAt: "2026-12-11T09:00:00.000Z", sheetId: url.searchParams.get("sheetId"),
@@ -127,7 +128,20 @@ function harness({ helper = "up", serverItems = null } = {}) {
       if (path === "/inbox/decisions") { net.decisions.push(body); return json(200, { decision: body.decision === "restored" ? null : body }); }
       if (path === "/actions") {
         net.posted.push(body);
+        if (net.actionReply) {
+          const custom = await net.actionReply(body);
+          if (custom) return custom;
+        }
         net.actions.set(body.actionId, body);
+        /* Like the helper: a recorded approval shows on the inbox item. */
+        if (body.type === "approval") {
+          for (const entry of net.items || []) {
+            if (entry.roleId === body.roleId && entry.handoff?.version === body.input?.version) {
+              entry.state = "approved";
+              entry.approval = { version: body.input.version, approvedAt: "2026-12-11T09:30:00.000Z" };
+            }
+          }
+        }
         return json(200, { role: { roleId: body.roleId, jobs: {} } });
       }
       if (path.startsWith("/roles")) return json(200, { roles: [] });
@@ -448,6 +462,21 @@ describe("W1-PROV · follow-ups and let-go through the verified save", () => {
     assert.equal(h.pipeline()[4][15], "2030-01-01");
   });
 
+  it("autopilot-w1-train-B9: a Last contact changed in the Sheet refuses Done, so newer contact history is kept", async () => {
+    const h = harness();
+    await h.load();
+    const item = h.item("follow-up:");
+    const key = "jobBored:fixtureSheet:" + h.fixture.sheetId;
+    const state = JSON.parse(h.storage.getItem(key));
+    state.tabs.Pipeline[4][17] = "2026-12-15"; // a newer Last contact, written elsewhere after the page loaded
+    h.storage.setItem(key, JSON.stringify(state));
+    const result = await h.inbox().act(item.id, "approve");
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /changed in your Sheet/);
+    assert.equal(h.pipeline()[4][17], "2026-12-15", "the newer Last contact is kept");
+    assert.equal(h.net.sheetWrites.filter((w) => /values:batchUpdate$/.test(new URL(w.url).pathname)).length, 0, "nothing was written");
+  });
+
   it("Skip hides a person item for today on this device and writes nothing; Restore brings it back", async () => {
     const h = harness();
     await h.load();
@@ -581,5 +610,139 @@ describe("W1-N · decision D-1: one-tap Approve on a form with no open questions
     await new Promise((resolve) => setTimeout(resolve, 5));
     assert.equal(h.events.find((e) => e.type === "jb:role:action").detail.tab, "application");
     assert.deepEqual(h.windowOpens, []);
+  });
+});
+
+describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is that row's", () => {
+  /** Alpha and Beta: two Researching rows that share Northwind's posting link. */
+  function sharedLink(rows) {
+    rows[1][1] = "Alpha Analyst";
+    rows[1][12] = "Researching";
+    const beta = rows[1].slice();
+    beta[1] = "Beta Analyst";
+    beta[2] = "Beta Company";
+    rows.push(beta);
+  }
+
+  it("two rows sharing a link: no one-tap action, the card says why, and nothing is posted", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Beta Analyst", company: "Beta Company" })] });
+    await h.load(sharedLink);
+    assertInboxState(h.inbox().getState());
+    const app = h.item("application:");
+    assert.ok(app, "the prepared role is still listed");
+    assert.ok(!app.verbs.includes("approve"), `no one-tap approval: ${app.verbs.join(", ")}`);
+    assert.equal(app.state, "failed");
+    assert.match(app.failure, /share this posting link/);
+    assert.equal(app.jobRef, undefined, "the card holds no row it cannot tell apart");
+    const result = await h.inbox().act(app.id, "approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval" || a.type === "transition"), [], "nothing reached the helper");
+    assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
+  });
+
+  it("a unique row shows its own Sheet identity, and Approve posts that row's snapshot with the shown handoff", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Old Title", company: "Old Company" })] });
+    await h.load();
+    const app = h.item("application:");
+    assert.equal(app.title, "Growth Analyst", "the card names the row it acts on");
+    assert.equal(app.company, "Northwind Studio");
+    const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(result.ok, true, result.reason);
+    await h.window.JBRoleWorkflow.sync();
+    const [approval] = h.net.posted.filter((a) => a.type === "approval");
+    assert.ok(approval, "the approval reached the helper");
+    assert.equal(approval.role.title, "Growth Analyst");
+    assert.equal(approval.role.company, "Northwind Studio");
+    assert.equal(approval.input.version, "h-1");
+  });
+});
+
+describe("autopilot-w1-train-B8 · Approved only once the approval is recorded", () => {
+  const approvals = (h) => h.net.posted.filter((a) => a.type === "approval");
+
+  it("a queued approval reads Saving, not Approved; a later refusal replaces it with the failure, and a new tap is a new try", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    /* The helper cannot be reached for the approval: it stays queued in this browser. */
+    h.net.actionReply = async (body) => {
+      if (body.type === "approval") throw new TypeError("Failed to fetch");
+      return null;
+    };
+    const answer = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(answer.ok, true, answer.reason);
+    assert.doesNotMatch(answer.message, /^Approved/, `not confirmed yet: ${answer.message}`);
+    assert.match(answer.message, /Saving/);
+    assert.equal(answer.pending, true);
+    /* The helper refuses it. */
+    h.net.actionReply = async (body) => (body.type === "approval"
+      ? { ok: false, status: 409, json: async () => ({ error: "Review the current form and materials before approving.", code: "workflow_approval_blocked" }) }
+      : null);
+    await h.window.JBRoleWorkflow.sync();
+    h.net.actionReply = null;
+    await h.window.JBRoleWorkflow.sync();
+    await h.inbox().refresh();
+    const after = h.item("application:");
+    assert.match(after.failure || "", /Review the current form and materials before approving/, "the refusal is shown");
+    assert.ok(after.verbs.includes("approve"), "the owner can try again");
+    const again = await settles(h.inbox().act(after.id, "approve"), 4000, "the second Approve");
+    assert.equal(again.ok, true, again.reason);
+    assert.match(again.message, /^Approved/, "the second try was recorded");
+    assert.equal(approvals(h).length, 3, "the second tap posted again (the first try was posted twice: unreachable, then refused)");
+  });
+
+  it("an approval for a new Applying attempt gets a new action id, even with the same handoff version", async () => {
+    let attempt = "attempt-1";
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const first = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve");
+    assert.equal(first.ok, true, first.reason);
+    const [one] = approvals(h);
+    /* The owner cancelled Applying; a new attempt composed the same handoff. */
+    attempt = "attempt-2";
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve again");
+    assert.equal(second.ok, true, second.reason);
+    const ids = approvals(h).map((a) => a.actionId);
+    assert.equal(ids.length, 2, "the new attempt's approval was posted");
+    assert.notEqual(ids[1], one.actionId, "bound to the attempt, not only the handoff");
+  });
+});
+
+describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
+  it("clearPrivateState empties the inbox and its run, and a late answer from before is dropped", async () => {
+    const h = harness();
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready for your approval." };
+    await h.load();
+    assert.ok(h.item("application:"), "a card before sign-out");
+    assert.ok(h.inbox().getState().lastRun, "and a run");
+    let release;
+    h.net.holdInbox = new Promise((resolve) => { release = resolve; });
+    const late = h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.inbox().clearPrivateState();
+    const cleared = h.inbox().getState();
+    assertInboxState(cleared);
+    assert.equal(cleared.items.length, 0, "no card after sign-out");
+    assert.equal(cleared.lastRun, undefined, "no run after sign-out");
+    assert.ok(h.events.some((e) => e.type === "jb:inbox:reset"), "the controls are told to close their log");
+    h.net.holdInbox = null;
+    release();
+    await late;
+    assert.equal(h.inbox().getState().items.length, 0, "the answer that was on its way is not shown");
+    assert.equal(h.inbox().getState().lastRun, undefined);
+  });
+
+  it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
+    const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
+    const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
+    assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
   });
 });

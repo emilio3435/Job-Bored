@@ -63,6 +63,10 @@
   var again = false;
   var pollTimer = null;
   var candidatesSent = "";
+  /* W1 B5: bumped by a sign-out or a Sheet change; an answer started before
+     it belongs to the earlier session and is dropped. */
+  var session = 0;
+  var lastSheet = "";
 
   /* ---------------- page modules, read at call time ---------------- */
 
@@ -217,6 +221,7 @@
     var sw = sheetsWrite();
     var list = jobs();
     var byRole = new Map();
+    var roleCount = Object.create(null);
     var identityCount = Object.create(null);
     var rows = list.map(function (job, index) {
       var ref = null;
@@ -233,13 +238,23 @@
       var roleId = wf && wf.enabled() ? postingId : "";
       var identity = ref && ref.key ? ref.key : "";
       if (identity) identityCount[identity] = (identityCount[identity] || 0) + 1;
+      if (roleId) roleCount[roleId] = (roleCount[roleId] || 0) + 1;
       return { job: job, index: index, ref: ref, roleId: roleId, postingId: postingId, identity: identity };
     });
+    /* W1 B4: a role id comes from the posting link, so two rows that share a
+       link share one id. Such an id names no single row: it is never paired
+       with one, so no card can hold one row and act for another. */
+    var ambiguous = new Map();
     rows.forEach(function (row) {
-      if (row.roleId && !byRole.has(row.roleId)) byRole.set(row.roleId, row);
+      if (row.roleId && roleCount[row.roleId] > 1) {
+        if (!ambiguous.has(row.roleId)) ambiguous.set(row.roleId, []);
+        ambiguous.get(row.roleId).push(row);
+      } else if (row.roleId) {
+        byRole.set(row.roleId, row);
+      }
       row.duplicate = !!row.identity && identityCount[row.identity] > 1;
     });
-    return { rows: rows, byRole: byRole };
+    return { rows: rows, byRole: byRole, ambiguous: ambiguous };
   }
 
   function liveIndexOf(ref) {
@@ -310,9 +325,9 @@
   }
 
   function applicationItem(s, row, sid) {
+    /* The card names the Sheet row it acts on (W1 B4): its title and company
+       are that row's, so what the owner approves is what the request posts. */
     var item = base(s.itemId, "application", row, sid, s.roleId);
-    item.title = text(s.title, item.title);
-    item.company = text(s.company, item.company);
     item.state = s.state;
     var detail = fitLine(s.fit);
     if (detail) item.detail = detail;
@@ -351,7 +366,11 @@
       item.approveLabel = "Approve";
       item.editTab = "drafts";
       item.approveEffect = APPROVE_EFFECT + " It also moves this role to Researching in your Sheet if it is still New. " + NOTHING_SENT;
-      mark.approve = { version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String) };
+      mark.approve = {
+        version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String),
+        attemptId: typeof s.handoff.attemptId === "string" ? s.handoff.attemptId : "",
+      };
+      approvalStatus(item, row);
     } else if (s.readiness === "application") {
       /* The form has open questions (or no current handoff): only the
          owner can answer them, so Review opens Application prep and
@@ -371,6 +390,40 @@
     }
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, mark);
+    return item;
+  }
+
+  /** What happened to this role's last approval in this browser (W1 B8):
+   *  still waiting for the helper reads "Saving"; a refusal is shown, and
+   *  Approve stays so the owner can try again. */
+  function approvalStatus(item, row) {
+    var wf = workflow();
+    if (!wf || typeof wf.statusFor !== "function") return;
+    var status;
+    try { status = wf.statusFor(row.job); } catch (_) { return; }
+    if (!status) return;
+    if (status.error && String(status.errorId || "").indexOf(APPROVAL_PREFIX) === 0) {
+      item.failure = "The approval was not recorded: " + status.error;
+    } else if (status.pendingType === "approval") {
+      item.summary = "Saving your approval. It shows as approved once JobBored records it.";
+    }
+  }
+
+  /** A prepared role whose posting link is on more than one row: JobBored
+   *  cannot tell which row it is, so the card offers nothing that acts on a
+   *  row and says how to fix it (W1 B4). */
+  function ambiguousItem(s, rows, sid) {
+    var item = base(s.itemId, "application", rows[0], sid, s.roleId);
+    delete item.jobRef;
+    item.title = text(s.title, item.title);
+    item.company = text(s.company, item.company);
+    item.state = "failed";
+    item.summary = "This role needs you before it can be approved.";
+    item.failure = rows.length + " rows in your Sheet share this posting link, so JobBored cannot tell which one this is. Remove or fix the extra row in your Sheet, then refresh.";
+    item.verbs = s.state === "skipped" ? ["restore"] : ["skip"];
+    item.approveEffect = "Nothing to approve until only one row has this link. " + NOTHING_SENT;
+    item.createdAt = stamp(item.id, s.preparedAt);
+    meta.set(item.id, { kind: "application", server: s, ambiguous: true });
     return item;
   }
 
@@ -397,7 +450,12 @@
       item.verbs = ["restore"];
     }
     item.createdAt = stamp(id);
-    meta.set(id, { kind: "follow-up", shownP: row.job.followUpDate == null ? "" : String(row.job.followUpDate), index: row.index });
+    meta.set(id, {
+      kind: "follow-up",
+      shownP: row.job.followUpDate == null ? "" : String(row.job.followUpDate),
+      shownR: row.job.lastHeardFrom == null ? "" : String(row.job.lastHeardFrom),
+      index: row.index,
+    });
     return item;
   }
 
@@ -452,6 +510,15 @@
 
     if (server && serverFor === sid) {
       (server.items || []).forEach(function (s) {
+        var shared = s && index.ambiguous.get(s.roleId);
+        if (shared) {
+          var open = shared.filter(function (r) {
+            var key = stageKey(r.job && r.job.status);
+            return r.job && !r.job.dismissedAt && (key === "new" || key === "researching");
+          });
+          if (open.length) items.push(ambiguousItem(s, shared, sid));
+          return;
+        }
         var row = s && index.byRole.get(s.roleId);
         if (!row || !row.job || row.job.dismissedAt) return;
         var stage = stageKey(row.job.status);
@@ -538,6 +605,7 @@
   /* ---------------- refresh ---------------- */
 
   async function loadServer(sid) {
+    var mine = session;
     var wf = workflow();
     if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
       server = null;
@@ -548,13 +616,13 @@
     }
     try {
       var answer = await api("GET", "/inbox?sheetId=" + encodeURIComponent(sid));
-      if (sid !== currentSheetId()) return;
+      if (mine !== session || sid !== currentSheetId()) return;
       server = answer && Array.isArray(answer.items) ? answer : { items: [], run: null };
       serverFor = sid;
       serverStatus = "ok";
       serverReason = "";
     } catch (err) {
-      if (sid !== currentSheetId()) return;
+      if (mine !== session || sid !== currentSheetId()) return;
       /* Keep nothing from another moment: a stale "ready" card is worse than none. */
       server = null;
       serverFor = sid;
@@ -570,22 +638,61 @@
       again = true;
       return refreshing;
     }
+    var mine = session;
     refreshing = (async function () {
       do {
         again = false;
         var sid = currentSheetId();
+        /* Another Sheet: nothing this page learned about the last one applies. */
+        if (sid !== lastSheet) {
+          forget();
+          lastSheet = sid;
+          mine = session;
+        }
         await loadServer(sid);
+        if (mine !== session) return;
         build();
         await sendCandidates(sid);
-      } while (again);
+      } while (again && mine === session);
     })().catch(function (err) {
+      if (mine !== session) return;
       try { console.warn("[JobBoredInbox] refresh failed", err); } catch (_) {}
       publish({ status: "failed", reason: "Couldn't load what's ready. Try again.", applications: serverStatus, items: [] });
     }).finally(function () {
       refreshing = null;
-      schedulePoll();
+      if (mine === session) schedulePoll();
     });
     return refreshing;
+  }
+
+  /** Drop everything held for the current Sheet and session. */
+  function forget() {
+    session += 1;
+    server = null;
+    serverFor = "";
+    serverStatus = "unavailable";
+    serverReason = "";
+    meta = new Map();
+    firstSeen.clear();
+    settled.clear();
+    moved.clear();
+    flights.clear();
+    candidatesSent = "";
+    again = false;
+    if (pollTimer !== null && typeof root.clearTimeout === "function") root.clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+
+  /** Sign-out (auth-session.js): the inbox keeps no card, run or log, and
+   *  answers still on their way are dropped (W1 B5). */
+  function clearPrivateState() {
+    forget();
+    refreshing = null;
+    rowsLoaded = false;
+    lastSheet = "";
+    signature = "";
+    publish({ status: "unavailable", reason: "Sign in to see what is ready.", applications: "unavailable", items: [] });
+    emit("jb:inbox:reset", {});
   }
 
   function schedulePoll() {
@@ -647,9 +754,11 @@
   function act(itemId, verb, payload) {
     var item = findItem(String(itemId || ""));
     if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
-    if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
+    /* A repeated tap on something already done gets the same answer, even
+       after the card changed to show it done. */
     var done = settled.get(item.id + ":" + verb);
     if (done) return Promise.resolve(done);
+    if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
     var key = item.sheetId + ":" + item.roleId;
     var flight = flights.get(key);
     if (flight) {
@@ -736,6 +845,9 @@
   }
 
   async function actApplication(item, verb, mark, payload) {
+    if (mark.ambiguous && verb !== "skip" && verb !== "restore") {
+      return fail("Two rows in your Sheet share this posting link. Fix that in your Sheet, then refresh.");
+    }
     if (verb === "skip" || verb === "restore") {
       await api("POST", "/inbox/decisions", {
         sheetId: item.sheetId,
@@ -771,8 +883,10 @@
 
   /* The fixed id makes a repeated tap, or the same tap after a reload, a
      duplicate the outbox and the helper both refuse to count twice. */
-  async function approvalActionId(sid, roleId, version) {
-    var input = [sid, roleId, version].join("\n");
+  async function approvalActionId(sid, roleId, version, attemptId) {
+    /* Bound to the Applying attempt too: after a cancel, a new attempt with
+       an identical handoff is a new approval, not a duplicate (W1 B8). */
+    var input = [sid, roleId, version].concat(attemptId ? [attemptId] : []).join("\n");
     var subtle = root.crypto && root.crypto.subtle;
     if (subtle && typeof subtle.digest === "function" && typeof root.TextEncoder === "function") {
       try {
@@ -806,15 +920,53 @@
   async function recordApproval(item, approve, index) {
     var wf = workflow();
     if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
-    var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version);
+    /* The request posts the snapshot of the row at `index`: it must be the
+       role this card showed, whose handoff version it carries (W1 B4). */
+    var job = jobs()[index];
+    if (!job || text(job.title, "Untitled role") !== item.title || text(job.company, "Unknown company") !== item.company ||
+        (typeof wf.roleIdFor === "function" && wf.roleIdFor(job) !== item.roleId)) {
+      return fail("This role changed in your Sheet. Refresh, then try again. Nothing was recorded.");
+    }
+    var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version, approve.attemptId);
     var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
     if (!result || !result.ok) {
       return fail(REQUEST_REASONS[result && result.code] || "The approval was not recorded. Open the role to see why.");
     }
-    var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
-    settled.set(item.id + ":approve", answer);
+    return confirmApproval(item, approve, actionId);
+  }
+
+  /** "Approved" only once the helper has recorded this approval (W1 B8). A
+   *  request the outbox queued is still "Saving"; a refusal is the answer. */
+  async function confirmApproval(item, approve, actionId) {
+    var wf = workflow();
+    if (wf && typeof wf.sync === "function") {
+      var timer = null;
+      await Promise.race([
+        Promise.resolve(wf.sync(item.sheetId)).catch(function () {}),
+        new Promise(function (resolve) { timer = root.setTimeout(resolve, SYNC_WAIT_MS); }),
+      ]);
+      if (timer !== null && typeof root.clearTimeout === "function") root.clearTimeout(timer);
+    }
+    var queued = wf && typeof wf.actionState === "function" ? wf.actionState(actionId) : null;
+    if (queued && queued.status === "failed") {
+      void refresh();
+      return fail("The approval was not recorded: " + text(queued.error, "the helper refused it.") + " Nothing was sent.");
+    }
+    if (!queued) {
+      await loadServer(item.sheetId);
+      build();
+      var items = (server && serverFor === item.sheetId && server.items) || [];
+      var recorded = items.some(function (s) {
+        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version;
+      });
+      if (recorded) {
+        var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
+        settled.set(item.id + ":approve", answer);
+        return answer;
+      }
+    }
     void refresh();
-    return answer;
+    return { ok: true, pending: true, message: "Saving your approval. It shows as approved once JobBored records it. Nothing was sent." };
   }
 
   function skipPerson(item, skip) {
@@ -835,8 +987,9 @@
     var nextMs = addDays(nowMs, NEXT_FOLLOW_UP_DAYS);
     var result = await sw.commitRow(item.jobRef, {
       set: { R: localDay(nowMs), P: localDay(nextMs) },
-      /* The date the card showed: a change in the Sheet since refuses the save. */
-      expect: { P: mark.shownP || "" },
+      /* Every cell Done writes, as the card saw it: a change to either in
+         the Sheet since refuses the save, so newer contact history stays (W1 B9). */
+      expect: { P: mark.shownP || "", R: mark.shownR || "" },
       // RAW keeps stored values in the form the page shows, as Today's Done does.
       valueInputOption: "RAW",
     });
@@ -928,14 +1081,20 @@
   }
 
   async function getRunLog(runId) {
+    /* Only this Sheet's log, and only for this session (W1 B5). */
+    var mine = session;
+    var sid = currentSheetId();
+    if (!sid) return fail("Connect your Sheet first.");
+    var scope = "sheetId=" + encodeURIComponent(sid);
     try {
-      var path = runId ? "/autopilot/runs/" + encodeURIComponent(runId) : "/autopilot/runs?limit=1";
+      var path = runId ? "/autopilot/runs/" + encodeURIComponent(runId) + "?" + scope : "/autopilot/runs?limit=1&" + scope;
       var answer = await api("GET", path);
       if (!runId) {
         var last = answer && answer.runs && answer.runs[0];
-        if (!last) return { ok: true, run: null, events: [] };
-        answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id));
+        if (!last) return mine === session ? { ok: true, run: null, events: [] } : fail("Signed out.");
+        answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id) + "?" + scope);
       }
+      if (mine !== session || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
       return { ok: true, run: answer.run, roles: answer.roles || [], events: answer.events || [] };
     } catch (err) {
       return fail(err.message);
@@ -984,6 +1143,7 @@
     getState: function () { return state; },
     refresh: refresh,
     act: act,
+    clearPrivateState: clearPrivateState,
     /* Not part of the card contract: what inbox-controls.js needs. */
     runs: {
       available: function () { return serverStatus === "ok"; },

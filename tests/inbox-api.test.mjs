@@ -157,7 +157,8 @@ for (const [label, configured] of [["an explicit remote origin", `${FOREIGN},htt
     const runs = await call(`${base}/api/workflow/autopilot/runs`, { origin: FOREIGN });
     assert.equal(runs.status, 403, "the run history is not readable by a remote page");
     if (configured !== "*") {
-      const local = await call(`${base}/api/workflow/autopilot/runs`, { origin: "http://localhost:19999" });
+      /* W1 B5: a page names the Sheet whose runs it reads. */
+      const local = await call(`${base}/api/workflow/autopilot/runs?sheetId=${SHEET}`, { origin: "http://localhost:19999" });
       assert.equal(local.status, 200);
       assert.deepEqual(local.body.runs, []);
     }

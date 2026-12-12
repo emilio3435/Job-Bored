@@ -10,7 +10,7 @@
  *   origin: "overnight" | "you", runId: string | null, preparedAt: string | null,
  *   fit: { backed: number, gaps: number, total: number } | null,
  *   packet: null | { version: string, edited: boolean, files: { id: string, kind: string, format: string, url: string }[] },
- *   handoff: null | { status: string, version: string | null, destination: string | null, requiredGrants: string[], ownerDecisions: unknown[] },
+ *   handoff: null | { status: string, version: string | null, attemptId: string | null, destination: string | null, requiredGrants: string[], ownerDecisions: unknown[] },
  *   approval: null | { version: string, approvedAt: string },
  *   decision: null | { decision: string, basis: string, decidedAt: string },
  *   intact: boolean,
@@ -120,7 +120,8 @@ export function buildInboxItems({ roles, decisions, checks }) {
         files: packet.files.map((file) => ({ id: file.id, kind: file.kind, format: file.format, url: file.url ?? "" })),
       } : null,
       handoff: handoff ? {
-        status: handoff.status, version: handoff.version ?? null, destination: handoff.destination ?? null,
+        /* The Applying attempt this handoff belongs to: the inbox binds its approval id to it (W1 B8). */
+        status: handoff.status, version: handoff.version ?? null, attemptId: applying?.attemptId ?? null, destination: handoff.destination ?? null,
         requiredGrants: [...(handoff.requiredGrants ?? [])], ownerDecisions: [...(handoff.ownerDecisions ?? [])],
       } : null,
       approval: applying?.approval ? { version: applying.approval.version, approvedAt: applying.approval.approvedAt } : null,
