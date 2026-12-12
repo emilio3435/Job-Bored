@@ -3,7 +3,7 @@
  * Release check driver (W4 3.3): start JobBored's three servers on the check
  * ports, ask them who they are, run the browser journey
  * (tests/release-check/), stop what it started, and write report.json,
- * release-check.md and six screenshots.
+ * release-check.md and the screenshots (six; seven on the packaged app, RC-9).
  *
  *   node scripts/desktop-release-check.mjs --source [--out <dir>]
  *   node scripts/desktop-release-check.mjs --app <JobBored.app|auto> [--out <dir>]
@@ -16,6 +16,9 @@
  * (desktop/smoke-hold.mjs): the app runs its own smoke verdict, prints READY,
  * and keeps its servers up until this driver closes the app's stdin. That
  * pipe is the dead-man's switch: if the driver dies, the app cleans up.
+ * It also opens the app's hidden window to the journey over a debugging port
+ * (W4-S5): RC-9 runs inside that window. Source mode has no window, and its
+ * report says RC-9 is not applicable, never that it passed.
  *
  * Safety: the check ports are set here, explicitly (defect W4-4), and a busy
  * port stops the run. It kills nothing it did not start. The children get a
@@ -30,6 +33,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -41,7 +45,26 @@ export const SOURCE_VERSION = "0.0.0-source";
 export const SCHEMA = "jobbored-release-check.v1";
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
 export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+/** A caller (the canary) names the run it is waiting for; the report carries it back. */
+export const RUN_ID_ENV = "JOBBORED_RELEASE_CHECK_RUN_ID";
+
+/**
+ * This run's identifier (Sol W4-S3): the caller's, when it gave a usable
+ * one, otherwise a fresh one. A report.json left by an earlier run carries
+ * another id, so a caller that reads it after a failed start can tell.
+ * @param {Record<string, string | undefined>} [env]
+ */
+export function resolveRunId(env = process.env) {
+  const given = String(env[RUN_ID_ENV] || "");
+  return /^[A-Za-z0-9-]{8,64}$/.test(given) ? given : randomUUID();
+}
+/** Breaks that only change what the journey does in the app window; never the app (canary.mjs). */
+export const PACKAGED_BREAKS = Object.freeze(["window-bridge-missing"]);
+/** The app window's debugging port in packaged mode (JOBBORED_SMOKE_CDP_PORT), next to the check ports. */
+export const CHECK_CDP_PORT = 18583;
 export const MIN_SCREENSHOT_BYTES = 10 * 1024;
+/** RC-9's picture, taken inside the app window: packaged runs only. */
+export const WINDOW_SCREENSHOT = "release-check-07-app-window.png";
 export const EXPECTED_SCREENSHOTS = Object.freeze([
   "release-check-01-morning-desktop.png",
   "release-check-02-morning-narrow.png",
@@ -58,7 +81,12 @@ export const CHECKS = Object.freeze([
   { id: "RC-5", title: "Tabbed dossier" },
   { id: "RC-6", title: "Workflow service live" },
   { id: "RC-7", title: "Clean run" },
+  { id: "RC-9", title: "App window" },
 ]);
+/** Checks that need the packaged app's window; source mode reports them as not applicable. */
+export const WINDOW_CHECKS = Object.freeze(["RC-9"]);
+export const NOT_APPLICABLE = "not applicable";
+const NOT_APPLICABLE_DETAIL = "not applicable in source mode: the checkout runs under Node, with no app window. Only the packaged check runs RC-9.";
 export const NOT_CHECKED = Object.freeze([
   "Google sign-in",
   "reading or writing the real Sheet",
@@ -67,8 +95,9 @@ export const NOT_CHECKED = Object.freeze([
   "the tray menu",
   "first-run dialogs",
   "the DMG and Gatekeeper",
-  "the app's own window (until W4-S5)",
 ]);
+/** Source mode also leaves out the app window (RC-9). */
+export const SOURCE_NOT_CHECKED = "the app's own window (RC-9 runs only on the packaged app)";
 export const DIFFERENCES = Object.freeze([
   "The page's discovery worker address was re-pointed from the default port (8644) to the check worker; the page found its API on the check port by itself, and any request to 3847 failed the run.",
   "The data was five fictional sample rows; Google and the Sheet were stubbed in the browser.",
@@ -77,6 +106,10 @@ export const DIFFERENCES = Object.freeze([
 /** Said only for packaged runs: the app hands its servers a stripped env, so the driver cannot fence them. */
 export const PACKAGED_DIFFERENCE =
   "Server-side outbound traffic was not fenced: the packaged app passes its servers only locale settings, so the browser fence alone guarded the network.";
+
+/** Said only for packaged runs: how RC-9 reached and fed the app window. */
+export const WINDOW_DIFFERENCE =
+  "RC-9 drove the app's own hidden window through a debugging port the app opens only in hold mode; it was signed in by the app's smoke sign-in, and because the app's smoke session blocks every Google address, its Sheets reads were answered with the sample rows inside the page.";
 
 /** The app's two protocol lines (desktop/main.mjs runSmoke, desktop/smoke-hold.mjs). */
 export const READY_PREFIX = "JOBBORED_DESKTOP_SMOKE_READY";
@@ -87,6 +120,9 @@ export const READY_TIMEOUT_MS = 150_000;
 export const PACKAGED_HOLD_SECONDS = 900;
 const RELEASE_WAIT_MS = 30_000;
 const TERM_WAIT_MS = 10_000;
+const KILL_WAIT_MS = 5_000;
+/** The whole shutdown, from closing stdin to the app's output closing. */
+const STOP_DEADLINE_MS = RELEASE_WAIT_MS + TERM_WAIT_MS + KILL_WAIT_MS;
 
 const SERVER_FENCE = join(REPO_ROOT, "tests", "release-check", "server-fence.mjs");
 const PLAYWRIGHT_CONFIG = join(REPO_ROOT, "tests", "release-check", "playwright.config.mjs");
@@ -94,12 +130,12 @@ const PLAYWRIGHT_TIMEOUT_MS = 10 * 60_000;
 
 const USAGE = `usage:
   node scripts/desktop-release-check.mjs --source [--out <dir>]
-  node scripts/desktop-release-check.mjs --app <JobBored.app|auto> [--out <dir>]`;
+  node scripts/desktop-release-check.mjs --app <JobBored.app|auto> [--out <dir>] [--cdp-port <port>]`;
 
 /**
  * @param {string[]} argv arguments after the script name
  * @param {Record<string, string | undefined>} [env]
- * @returns {{ mode: "source" | "packaged", app: string, out: string, breakName: string, ports: { dashboard: number, api: number, worker: number } }}
+ * @returns {{ mode: "source" | "packaged", app: string, out: string, breakName: string, ports: { dashboard: number, api: number, worker: number }, cdpPort: number | null }}
  */
 export function parseArgs(argv, env = process.env) {
   let mode = /** @type {"" | "source" | "packaged"} */ ("");
@@ -107,6 +143,7 @@ export function parseArgs(argv, env = process.env) {
   let out = DEFAULT_OUT;
   /** @type {Record<string, string>} */
   const portEnv = {};
+  let cdpPort = CHECK_CDP_PORT;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const value = () => {
@@ -129,17 +166,29 @@ export function parseArgs(argv, env = process.env) {
       portEnv.JOBBORED_SMOKE_API_PORT = value();
     } else if (arg === "--worker-port") {
       portEnv.JOBBORED_SMOKE_WORKER_PORT = value();
+    } else if (arg === "--cdp-port") {
+      const raw = value();
+      if (!/^[1-9][0-9]{3,4}$/.test(raw) || Number(raw) > 65535) throw new TypeError(`--cdp-port must be a port number 1024-65535\n${USAGE}`);
+      cdpPort = Number(raw);
     } else {
       throw new TypeError(`unknown argument ${arg}\n${USAGE}`);
     }
   }
   if (!mode) throw new TypeError(`choose --source or --app\n${USAGE}`);
   const breakName = String(env[BREAK_ENV] || "").trim();
-  if (breakName && mode !== "source") {
-    throw new TypeError(`${BREAK_ENV} is for the source-mode canary only; refusing to break a packaged check`);
+  const allowed = mode === "source" ? BREAKS : PACKAGED_BREAKS;
+  if (breakName && !allowed.includes(breakName)) {
+    throw new TypeError(
+      mode === "source"
+        ? `${BREAK_ENV}=${breakName} is not one of ${BREAKS.join(", ")}`
+        : `${BREAK_ENV}=${breakName} is for the source-mode canary only; a packaged check takes only ${PACKAGED_BREAKS.join(", ")}, which changes nothing in the app`,
+    );
   }
-  if (breakName && !BREAKS.includes(breakName)) throw new TypeError(`${BREAK_ENV}=${breakName} is not one of ${BREAKS.join(", ")}`);
-  return { mode, app, out, breakName, ports: resolveCheckPorts(portEnv) };
+  const ports = resolveCheckPorts(portEnv);
+  if (Object.values(ports).includes(cdpPort) || [8080, 8644, 3847].includes(cdpPort)) {
+    throw new TypeError(`--cdp-port ${cdpPort} is a check or live port; pick another`);
+  }
+  return { mode, app, out, breakName, ports, cdpPort: mode === "packaged" ? cdpPort : null };
 }
 
 /**
@@ -252,11 +301,14 @@ export function parseSmokeLine(line) {
 /**
  * What READY must say before the driver trusts it: the app is up on exactly
  * the ports it was given, and it named the server pids it owns.
+ * With a debugging port (packaged, W4-S5) READY must also say the app opened
+ * it and that its hidden window loaded the check dashboard.
  * @param {any} ready
  * @param {{ dashboard: number, api: number, worker: number }} ports
+ * @param {number | null} [cdpPort]
  * @returns {string[]} problems; empty when READY is usable
  */
-export function readyProblems(ready, ports) {
+export function readyProblems(ready, ports, cdpPort = null) {
   const problems = [];
   if (!ready || ready.ok !== true) problems.push("READY did not say ok");
   if (typeof ready?.version !== "string" || !ready.version) problems.push("READY carries no version");
@@ -265,6 +317,26 @@ export function readyProblems(ready, ports) {
   }
   if (!Array.isArray(ready?.pids) || !ready.pids.every((p) => Number.isInteger(p) && p > 1)) problems.push("READY pids are not a list of process ids");
   if (typeof ready?.home !== "string" || !ready.home) problems.push("READY carries no home");
+  if (cdpPort) {
+    if (ready?.cdpPort !== cdpPort) problems.push(`READY debugging port ${ready?.cdpPort} != ${cdpPort}`);
+    problems.push(...windowProblems("READY", ready?.window, ports));
+  }
+  return problems;
+}
+
+/**
+ * The window fields READY and RESULT carry (desktop/main.mjs smokeWindowCheck):
+ * the hidden window loaded the check dashboard on its own origin, with the bridge.
+ * @param {string} line "READY" or "RESULT"
+ * @param {any} window
+ * @param {{ dashboard: number }} ports
+ */
+export function windowProblems(line, window, ports) {
+  const origin = `http://localhost:${ports.dashboard}`;
+  if (!window || window.loaded !== true) return [`${line} says the app window did not load the dashboard`];
+  const problems = [];
+  if (window.origin !== origin) problems.push(`${line} window origin ${window.origin} != ${origin}`);
+  if (window.bridge !== "object") problems.push(`${line} window has no jobboredDesktop bridge (${window.bridge})`);
   return problems;
 }
 
@@ -309,9 +381,10 @@ export function bundleVersionFromPlist(plistText) {
  * The packaged app's whole environment: smoke and hold switches, the check
  * ports, and PATH, HOME, TMPDIR, LANG. Nothing else from this shell reaches
  * it (no NODE_OPTIONS, no keys, no canary break).
- * @param {{ ports: { dashboard: number, api: number, worker: number }, home: string, tmp: string, env?: Record<string, string | undefined> }} input
+ * With cdpPort the app opens its hidden window on that debugging port (W4-S5).
+ * @param {{ ports: { dashboard: number, api: number, worker: number }, home: string, tmp: string, cdpPort?: number | null, env?: Record<string, string | undefined> }} input
  */
-export function packagedAppEnv({ ports, home, tmp, env = process.env }) {
+export function packagedAppEnv({ ports, home, tmp, cdpPort = null, env = process.env }) {
   /** @type {Record<string, string>} */
   const out = {
     PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin",
@@ -324,6 +397,7 @@ export function packagedAppEnv({ ports, home, tmp, env = process.env }) {
     JOBBORED_SMOKE_API_PORT: String(ports.api),
     JOBBORED_SMOKE_WORKER_PORT: String(ports.worker),
   };
+  if (cdpPort) out.JOBBORED_SMOKE_CDP_PORT = String(cdpPort);
   if (env.LANG) out.LANG = env.LANG;
   return out;
 }
@@ -357,6 +431,7 @@ export const OUT_ENTRIES = Object.freeze([
   "logs",
   "test-results",
   ...EXPECTED_SCREENSHOTS,
+  WINDOW_SCREENSHOT,
 ]);
 
 /** @param {string} out */
@@ -413,7 +488,9 @@ export function journeyStep(run, json, checks) {
     const first = stripAnsi(String(errors[0]?.message || errors[0]?.value || "")).split("\n")[0].slice(0, 200);
     problems.push(`${errors.length} runner error(s): ${first}`);
   }
-  const notPassed = checks.filter((c) => !(c.ok && c.status === "passed"));
+  // A window check the source mode cannot run is reported, not required;
+  // assembleReport refuses "not applicable" in a packaged run.
+  const notPassed = checks.filter((c) => c.status !== NOT_APPLICABLE && !(c.ok && c.status === "passed"));
   if (notPassed.length) problems.push(`not passed: ${notPassed.map((c) => `${c.id} ${c.status}`).join(", ")}`);
   if (checks.length !== CHECKS.length) problems.push(`expected ${CHECKS.length} checks, got ${checks.length}`);
   return { ok: problems.length === 0, detail: problems.join("; ") || "playwright exit 0, every check passed" };
@@ -421,17 +498,21 @@ export function journeyStep(run, json, checks) {
 
 /**
  * How the packaged app's stop is judged (Sol W4-B6): RESULT must be ok, the
- * hold must have ended by stdin, and the app must have exited 0 on its own.
- * @param {{ how: string, released: boolean, result: any, ready: any, exited: { code: number | null, signal: string | null } | null }} input
+ * hold must have ended by stdin, the app must have exited 0 on its own, and
+ * its stdout must have closed (drained) before RESULT was read (Sol W4-S2).
+ * With ports given, RESULT must also carry the window fields (W4-S5).
+ * @param {{ how: string, released: boolean, result: any, ready: any, exited: { code: number | null, signal: string | null } | null, drained?: boolean, ports?: { dashboard: number } | null }} input
  */
-export function packagedStopProblems({ how, released, result, ready, exited }) {
+export function packagedStopProblems({ how, released, result, ready, exited, drained = true, ports = null }) {
   const problems = [];
   if (!released) problems.push(how);
+  if (!drained) problems.push("the app's output did not close within the shutdown deadline, so RESULT may be missing its end");
   if (!result) problems.push("the app printed no RESULT line");
   else {
     if (result.ok !== true) problems.push(`RESULT not ok: ${(result.failures || []).join("; ") || result.error || "no detail"}`);
     if (ready && result.holdEndedBy !== "stdin") problems.push(`hold ended by ${result.holdEndedBy}, not stdin`);
     if (ready && result.held !== true) problems.push("RESULT says the servers were not held");
+    if (ready && ports) problems.push(...windowProblems("RESULT", result.window, ports));
   }
   if (!exited) problems.push("the app had not exited");
   else if (exited.code !== 0) problems.push(`the app exited ${exited.code ?? exited.signal}, not 0`);
@@ -462,7 +543,17 @@ export function sourceStackEnv({ ports, proxy, proxyPort, egressLog, emptyEnvFil
 
 /** @param {string} mode */
 export function differencesFor(mode) {
-  return mode === "packaged" ? [...DIFFERENCES, PACKAGED_DIFFERENCE] : [...DIFFERENCES];
+  return mode === "packaged" ? [...DIFFERENCES, PACKAGED_DIFFERENCE, WINDOW_DIFFERENCE] : [...DIFFERENCES];
+}
+
+/** @param {string} mode */
+export function notCheckedFor(mode) {
+  return mode === "packaged" ? [...NOT_CHECKED] : [...NOT_CHECKED, SOURCE_NOT_CHECKED];
+}
+
+/** @param {string} mode */
+export function expectedScreenshots(mode) {
+  return mode === "packaged" ? [...EXPECTED_SCREENSHOTS, WINDOW_SCREENSHOT] : [...EXPECTED_SCREENSHOTS];
 }
 
 /** @param {number} port @param {string} host */
@@ -495,10 +586,13 @@ function stripAnsi(text) {
 
 /**
  * One entry per RC id from Playwright's JSON report. A check that is absent,
- * skipped or interrupted is not ok and says so (finding F7).
+ * skipped or interrupted is not ok and says so (finding F7). In source mode
+ * the window checks are "not applicable", whatever Playwright said: there
+ * is no app window to run them in, and they never read as passed.
  * @param {any} json
+ * @param {string} [mode]
  */
-export function readPlaywrightResults(json) {
+export function readPlaywrightResults(json, mode = "packaged") {
   /** @type {Map<string, any>} */
   const byId = new Map();
   const walk = (/** @type {any} */ suite) => {
@@ -510,6 +604,9 @@ export function readPlaywrightResults(json) {
   };
   for (const suite of json?.suites || []) walk(suite);
   return CHECKS.map(({ id, title }) => {
+    if (mode === "source" && WINDOW_CHECKS.includes(id)) {
+      return { id, title, ok: false, status: NOT_APPLICABLE, retried: false, detail: NOT_APPLICABLE_DETAIL };
+    }
     const spec = byId.get(id);
     const t = spec?.tests?.[0];
     if (!t) return { id, title, ok: false, status: "not run", retried: false, detail: "This check did not run." };
@@ -534,12 +631,14 @@ export function readPlaywrightResults(json) {
 }
 
 /**
- * Exactly the six expected pictures, each over 10 kB. A missing or small one
- * is a failure, never a pass with fewer pictures (rule 1 of 3.7).
+ * Exactly the expected pictures (six; seven with the app window in packaged
+ * mode), each over 10 kB. A missing or small one is a failure, never a pass
+ * with fewer pictures (rule 1 of 3.7).
  * @param {string} out
+ * @param {string} [mode]
  */
-export function readScreenshots(out) {
-  return EXPECTED_SCREENSHOTS.map((file) => {
+export function readScreenshots(out, mode = "source") {
+  return expectedScreenshots(mode).map((file) => {
     const path = join(out, file);
     const bytes = existsSync(path) ? statSync(path).size : 0;
     return { file, bytes, ok: bytes > MIN_SCREENSHOT_BYTES };
@@ -591,13 +690,16 @@ export function readEgressLog(path) {
 /**
  * The report and its verdict. ok only if the stack started, the servers
  * answered as this build, every check ran and passed, the stack stopped and
- * freed its ports, all six pictures exist, and nothing tried to leave.
+ * freed its ports, every expected picture exists, and nothing tried to leave.
  * @param {{ mode: string, breakName?: string, app: any, ports: any, seconds: number, steps: Record<string, { ok: boolean, detail?: string }>, checks: any[], screenshots: any[], network: any, smoke?: any }} input
  */
 export function assembleReport(input) {
   const failures = [];
   for (const [name, step] of Object.entries(input.steps)) if (!step.ok) failures.push(`${name}: ${step.detail || "failed"}`);
-  for (const c of input.checks) if (!c.ok) failures.push(`${c.id} ${c.status}: ${c.detail}`);
+  for (const c of input.checks) {
+    if (c.status === NOT_APPLICABLE && input.mode === "source" && WINDOW_CHECKS.includes(c.id)) continue;
+    if (!c.ok) failures.push(`${c.id} ${c.status}: ${c.detail}`);
+  }
   for (const s of input.screenshots) if (!s.ok) failures.push(`screenshot ${s.file} ${s.bytes ? `is only ${s.bytes} bytes` : "is missing"}`);
   for (const key of ["livePortHits", "sheetWrites", "externalWritesBlocked", "serverEgress"]) {
     if (input.network[key]?.length) failures.push(`network ${key}: ${input.network[key].length}`);
@@ -605,6 +707,7 @@ export function assembleReport(input) {
   if (input.checks.length !== CHECKS.length) failures.push(`expected ${CHECKS.length} checks, got ${input.checks.length}`);
   return {
     schema: SCHEMA,
+    runId: input.runId ?? null,
     ok: failures.length === 0,
     mode: input.mode,
     ...(input.breakName ? { break: input.breakName } : {}),
@@ -618,7 +721,7 @@ export function assembleReport(input) {
     smoke: input.smoke ?? null,
     failures,
     differences: differencesFor(input.mode),
-    notChecked: [...NOT_CHECKED],
+    notChecked: notCheckedFor(input.mode),
   };
 }
 
@@ -637,7 +740,8 @@ export function renderSummary(report) {
     lines.push(`| ${name} | ${step.ok ? "passed" : "FAILED"} | ${(step.detail || "").replace(/\|/g, "/")} |`);
   }
   for (const c of report.checks) {
-    const result = c.ok ? (c.retried ? "passed on second try" : "passed") : c.status === "failed" ? "FAILED" : c.status.toUpperCase();
+    const result =
+      c.status === NOT_APPLICABLE ? NOT_APPLICABLE : c.ok ? (c.retried ? "passed on second try" : "passed") : c.status === "failed" ? "FAILED" : c.status.toUpperCase();
     lines.push(`| ${c.id} ${c.title} | ${result} | ${(c.detail || "").replace(/\|/g, "/")} |`);
   }
   lines.push("", "Screenshots (sample data only):", "");
@@ -814,16 +918,16 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
  * for READY. A RESULT line or an exit before READY is a failure whose JSON
  * goes into the report. The app gets a throwaway HOME made here, on top of
  * the throwaway HOME its smoke run makes for its servers.
- * @param {{ executable: string, ports: any, logsDir: string }} options
+ * @param {{ executable: string, ports: any, cdpPort: number, logsDir: string }} options
  */
-async function startPackagedStack({ executable, ports, logsDir }) {
+export async function startPackagedStack({ executable, ports, cdpPort, logsDir }) {
   const home = mkdtempSync(join(tmpdir(), "jobbored-release-check-app-"));
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
   mkdirSync(logsDir, { recursive: true });
   const appLog = join(logsDir, "app.log");
   const child = spawn(executable, [], {
-    env: packagedAppEnv({ ports, home, tmp }),
+    env: packagedAppEnv({ ports, home, tmp, cdpPort }),
     stdio: ["pipe", "pipe", "pipe"],
   });
   /** @type {any} */
@@ -855,6 +959,13 @@ async function startPackagedStack({ executable, ports, logsDir }) {
     exited = { code, signal };
     wake();
   });
+  // 'exit' can fire while stdout still holds the last chunk (the RESULT
+  // line); 'close' comes only after every stdio stream has drained (Sol W4-S2).
+  let closed = false;
+  child.once("close", () => {
+    closed = true;
+    wake();
+  });
   /** @param {() => boolean} predicate @param {number} ms */
   const until = async (predicate, ms) => {
     const deadline = Date.now() + ms;
@@ -868,7 +979,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
   /** @type {{ ok: boolean, detail: string }} */
   let step;
   if (ready) {
-    const problems = readyProblems(ready, ports);
+    const problems = readyProblems(ready, ports, cdpPort);
     step = problems.length
       ? { ok: false, detail: problems.join("; ") }
       : { ok: true, detail: `${ready.packaged ? "packaged" : "unpackaged"} app ${ready.version} held its servers (pids ${ready.pids.join(", ")})` };
@@ -901,6 +1012,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
      */
     async stop() {
       const stopList = ownedStopList(child.pid, ready);
+      const deadline = Date.now() + STOP_DEADLINE_MS;
       child.stdin.end();
       let how = "released by closing stdin";
       if (!(await until(() => Boolean(exited), RELEASE_WAIT_MS))) {
@@ -909,11 +1021,13 @@ async function startPackagedStack({ executable, ports, logsDir }) {
         if (!(await until(() => Boolean(exited), TERM_WAIT_MS))) {
           how = "did not exit after SIGTERM; sent SIGKILL to the app and its reported pids";
           for (const pid of stopList) if (alive(pid)) process.kill(pid, "SIGKILL");
-          await until(() => Boolean(exited), 5_000);
+          await until(() => Boolean(exited), KILL_WAIT_MS);
         }
       }
+      // RESULT is judged only once stdout has drained, inside the same deadline.
+      const drained = await until(() => closed, Math.max(0, deadline - Date.now()));
       rmSync(home, { recursive: true, force: true });
-      const problems = packagedStopProblems({ how, released: how === "released by closing stdin", result, ready, exited });
+      const problems = packagedStopProblems({ how, released: how === "released by closing stdin", result, ready, exited, drained, ports });
       return { ok: problems.length === 0, detail: problems.join("; ") || `RESULT ok, hold ended by stdin, exit 0 (${how})` };
     },
   };
@@ -922,6 +1036,7 @@ async function startPackagedStack({ executable, ports, logsDir }) {
 /** @param {string[]} argv */
 export async function main(argv = process.argv.slice(2)) {
   const started = Date.now();
+  const runId = resolveRunId();
   await loadAppConfig();
   let opts;
   /** @type {{ bundle: string, executable: string } | null} */
@@ -936,9 +1051,9 @@ export async function main(argv = process.argv.slice(2)) {
     process.stderr.write(`release check: ${/** @type {Error} */ (err).message}\n`);
     return 2;
   }
-  const { mode, ports, out, breakName } = opts;
+  const { mode, ports, out, breakName, cdpPort } = opts;
 
-  for (const port of Object.values(ports)) {
+  for (const port of [...Object.values(ports), ...(cdpPort ? [cdpPort] : [])]) {
     if (await portInUse(port)) {
       process.stderr.write(`release check: port ${port} is in use by another program; nothing was started and nothing was stopped. Free it and run again.\n`);
       return 1;
@@ -959,7 +1074,7 @@ export async function main(argv = process.argv.slice(2)) {
   /** @type {Record<string, { ok: boolean, detail?: string }>} */
   const steps = {};
   /** @type {any[]} */
-  let checks = CHECKS.map(({ id, title }) => ({ id, title, ok: false, status: "not run", retried: false, detail: "The stack did not start." }));
+  let checks = readPlaywrightResults(null, mode).map((c) => (c.status === NOT_APPLICABLE ? c : { ...c, detail: "The stack did not start." }));
   /** @type {{ path: string, version: string, packaged: boolean }} */
   const appInfo = bundle
     ? { path: bundle.bundle, version: "", packaged: true }
@@ -1007,7 +1122,7 @@ export async function main(argv = process.argv.slice(2)) {
     if (mode === "packaged" && bundle) {
       const plist = join(bundle.bundle, "Contents", "Info.plist");
       const bundleVersion = existsSync(plist) ? bundleVersionFromPlist(readFileSync(plist, "utf8")) : "";
-      const app = await startPackagedStack({ executable: bundle.executable, ports, logsDir });
+      const app = await startPackagedStack({ executable: bundle.executable, ports, cdpPort: /** @type {number} */ (cdpPort), logsDir });
       stack = {
         ownedPids: app.ownedPids,
         stop: async () => {
@@ -1074,6 +1189,8 @@ export async function main(argv = process.argv.slice(2)) {
           JOBBORED_RELEASE_CHECK_OUT: out,
           JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
           JOBBORED_RELEASE_CHECK_BROWSER_PROXY: browserProxy.url,
+          // RC-9: packaged only; the spec skips the window check without it.
+          JOBBORED_RELEASE_CHECK_CDP_PORT: cdpPort ? String(cdpPort) : "",
           [BREAK_ENV]: breakName,
         },
         join(logsDir, "playwright.log"),
@@ -1085,7 +1202,7 @@ export async function main(argv = process.argv.slice(2)) {
       } catch {
         json = null;
       }
-      if (json) checks = readPlaywrightResults(json);
+      if (json) checks = readPlaywrightResults(json, mode);
       else checks = checks.map((c) => ({ ...c, detail: `The journey did not report (exit ${run.code ?? run.signal}).` }));
       steps.journey = journeyStep(run, json, checks);
     }
@@ -1111,6 +1228,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog) };
   const report = assembleReport({
+    runId,
     mode,
     breakName,
     app: appInfo,
@@ -1118,7 +1236,7 @@ export async function main(argv = process.argv.slice(2)) {
     seconds: Math.round((Date.now() - started) / 100) / 10,
     steps,
     checks,
-    screenshots: readScreenshots(out),
+    screenshots: readScreenshots(out, mode),
     network,
     smoke,
   });

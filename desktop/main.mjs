@@ -32,9 +32,8 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
-import { blockingProblem, conflictDialog, pingIsOurs, stopResultDialog } from "./conflict-flow.mjs";
+import { blockingProblem, pingIsOurs, resolveConflicts } from "./conflict-flow.mjs";
 import {
-  SIGN_IN_STORE,
   SMOKE_CLIENT_ID,
   chooseGoogleBackend,
   createGoogleAuth,
@@ -58,7 +57,7 @@ import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
-import { createHoldGate, holdFailures, resolveSmokeHold, smokeReadyLine } from "./smoke-hold.mjs";
+import { createHoldGate, holdFailures, resolveSmokeHold, smokeCdpSwitches, smokeReadyLine } from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -78,6 +77,11 @@ let appOrigin = new URL(DASHBOARD_URL).origin;
    (userData) can live inside it and goes away with it. */
 const smokeHome = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-")) : null;
 if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
+
+/* W4-S5: the release check drives the hidden smoke window over Chromium's
+   debugging port. Only hold mode with JOBBORED_SMOKE_CDP_PORT gets one
+   (smokeCdpSwitches); it must be on before 'ready'. */
+for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -297,8 +301,9 @@ let conflictWarning = null;
 let appHome = "";
 
 /**
- * Until nothing blocks JobBored: tell the owner what is in the way, then try
- * again or quit. Resolves true when the app's own servers are up.
+ * Until nothing blocks JobBored: tell the owner what is in the way, then close
+ * the other copy (only on their click), try again or quit. Resolves true
+ * when the app's own servers are up (conflict-flow.mjs resolveConflicts).
  * One dialog at a time, however many times the app is reopened or the
  * monitor notices something.
  */
@@ -312,50 +317,15 @@ function resolveBlockers() {
 }
 
 async function runConflictFlow() {
-  let agentsOffered = false;
-  for (;;) {
-    if (quitting || !supervisor) return false;
-    const problem = blockingProblem(supervisor.snapshot());
-    if (!problem) return true;
-    log(`blocked: ${problem.service} ${problem.kind} (${problem.snap.detail})`);
-    /* An old install's LaunchAgents restart their servers by themselves, so
-       asking the owner to quit that copy would not hold. Offer the migration
-       again, even if it was declined before (spec 3.4.3 step 1). */
-    if (problem.kind === "other-jobbored" && !agentsOffered) {
-      agentsOffered = true;
-      if (await offerLaunchAgentMigration(appHome)) {
-        await supervisor.restart();
-        continue;
-      }
-    }
-    const shown = conflictDialog(problem, { home: appHome });
-    const { response } = await dialog.showMessageBox(shown);
-    if (quitting) return false;
-    const action = shown.actions[response] ?? "quit";
-    if (action === "quit") {
-      log("owner chose Quit at the conflict dialog");
-      app.quit();
-      return false;
-    }
-    if (action === "stop" && problem.kind === "other-jobbored") {
-      // Only on this click, and only what the supervisor identifies again now.
-      log("owner chose to close the other copy");
-      const result = await supervisor.stopForeign(problem.service);
-      const followUp = stopResultDialog(result);
-      if (followUp) {
-        const { response: next } = await dialog.showMessageBox(followUp);
-        if (quitting) return false;
-        if (followUp.actions[next] === "quit") {
-          app.quit();
-          return false;
-        }
-        await supervisor.restart();
-      }
-      continue;
-    }
-    log("owner chose Try again at the conflict dialog");
-    await supervisor.restart();
-  }
+  return resolveConflicts({
+    getSupervisor: () => supervisor,
+    showMessageBox: (options) => dialog.showMessageBox(options),
+    offerLaunchAgentMigration: () => offerLaunchAgentMigration(appHome),
+    isQuitting: () => quitting,
+    quit: () => app.quit(),
+    home: appHome,
+    log,
+  });
 }
 
 /** Does the dashboard answering on its port prove it is this build? */
@@ -575,7 +545,7 @@ function createGoogleBridge(home) {
     makeReal: () =>
       createGoogleAuth({
         readClient: () => readClientFile(clientFile),
-        store: createSessionStore({ kind: SIGN_IN_STORE, safeStorage, file: join(dir, "google-session.json"), log }),
+        store: createSessionStore({ safeStorage, file: join(dir, "google-session.json"), log }),
         fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
         openBrowser: (url) => openExternal(url),
         log,

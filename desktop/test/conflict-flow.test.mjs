@@ -1,13 +1,13 @@
-// W3-S1 (spec 3.4.3, PLAN D-5): when anything but this build holds a port,
-// the app names it and offers Try again and Quit. With D-5 on
-// (OFFER_STOP_OTHER_COPY) another JobBored, and only another JobBored, also
-// gets "Close the other copy". Any conflict on any port blocks opening.
+// W3-S1 (spec 3.4.3) and decision D-5 (confirmed, W3-F): when anything but
+// this build holds a port, the app names it and offers Try again and Quit.
+// Another JobBored, and only another JobBored, also gets "Close the other
+// copy", which stops it only after the click. Any conflict blocks opening.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OFFER_STOP_OTHER_COPY, QUIT, TRY_AGAIN, blockingProblem, conflictDialog, pingIsOurs, stopResultDialog } from "../conflict-flow.mjs";
+import { QUIT, TRY_AGAIN, blockingProblem, conflictDialog, pingIsOurs, resolveConflicts, stopResultDialog } from "../conflict-flow.mjs";
 
 const running = (port) => ({ state: "running", detail: "", port, pid: 1, restarts: 0, own: true });
 const ok = () => ({ dashboard: running(8080), api: running(3847), worker: running(8644) });
@@ -34,48 +34,112 @@ test("our own dashboard or API failing blocks; a failed worker does not", () => 
   assert.equal(blockingProblem({ ...ok(), worker: failed(8644, "x") }), null);
 });
 
-test("the other-JobBored dialog names the copy and offers Try again and Quit, and no Stop button (D-5)", () => {
-  const d = conflictDialog(
-    {
-      kind: "other-jobbored",
-      service: "dashboard",
-      snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0" } },
-    },
-    { home: "/Users/me" },
-  );
-  assert.equal(d.message, "Another copy of JobBored is already running");
-  assert.match(d.detail, /^It is running from ~\/Job-Bored \(version 0\.1\.0\)\. /);
-  assert.deepEqual(d.buttons, ["Try again", "Quit JobBored"]);
-  assert.equal(d.buttons[TRY_AGAIN], "Try again");
-  assert.equal(d.buttons[QUIT], "Quit JobBored");
-  assert.equal(d.cancelId, QUIT);
-  assert.ok(!d.buttons.some((b) => /stop|close/i.test(b)), "no Stop button until the owner answers D-5");
-  assert.deepEqual(d.actions, ["retry", "quit"]);
-  const unknown = conflictDialog({ kind: "other-jobbored", service: "api", snap: { state: "conflict", detail: "", port: 3847, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [] } } });
-  assert.match(unknown.detail, /version unknown/);
-});
-
-test("D-5 ships off: OFFER_STOP_OTHER_COPY is false and the default dialog has no stop button", () => {
-  assert.equal(OFFER_STOP_OTHER_COPY, false);
-  const d = conflictDialog({ kind: "other-jobbored", service: "api", snap: { state: "conflict", detail: "", port: 3847, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [] } } });
-  assert.ok(!d.actions.includes("stop"));
-});
-
-test("D-5 on: another JobBored is offered 'Close the other copy' with the owner's wording; another app never is", () => {
+test("D-5: another JobBored is offered 'Close the other copy' with the owner's wording; another app or a failure never is", () => {
   const otherJb = { kind: /** @type {const} */ ("other-jobbored"), service: /** @type {const} */ ("dashboard"), snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: /** @type {const} */ ("other-jobbored"), owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0" } } };
-  const d = conflictDialog(/** @type {any} */ (otherJb), { home: "/Users/me", offerStop: true });
+  const d = conflictDialog(/** @type {any} */ (otherJb), { home: "/Users/me" });
   assert.equal(d.message, "Another JobBored is open. Close it and use this one?");
   assert.deepEqual(d.buttons, ["Close the other copy", "Try again", "Quit JobBored"]);
   assert.deepEqual(d.actions, ["stop", "retry", "quit"]);
   assert.equal(d.actions[d.cancelId], "quit", "Escape quits, it never stops anything");
-  assert.match(d.detail, /~\/Job-Bored \(version 0\.1\.0\)/);
+  assert.match(d.detail, /^It is running from ~\/Job-Bored \(version 0\.1\.0\)\. /);
+  assert.match(d.detail, /Closing it does not delete anything\.$/);
+  const unknown = conflictDialog({ kind: "other-jobbored", service: "api", snap: { state: "conflict", detail: "", port: 3847, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [] } } });
+  assert.match(unknown.detail, /version unknown/);
+  assert.equal(unknown.message, "Another JobBored is open. Close it and use this one?");
   const otherApp = conflictDialog(
     { kind: "other-app", service: "dashboard", snap: { state: "conflict", detail: "", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-app", owners: [{ pid: 1, command: "python3" }] } } },
-    { offerStop: true },
   );
   assert.ok(!otherApp.actions.includes("stop"), "another app is never offered a stop");
-  const failed = conflictDialog({ kind: "failed", service: "api", snap: { state: "failed", detail: "x", port: 3847, pid: null, restarts: 0, own: false } }, { offerStop: true });
+  assert.ok(!otherApp.buttons.some((b) => /stop|close/i.test(b)));
+  const failed = conflictDialog({ kind: "failed", service: "api", snap: { state: "failed", detail: "x", port: 3847, pid: null, restarts: 0, own: false } });
   assert.ok(!failed.actions.includes("stop"));
+});
+
+// ---- the flow main.mjs runs (resolveConflicts) ----------------------------------
+
+const otherJbSnap = () => ({ state: "conflict", detail: "another JobBored", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-jobbored", owners: [{ pid: 4312, command: "node", cwd: "/Users/me/Job-Bored" }], version: "0.1.0" } });
+const otherAppSnap = () => ({ state: "conflict", detail: "Port 8080 is in use by python3 (pid 4312)", port: 8080, pid: null, restarts: 0, own: false, conflict: { kind: "other-app", owners: [{ pid: 4312, command: "python3" }] } });
+
+/**
+ * A fake supervisor whose snapshots come from a script, and a fake dialog
+ * that answers with the owner's scripted choices. Records the order of events.
+ */
+function flowWorld({ snapshots, answers, stopResult = { ok: true, stopped: [4312] } }) {
+  const events = /** @type {any[]} */ ([]);
+  const queue = [...snapshots];
+  let last = queue[0];
+  const supervisor = {
+    snapshot: () => {
+      if (queue.length) last = queue.shift();
+      return last;
+    },
+    restart: async () => void events.push("restart"),
+    stopForeign: async (/** @type {string} */ name) => (events.push(["stopForeign", name]), stopResult),
+  };
+  const replies = [...answers];
+  const shown = /** @type {any[]} */ ([]);
+  let quits = 0;
+  const run = () =>
+    resolveConflicts({
+      getSupervisor: () => supervisor,
+      showMessageBox: async (options) => {
+        shown.push(options);
+        events.push(["dialog", options.message]);
+        const pick = replies.shift();
+        const response = typeof pick === "string" ? options.actions.indexOf(pick) : pick ?? options.cancelId;
+        return { response };
+      },
+      quit: () => {
+        quits += 1;
+        events.push("quit");
+      },
+      home: "/Users/me",
+    });
+  return { run, events, shown, get quits() { return quits; } };
+}
+
+test("D-5 flow: the owner clicks 'Close the other copy': stopForeign runs once, after the dialog, then the app's own servers open", async () => {
+  const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherJbSnap() }, ok()], answers: ["stop"] });
+  assert.equal(await w.run(), true);
+  assert.deepEqual(w.events, [["dialog", "Another JobBored is open. Close it and use this one?"], ["stopForeign", "dashboard"]]);
+  assert.equal(w.quits, 0);
+});
+
+test("D-5 flow: the owner declines with Try again: nothing is stopped, the app checks again", async () => {
+  const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherJbSnap() }, ok()], answers: ["retry"] });
+  assert.equal(await w.run(), true);
+  assert.deepEqual(w.events, [["dialog", "Another JobBored is open. Close it and use this one?"], "restart"]);
+  assert.ok(!w.events.some((e) => Array.isArray(e) && e[0] === "stopForeign"));
+});
+
+test("D-5 flow: the owner declines with Quit, Escape or closing the dialog: nothing is stopped, the app quits", async () => {
+  for (const answer of ["quit", undefined, 99]) {
+    const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherJbSnap() }], answers: [answer] });
+    assert.equal(await w.run(), false, String(answer));
+    assert.equal(w.quits, 1, String(answer));
+    assert.ok(!w.events.some((e) => Array.isArray(e) && e[0] === "stopForeign"), String(answer));
+  }
+});
+
+test("D-5 flow: a non-JobBored listener on the port is never stopped, whatever the owner clicks", async () => {
+  for (const answer of [0, 1, 2, 3, undefined]) {
+    const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherAppSnap() }, ok()], answers: [answer] });
+    await w.run();
+    assert.ok(!w.events.some((e) => Array.isArray(e) && e[0] === "stopForeign"), `answer ${answer}`);
+    assert.equal(w.shown[0].message, "Something else is using a port JobBored needs");
+    assert.ok(!w.shown[0].actions.includes("stop"));
+  }
+});
+
+test("D-5 flow: a copy that would not stop is named, and Quit there quits without a second stop", async () => {
+  const w = flowWorld({ snapshots: [{ ...ok(), dashboard: otherJbSnap() }], answers: ["stop", "quit"], stopResult: { ok: false, reason: "still-held", stopped: [] } });
+  assert.equal(await w.run(), false);
+  assert.deepEqual(w.events, [
+    ["dialog", "Another JobBored is open. Close it and use this one?"],
+    ["stopForeign", "dashboard"],
+    ["dialog", "It did not stop"],
+    "quit",
+  ]);
 });
 
 test("after a stop: a copy that did not stop or came back is named; Try again and Quit only", () => {
@@ -99,6 +163,9 @@ test("the other-app dialog names port, command and pid", () => {
   assert.equal(d.message, "Something else is using a port JobBored needs");
   assert.equal(d.detail, "Port 8080 is in use by python3 (pid 4312). Quit that app, then try again. JobBored never stops apps that are not JobBored.");
   assert.deepEqual(d.buttons, ["Try again", "Quit JobBored"]);
+  assert.equal(d.buttons[TRY_AGAIN], "Try again");
+  assert.equal(d.buttons[QUIT], "Quit JobBored");
+  assert.equal(d.cancelId, QUIT);
 });
 
 test("the failed dialog carries the supervisor's reason", () => {
@@ -130,8 +197,11 @@ test("main.mjs wires the flow: blockers before opening, a fingerprint check, the
   assert.doesNotMatch(main, /process\.kill\(/, "main never signals a process; only supervisor.stopForeign may, after a click");
   assert.doesNotMatch(main, /Stop the other copy|Close the other copy/, "button wording lives in conflict-flow.mjs");
   const flow = main.slice(main.indexOf("async function runConflictFlow()"), main.indexOf("async function dashboardIsOurs()"));
-  assert.match(flow, /const action = shown\.actions\[response\]/);
-  assert.match(flow, /action === "stop" && problem\.kind === "other-jobbored"/);
-  assert.ok(flow.indexOf("dialog.showMessageBox(shown)") < flow.indexOf("supervisor.stopForeign("), "stopForeign runs only after the owner's answer");
-  assert.equal((main.match(/stopForeign\(/g) || []).length, 1, "one call site");
+  assert.match(flow, /return resolveConflicts\(\{/, "main runs the tested flow");
+  assert.equal((main.match(/stopForeign\(/g) || []).length, 0, "main never calls stopForeign itself");
+  const module = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "conflict-flow.mjs"), "utf8");
+  const loop = module.slice(module.indexOf("export async function resolveConflicts("));
+  assert.match(loop, /action === "stop" && problem\.kind === "other-jobbored"/);
+  assert.ok(loop.indexOf("showMessageBox(shown)") < loop.indexOf("supervisor.stopForeign("), "stopForeign runs only after the owner's answer");
+  assert.equal((module.match(/\.stopForeign\(/g) || []).length, 1, "one call site");
 });

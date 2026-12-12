@@ -13,6 +13,7 @@ import {
   createHoldGate,
   holdFailures,
   resolveSmokeHold,
+  smokeCdpSwitches,
   smokeReadyLine,
 } from "../smoke-hold.mjs";
 
@@ -196,4 +197,35 @@ test("main.mjs wires hold mode into runSmoke and routes a held quit through the 
   assert.match(beforeQuit, /if \(smoke && smokeHoldGate\) \{\s*\/\/[^\n]*\n\s*event\.preventDefault\(\);\s*smokeHoldGate\.release\("quit"\);/);
   // The hold branch comes before the old smoke early return.
   assert.ok(beforeQuit.indexOf("smokeHoldGate.release") < beforeQuit.indexOf("if (smoke || quitting"));
+});
+
+// ---- W4-S5: the app window's debugging port (RC-9) --------------------------
+
+test("the debugging port opens only in hold mode with JOBBORED_SMOKE_CDP_PORT set; a normal launch never gets one", () => {
+  assert.deepEqual(smokeCdpSwitches({ ...HOLD, JOBBORED_SMOKE_CDP_PORT: "18583" }), [["remote-debugging-port", "18583"]]);
+  // A normal launch, even with the variable in its environment.
+  assert.deepEqual(smokeCdpSwitches({ JOBBORED_SMOKE_CDP_PORT: "18583" }), []);
+  assert.deepEqual(smokeCdpSwitches({ JOBBORED_SMOKE_HOLD: "1", JOBBORED_SMOKE_CDP_PORT: "18583" }), []);
+  assert.deepEqual(smokeCdpSwitches({ JOBBORED_DESKTOP_SMOKE: "0", JOBBORED_SMOKE_HOLD: "1", JOBBORED_SMOKE_CDP_PORT: "18583" }), []);
+  assert.deepEqual(smokeCdpSwitches({}), []);
+  // Plain smoke (no hold), and a hold without the port.
+  assert.deepEqual(smokeCdpSwitches({ ...SMOKE, JOBBORED_SMOKE_CDP_PORT: "18583" }), []);
+  assert.deepEqual(smokeCdpSwitches(HOLD), []);
+  // A malformed or live port opens nothing; runSmoke reports the reason.
+  for (const bad of ["8080", "80", "abc", "70000"]) {
+    assert.deepEqual(smokeCdpSwitches({ ...HOLD, JOBBORED_SMOKE_CDP_PORT: bad }), [], bad);
+    assert.throws(() => resolveSmokeHold({ ...HOLD, JOBBORED_SMOKE_CDP_PORT: bad }));
+  }
+});
+
+test("main.mjs appends the debugging switch only through smokeCdpSwitches, before 'ready'", () => {
+  const main = readFileSync(join(DESKTOP_DIR, "main.mjs"), "utf8");
+  const wiring = "for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);";
+  assert.ok(main.includes(wiring), "main.mjs appends smokeCdpSwitches' switches");
+  // The only appendSwitch in the app, and no other debugging switch or port.
+  assert.equal(main.split("appendSwitch(").length - 1, 1, "one appendSwitch call");
+  assert.doesNotMatch(main, /["'`]remote-debugging|--inspect|process\.env\.JOBBORED_SMOKE_CDP_PORT/);
+  // Top level, before the app is ready and before any window exists.
+  assert.ok(main.indexOf(wiring) < main.indexOf("app.whenReady()"));
+  assert.ok(main.indexOf(wiring) < main.indexOf("function runApp"));
 });

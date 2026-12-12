@@ -291,16 +291,20 @@ describe("W3-S1 build fingerprint, window flag and port-following", () => {
   });
 });
 
-describe("W3-S2 the nightly timer's secret reaches the API child only (WAVE2 contract change 7)", () => {
+describe("W3-S2/W3-F the nightly timer's secret reaches the API and worker children only (WAVE2 change 7, WAVE4 W3-F)", () => {
   const TOKEN = "Zm9vYmFyYmF6cXV4LXRpbWVyX3NlY3JldA";
 
   it("sets JOBBORED_AUTOPILOT_TOKEN on the API child when the app gives one", () => {
     assert.equal(resolveScraperEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
   });
 
-  it("never gives it to the dashboard or the worker", () => {
+  it("sets it on the worker child too: the worker refuses a nightly search without it", () => {
+    assert.equal(resolveWorkerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("never gives it to the dashboard, nor to the worker when the app has none", () => {
     assert.equal(resolveDevServerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
-    assert.equal(resolveWorkerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+    assert.equal(resolveWorkerEnv(desktopOpts()).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
   });
 
   it("drops an inherited token in desktop mode: only the app's own value counts", () => {
@@ -309,6 +313,7 @@ describe("W3-S2 the nightly timer's secret reaches the API child only (WAVE2 con
       assert.equal(resolve(desktopOpts({ baseEnv })).env.JOBBORED_AUTOPILOT_TOKEN, undefined, resolve.name);
     }
     assert.equal(resolveScraperEnv(desktopOpts({ baseEnv, autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+    assert.equal(resolveWorkerEnv(desktopOpts({ baseEnv, autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
   });
 
   it("refuses a token that is short, long, or not base64url", () => {

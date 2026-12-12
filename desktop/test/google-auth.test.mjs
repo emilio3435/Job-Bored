@@ -11,10 +11,10 @@ import { join } from "node:path";
 import { CHANNELS, FORBIDDEN, registerIpc } from "../ipc.mjs";
 import {
   GOOGLE_ENDPOINTS,
+  KEPT_NOTES,
   PAGE_SIGNED_IN,
   SCOPES,
   SHEETS_SCOPE,
-  SIGN_IN_STORE,
   SMOKE_SAMPLE_TOKEN,
   TESTING_MODE_HINT,
   chooseGoogleBackend,
@@ -24,6 +24,7 @@ import {
   createSessionStore,
   installClientFile,
   listenLoopback,
+  mintGoogleAccessToken,
   parseClientFile,
   readClientFile,
 } from "../google-auth.mjs";
@@ -79,6 +80,12 @@ function fakeGoogle(script = {}) {
     return { ok: answer.status < 400, status: answer.status, json: async () => answer.json };
   };
   return { fetch: fetchImpl, calls };
+}
+
+/** The sign-in fields of a status, without where it is kept (tested on its own below). */
+function core(/** @type {any} */ status) {
+  const { keptIn: _keptIn, keptNote: _keptNote, ...rest } = status;
+  return rest;
 }
 
 /** Deterministic random bytes so the state and verifier are known. */
@@ -222,7 +229,7 @@ test("a Web application client file is refused; a Desktop one is installed 0600 
   }
   const t = setup({ client: null });
   assert.deepEqual(await t.auth.getAccessToken({ interactive: true }), { ok: false, reason: "no_client" });
-  assert.deepEqual(await t.auth.status(), { configured: false, signedIn: false });
+  assert.deepEqual(core(await t.auth.status()), { configured: false, signedIn: false });
   assert.equal(t.opened.length, 0);
 });
 
@@ -236,7 +243,7 @@ test("a missing Sheets scope stores nothing", async () => {
   t.listener.hit(`/?state=${state}&code=c`);
   assert.deepEqual(await pending, { ok: false, reason: "scope_missing" });
   assert.equal(await store.load(), null);
-  assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
   assert.equal(t.signedIn, 0);
 });
 
@@ -307,7 +314,7 @@ test("sign-out revokes the refresh token and deletes the saved session", async (
     const revoke = t.google.calls.find((c) => c.url === GOOGLE_ENDPOINTS.revoke);
     assert.equal(revoke?.form.get("token"), "1//refresh-one");
     assert.equal(existsSync(file), false);
-    assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+    assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
     assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -329,24 +336,107 @@ function fakeSafeStorage({ available = true, key = "k1" } = {}) {
   };
 }
 
-test("D-4: the shipped store is memory; both values build a working store", async () => {
-  assert.equal(SIGN_IN_STORE, "memory");
-  const memory = createSessionStore();
-  assert.equal(memory.kind, "memory");
-  await memory.save({ refreshToken: "1//m", signedInAt: 1 });
-  assert.deepEqual(await memory.load(), { refreshToken: "1//m", signedInAt: 1 });
-  await memory.clear();
-  assert.equal(await memory.load(), null);
-  const dir = mkdtempSync(join(tmpdir(), "jb-w3s3-store-"));
+test("D-4 confirmed: the sign-in is kept in the keychain store, and the status says so", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3f-store-"));
   try {
-    const keychain = createSessionStore({ kind: "keychain", safeStorage: fakeSafeStorage(), file: join(dir, "s.json") });
-    assert.equal(keychain.kind, "keychain");
-    await keychain.save({ refreshToken: "1//k", signedInAt: 2 });
-    assert.deepEqual(await keychain.load(), { refreshToken: "1//k", signedInAt: 2, email: null });
+    const file = join(dir, "desktop", "google-session.json");
+    const store = createSessionStore({ safeStorage: fakeSafeStorage(), file });
+    assert.equal(store.kind, "keychain");
+    await store.save({ refreshToken: "1//k", signedInAt: 2 });
+    assert.equal(readFileSync(file, "utf8").includes("1//k"), false, "encrypted on disk");
+    assert.deepEqual(await createSessionStore({ safeStorage: fakeSafeStorage(), file }).load(), { refreshToken: "1//k", signedInAt: 2, email: null });
+    const t = setup({ store });
+    const status = await t.auth.status();
+    assert.equal(status.signedIn, true);
+    assert.equal(status.keptIn, "keychain");
+    assert.equal(status.keptNote, KEPT_NOTES.keychain);
+    assert.match(status.keptNote, /login keychain/);
+    await store.clear();
+    assert.equal(existsSync(file), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.throws(() => createSessionStore({ kind: "plaintext" }), /unknown sign-in store/);
+  assert.throws(() => createSessionStore(/** @type {any} */ ({ safeStorage: fakeSafeStorage() })), /needs a file/);
+});
+
+test("D-4 fallback: no keychain (unavailable, throwing, or absent) keeps the sign-in in memory and tells the owner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3f-fallback-"));
+  try {
+    const file = join(dir, "google-session.json");
+    const throwing = { ...fakeSafeStorage(), isEncryptionAvailable: () => { throw new Error("not ready"); } };
+    for (const safeStorage of [fakeSafeStorage({ available: false }), throwing, null]) {
+      const lines = /** @type {string[]} */ ([]);
+      const store = createSessionStore({ safeStorage, file, log: (l) => lines.push(l) });
+      const t = setup({ store });
+      const { state, pending } = await begin(t);
+      t.listener.hit(`/?state=${state}&code=c`);
+      assert.equal((await pending).ok, true);
+      assert.equal(existsSync(file), false, "nothing on disk without the keychain");
+      const status = await t.auth.status();
+      assert.equal(status.signedIn, true, "still signed in for this run");
+      assert.equal(status.keptIn, "memory");
+      assert.equal(status.keptNote, KEPT_NOTES.memory);
+      assert.match(status.keptNote, /until you quit JobBored/);
+      assert.match(lines.join("\n"), /keychain is not available/);
+      assert.equal(lines.join("\n").includes("1//"), false);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("D-4 fallback: a keychain that refuses to encrypt at save time falls back to memory, no crash", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3f-refuse-"));
+  try {
+    const file = join(dir, "google-session.json");
+    const refusing = { ...fakeSafeStorage(), encryptString: () => { throw new Error("User canceled the operation."); } };
+    const lines = /** @type {string[]} */ ([]);
+    const store = createSessionStore({ safeStorage: refusing, file, log: (l) => lines.push(l) });
+    assert.equal(store.kind, "keychain", "available until it refuses");
+    const t = setup({ store });
+    const { state, pending } = await begin(t);
+    t.listener.hit(`/?state=${state}&code=c`);
+    assert.equal((await pending).ok, true);
+    assert.equal(existsSync(file), false);
+    assert.deepEqual(await store.load(), { refreshToken: "1//refresh-one", signedInAt: 1_000_000, email: null });
+    const status = await t.auth.status();
+    assert.equal(status.keptIn, "memory");
+    assert.equal(status.keptNote, KEPT_NOTES.memory);
+    assert.match(lines.join("\n"), /keychain refused to keep the sign-in/);
+    assert.match(t.lines.join("\n"), /signed in \(store: memory\)/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("D-4: a corrupted stored blob reads as signed out, is removed, and never throws", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3f-corrupt-"));
+  try {
+    const file = join(dir, "google-session.json");
+    const blobs = [
+      "{not json",
+      JSON.stringify({ v: 1, data: "!!!not-base64!!!" }),
+      JSON.stringify({ v: 1 }),
+      JSON.stringify({ v: 1, data: Buffer.from("k1:zz").toString("base64") }),
+      JSON.stringify({ v: 1, data: fakeSafeStorage().encryptString(JSON.stringify({ refreshToken: "" })).toString("base64") }),
+      JSON.stringify({ v: 1, data: fakeSafeStorage().encryptString("null").toString("base64") }),
+      "",
+    ];
+    for (const blob of blobs) {
+      writeFileSync(file, blob);
+      const lines = /** @type {string[]} */ ([]);
+      const t = setup({ store: createSessionStore({ safeStorage: fakeSafeStorage(), file, log: (l) => lines.push(l) }) });
+      const status = await t.auth.status();
+      assert.equal(status.signedIn, false, blob);
+      assert.equal(status.keptIn, "keychain", "the keychain still works; only the blob was bad");
+      assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+      assert.equal(await mintGoogleAccessToken(t.auth), null);
+      assert.equal(existsSync(file), false, `removed: ${blob}`);
+      assert.equal(t.google.calls.length, 0, "no refresh with a bad blob");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("keychain store: encrypted at rest, 0600, survives a restart, and a file that will not decrypt reads as signed out", async () => {
@@ -385,7 +475,7 @@ test("a store that fails to decrypt makes the app read as signed out", async () 
     const file = join(dir, "google-session.json");
     await createKeychainStore({ safeStorage: fakeSafeStorage(), file }).save({ refreshToken: "1//r", signedInAt: 1 });
     const t = setup({ store: createKeychainStore({ safeStorage: fakeSafeStorage({ key: "rebuilt" }), file }) });
-    assert.deepEqual(await t.auth.status(), { configured: true, signedIn: false });
+    assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
     assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
     assert.equal(t.google.calls.length, 0);
   } finally {
@@ -398,18 +488,116 @@ test("the saved sign-in is kept across a restart with the keychain store, and no
   try {
     const file = join(dir, "google-session.json");
     for (const kind of /** @type {const} */ (["memory", "keychain"])) {
-      const safeStorage = fakeSafeStorage();
-      const t = setup({ store: createSessionStore({ kind, safeStorage, file }) });
+      // The memory store is what the app falls back to without a keychain.
+      const safeStorage = fakeSafeStorage({ available: kind === "keychain" });
+      const t = setup({ store: createSessionStore({ safeStorage, file }) });
       const { state, pending } = await begin(t);
       t.listener.hit(`/?state=${state}&code=c`);
       await pending;
-      const relaunched = setup({ store: createSessionStore({ kind, safeStorage, file }) });
+      const relaunched = setup({ store: createSessionStore({ safeStorage, file }) });
       assert.equal((await relaunched.auth.status()).signedIn, kind === "keychain", kind);
       rmSync(file, { force: true });
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// ---- mintGoogleAccessToken: the main process's token for the nightly search ----------
+
+test("mintGoogleAccessToken: null when nobody is signed in or no client is installed, and no call to Google", async () => {
+  const t = setup();
+  assert.equal(await mintGoogleAccessToken(t.auth), null);
+  const noClient = setup({ client: null, store: createMemoryStore() });
+  await noClient.store.save({ refreshToken: "1//kept", signedInAt: 1 });
+  assert.equal(await mintGoogleAccessToken(noClient.auth), null);
+  assert.equal(t.google.calls.length + noClient.google.calls.length, 0);
+  assert.equal(t.opened.length + noClient.opened.length, 0, "never opens the browser");
+});
+
+test("mintGoogleAccessToken: refreshes with the kept refresh token after a relaunch, even with a cached token, and logs no token", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-w3f-mint-"));
+  try {
+    const file = join(dir, "google-session.json");
+    await createSessionStore({ safeStorage: fakeSafeStorage(), file }).save({ refreshToken: "1//kept", signedInAt: 1 });
+    let n = 0;
+    const google = fakeGoogle({ token: () => ({ status: 200, json: { access_token: `ya29.minted-${++n}`, expires_in: 3599, scope: GRANTED } }) });
+    const lines = /** @type {string[]} */ ([]);
+    const t = setup({ store: createSessionStore({ safeStorage: fakeSafeStorage(), file }), google });
+    assert.equal(await mintGoogleAccessToken(t.auth, { log: (l) => lines.push(l) }), "ya29.minted-1");
+    const form = google.calls[0].form;
+    assert.equal(google.calls[0].url, GOOGLE_ENDPOINTS.token);
+    assert.equal(form.get("grant_type"), "refresh_token");
+    assert.equal(form.get("refresh_token"), "1//kept");
+    assert.equal(form.get("client_id"), CLIENT.clientId);
+    // A cached token may have minutes left; the night needs a full hour.
+    assert.equal(await mintGoogleAccessToken(t.auth), "ya29.minted-2");
+    assert.equal(google.calls.length, 2);
+    assert.equal(t.opened.length, 0, "never opens the browser");
+    const log = [...lines, ...t.lines].join("\n");
+    for (const secret of ["ya29", "1//", CLIENT.clientSecret]) assert.equal(log.includes(secret), false, secret);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mintGoogleAccessToken: a refused refresh signs out and returns null; a network failure returns null and stays signed in", async () => {
+  const refused = setup({ google: fakeGoogle({ token: () => ({ status: 400, json: { error: "invalid_grant" } }) }) });
+  await refused.store.save({ refreshToken: "1//revoked", signedInAt: 1 });
+  const lines = /** @type {string[]} */ ([]);
+  assert.equal(await mintGoogleAccessToken(refused.auth, { log: (l) => lines.push(l) }), null);
+  assert.match(lines.join("\n"), /\(signed_out\)/);
+  assert.equal((await refused.auth.status()).signedIn, false);
+
+  const offline = setup({ google: fakeGoogle({ token: () => new Error("ECONNREFUSED") }) });
+  await offline.store.save({ refreshToken: "1//kept", signedInAt: 1 });
+  const offLines = /** @type {string[]} */ ([]);
+  assert.equal(await mintGoogleAccessToken(offline.auth, { log: (l) => offLines.push(l) }), null);
+  assert.match(offLines.join("\n"), /\(network\)/);
+  assert.equal((await offline.auth.status()).signedIn, true);
+
+  const throwing = { getAccessToken: async () => { throw new Error("boom"); } };
+  assert.equal(await mintGoogleAccessToken(throwing), null);
+  const empty = { getAccessToken: async () => /** @type {any} */ ({ ok: true, accessToken: "" }) };
+  assert.equal(await mintGoogleAccessToken(empty), null);
+});
+
+test("mintGoogleAccessToken end to end: real fetch against a fake token endpoint on a private port", async () => {
+  /** @type {URLSearchParams[]} */
+  const forms = [];
+  const fakeTokenServer = createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      forms.push(new URLSearchParams(body));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ access_token: "ya29.night", expires_in: 3599, scope: GRANTED, token_type: "Bearer" }));
+    });
+  });
+  await new Promise((resolve) => fakeTokenServer.listen(19312, "127.0.0.1", () => resolve(undefined)));
+  const base = "http://127.0.0.1:19312";
+  try {
+    const store = createMemoryStore();
+    await store.save({ refreshToken: "1//night", signedInAt: 1 });
+    const auth = createGoogleAuth({
+      readClient: () => CLIENT,
+      store,
+      fetch,
+      openBrowser: () => assert.fail("the main process never opens the browser"),
+      endpoints: { auth: `${base}/auth`, token: `${base}/token`, revoke: `${base}/revoke` },
+    });
+    assert.equal(await mintGoogleAccessToken(auth), "ya29.night");
+    assert.equal(forms.length, 1);
+    assert.equal(forms[0].get("refresh_token"), "1//night");
+    assert.equal(forms[0].get("grant_type"), "refresh_token");
+  } finally {
+    await new Promise((resolve) => fakeTokenServer.close(() => resolve(undefined)));
+  }
+});
+
+test("mintGoogleAccessToken in a smoke run returns only the fixed sample", async () => {
+  const smokeBackend = chooseGoogleBackend({ smoke: true, makeReal: () => assert.fail("real flow built in smoke") });
+  assert.equal(await mintGoogleAccessToken(smokeBackend), SMOKE_SAMPLE_TOKEN);
 });
 
 // ---- logs ------------------------------------------------------------------------
@@ -448,7 +636,7 @@ test("smoke sign-in is unreachable when smoke mode is off", async () => {
     const t = setup({ client: null });
     const backend = chooseGoogleBackend({ smoke: isSmokeMode(env), makeReal: () => t.auth });
     assert.equal(backend, t.auth, JSON.stringify(env));
-    assert.deepEqual(await backend.status(), { configured: false, signedIn: false });
+    assert.deepEqual(core(await backend.status()), { configured: false, signedIn: false });
     const answer = await backend.getAccessToken({ interactive: false });
     assert.equal(JSON.stringify(answer).includes(SMOKE_SAMPLE_TOKEN), false);
   }

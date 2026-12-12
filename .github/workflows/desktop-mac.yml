@@ -44,6 +44,9 @@ on:
       # packaged check on its own PR, not first on release day (defect W4-2).
       - "tests/release-check/**"
       - "scripts/desktop-release-check.mjs"
+      # The journey signs in through this harness (tests/release-check/fixtures.mjs),
+      # so an edit to it must run the packaged check too (Sol W4-S6).
+      - "tests/e2e-fixtures/hermetic-harness.mjs"
 
 concurrency:
   group: desktop-mac-${{ github.ref }}
@@ -364,7 +367,13 @@ jobs:
           name: jobbored-mac-${{ needs.build-mac.outputs.version }}
           path: release
 
-      - name: Create or update the draft release in the feed repo
+      # Creates a new draft only (Sol W4-S4, W4-S5). An existing release for
+      # the tag, draft or published, is never changed: no upload --clobber
+      # (a publish between a draft check and the upload would let it replace
+      # a public release's files) and no edit (an edit can publish). So a
+      # draft holds exactly one build, and its notes name that build's
+      # commit. To rebuild the same version, delete the draft by hand first.
+      - name: Create the draft release in the feed repo
         env:
           GH_TOKEN: ${{ secrets.DESKTOP_RELEASES_TOKEN }}
           VERSION: ${{ needs.build-mac.outputs.version }}
@@ -373,31 +382,30 @@ jobs:
           [ -n "$GH_TOKEN" ] || { echo "::error::DESKTOP_RELEASES_TOKEN is not set"; exit 1; }
           tag="desktop-v$VERSION"
           # The artifact's root is desktop/dist, so the check's files sit in
-          # release/release-check/. A draft without all six pictures is refused.
+          # release/release-check/. A draft without all seven pictures (six from
+          # the journey, one from the app window, RC-9) is refused.
           shots=$(ls release/release-check/release-check-*.png 2>/dev/null | wc -l | tr -d ' ')
-          if [ "$shots" != "6" ]; then
-            echo "::error::expected 6 release-check screenshots in the build artifact, found $shots"
+          if [ "$shots" != "7" ]; then
+            echo "::error::expected 7 release-check screenshots in the build artifact, found $shots"
             exit 1
           fi
           [ -f release/release-check/release-check.md ] || { echo "::error::release-check.md missing from the build artifact"; exit 1; }
           files=$(ls release/*.dmg release/*.zip release/*.zip.blockmap release/latest-mac.yml \
             release/release-check/release-check-*.png release/release-check/release-check.md)
-          notes=$(printf '%s\n\n%s\n' \
+          notes=$(printf '%s\n\n%s\n\n%s\n' \
             "Signed and notarized macOS build from $GITHUB_REPOSITORY@$GITHUB_SHA. Draft: publish by hand." \
-            "Release check passed. Six screenshots attached; they show sample data only.")
+            "Build commit: $GITHUB_SHA" \
+            "Release check passed. Seven screenshots attached; they show sample data only.")
           if gh release view "$tag" -R "$FEED_REPO" >/dev/null 2>&1; then
             draft=$(gh release view "$tag" -R "$FEED_REPO" --json isDraft -q .isDraft)
             if [ "$draft" != "true" ]; then
               echo "::error::$tag is already published in $FEED_REPO; bump the version instead"
-              exit 1
+            else
+              echo "::error::a draft $tag already exists in $FEED_REPO; it is left as it is. To replace it with this build ($GITHUB_SHA), delete that draft by hand and run again"
             fi
-            # An existing draft keeps its notes: only a passing check reaches
-            # this job, and editing a release here could also publish it.
-            # shellcheck disable=SC2086
-            gh release upload "$tag" $files -R "$FEED_REPO" --clobber
-          else
-            # shellcheck disable=SC2086
-            gh release create "$tag" $files -R "$FEED_REPO" --draft --title "JobBored $VERSION" \
-              --notes "$notes"
+            exit 1
           fi
-          echo "Draft ready: https://github.com/$FEED_REPO/releases (tag $tag, unpublished)"
+          # shellcheck disable=SC2086
+          gh release create "$tag" $files -R "$FEED_REPO" --draft --title "JobBored $VERSION" \
+            --notes "$notes"
+          echo "Draft ready: https://github.com/$FEED_REPO/releases (tag $tag, unpublished, build $GITHUB_SHA)"

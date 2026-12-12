@@ -1,6 +1,6 @@
 # Desktop release runbook (macOS)
 
-`.github/workflows/desktop-mac.yml` builds a universal `JobBored.app` (DMG + zip). On a pull request that touches `desktop/**`, the workflow file, `scripts/lib/runtime-env.mjs`, `scripts/desktop-release-check.mjs` or `tests/release-check/**`, it builds **unsigned** and runs the release check on the built app. On a manual run with the secrets below, it signs, notarizes, staples, and uploads a **draft** release to `emilio3435/jobbored-desktop`. The update payload gate checks the packaged app version, zip checksum and size, and zip blockmap before upload. Nothing is ever published automatically: you publish the draft yourself.
+`.github/workflows/desktop-mac.yml` builds a universal `JobBored.app` (DMG + zip). On a pull request that touches `desktop/**`, the workflow file, `scripts/lib/runtime-env.mjs`, `scripts/desktop-release-check.mjs`, `tests/release-check/**` or `tests/e2e-fixtures/hermetic-harness.mjs` (the journey's sign-in), it builds **unsigned** and runs the release check on the built app. On a manual run with the secrets below, it signs, notarizes, staples, and uploads a **draft** release to `emilio3435/jobbored-desktop`. The update payload gate checks the packaged app version, zip checksum and size, and zip blockmap before upload. Nothing is ever published automatically: you publish the draft yourself.
 
 It is **not a required check**. It is not in `ci.yml`'s list or the `main` ruleset; keep it that way, because it only runs on desktop paths and signing is manual.
 
@@ -31,7 +31,7 @@ Public matters: electron-updater reads its releases without a token.
 
 1. **Actions → Desktop (macOS) → Run workflow**, branch `main`, `version` such as `1.0.0` (semver, no leading `v`).
 2. `build-mac` (about 20–40 min): desktop unit tests → stage → stage exclusion check → sign → notarize the app → sign, notarize and staple the DMG → `codesign`/`spctl` verification → **release check** on ports 18580–18582 → artifacts.
-3. `draft-release` creates or updates the draft `desktop-v<version>` in the feed repo, with the DMG, the zip, its `.zip.blockmap`, `latest-mac.yml`, the **six release-check screenshots** and `release-check.md`. It refuses to run unless exactly six screenshots are in the build artifact, and it refuses to touch a tag that is already published: bump the version instead.
+3. `draft-release` creates a **new** draft `desktop-v<version>` in the feed repo, with the DMG, the zip, its `.zip.blockmap`, `latest-mac.yml`, the **seven release-check screenshots** and `release-check.md`; its notes name the commit it was built from ("Build commit: ..."). It refuses to run unless exactly seven screenshots are in the build artifact. It never changes an existing release for the tag: a published one means bump the version; an existing draft is left as it is, so one draft always holds one build. To rebuild the same version, delete that draft by hand in the feed repo, then run again.
 
 Without the secrets, the same run builds unsigned, runs the release check, uploads workflow artifacts, and skips `draft-release`.
 
@@ -42,14 +42,15 @@ The step "Release check: drive the packaged app" opens the app it just built and
 1. It launches `JobBored.app` in smoke **hold mode**: the app starts its dashboard, API and worker on ports 18580–18582 with a throwaway home folder, runs the old smoke verdict (every server running, the right version, the page served), prints a READY line and keeps its servers up.
 2. It asks the servers who they are (`/__proxy/ping`) and whether the dossier service is mounted (`/api/workflow/health`).
 3. It drives the app's own pages in Chromium with five fictional sample jobs (Google and the Sheet are stubbed; nothing is written): the morning page, a role's tabbed dossier and its tabs, at desktop and phone widths. Seven checks, RC-1 to RC-7: config as shipped, identity, morning page, only sample data, tabbed dossier, dossier service live, clean run (no live port, no Sheet write, nothing sent).
+   Then **RC-9** runs inside the app's own hidden window: in hold mode only, the app opens a debugging port on 18583 (`JOBBORED_SMOKE_CDP_PORT`), the check connects to the window, fences it and reloads it, and requires that the window shows the check dashboard, that `window.jobboredDesktop` is there with `info.capabilities.googleSignIn === true`, that the app's smoke sign-in gets the page past the sign-in gate, and that the morning page renders with the sample jobs. The app's smoke session blocks every Google address, so inside the window the Sheet's sample rows are answered by the page's own `fetch`. A normal launch never opens the port.
 4. It lets go of the app (closes its input), waits for the app to stop its servers and confirms the ports are free.
 
 If any of that fails, the step goes red, **"Upload build artifacts" is skipped, and so no draft release can be created**. The summary and the evidence are published either way:
 
 - The run page's summary shows `release-check.md`: pass or fail, the table of checks, the screenshot list, how the run differs from the shipped app, and what was not checked.
-- The artifact `jobbored-release-check-<version>` (14 days) holds `report.json`, `release-check.md`, the six screenshots, the app's and the servers' logs and Playwright's traces for any failed check.
+- The artifact `jobbored-release-check-<version>` (14 days) holds `report.json`, `release-check.md`, the seven screenshots, the app's and the servers' logs and Playwright's traces for any failed check.
 
-The six screenshots, all sample data:
+The seven screenshots, all sample data:
 
 | File | Shows |
 |---|---|
@@ -59,30 +60,31 @@ The six screenshots, all sample data:
 | `release-check-04-dossier-fit-desktop.png` | the dossier, Fit tab |
 | `release-check-05-dossier-drafts-desktop.png` | the dossier, Drafts tab |
 | `release-check-06-dossier-narrow.png` | the dossier at 390 px |
+| `release-check-07-app-window.png` | the morning page inside the app's own window (RC-9) |
 
-Not checked by this step (it says so in every summary): Google sign-in, the real Sheet, discovery runs, the updater, the tray menu, first-run dialogs, the DMG and Gatekeeper (the notarization step covers those), and the app's own window. Server-side outbound traffic is fenced only in the source check: the packaged app hands its servers a stripped environment.
+Not checked by this step (it says so in every summary): Google sign-in, the real Sheet, discovery runs, the updater, the tray menu, first-run dialogs, the DMG and Gatekeeper (the notarization step covers those). The real Google sign-in stays unchecked: the window uses the app's smoke sign-in. Server-side outbound traffic is fenced only in the source check: the packaged app hands its servers a stripped environment.
 
 There is no skip switch. To ship past a red check, fix the check or the app.
 
 ### Before you dispatch: run it locally
 
-Both commands use ports 18580–18582 and a throwaway home folder, so they can run while your own JobBored is open. Neither touches `~/.jobbored`.
+Both commands use ports 18580–18582 (the packaged one also 18583, for the window) and a throwaway home folder, so they can run while your own JobBored is open. Neither touches `~/.jobbored`.
 
 ```
 npm run release-check                      # the checkout, under Node (about a minute)
 npm ci --prefix desktop                    # once
 npm run dist:unsigned --prefix desktop     # builds desktop/dist/mac-universal/JobBored.app
 npm run release-check:packaged             # the built app, in hold mode
-open desktop/dist/release-check            # look at the six pictures and release-check.md
+open desktop/dist/release-check            # look at the seven pictures and release-check.md
 ```
 
-`npm run release-check:canary` proves the check can fail: it breaks the dossier switch, unmounts the dossier service and makes a server reach out, and passes only if each break is caught by the right check.
+`npm run release-check:canary` proves the check can fail: it breaks the dossier switch, unmounts the dossier service and makes a server reach out, and passes only if each break is caught by the right check. The source check has no app window, so it reports RC-9 as "not applicable", never as passed, and takes six pictures. `npm run release-check:canary:packaged` breaks RC-9 on the built app: it points the window at the dashboard under another host name, where the app withholds `window.jobboredDesktop`, and passes only if RC-9 fails on the missing bridge.
 
 The source check (`npm run release-check` and the canary) also runs on every pull request as the advisory CI job `release-check-source`. It is fast but it runs the checkout, not the packaged app, so it cannot see a file missing from the bundle: the packaged check above is the gate.
 
 ## 4. Check the draft
 
-1. Open `https://github.com/emilio3435/jobbored-desktop/releases`; the draft is visible only to you. Its notes end with "Release check passed. Six screenshots attached; they show sample data only." **Look at the six `release-check-*.png` files** and `release-check.md` before going further: they are the build you are about to publish. They become public with the release (fictional sample data only).
+1. Open `https://github.com/emilio3435/jobbored-desktop/releases`; the draft is visible only to you. Its notes end with "Release check passed. Seven screenshots attached; they show sample data only." **Look at the seven `release-check-*.png` files** and `release-check.md` before going further: they are the build you are about to publish. They become public with the release (fictional sample data only).
 2. Download the DMG, open it and drag the app to Applications. It should open **without** a Gatekeeper warning. To double-check: `spctl -a -vvv -t exec /Applications/JobBored.app` should print `source=Notarized Developer ID`.
 3. Confirm `latest-mac.yml`'s `version` matches, and that the zip is listed in it.
 
@@ -103,6 +105,7 @@ Edit the draft → leave **Set as a pre-release** unchecked, check **Set as the 
 | App crashes at launch only when signed | Hardened runtime blocks JIT or loading the Electron-as-Node children. The entitlements need `cs.allow-jit`, `cs.allow-unsigned-executable-memory`, and **`cs.disable-library-validation`**. The last is needed while native modules or child binaries are not signed by the same team; drop it once spike S2 proves it unnecessary, since it widens what the process will load. |
 | Release check red | Open the run's summary for the failing check and its reason, then the `jobbored-release-check-<version>` artifact for screenshots, `report.json` and `logs/`. "port 18580 is in use" means another check holds the ports: re-run. Reproduce locally with `npm run dist:unsigned --prefix desktop && npm run release-check:packaged`. |
 | `draft-release` fails "expected 6 release-check screenshots" | The build artifact lost the pictures (an edit to "Upload build artifacts" paths). Restore `desktop/dist/release-check/*.png` and `release-check.md` there. |
+| `draft-release` fails "a draft desktop-v... already exists" | An earlier run already made a draft for this version. Check its "Build commit" line; if you want this build instead, delete that draft in `jobbored-desktop` and re-run. The job never replaces a draft's files, because a publish in between would let it replace a public release's files. |
 | `draft-release` 403/404 | `DESKTOP_RELEASES_TOKEN` is missing, expired, or not scoped to `jobbored-desktop` with Contents write; or the feed repo has no default branch. |
 
 ## 6. Manual checks for the windowed app (W3-S2, W3-S3, W3-S4)
@@ -119,7 +122,10 @@ Use an unsigned local build (`npm run dist:unsigned --prefix desktop`) or the si
 4. In a text field, Cmd-C and Cmd-V work. A Copy button works. A `.ics` download shows a save dialog. Printing a resume shows the print dialog.
 5. The View menu has no developer tools item.
 6. Cmd-Q: the three servers stop (`lsof -nP -iTCP:8080 -iTCP:3847 -iTCP:8644 -sTCP:LISTEN` prints nothing).
-7. Another copy: start a source checkout's dashboard on 8080 while the app is running (quit the app's dashboard child first). Within 20 s the window goes back to "Starting JobBored…" and a dialog names the other copy, with Try again and Quit only (decision D-5 is off; see `OFFER_STOP_OTHER_COPY` in `desktop/conflict-flow.mjs`).
+7. Another copy: start a source checkout's dashboard on 8080 while the app is running (quit the app's dashboard child first). Within 20 s the window goes back to "Starting JobBored…" and a dialog asks "Another JobBored is open. Close it and use this one?", naming the other copy's folder and version, with **Close the other copy**, **Try again** and **Quit JobBored** (decision D-5).
+8. Decline first: press Escape. JobBored quits and the source checkout's dashboard is still answering on 8080. Open the app again and choose Try again: the dialog comes back and the other copy is still running.
+9. Choose **Close the other copy**: the source checkout's dashboard stops (its terminal shows it exit), and within about 5 s the window shows this app's own dashboard. `~/.jobbored/logs/desktop.log` names the pid, command and folder that were signalled.
+10. Another app on the port: run `python3 -m http.server 8080` with the app's dashboard child quit. The dialog says "Something else is using a port JobBored needs" with Try again and Quit only; nothing offers to close it, and the Python server is still running after either choice.
 
 ### Sign-in
 
@@ -127,9 +133,12 @@ Needs the owner's Google "Desktop app" client (decision D-3) and the owner at th
 
 1. On the sign-in step, choose "Choose file…" and pick the client file downloaded from Google Cloud Console. The window reloads with the client in place.
 2. Sign in: the system browser opens Google's page; after you allow access, the window updates by itself.
-3. Quit and reopen the app. With the default memory store (`SIGN_IN_STORE = "memory"`) you sign in again; with the keychain store you are still signed in with no browser round trip.
-4. Sign out: the sign-in gate returns, and `~/.jobbored/desktop/google-session.json` is gone.
-5. `stat -f %Lp ~/.jobbored/desktop/google-oauth-client.json` prints `600` (and so does `google-session.json` with the keychain store). `grep -c "ya29\|1//" ~/.jobbored/logs/desktop.log` prints `0`.
+3. The first time the sign-in is saved, macOS may ask to let JobBored use "JobBored Safe Storage" in your login keychain. Choose Always Allow. The Google step then says "Your sign-in is kept on this Mac, locked with your login keychain." (decision D-4).
+4. Quit and reopen the app: you are still signed in, with no browser round trip and no second keychain prompt. `~/.jobbored/desktop/google-session.json` exists and contains no `ya29` or `1//`.
+5. Keychain refused: sign out, sign in again and choose Deny at the keychain prompt (or try on a build whose keychain item was deleted). Sign-in still works for this run, and the Google step says "Your Mac's keychain was not available, so your sign-in lasts until you quit JobBored." Quit and reopen: you are asked to sign in again, and the app opens normally.
+6. Corrupted file: quit the app, open `~/.jobbored/desktop/google-session.json` in a text editor, replace its contents with a few random characters and save. Reopen: the app opens normally and shows you as signed out; the file is gone.
+7. Sign out: the sign-in gate returns, and `~/.jobbored/desktop/google-session.json` is gone.
+8. `stat -f %Lp ~/.jobbored/desktop/google-oauth-client.json` prints `600` (and so does `google-session.json` while signed in). `grep -c "ya29\|1//" ~/.jobbored/logs/desktop.log` prints `0`.
 
 ### Copying the setup from the browser
 

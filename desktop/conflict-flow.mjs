@@ -6,16 +6,13 @@
  * foreign API is the same failure as a foreign dashboard, this build's page
  * over another build's data. So is our own dashboard or API failing.
  *
- * Decision D-5 (may the app stop another copy on the owner's click?) is
- * relayed but not confirmed, so it ships off: the dialog names the other
- * copy and offers Try again and Quit only. Flipping OFFER_STOP_OTHER_COPY
- * to true asks "Another JobBored is open. Close it and use this one?" and
- * adds a button that runs supervisor.stopForeign, which stops only a
- * JobBored server it has just identified by its fingerprint.
+ * Decision D-5 (confirmed): the app may close another running copy of
+ * JobBored when the owner clicks. For another JobBored the dialog asks
+ * "Another JobBored is open. Close it and use this one?" with a button that
+ * runs supervisor.stopForeign, which stops only a JobBored server it has
+ * just identified again by its fingerprint. Another app is never offered a
+ * stop, and nothing is stopped without the click.
  */
-
-/** Owner decision D-5. Core logic, not a UI flag: one constant, both values tested. */
-export const OFFER_STOP_OTHER_COPY = false;
 
 export const TRY_AGAIN = 0;
 export const QUIT = 1;
@@ -64,12 +61,12 @@ function tildify(path, home) {
 
 /**
  * The native dialog for one blocker. Buttons are Try again and Quit; for
- * another JobBored with D-5 on, "Close the other copy" comes first.
+ * another JobBored (decision D-5), "Close the other copy" comes first.
  * `actions[response]` says what the owner chose: "stop" | "retry" | "quit".
  * @param {Blocker} problem
- * @param {{ home?: string, offerStop?: boolean }} [opts]
+ * @param {{ home?: string }} [opts]
  */
-export function conflictDialog(problem, { home = "", offerStop = OFFER_STOP_OTHER_COPY } = {}) {
+export function conflictDialog(problem, { home = "" } = {}) {
   const base = {
     type: /** @type {const} */ ("warning"),
     buttons: [...BUTTONS],
@@ -81,27 +78,17 @@ export function conflictDialog(problem, { home = "", offerStop = OFFER_STOP_OTHE
   const owner = snap.conflict?.owners?.[0];
   if (problem.kind === "other-jobbored") {
     const where = owner ? (owner.cwd ? tildify(owner.cwd, home) : owner.command) : "somewhere else on this Mac";
-    if (offerStop) {
-      return {
-        ...base,
-        buttons: [...STOP_BUTTONS],
-        actions: [...STOP_ACTIONS],
-        defaultId: 0,
-        cancelId: STOP_ACTIONS.indexOf("quit"),
-        message: "Another JobBored is open. Close it and use this one?",
-        detail:
-          `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
-          "JobBored can't show you the right screens while that copy is using its ports. " +
-          "Closing it does not delete anything.",
-      };
-    }
     return {
       ...base,
-      message: "Another copy of JobBored is already running",
+      buttons: [...STOP_BUTTONS],
+      actions: [...STOP_ACTIONS],
+      defaultId: 0,
+      cancelId: STOP_ACTIONS.indexOf("quit"),
+      message: "Another JobBored is open. Close it and use this one?",
       detail:
         `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
         "JobBored can't show you the right screens while that copy is using its ports. " +
-        "Quit that copy, then choose Try again. Quitting it does not delete anything.",
+        "Closing it does not delete anything.",
     };
   }
   if (problem.kind === "other-app") {
@@ -148,4 +135,75 @@ export function stopResultDialog(result) {
   }
   // The port changed hands before the click: nothing was stopped.
   return null;
+}
+
+/**
+ * Until nothing blocks JobBored: tell the owner what is in the way, then
+ * stop the other copy, try again or quit, as they choose. Resolves true when
+ * the app's own servers are up. stopForeign runs only after the owner chose
+ * "Close the other copy" on a dialog about another JobBored; any other
+ * answer, Escape or closing the dialog never stops anything.
+ * @param {object} deps
+ * @param {() => { snapshot(): any, restart(): Promise<unknown>, stopForeign(name: string): Promise<{ ok: boolean, reason?: string }> } | null} deps.getSupervisor
+ * @param {(options: any) => Promise<{ response: number }>} deps.showMessageBox
+ * @param {() => Promise<boolean>} [deps.offerLaunchAgentMigration] true when an old install's helpers were turned off
+ * @param {() => boolean} [deps.isQuitting]
+ * @param {() => void} deps.quit
+ * @param {string} [deps.home]
+ * @param {(line: string) => void} [deps.log]
+ */
+export async function resolveConflicts({
+  getSupervisor,
+  showMessageBox,
+  offerLaunchAgentMigration = async () => false,
+  isQuitting = () => false,
+  quit,
+  home = "",
+  log = () => {},
+}) {
+  let agentsOffered = false;
+  for (;;) {
+    const supervisor = getSupervisor();
+    if (isQuitting() || !supervisor) return false;
+    const problem = blockingProblem(supervisor.snapshot());
+    if (!problem) return true;
+    log(`blocked: ${problem.service} ${problem.kind} (${problem.snap.detail})`);
+    /* An old install's LaunchAgents restart their servers by themselves, so
+       asking the owner to quit that copy would not hold. Offer the migration
+       again, even if it was declined before (spec 3.4.3 step 1). */
+    if (problem.kind === "other-jobbored" && !agentsOffered) {
+      agentsOffered = true;
+      if (await offerLaunchAgentMigration()) {
+        await supervisor.restart();
+        continue;
+      }
+    }
+    const shown = conflictDialog(problem, { home });
+    const { response } = await showMessageBox(shown);
+    if (isQuitting()) return false;
+    const action = shown.actions[response] ?? "quit";
+    if (action === "quit") {
+      log("owner chose Quit at the conflict dialog");
+      quit();
+      return false;
+    }
+    if (action === "stop" && problem.kind === "other-jobbored") {
+      // Only on this click, and only what the supervisor identifies again now.
+      log("owner chose to close the other copy");
+      const result = await supervisor.stopForeign(problem.service);
+      const followUp = stopResultDialog(result);
+      if (followUp) {
+        const { response: next } = await showMessageBox(followUp);
+        if (isQuitting()) return false;
+        if (followUp.actions[next] === "quit") {
+          quit();
+          return false;
+        }
+        await supervisor.restart();
+      }
+      continue;
+    }
+    log("owner chose Try again at the conflict dialog");
+    await supervisor.restart();
+  }
 }

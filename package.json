@@ -84,6 +84,7 @@
     "test:e2e-onboarding": "playwright test --config tests/e2e-onboarding/playwright.config.mjs",
     "release-check": "node scripts/desktop-release-check.mjs --source",
     "release-check:canary": "node tests/release-check/canary.mjs",
+    "release-check:canary:packaged": "node tests/release-check/canary.mjs --app auto",
     "release-check:packaged": "node scripts/desktop-release-check.mjs --app auto"
   },
   "devDependencies": {
