@@ -17,7 +17,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { createBoardEnv } from "./holes-board-dom.mjs";
-import { assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
+import { ITEM_KINDS, ITEM_STATES, ITEM_VERBS, assertInboxProvider, assertInboxState, validateInboxItem } from "./fixtures/inbox-contract.mjs";
 import { createInboxProvider, inboxItem } from "./fixtures/inbox-provider.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -159,20 +159,98 @@ describe("W2-S5 · cards drawn from JobBoredInbox.getState()", () => {
     }
   });
 
-  it("should label Open, not Edit, for an item that is not ready, and offer Try again for retry", () => {
+  it("should keep Edit's name on an item that is not ready, offer Try again for retry, and stand Open in only without edit", () => {
     const inbox = createInboxProvider({ items: [
       inboxItem({ id: "w", state: "working", verbs: ["skip"], summary: "Still working." }),
       inboxItem({ id: "f", state: "failed", roleId: "posting:https://x.test/ops", verbs: ["retry", "edit"], failure: "the posting page did not load", summary: "Needs you." }),
     ] });
     const t = mountPage({ inbox });
     const working = t.q('[data-morning-card][data-morning-item="w"]');
-    assert.equal(working.querySelector('[data-morning-action="open"]').textContent, "Open", "a plain Open stands in for Edit");
+    assert.equal(working.querySelector('[data-morning-action="open"]').textContent, "Open", "a plain Open stands in when the item lists no edit");
     assert.match(working.textContent, /Still drafting\. This card updates when it is ready\./);
     const failed = t.q('[data-morning-card][data-morning-item="f"]');
-    assert.deepEqual(failed.querySelectorAll(".morning-card__acts button").map((b) => b.textContent), ["Open", "Try again"]);
+    assert.deepEqual(failed.querySelectorAll(".morning-card__acts button").map((b) => b.textContent), ["Edit", "Try again"]);
+    assert.equal(failed.querySelector(".jb-btn--primary").getAttribute("data-morning-action"), "retry");
+    assert.equal(failed.querySelector('[data-morning-action="open"]') === null, true, "no Open beside an Edit");
     assert.match(failed.textContent, /The draft did not finish: the posting page did not load\./);
   });
 });
+
+/* ------------------------------ W2-X: every kind and state ------------------------------ */
+
+describe("W2-X · a card offers the verbs its item lists, for every kind and state in the contract", () => {
+  const VERB_LABEL = { edit: "Edit", retry: "Try again", skip: "Skip", restore: "Restore" };
+  const ROLE_OF = { application: "posting:https://x.test/growth", "follow-up": "posting:https://x.test/slipped", "let-go": "posting:https://x.test/cold" };
+  const LABEL_OF = { application: "Use these documents", "follow-up": "Done", "let-go": "Let it go" };
+  /* Every verb at once, then the shapes W1's provider lists (inbox-data.js). */
+  const VERB_SETS = [ITEM_VERBS.slice(), ["approve", "edit", "skip"], ["approve", "skip"], ["edit", "skip"], ["edit"], ["skip"], ["restore"], ["retry", "edit", "skip"]];
+
+  function itemsFor(kind) {
+    const out = [];
+    for (const state of ITEM_STATES) {
+      VERB_SETS.forEach((verbs, n) => {
+        out.push(inboxItem({
+          id: `${kind}-${state}-${n}`, kind, state, roleId: ROLE_OF[kind], verbs: verbs.slice(),
+          approveLabel: LABEL_OF[kind], approveEffect: `Effect of ${kind} ${state} ${n}. Nothing is sent.`,
+          failure: state === "failed" ? "the checks did not pass" : undefined,
+        }));
+      });
+    }
+    return out;
+  }
+
+  for (const kind of ITEM_KINDS) {
+    it(`should draw each listed verb once, under its own label, with at most one solid primary (${kind})`, () => {
+      const items = itemsFor(kind);
+      for (const item of items) assert.deepEqual(validateInboxItem(item), [], item.id);
+      const t = mountPage({ inbox: createInboxProvider({ items }) });
+      showEverything(t);
+      for (const item of items) {
+        const card = t.q(`[data-morning-card][data-morning-item="${item.id}"]`);
+        assert.ok(card, `${item.id} drawn`);
+        const buttons = card.querySelectorAll(".morning-card__acts button");
+        const acts = buttons.map((b) => b.getAttribute("data-morning-action"));
+        for (const verb of item.verbs) {
+          const mine = buttons.filter((b) => b.getAttribute("data-morning-action") === verb);
+          assert.equal(mine.length, 1, `${item.id}: one ${verb} button, got ${acts.join(",")}`);
+          assert.equal(mine[0].hasAttribute("disabled"), false, `${item.id}: ${verb} enabled`);
+          assert.equal(mine[0].textContent, verb === "approve" ? item.approveLabel : VERB_LABEL[verb], `${item.id}: ${verb} label`);
+        }
+        for (const verb of acts) {
+          assert.ok(item.verbs.includes(verb) || (verb === "open" && !item.verbs.includes("edit")), `${item.id}: ${verb} is not listed`);
+        }
+        if (item.verbs.includes("approve")) {
+          assert.equal(card.querySelector(".morning-card__effect").textContent, item.approveEffect, `${item.id}: effect beside Approve`);
+        }
+        const primary = card.querySelectorAll(".jb-btn--primary");
+        assert.ok(primary.length <= 1, `${item.id}: ${primary.length} solid primaries`);
+        if (acts.some((v) => v !== "skip")) assert.equal(primary.length, 1, `${item.id}: one solid primary`);
+        if (primary.length) assert.notEqual(primary[0].getAttribute("data-morning-action"), "skip", `${item.id}: Skip is never the primary`);
+        if (item.verbs.includes("approve")) assert.equal(primary[0].getAttribute("data-morning-action"), "approve", `${item.id}: Approve leads`);
+      }
+    });
+  }
+
+  it("should send each verb through act() with the item's id", async () => {
+    const inbox = createInboxProvider({ items: [
+      inboxItem({ id: "a", verbs: ITEM_VERBS.slice(), state: "failed", failure: "the checks did not pass", approveLabel: "Use these documents" }),
+    ] });
+    const t = mountPage({ inbox });
+    for (const verb of ["approve", "retry", "skip", "restore"]) {
+      t.q(`[data-morning-item="a"][data-morning-action="${verb}"]`).click();
+      t.flush();
+      inbox.answer(inbox.acts.length - 1, { ok: true });
+      await settle(t);
+    }
+    assert.deepEqual(inbox.acts.map((a) => [a.itemId, a.verb]), [["a", "approve"], ["a", "retry"], ["a", "skip"], ["a", "restore"]]);
+  });
+});
+
+/* Open the Show more and Skipped lists so every card is in the document. */
+function showEverything(t) {
+  const more = t.q('[data-morning-more="ready"]');
+  if (more) { more.click(); t.flush(); }
+}
 
 /* ------------------------------ acting ------------------------------ */
 
@@ -361,6 +439,71 @@ describe("W2-S5 · the urgent line is drawn exactly once (Sol F16)", () => {
     const t = mountPage({ inbox });
     assert.equal(t.q("[data-morning-urgent]") === null, true);
     assert.equal(countText(t, headline), 1);
+  });
+});
+
+describe("W2-X · a follow-up card draws its headline once", () => {
+  it("should not add the page's follow-up headline under the item's own summary", () => {
+    const probe = mountPage();
+    const headline = probe.w.JobBoredToday.data.nextStepFor(probe.rows[5]).headline;
+    assert.match(headline, /^Follow-up slipped/);
+    const summary = "Your follow-up is two days late.";
+    const inbox = createInboxProvider({ items: [inboxItem({ id: "fu", kind: "follow-up", roleId: "posting:https://x.test/slipped", title: "Slipped", company: "Slate", summary, verbs: ["approve", "skip"], approveLabel: "Done", editTab: undefined })] });
+    const t = mountPage({ inbox });
+    const card = t.q('[data-morning-card][data-morning-item="fu"]');
+    assert.equal(card.getAttribute("data-morning-role"), "5", "the card owns the row");
+    assert.equal(card.querySelector("[data-morning-urgent]") === null, true, "no urgent line");
+    assert.equal(countText(t, summary), 1);
+    assert.equal(countText(t, headline), 0, "the headline is not drawn again anywhere");
+  });
+
+  it("should still carry a reply on a follow-up card, which is a different reason", () => {
+    const inbox = createInboxProvider({ items: [inboxItem({ id: "fu", kind: "follow-up", roleId: "posting:https://x.test/owed", title: "Owed", company: "Orbit", summary: "Follow up on your application.", verbs: ["approve", "skip"], approveLabel: "Done", editTab: undefined })] });
+    const t = mountPage({ inbox });
+    const card = t.q('[data-morning-card][data-morning-item="fu"]');
+    assert.equal(card.querySelectorAll("[data-morning-urgent]").length, 1);
+  });
+});
+
+describe("W2-X · matching an inbox item to its row by job ref", () => {
+  /* Rows 2 and 3 are one posting listed twice (same link, so the same
+     workflow role id) at two Sheet rows: only the job ref tells them apart. */
+  function twinRows(w) {
+    const rows = seededRows(w).map((r, i) => ({ ...r, _rawIndex: i }));
+    rows[3] = { ...rows[2], _rawIndex: 3, title: "Growth Analyst (repost)" };
+    return rows;
+  }
+
+  function mountWithWriter(writer) {
+    let jobs = null;
+    const inbox = createInboxProvider({ items: [inboxItem({ id: "twin", jobRef: { key: "link::https://x.test/growth", row: 5 } })] });
+    const env = mountPage({
+      inbox,
+      rows: (w) => {
+        jobs = twinRows(w);
+        if (writer === "app") {
+          w.JobBoredApp = { sheetsWrite: { indexOfJobRef: (ref) => jobs.findIndex((j) => j._rawIndex + 2 === ref.row) } };
+        }
+        return jobs;
+      },
+    });
+    return env;
+  }
+
+  it("should read JobBoredApp.sheetsWrite.indexOfJobRef and land on the row the ref names", () => {
+    const t = mountWithWriter("app");
+    const card = t.q('[data-morning-card][data-morning-item="twin"]');
+    assert.equal(card.getAttribute("data-morning-role"), "3");
+    assert.deepEqual(card.querySelectorAll(".morning-card__acts button").map((b) => b.getAttribute("data-morning-action")), ["approve", "edit", "skip"]);
+    assert.doesNotMatch(card.textContent, /listed twice/);
+    assert.deepEqual(plain(t.w.JobBoredMorning.readyKeys()), { 3: true });
+  });
+
+  it("should fall back to the role id, and refuse the one-tap buttons, when no writer is loaded", () => {
+    const t = mountWithWriter(null);
+    const card = t.q('[data-morning-card][data-morning-item="twin"]');
+    assert.match(card.textContent, /This role is listed twice in your Sheet\. Open it from Pipeline\./);
+    assert.equal(card.querySelectorAll(".morning-card__acts button").length, 0);
   });
 });
 
