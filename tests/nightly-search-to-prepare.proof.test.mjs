@@ -1,0 +1,405 @@
+/* Nightly proof (WAVE6 lane P, autopilot-w1-train-B7 end to end): search to prepare with the real pieces.
+
+   Real: the Mac app's timer (desktop/autopilot-timer.mjs), the worker's router, nightly handler, /webhook
+   handler, runDiscovery, settings loader and merge (worker-config.json in a temp folder), on-disk run-status
+   store and request-scoped Pipeline writer, and this app's workflow API (server/) with its autopilot store.
+   Faked: Google (an in-memory Sheets v4 API that also answers the credential probe), the search providers
+   (grounded search and the browser session return one careers page and its postings), the posting pages the
+   worker preflights, and the prepare run's research and drafting (no model). Nothing leaves loopback: any
+   other host the worker asks for fails the test.
+
+   Ports: lane P's private band, API 19810-19814 and worker 19815-19819. A busy port is waited on, never taken. */
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import express from "../server/node_modules/express/index.js";
+import { registerWorkflowApi } from "../server/workflow-api.mjs";
+import { createAutopilotStore } from "../server/autopilot-store.mjs";
+import { createAutopilotTimer } from "../desktop/autopilot-timer.mjs";
+import { fakeOperations } from "./autopilot-fixtures.mjs";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const WORKER = join(ROOT, "integrations", "browser-use-discovery");
+const NIGHTLY_HANDLER = join(WORKER, "src", "webhook", "handle-nightly-run.ts");
+const load = (/** @type {string} */ path) => import(pathToFileURL(join(WORKER, path)).href);
+
+const APP_TOKEN = "tok_nightly_proof_0123456789abcdefghijklmnop";
+const GOOGLE = "ya29.nightly-proof-access-token-NEVER-LOGGED";
+const SECRET = "nightly-proof-webhook-secret";
+const SHEET = "sheet-nightly-proof";
+const COMPANY = "Northwind Studio";
+const CAREERS = "https://northwind-studio.com/careers";
+/* Postings written to score at or above the prepare run's default fit of 7 under the worker's own
+   deterministic scorer (no model call): remote, salary published, senior, AI and performance-marketing work. */
+const ROLE_X = { title: "Senior Growth Marketing Manager, AI", url: "https://northwind-studio.com/careers/growth-marketing-ai" };
+const ROLE_Y = { title: "Senior Performance Marketing Lead, AI Ads", url: "https://northwind-studio.com/careers/performance-marketing-ai" };
+const ROLE_Z = { title: "Senior Paid Media Manager, AI", url: "https://northwind-studio.com/careers/paid-media-ai" };
+/** Already in the Sheet and in the page's rows before the night; its posting reads differently tonight. */
+const ROLE_OLD = { title: "Marketing Analyst", url: "https://northwind-studio.com/careers/marketing-analyst" };
+
+/** @param {number} port */
+function portIsFree(port) {
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.once("error", () => done(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
+  });
+}
+
+/** @param {number} low @param {number} high */
+async function pickPort(low, high) {
+  for (let round = 0; round < 40; round += 1) {
+    for (let port = low; port <= high; port += 1) if (await portIsFree(port)) return port;
+    await sleep(500);
+  }
+  throw new Error(`no free port in ${low}-${high}`);
+}
+
+/** Every file under `dir`, as text (binary files too, so a token in a SQLite page is still found). @param {string} dir @returns {string} */
+function allText(dir) {
+  if (!existsSync(dir)) return "";
+  return readdirSync(dir).map((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? allText(path) : readFileSync(path, "latin1");
+  }).join("\n");
+}
+
+/** @param {import("node:http").Server} server */
+function stop(server) {
+  if (!server.listening) return Promise.resolve();
+  server.closeAllConnections();
+  return new Promise((done) => server.close(() => done(undefined)));
+}
+
+/**
+ * Google, the search providers and the posting pages, behind globalThis.fetch for the test's length.
+ * Loopback goes through untouched (the timer talks to the real API and worker over HTTP).
+ * @param {import("node:test").TestContext} t @param {any} sheet
+ */
+function fakeOutsideWorld(t, sheet) {
+  const original = globalThis.fetch;
+  /** @type {string[]} */
+  const strangers = [];
+  /** @type {string[]} */
+  const googleCalls = [];
+  globalThis.fetch = /** @type {typeof fetch} */ (async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    if (url.hostname === "127.0.0.1" || url.hostname === "localhost") return original(input, init);
+    if (url.hostname.endsWith("googleapis.com")) {
+      googleCalls.push(`${init?.method || "GET"} ${url.pathname}`);
+      return sheet.fetchImpl(input, init);
+    }
+    if (url.hostname === "northwind-studio.com") {
+      return new Response(
+        `<html><head><title>Analyst</title></head><body><h1>Analyst</h1><button>Apply now</button><p>${"Responsibilities and qualifications for the analyst role on the growth team. ".repeat(10)}</p></body></html>`,
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    strangers.push(url.href);
+    throw new Error(`nightly proof: no network beyond loopback (${url.hostname})`);
+  });
+  t.after(() => { globalThis.fetch = original; });
+  return { strangers, googleCalls };
+}
+
+/**
+ * The worker as server.ts wires it on a Mac: no Google credential of its own, the app token from the app,
+ * the real settings loader on a worker-config.json for the Sheet, the real runDiscovery with fake providers,
+ * and a request-scoped Pipeline writer over the fake Sheet.
+ * @param {import("node:test").TestContext} t @param {any} sheet @param {Array<{ title: string, url: string }>} postings @param {string[]} logs
+ */
+async function startWorker(t, sheet, postings, logs) {
+  const [{ createWorkerRequestListener }, { createNightlyRunHandler }, webhook, { runDiscovery }, config, store, { createPipelineWriter }, { createRunCancelRegistry }] =
+    await Promise.all([
+      load("src/webhook/worker-router.ts"), load("src/webhook/handle-nightly-run.ts"), load("src/webhook/handle-discovery-webhook.ts"),
+      load("src/run/run-discovery.ts"), load("src/config.ts"), load("src/state/run-status-store.ts"), load("src/sheets/pipeline-writer.ts"),
+      load("src/webhook/run-async-lifecycle.ts"),
+    ]);
+  const home = mkdtempSync(join(tmpdir(), "jobbored-nightly-proof-worker-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const workerConfigPath = join(home, "worker-config.json");
+  writeFileSync(workerConfigPath, JSON.stringify({
+    sheetId: SHEET, mode: "local", timezone: "America/Chicago",
+    companies: [{ name: COMPANY, domains: ["northwind-studio.com"] }],
+    includeKeywords: [], excludeKeywords: [], targetRoles: ["Growth Marketing Manager", "Performance Marketing Lead", "Paid Media Manager"], locations: ["Remote"],
+    remotePolicy: "", seniority: "", maxLeadsPerRun: 30, enabledSources: ["grounded_web"], sourcePreset: "browser_only",
+  }));
+  const record = (/** @type {string} */ event, /** @type {Record<string, unknown>} */ details = {}) => logs.push(`${event} ${JSON.stringify(details)}`);
+  /* A Mac install: the worker holds no Google credential; only the night's request carries one. */
+  const runtimeConfig = {
+    stateDatabasePath: "", runStateDirectory: join(home, "runs"), workerConfigPath,
+    browserUseCommand: "browser-use", browserUseApiKey: "", browserUseProfileId: "",
+    llmProvider: "gemini", llmApiKey: "", llmModel: "", llmBaseUrl: "", geminiApiKey: "", geminiModel: "gemini-2.5-flash",
+    groundedSearchMaxResultsPerCompany: 5, groundedSearchMaxPagesPerCompany: 2,
+    googleServiceAccountJson: "", googleServiceAccountFile: "", googleAccessToken: "", googleOAuthTokenJson: "", googleOAuthTokenFile: "",
+    webhookSecret: SECRET, allowedOrigins: ["http://127.0.0.1:8080"], allowedHosts: [], port: 0, host: "127.0.0.1",
+    runMode: "local", asyncAckByDefault: true, maxRunDurationMs: 60_000, useStructuredExtraction: false, serpApiKey: "",
+  };
+  const runStatusStore = store.createDiscoveryRunStatusStore(join(home, "runs"), { log: record });
+  t.after(() => runStatusStore.close?.());
+  const cancelRegistry = createRunCancelRegistry();
+  const activeRunId = () =>
+    runStatusStore.list({ limit: 25 })?.runs.find((/** @type {any} */ run) => run.status === "accepted" || run.status === "running")?.runId ?? null;
+  const admission = webhook.createDiscoveryRunAdmission(() => cancelRegistry.size() > 0 || !!activeRunId());
+  const isRunActive = () => admission.isPending() || cancelRegistry.size() > 0 || !!activeRunId();
+  /** @type {string[]} */
+  const searched = [];
+  const runDependencies = {
+    runtimeConfig,
+    sourceAdapterRegistry: { adapters: [], detectBoards: async () => [], collectListings: async () => [] },
+    /* The search provider: the company's careers page. */
+    groundedSearchClient: {
+      search: async (/** @type {any} */ input) => {
+        searched.push(String(input?.company?.name ?? input?.companyName ?? "search"));
+        return {
+          searchQueries: [`Analyst at ${COMPANY}`],
+          candidates: [{ url: CAREERS, title: `${COMPANY} careers`, pageType: "careers", reason: "Direct careers page", sourceDomain: "northwind-studio.com" }],
+          warnings: [],
+        };
+      },
+    },
+    /* The page reader: tonight's postings on that careers page. */
+    browserSessionManager: {
+      run: async (/** @type {any} */ { url }) => ({
+        url,
+        text: JSON.stringify({
+          pageType: "listings",
+          jobs: postings.map((posting) => ({
+            title: posting.title, company: COMPANY, location: "Remote - US", url: posting.url,
+            descriptionText: `${posting.title}. Remote (US). Own performance marketing, paid media and programmatic adtech budgets; build LLM and generative AI campaign tooling; martech stack and attribution. Senior role.`,
+            compensationText: "$170,000 - $210,000", tags: ["marketing", "ai"],
+          })),
+        }),
+        metadata: { mode: "browser_use_command" },
+      }),
+    },
+    matchClient: null,
+    pipelineWriter: { write: async () => { throw new Error("the worker's own Sheet writer must not be used on a nightly run"); } },
+    loadStoredWorkerConfig: (/** @type {string} */ sheetId) => config.loadStoredWorkerConfig(runtimeConfig, sheetId),
+    mergeDiscoveryConfig: config.mergeDiscoveryConfig,
+    now: () => new Date(),
+    randomId: (/** @type {string} */ prefix) => `${prefix}_${Math.random().toString(36).slice(2, 10)}`,
+    maxRunDurationMs: 60_000,
+    log: record,
+  };
+  const handleDiscovery = (/** @type {any} */ request, forceAsync = false) => webhook.handleDiscoveryWebhook(request, {
+    runSynchronously: forceAsync ? false : !runtimeConfig.asyncAckByDefault,
+    runStatusStore, runDiscovery, runDependencies, cancelRegistry, admission, log: record,
+    maxRunDurationMs: runtimeConfig.maxRunDurationMs, includeRunStatusToken: false,
+    /* As server.ts builds it, with the fake Sheet's transport in place of Google's. */
+    createPipelineWriterForRequest: (/** @type {any} */ override) =>
+      createPipelineWriter(override, { requestScopedGoogleAccessToken: true, fetchImpl: sheet.fetchImpl, retries: 0, retryBaseMs: 1 }),
+  });
+  const nightlyRuns = createNightlyRunHandler({
+    runMode: "local", webhookSecret: SECRET, readAutopilotToken: () => APP_TOKEN, runStatusStore,
+    handleDiscovery: (/** @type {any} */ request) => handleDiscovery(request, true),
+    loadStoredWorkerConfig: runDependencies.loadStoredWorkerConfig, isRunActive, activeRunId, now: () => new Date(), log: record,
+  });
+  const reply = async () => ({ status: 200, headers: {}, body: "{}" });
+  const listener = createWorkerRequestListener({
+    runtimeConfig, runStatusStore, cancelRegistry, buildHealthPayload: async () => ({ status: "ok" }), nightlyRuns,
+    handlers: { discovery: (/** @type {any} */ request) => handleDiscovery(request), discoveryProfile: reply, pipelineUpdate: reply, ingestUrl: reply, cleanupExpired: reply },
+    logEvent: record,
+  });
+  const port = await pickPort(19815, 19819);
+  const server = createHttpServer(listener);
+  await new Promise((done) => server.listen(port, "127.0.0.1", () => done(undefined)));
+  t.after(() => stop(server));
+  return { port, home, searched, runStatusStore };
+}
+
+/** This app's API (server/), in this process, on a temp workflow folder. @param {import("node:test").TestContext} t @param {string[]} logs */
+async function startApi(t, logs) {
+  const directory = mkdtempSync(join(tmpdir(), "jobbored-nightly-proof-api-"));
+  const port = await pickPort(19810, 19814);
+  const app = express();
+  app.use(express.json());
+  const service = /** @type {any} */ (await registerWorkflowApi(app, {
+    env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, JOBBORED_AUTOPILOT_TOKEN: APP_TOKEN }, host: "127.0.0.1", port,
+    operations: /** @type {any} */ (fakeOperations()),
+    autopilot: { intervalMs: 0, log: (/** @type {string} */ line) => logs.push(line), probePdf: async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } }) },
+  }));
+  const server = app.listen(port, "127.0.0.1");
+  await new Promise((done) => server.once("listening", done));
+  t.after(async () => {
+    await stop(server);
+    service?.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${port}/api/workflow/autopilot`;
+  /** @param {string} path @param {{ method?: string, body?: unknown }} [options] */
+  const call = async (path, { method = "GET", body } = {}) => {
+    const response = await fetch(`${base}${path}`, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    const text = await response.text();
+    return { status: response.status, body: text ? JSON.parse(text) : null };
+  };
+  const stored = () => {
+    const reader = createAutopilotStore(directory);
+    try { return reader.candidates(SHEET); } finally { reader.close(); }
+  };
+  return { port, directory, call, service, stored };
+}
+
+/** The page's rows before the night (what the dashboard last sent): the old role only. */
+const pageRow = (/** @type {{ title: string, url: string }} */ posting) => ({
+  roleId: `posting:${posting.url}`, title: posting.title, company: COMPANY, url: posting.url, stage: "New", fitScore: 8,
+  favorite: false, dateFound: "2026-12-10", dismissed: false, location: "Remote", source: "Preview board",
+});
+
+/** @param {number} apiPort @param {number} workerPort @param {() => Date} now @param {string[]} logs */
+function macTimer(apiPort, workerPort, now, logs) {
+  /** @type {any[]} */
+  const workerReads = [];
+  /** @type {number[]} */
+  const mints = [];
+  const fetchImpl = async (/** @type {string} */ url, /** @type {any} */ init) => {
+    const res = await fetch(url, init);
+    const u = new URL(url);
+    if (Number(u.port) === workerPort && /^\/runs\/./.test(u.pathname)) {
+      const text = await res.text();
+      workerReads.push(text ? JSON.parse(text) : null);
+      return new Response(text, { status: res.status });
+    }
+    return res;
+  };
+  const timer = createAutopilotTimer({
+    now, fetch: /** @type {any} */ (fetchImpl),
+    apiState: () => ({ own: true, state: "running", port: apiPort }),
+    workerState: () => ({ own: true, state: "running", port: workerPort }),
+    /* The run watcher's interval must not hold the test process open. */
+    setInterval: /** @type {any} */ ((/** @type {() => void} */ fn, /** @type {number} */ ms) => setInterval(fn, ms).unref()),
+    mintGoogleAccessToken: async () => { mints.push(1); return GOOGLE; },
+    /* The search is read every 30 s in the app; here every 25 ms, against the same 40-minute budget on the fake clock. */
+    wait: () => sleep(25),
+    token: APP_TOKEN,
+    log: (line) => logs.push(line),
+  });
+  return { timer, workerReads, mints };
+}
+
+/** @param {string[][]} rows */
+const linksOf = (rows) => rows.slice(1).map((cells) => cells.find((cell) => /^https:\/\//.test(cell)) ?? "");
+
+test("nightly proof: strict worker contract path is the one this branch takes", () => {
+  assert.ok(existsSync(NIGHTLY_HANDLER), "the merged worker has handle-nightly-run.ts, so tests/nightly-search-worker-contract.test.mjs runs strict");
+});
+
+test("nightly proof: a role the search finds tonight is written by the worker, handed over by the timer, and chosen by tonight's prepare run", async (t) => {
+  const { HEADER, createFakeSheets, pipelineRow } = await load("tests/sheets/fake-sheets.ts");
+  const sheet = createFakeSheets({ Pipeline: [HEADER, pipelineRow({ title: ROLE_OLD.title, company: COMPANY, link: ROLE_OLD.url })] });
+  const world = fakeOutsideWorld(t, sheet);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, sheet, [ROLE_OLD, ROLE_X], workerLogs);
+  const api = await startApi(t, apiLogs);
+
+  /* Before the night: the Sheet and the API know the old role; X exists nowhere. */
+  assert.ok(!linksOf(sheet.tabs.get("Pipeline")).includes(ROLE_X.url), "the Sheet starts without X");
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+  assert.ok(!api.stored().some((/** @type {any} */ row) => row.url === ROLE_X.url), "the API starts without X");
+
+  /* Monday 03:00 local: the night of 2026-12-14. */
+  const app = macTimer(api.port, worker.port, () => new Date(2026, 11, 14, 3, 0), appLogs);
+  await app.timer.checkNow("proof");
+
+  const done = app.workerReads.at(-1);
+  assert.equal(done?.state, "done", `the search finished: ${JSON.stringify(done)}\n${workerLogs.join("\n")}\n${appLogs.join("\n")}`);
+  assert.equal(done.kind, "nightly");
+  assert.equal(done.night, "2026-12-14");
+  assert.equal(app.mints.length, 1, "one access token minted for the night");
+  /* The worker appended X to the Sheet and reported it. */
+  assert.ok(linksOf(sheet.tabs.get("Pipeline")).includes(ROLE_X.url), `the worker appended X: ${JSON.stringify(sheet.tabs.get("Pipeline"))}`);
+  assert.deepEqual(done.writtenRows.map((/** @type {any} */ row) => row.link), [ROLE_X.url], "writtenRows lists exactly X (the old role was a duplicate)");
+  assert.equal(done.writtenRows[0].title, ROLE_X.title);
+  assert.equal(typeof done.writtenRows[0].fitScore, "number", `X carries a fit score: ${JSON.stringify(done.writtenRows[0])}`);
+  /* The timer handed it to the API, which stored it. */
+  assert.ok(appLogs.some((line) => line.includes("handed 1 row from the finished search to tonight's prepare run")), appLogs.join("\n"));
+  assert.ok(api.stored().some((/** @type {any} */ row) => row.url === ROLE_X.url), "the API stored X");
+  /* The same night's prepare plan chose X. */
+  const detail = api.service.autopilot.detail("night-2026-12-14");
+  assert.ok(detail, "tonight's prepare run exists");
+  const chosen = detail.roles.map((/** @type {any} */ entry) => entry.roleId);
+  assert.ok(chosen.includes(`posting:${ROLE_X.url}`), `tonight's plan chose X: ${chosen.join(", ")}`);
+  assert.match(String(detail.run?.search ?? detail.search ?? JSON.stringify(detail)), /Nightly search found \d+ new roles? and added 1 to your Sheet\./);
+
+  /* Nothing left loopback except the fake Google, and the run used the request's token, not a worker credential. */
+  assert.deepEqual(world.strangers, []);
+  assert.ok(sheet.calls.length > 0, "the Sheet writes went to the fake Google through the request-scoped writer");
+  assert.deepEqual(world.googleCalls, [], "no other Google call (no credential probe with a worker credential)");
+  t.diagnostic(`fake Sheets calls: ${sheet.calls.map((/** @type {any} */ call) => call.kind).join(", ")}`);
+
+  /* No access token or timer token in any log line or stored record this run produced. */
+  const records = allText(worker.home) + allText(api.directory);
+  const served = await (await fetch(`http://127.0.0.1:${worker.port}/runs/${encodeURIComponent(done.runId)}`)).text();
+  for (const secret of [GOOGLE, APP_TOKEN, SECRET]) {
+    for (const line of [...workerLogs, ...appLogs, ...apiLogs]) assert.ok(!line.includes(secret), `no credential in a log line: ${line}`);
+    assert.ok(!records.includes(secret), "no credential in a stored run record (worker run folder or API workflow folder)");
+    assert.ok(!served.includes(secret), "no credential in the run as served");
+  }
+  t.diagnostic(`worker run ${done.runId}: found ${done.found}, written ${done.written}; plan chose ${chosen.length}: ${chosen.join(", ")}`);
+  t.diagnostic(`log lines scanned: worker ${workerLogs.length}, timer ${appLogs.length}, API ${apiLogs.length}; record bytes scanned: ${records.length}`);
+});
+
+test("nightly proof r4.1: Google answers 401 during the run, two rows land, the run ends failed, and both rows reach tonight's prepare plan", async (t) => {
+  const { HEADER, createFakeSheets, pipelineRow } = await load("tests/sheets/fake-sheets.ts");
+  /* The old role is in the Sheet under an older title: the writer appends Y and Z, then updates the old row,
+     and Google refuses that update (the access token expired mid-run). */
+  const sheet = createFakeSheets({ Pipeline: [HEADER, pipelineRow({ title: "Marketing Analyst (old title)", company: COMPANY, link: ROLE_OLD.url })] });
+  sheet.hooks.failNext.push({ kind: "values.batchUpdate", status: 401, body: "UNAUTHENTICATED" });
+  const world = fakeOutsideWorld(t, sheet);
+  /** @type {string[]} */
+  const workerLogs = [];
+  /** @type {string[]} */
+  const appLogs = [];
+  /** @type {string[]} */
+  const apiLogs = [];
+  const worker = await startWorker(t, sheet, [ROLE_Y, ROLE_OLD, ROLE_Z], workerLogs);
+  const api = await startApi(t, apiLogs);
+  assert.equal((await api.call("/settings", { method: "PUT", body: { nightly: true } })).status, 200);
+  assert.equal((await api.call("/candidates", { method: "PUT", body: { sheetId: SHEET, rows: [pageRow(ROLE_OLD)] } })).status, 200);
+
+  /* Tuesday 03:00 local: the night of 2026-12-15. */
+  const app = macTimer(api.port, worker.port, () => new Date(2026, 11, 15, 3, 0), appLogs);
+  await app.timer.checkNow("proof r4.1");
+
+  const failed = app.workerReads.at(-1);
+  assert.equal(failed?.state, "failed", `the search ended failed: ${JSON.stringify(failed)}\n${workerLogs.join("\n")}`);
+  assert.equal(failed.message, "Google sign-in expired. Open JobBored and sign in again.");
+  const landed = linksOf(sheet.tabs.get("Pipeline"));
+  assert.ok(landed.includes(ROLE_Y.url) && landed.includes(ROLE_Z.url), `both rows are in the Sheet: ${landed.join(", ")}`);
+  assert.deepEqual(failed.writtenRows.map((/** @type {any} */ row) => row.link).sort(), [ROLE_Y.url, ROLE_Z.url].sort(), "the failed run lists the two rows that landed (r4.1)");
+  assert.ok(appLogs.some((line) => line.includes("handed 2 rows from the failed search to tonight's prepare run")), appLogs.join("\n"));
+  const detail = api.service.autopilot.detail("night-2026-12-15");
+  assert.ok(detail, "the failed search did not block tonight's prepare run");
+  const chosen = detail.roles.map((/** @type {any} */ entry) => entry.roleId);
+  for (const posting of [ROLE_Y, ROLE_Z]) assert.ok(chosen.includes(`posting:${posting.url}`), `tonight's plan chose ${posting.title}: ${chosen.join(", ")}`);
+  assert.ok(appLogs.some((line) => line.includes("It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.")), appLogs.join("\n"));
+  assert.deepEqual(world.strangers, []);
+
+  const records = allText(worker.home) + allText(api.directory);
+  for (const secret of [GOOGLE, APP_TOKEN, SECRET]) {
+    for (const line of [...workerLogs, ...appLogs, ...apiLogs]) assert.ok(!line.includes(secret), `no credential in a log line: ${line}`);
+    assert.ok(!records.includes(secret), "no credential in a stored run record");
+  }
+  /* The real writer makes one write per run: it updates rows already in the Sheet, then appends, and reports
+     a refused update only after the append (pipeline-writer.ts "Append phase runs even when the update phase
+     failed"). So Google's 401 is served on the update, the two rows land after it, and only then does the run
+     end failed. The writer makes no Sheet call after its append, so a refusal strictly after the rows landed
+     cannot be produced with the real writer. */
+  const kinds = sheet.calls.map((/** @type {any} */ call) => call.kind);
+  assert.equal(sheet.hooks.failNext.length, 0, "the fake Google's 401 was served");
+  assert.ok(kinds.indexOf("values.batchUpdate") < kinds.lastIndexOf("values.append"), kinds.join(", "));
+  t.diagnostic(`fake Sheets calls (the first values.batchUpdate answered 401): ${kinds.join(", ")}`);
+  t.diagnostic(`worker run ${failed.runId}: state ${failed.state}, written ${failed.written}, writtenRows ${failed.writtenRows.length}; plan chose: ${chosen.join(", ")}`);
+});
