@@ -13,6 +13,8 @@
 //     kept on the element as data-jb-toy-plain and restored at zero.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
 //     jb:write:succeeded, tab focus, and once a minute (day rollover).
+//   - Drawn only while the app is signed in (body.jb-authed, kept by
+//     app-bootstrap.js); the plain icon comes back the moment that ends.
 // Nothing stored. Classic script, off-by-failure, no network, no Sheet
 // writes.
 (function (root) {
@@ -67,13 +69,19 @@
     } catch (_) { return fallback; }
   }
 
+  /** Signed in: app-bootstrap.js mirrors the shown dashboard onto body.jb-authed. */
+  function authed() {
+    var b = doc && doc.body;
+    return !!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"));
+  }
+
   var shown = null;
 
   /** Draw the plain icon plus the count, then swap the link's href. */
   function paint(link, plain, n) {
     var img = new root.Image();
     img.onload = safe(function () {
-      if (shown !== n) return; // a newer count arrived while loading
+      if (shown !== n || !authed()) return; // a newer count arrived, or signed out, while loading
       var canvas = doc.createElement("canvas");
       canvas.width = SIZE;
       canvas.height = SIZE;
@@ -108,19 +116,27 @@
       plain = link.getAttribute("href") || "";
       link.setAttribute("data-jb-toy-plain", plain);
     }
-    var n = dueCount(readQueue(), Date.now());
+    var n = authed() ? dueCount(readQueue(), Date.now()) : 0;
     if (n === shown) return;
     shown = n;
     if (n === 0) { link.setAttribute("href", plain); return; }
     paint(link, plain, n);
   });
 
-  var pending = false;
+  var pending = null;
   function schedule() {
-    if (pending) return;
-    pending = true;
-    root.setTimeout(function () { pending = false; update(); }, 150);
+    if (pending || !authed()) return;
+    pending = root.setTimeout(function () { pending = null; update(); }, 150);
   }
+
+  /** Signed out (or session ended): cancel queued work and put the plain icon back. */
+  var clear = safe(function () {
+    if (pending) { root.clearTimeout(pending); pending = null; }
+    var link = iconLink();
+    var plain = link && link.getAttribute("data-jb-toy-plain");
+    if (link && plain != null) link.setAttribute("href", plain);
+    shown = 0;
+  });
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
@@ -128,6 +144,10 @@
       doc.addEventListener(name, schedule);
     });
     doc.addEventListener("visibilitychange", schedule);
+    if (typeof root.MutationObserver === "function" && doc.body) {
+      new root.MutationObserver(safe(function () { if (authed()) update(); else clear(); }))
+        .observe(doc.body, { attributes: true, attributeFilter: ["class"] });
+    }
     if (typeof root.setInterval === "function") root.setInterval(update, 60000);
     update();
   });
@@ -139,6 +159,7 @@
     badgeText: badgeText,
     count: function () { return dueCount(readQueue(), Date.now()); },
     update: update,
+    clear: clear,
     current: function () { return shown; },
   };
 

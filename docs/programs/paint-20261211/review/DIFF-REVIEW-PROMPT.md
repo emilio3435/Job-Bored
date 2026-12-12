@@ -18,4 +18,3 @@ Host-run floor on this exact head (judge it; you need not rerun): pasted at the 
 You may run read-only commands and the cheap checks (`npm run lint:repo`, `node --check <file>`, `npm test -- <a few files>`). Do not run the browser suites; do not write files.
 
 Output: the verdict line first, then findings, most severe first, each with: tag (blocking | ship-later | nit), file:line, what a user would experience, and the smallest fix. Then a short "verified" list. Keep it under 1100 words.
-

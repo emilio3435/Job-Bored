@@ -6,23 +6,22 @@
 //
 // Where the data comes from (keep this working when the morning page
 // is rebuilt):
-//   - found / applied: window.JobBoredApp.brief.getBriefStats()
-//     (daily-brief.js) -> discRecent / appRecent, the brief's rolling
-//     week (local midnight seven days ago up to the end of today).
-//     Always shown; without them, or when both are zero, nothing renders.
-//   - replies / offers: only from dated stage moves this browser saw,
-//     localStorage["jb-toy-moves"] (written by jb-milestones.js), and only
-//     when that log started before this week began, so the figure covers
-//     the whole week. Replies = distinct roles moved into phone screen or
-//     interviewing; offers = distinct roles moved into offer. Shown only
-//     when above zero. Never an all-time count.
+//   - found / applied only: window.JobBoredApp.brief.getBriefStats(rows)
+//     (daily-brief.js) -> discRecent / appRecent over
+//     window.JobBored.getPipelineJobs(). The brief's own window runs from
+//     local midnight seven days ago to the end of today, eight calendar
+//     dates; rows dated on the oldest of those are dropped before its
+//     counter runs, so both figures cover exactly the seven dates the card
+//     prints. Without both figures, or when both are zero, nothing renders.
+//   - No replies or offers: the toy cannot see a reliable, dated history.
+//   - Shown only while the app is signed in (body.jb-authed, kept by
+//     app-bootstrap.js); emptied the moment that ends.
 //   - Refreshes on jb:data:loaded, jb:pipeline:rendered,
 //     jb:write:succeeded and jb:themechange.
-// Classic script, off-by-failure, no network, no Sheet writes.
+// Classic script, off-by-failure, no network, no Sheet writes, nothing stored.
 (function (root) {
   "use strict";
   if (!root) return;
-  var MOVES = "jb-toy-moves";
   var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   var doc = root.document;
 
@@ -39,28 +38,59 @@
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
-  function readJson(key) {
-    try {
-      var raw = root.localStorage && root.localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : null;
-    } catch (_) { return null; }
+  /** Signed in: app-bootstrap.js mirrors the shown dashboard onto body.jb-authed. */
+  function authed() {
+    var b = doc && doc.body;
+    return !!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"));
   }
 
-  /** The brief's rolling week: [today - 7 days 00:00, tomorrow 00:00). */
+  /** Seven local calendar dates ending today: [today - 6 days 00:00, tomorrow 00:00).
+   *  `eighth` is the brief's extra oldest date, [today - 7, today - 6). */
   function weekWindow(nowMs) {
     var today = new Date(nowMs);
     today.setHours(0, 0, 0, 0);
-    var start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 7).getTime();
-    var end = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1).getTime();
-    return { start: start, end: end, today: today.getTime() };
+    var y = today.getFullYear();
+    var mo = today.getMonth();
+    var d = today.getDate();
+    return {
+      start: new Date(y, mo, d - 6).getTime(),
+      end: new Date(y, mo, d + 1).getTime(),
+      today: today.getTime(),
+      eighth: new Date(y, mo, d - 7).getTime(),
+    };
+  }
+
+  /**
+   * found / applied over the seven printed dates, counted by the brief's own
+   * getBriefStats(rows). Rows dated on the brief's eighth (oldest) date are
+   * left out per field, parsed the way the brief parses (new Date(str)).
+   */
+  function weekStats(getStats, jobs, nowMs) {
+    if (typeof getStats !== "function" || !Array.isArray(jobs)) return null;
+    var w = weekWindow(nowMs);
+    function onEighth(v) {
+      if (!v) return false;
+      var t = new Date(v).getTime();
+      return isFinite(t) && t >= w.eighth && t < w.start;
+    }
+    var found = getStats(jobs.filter(function (j) { return !(j && onEighth(j.dateFound)); }));
+    var applied = getStats(jobs.filter(function (j) { return !(j && onEighth(j.appliedDate)); }));
+    if (!found || !applied) return null;
+    return { discRecent: found.discRecent, appRecent: applied.appRecent };
   }
 
   function fmtDay(ms) { var d = new Date(ms); return MONTHS[d.getMonth()] + " " + d.getDate(); }
 
+  function localDate(ms) {
+    var d = new Date(ms);
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
   function isCount(n) { return typeof n === "number" && isFinite(n) && n >= 0; }
 
   /** Card model, or null when found and applied are not both known. */
-  function model(stats, moveLog, nowMs) {
+  function model(stats, nowMs) {
     if (!stats || !isCount(stats.discRecent) || !isCount(stats.appRecent)) return null;
     if (stats.discRecent === 0 && stats.appRecent === 0) return null;
     var w = weekWindow(nowMs);
@@ -68,27 +98,11 @@
       { id: "found", value: stats.discRecent, label: "found" },
       { id: "applied", value: stats.appRecent, label: "applied" },
     ];
-    var log = moveLog && Array.isArray(moveLog.moves) ? moveLog : null;
-    // Only a log that started before this week can give a whole-week figure.
-    if (log && isFinite(log.since) && log.since <= w.start) {
-      var replies = {};
-      var offers = {};
-      log.moves.forEach(function (m) {
-        if (!m || !(m.at >= w.start && m.at < w.end)) return;
-        var key = m.key == null ? "at:" + m.at : String(m.key);
-        if (m.kind === "phone" || m.kind === "interview") replies[key] = true;
-        else if (m.kind === "offer") offers[key] = true;
-      });
-      var r = Object.keys(replies).length;
-      var o = Object.keys(offers).length;
-      if (r > 0) items.push({ id: "replies", value: r, label: r === 1 ? "reply" : "replies" });
-      if (o > 0) items.push({ id: "offers", value: o, label: o === 1 ? "offer" : "offers" });
-    }
     return {
       title: "Your week",
       range: fmtDay(w.start) + " to " + fmtDay(w.today),
       items: items,
-      file: "jobbored-week-" + new Date(w.today).toISOString().slice(0, 10) + ".png",
+      file: "jobbored-week-" + localDate(w.today) + ".png",
     };
   }
 
@@ -161,7 +175,8 @@
   }
 
   var save = safe(function (host) {
-    var m = model(stats(), readJson(MOVES), Date.now());
+    if (!authed()) return;
+    var m = model(stats(), Date.now());
     if (!m) return;
     var card = host.querySelector(".jb-recap__card");
     var title = host.querySelector(".jb-recap__title");
@@ -213,7 +228,12 @@
   function stats() {
     var app = root.JobBoredApp;
     var brief = app && app.brief;
-    try { return brief && typeof brief.getBriefStats === "function" ? brief.getBriefStats() : null; } catch (_) { return null; }
+    var api = root.JobBored;
+    try {
+      if (!brief || typeof brief.getBriefStats !== "function") return null;
+      var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
+      return weekStats(function (rows) { return brief.getBriefStats(rows); }, jobs, Date.now());
+    } catch (_) { return null; }
   }
 
   function hostEl() {
@@ -223,7 +243,7 @@
   var render = safe(function () {
     var host = hostEl();
     if (!host) return;
-    var markup = html(model(stats(), readJson(MOVES), Date.now()));
+    var markup = authed() ? html(model(stats(), Date.now())) : "";
     if (host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
     host.innerHTML = markup;
     host._jbToyMarkup = markup;
@@ -236,18 +256,28 @@
     }
   });
 
-  var pending = false;
+  var pending = null;
   function schedule() {
-    if (pending) return;
-    pending = true;
-    root.setTimeout(function () { pending = false; render(); }, 120);
+    if (pending || !authed()) return;
+    pending = root.setTimeout(function () { pending = null; render(); }, 120);
   }
+
+  /** Signed out (or session ended): empty the host now, drop the queued refresh. */
+  var clear = safe(function () {
+    if (pending) { root.clearTimeout(pending); pending = null; }
+    var host = hostEl();
+    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; }
+  });
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
     ["jb:data:loaded", "jb:pipeline:rendered", "jb:write:succeeded", "jb:themechange"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
+    if (typeof root.MutationObserver === "function" && doc.body) {
+      new root.MutationObserver(safe(function () { if (authed()) render(); else clear(); }))
+        .observe(doc.body, { attributes: true, attributeFilter: ["class"] });
+    }
     render();
   });
 
@@ -255,11 +285,13 @@
   root.JobBoredPaint.recap = {
     ready: true,
     weekWindow: weekWindow,
+    weekStats: weekStats,
     model: model,
     html: html,
     buildSvg: buildSvg,
     resolveVars: resolveVars,
     render: render,
+    clear: clear,
     save: save,
   };
 

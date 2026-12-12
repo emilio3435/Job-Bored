@@ -137,7 +137,7 @@ body.jb-v2 [data-region="dawn"] .brief-lead__eyebrow {
   font-size: 10px;
   letter-spacing: 0.18em;
   font-weight: 700;
-  color: var(--jb-amber);
+  color: var(--jb-amber-ink);
   margin-block-end: 6px;
   text-transform: uppercase;
 }

@@ -60,7 +60,8 @@ function makeWindow(opts = {}) {
   const warnings = [];
   const document = {
     readyState: "complete",
-    body: null,
+    // Signed in (PAINT V: toys render only under body.jb-authed).
+    body: { classList: { contains: (c) => c === "jb-authed" } },
     addEventListener(t, fn) {
       if (opts.brokenDocument) throw new Error("document broken");
       (listeners[t] = listeners[t] || []).push(fn);
@@ -80,7 +81,8 @@ function makeWindow(opts = {}) {
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
     clearTimeout: () => {},
     setInterval: () => 0,
-    JobBored: opts.JobBored,
+    // PAINT V: toy storage is scoped to the open Sheet.
+    JobBored: Object.assign({ getSheetId: () => "sheet-T" }, opts.JobBored || {}),
     JobBoredApp: opts.JobBoredApp,
   };
   return {
@@ -166,7 +168,7 @@ describe("momentum: streak maths", () => {
     load("jb-momentum.js", e2);
     assert.equal(e2.hosts.momentum.innerHTML, "", "hidden before any active day");
     e2.fire("jb:write:succeeded", { kind: "pipeline:move", toStage: "applied" });
-    const stored = JSON.parse(e2.win.localStorage.getItem("jb-toy-momentum"));
+    const stored = JSON.parse(e2.win.localStorage.getItem("jb-toy-momentum:sheet-T"));
     assert.deepEqual(stored.days, ["2026-12-11"]);
     assert.match(e2.hosts.momentum.innerHTML, /Active today/);
     assert.match(e2.hosts.momentum.innerHTML, /data-just/);
@@ -194,8 +196,10 @@ describe("milestones: once per stage kind", () => {
     load("jb-milestones.js", env);
     env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 3, fromStage: "applied", toStage: "interviewing" });
     const html = env.hosts.milestone.innerHTML;
-    assert.match(html, /First interview booked/);
-    assert.match(html, /Senior UI Engineer at Globex\. That took 14 applications and 19 days\./);
+    // PAINT V (review B2): never a "first"; one true sentence from rows visible now.
+    assert.match(html, /Interview booked/);
+    assert.doesNotMatch(html, /first/i);
+    assert.match(html, /Senior UI Engineer at Globex\. 14 roles applied in this pipeline so far\./);
     assert.match(html, /mood="proud"/);
     assert.match(html, /role="status"/);
     assert.match(html, /aria-live="polite"/);
@@ -221,13 +225,13 @@ describe("milestones: once per stage kind", () => {
     jobs[0].status = "Phone Screen";
     let env = boot();
     env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 0, toStage: "phone-screen" });
-    assert.match(env.hosts.milestone.innerHTML, /First phone screen booked/);
+    assert.match(env.hosts.milestone.innerHTML, /Phone screen booked/);
     env = boot(); // reload
     env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 0, toStage: "phone-screen" });
     assert.equal(env.hosts.milestone.innerHTML, "", "phone screen does not repeat after reload");
     jobs[1].status = "Offer";
     env.fire("jb:write:succeeded", { kind: "pipeline:move", jobKey: 1, toStage: "offer" });
-    assert.match(env.hosts.milestone.innerHTML, /First offer/);
+    assert.match(env.hosts.milestone.innerHTML, /Offer in/);
   });
 
   it("stays quiet when another role already sits in that stage, and ignores other writes", () => {
@@ -254,7 +258,7 @@ describe("recap: real weekly numbers or nothing", () => {
   });
 
   it("shows this week's found and applied, and no replies or offers without a whole-week log", () => {
-    const env = makeWindow({ JobBoredApp: { brief: { getBriefStats: () => ({ discRecent: 9, appRecent: 4, inLoop: 3, offers: 1 }) } } });
+    const env = makeWindow({ JobBored: { getPipelineJobs: () => [] }, JobBoredApp: { brief: { getBriefStats: () => ({ discRecent: 9, appRecent: 4, inLoop: 3, offers: 1 }) } } });
     env.Date = pinnedDate(NOW);
     load("jb-recap.js", env);
     const html = env.hosts.recap.innerHTML;
@@ -262,26 +266,17 @@ describe("recap: real weekly numbers or nothing", () => {
     assert.match(html, /data-stat="applied"[^]*>4<[^]*applied/);
     assert.doesNotMatch(html, /replies|offer/, "all-time inLoop/offers never shown as weekly");
     assert.match(html, /Save as picture/);
-    assert.match(html, /Dec 4 to Dec 11/);
+    assert.match(html, /Dec 5 to Dec 11/, "PAINT V (review B3): seven calendar dates");
   });
 
-  it("adds replies and offers only from dated moves when the log covers the week", () => {
+  it("never adds replies or offers, whatever moves were seen (PAINT V, review B3)", () => {
     const R = load("jb-recap.js", makeWindow()).recap;
-    const stats = { discRecent: 9, appRecent: 4 };
-    const moves = [
-      { at: nowMs - 2 * DAY, kind: "phone", key: "1" },
-      { at: nowMs - 1 * DAY, kind: "interview", key: "1" },
-      { at: nowMs - 1 * DAY, kind: "interview", key: "2" },
-      { at: nowMs - 3 * DAY, kind: "offer", key: "5" },
-      { at: nowMs - 12 * DAY, kind: "offer", key: "6" },
-    ];
-    const young = R.model(stats, { since: nowMs - 2 * DAY, moves }, nowMs);
-    assert.deepEqual(young.items.map((i) => i.id), ["found", "applied"], "a log younger than the week cannot give a weekly figure");
-    const full = R.model(stats, { since: nowMs - 20 * DAY, moves }, nowMs);
-    assert.deepEqual(full.items.map((i) => [i.id, i.value, i.label]), [["found", 9, "found"], ["applied", 4, "applied"], ["replies", 2, "replies"], ["offers", 1, "offer"]]);
+    const full = R.model({ discRecent: 9, appRecent: 4, inLoop: 3, offers: 1 }, nowMs);
+    assert.deepEqual(full.items.map((i) => [i.id, i.value, i.label]), [["found", 9, "found"], ["applied", 4, "applied"]]);
     const svg = R.buildSvg(full, { bg: "navy", ink: "cream", accent: "mint", soft: "cream", edge: "navy", shade: "navy" }, { display: "Caveat", body: "Geist" });
     assert.match(svg, /^<svg[^>]*xmlns="http:\/\/www.w3.org\/2000\/svg"/);
-    for (const t of ["Your week", ">9<", ">4<", ">2<", ">1<", "replies", "offer"]) assert.ok(svg.includes(t), t);
+    for (const t of ["Your week", ">9<", ">4<", "found", "applied"]) assert.ok(svg.includes(t), t);
+    assert.doesNotMatch(svg, /repl|offer/i);
   });
 });
 

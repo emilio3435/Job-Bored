@@ -1468,6 +1468,10 @@
     chip.setAttribute("aria-expanded", "true");
   }
 
+  function inChipPop(el) {
+    return !!(el && el.closest && (el.closest(".pipe-sticker__chip-more") || el.closest(".pipe-sticker__chip-pop")));
+  }
+
   function toggleChipPop(region, chip) {
     if (chip.getAttribute("aria-expanded") === "true") closeChipPops(region);
     else openChipPop(region, chip);
@@ -2281,8 +2285,9 @@
       if (sticker) sticker.__pipeTapPending = false;
     }, on);
 
-    // The "+N" chip: Enter / Space toggle its list; Escape (anywhere) and a
-    // tap outside close it, and Escape hands focus back to the chip.
+    // The "+N" chip: Enter / Space toggle its list; Escape, a tap outside or
+    // focus leaving close it. Escape hands focus back to the chip only when
+    // focus was still on the chip or its list.
     region.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" && e.key !== " ") return;
       var chip = e.target && e.target.closest ? e.target.closest(".pipe-sticker__chip-more") : null;
@@ -2293,9 +2298,13 @@
     document.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
       var chip = closeChipPops(region);
-      if (!chip) return;
+      if (!chip || !inChipPop(document.activeElement)) return;
       e.preventDefault();
       if (typeof chip.focus === "function") chip.focus();
+    }, on);
+    region.addEventListener("focusout", function (e) {
+      if (!inChipPop(e.target) || inChipPop(e.relatedTarget)) return;
+      closeChipPops(region);
     }, on);
     document.addEventListener("pointerdown", function (e) {
       var t = e.target;
