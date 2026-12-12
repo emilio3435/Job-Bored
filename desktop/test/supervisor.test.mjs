@@ -505,3 +505,102 @@ test("W3-S2: without the window option no child claims a window", async () => {
   }
   await sup.stop();
 });
+
+// ---- D-5: stopForeign, only after the owner's click -------------------------
+
+/** A signal recorder that frees the port the way a real SIGTERM would. */
+function signaller(/** @type {ReturnType<typeof world>} */ w, { frees = true, comesBack = false } = {}) {
+  const sent = /** @type {{ pid: number, signal: string }[]} */ ([]);
+  return {
+    sent,
+    signalProcess(/** @type {number} */ pid, /** @type {string} */ signal) {
+      sent.push({ pid, signal });
+      for (const [port, l] of w.ports) {
+        if (l.pid !== pid || !frees) continue;
+        const was = l;
+        w.ports.delete(port);
+        // A LaunchAgent-style copy that restarts itself a moment later.
+        if (comesBack) setTimeout(() => w.ports.set(port, { ...was, pid: pid + 1 }), 1);
+      }
+    },
+  };
+}
+
+test("D-5 stopForeign: another JobBored, identified again by its fingerprint, gets one SIGTERM, then the app starts its own", async () => {
+  const w = world();
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  const sig = signaller(w);
+  const lines = /** @type {string[]} */ ([]);
+  const sup = supervisorFor(w, { signalProcess: sig.signalProcess, log: (/** @type {string} */ l) => lines.push(l) });
+  await sup.start();
+  assert.equal(sup.snapshot().dashboard.conflict?.kind, "other-jobbored");
+  assert.deepEqual(sig.sent, [], "nothing is signalled before the click");
+  const result = await sup.stopForeign("dashboard");
+  assert.equal(result.ok, true);
+  assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "one SIGTERM to the pid on the port; never a group, never SIGKILL");
+  assert.equal(sup.snapshot().dashboard.state, "running");
+  assert.equal(sup.snapshot().dashboard.own, true);
+  assert.ok(lines.some((l) => l.includes("pid 111") && l.includes("~/Job-Bored")), "pid, command and cwd are logged");
+  await sup.stop();
+});
+
+test("D-5 stopForeign: another app, a port that changed hands, or our own server is never signalled", async () => {
+  {
+    const w = world();
+    w.ports.set(PORTS.worker, { kind: "foreign", pid: 222, command: "hermes" });
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    assert.deepEqual(await sup.stopForeign("worker"), { ok: false, reason: "not-jobbored", stopped: [] });
+    assert.deepEqual(sig.sent, []);
+    await sup.stop();
+  }
+  {
+    // Another JobBored at start; by the time of the click a different app holds the port.
+    const w = world();
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    w.ports.set(PORTS.api, { kind: "foreign", pid: 333, command: "python3" });
+    assert.equal((await sup.stopForeign("api")).reason, "not-jobbored");
+    assert.deepEqual(sig.sent, []);
+    await sup.stop();
+  }
+  {
+    // Our own running child is never a target.
+    const w = world();
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    assert.equal((await sup.stopForeign("dashboard")).reason, "not-jobbored");
+    assert.deepEqual(sig.sent, []);
+    await sup.stop();
+  }
+});
+
+test("D-5 stopForeign: a copy that does not stop, or starts again by itself, is reported", async () => {
+  {
+    const w = world();
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    const sig = signaller(w, { frees: false });
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess, timing: { pollMs: 2, healthTimeoutMs: 500, attachRetryMs: 5, replacementGraceMs: 30, backoffBaseMs: 2, backoffMaxMs: 10, stopTimeoutMs: 50, monitorIntervalMs: 0, foreignStopWaitMs: 40 } });
+    await sup.start();
+    const result = await sup.stopForeign("dashboard");
+    assert.equal(result.reason, "still-held");
+    assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "asked once, never escalated");
+    await sup.stop();
+  }
+  {
+    // Our child cannot bind the port the copy took back, and exits.
+    const w = world({ crashOnSpawn: (service) => service === "dashboard" });
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    const sig = signaller(w, { comesBack: true });
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    const result = await sup.stopForeign("dashboard");
+    assert.equal(result.reason, "came-back");
+    assert.equal(sig.sent.length, 1, "the copy that came back is not signalled again without a new click");
+    await sup.stop();
+  }
+});

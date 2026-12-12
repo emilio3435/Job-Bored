@@ -9,7 +9,9 @@
  *      worker respawn) is ATTACHED to, never doubled (identity.mjs).
  *   2. Anything else holding the port is a CONFLICT: another JobBored (a
  *      source checkout, an older app, an old LaunchAgent) or another app,
- *      named through lsof, never signalled. The user decides what to do.
+ *      named through lsof, never signalled on its own. The owner decides
+ *      what to do; stopForeign is the one way to stop another JobBored,
+ *      and only on the owner's click (decision D-5).
  *   3. A free port gets our own child, spawned straight from runtime-env's
  *      spec: spawn(spec.cmd, spec.args, { cwd, env }), never a shell.
  * A child that dies is replaced by a same-build JobBored on its port,
@@ -56,6 +58,8 @@ const DEFAULT_TIMING = {
   backoffMaxMs: 30_000,
   stopTimeoutMs: 5_000,
   monitorIntervalMs: 15_000,
+  /** How long stopForeign waits for another JobBored to let go of its port. */
+  foreignStopWaitMs: 5_000,
 };
 
 /**
@@ -157,6 +161,8 @@ function defaultKillChild(child, signal) {
  * @param {typeof fetch} [options.fetch]
  * @param {(port: number) => Promise<PortOwner[]>} [options.lsof]
  * @param {(child: any, signal: NodeJS.Signals) => void} [options.killChild]
+ * @param {(pid: number, signal: "SIGTERM") => void} [options.signalProcess] stopForeign's
+ *   one signal; injected so tests never touch a real process.
  * @param {{ max: number, windowMs: number }} [options.restartBudget]
  * @param {Partial<typeof DEFAULT_TIMING>} [options.timing]
  * @param {(snapshot: Record<ServiceName, ServiceSnapshot>) => void} [options.onChange]
@@ -178,6 +184,7 @@ export function createSupervisor({
   fetch: fetchImpl = globalThis.fetch,
   lsof = systemLsof,
   killChild = defaultKillChild,
+  signalProcess = (pid, signal) => process.kill(pid, signal),
   restartBudget = { max: 5, windowMs: 10 * 60_000 },
   timing: timingOverrides = {},
   onChange = () => {},
@@ -605,6 +612,61 @@ export function createSupervisor({
     await start();
   }
 
+  /**
+   * Stops another copy of JobBored holding one of our ports, after the
+   * owner clicked "Stop the other copy" (spec 3.4.3 step 4, decision D-5).
+   *
+   * It signals only what it has just identified: the port is probed again
+   * and must still answer as a JobBored with another build's fingerprint
+   * ("other-jobbored"), and only the pids lsof lists as listening on that
+   * port right then are signalled, with one SIGTERM each. Never a process
+   * group, never SIGKILL, never another app, never our own children.
+   *
+   * @param {ServiceName} name
+   * @returns {Promise<{ ok: true, stopped: PortOwner[] } | { ok: false, reason: "not-jobbored" | "nothing-listening" | "still-held" | "came-back", stopped: PortOwner[] }>}
+   */
+  async function stopForeign(name) {
+    const s = services[name];
+    if (!s) throw new TypeError(`supervisor: unknown service ${name}`);
+    const fresh = await probe(s);
+    if (fresh.kind !== "other-jobbored") {
+      log(`${name}: not stopping anything, the port no longer holds another JobBored (${fresh.kind})`);
+      return { ok: false, reason: "not-jobbored", stopped: [] };
+    }
+    const ours = new Set(ownedPids());
+    const targets = (await owners(s)).filter(
+      (o) => Number.isInteger(o.pid) && o.pid > 1 && o.pid !== process.pid && !ours.has(o.pid),
+    );
+    if (!targets.length) return { ok: false, reason: "nothing-listening", stopped: [] };
+    /** @type {PortOwner[]} */
+    const stopped = [];
+    for (const o of targets) {
+      try {
+        signalProcess(o.pid, "SIGTERM");
+        stopped.push(o);
+        log(`${name}: asked the other JobBored to stop: pid ${o.pid}, ${o.command}${o.cwd ? `, in ${tildify(o.cwd)}` : ""}`);
+      } catch (err) {
+        log(`${name}: could not signal pid ${o.pid} (${/** @type {NodeJS.ErrnoException} */ (err).code || "error"})`);
+      }
+    }
+    const deadline = Date.now() + timing.foreignStopWaitMs;
+    let free = false;
+    while (Date.now() <= deadline) {
+      if (!(await owners(s)).length && (await probe(s)).kind === "none") {
+        free = true;
+        break;
+      }
+      await sleep(timing.pollMs);
+    }
+    if (!free) return { ok: false, reason: "still-held", stopped };
+    await restart();
+    const after = services[name];
+    if (after.state === "conflict" && after.conflict?.kind === "other-jobbored") {
+      return { ok: false, reason: "came-back", stopped };
+    }
+    return { ok: true, stopped };
+  }
+
   /** PIDs of the children this supervisor started and still owns. */
   function ownedPids() {
     return SERVICE_NAMES.map((name) => services[name].child?.pid).filter((pid) => Number.isInteger(pid));
@@ -617,6 +679,7 @@ export function createSupervisor({
     snapshot,
     checkNow,
     ownedPids,
+    stopForeign,
     desktopBuild: ourBuild,
     label: (/** @type {ServiceName} */ n) => LABEL[n],
   };

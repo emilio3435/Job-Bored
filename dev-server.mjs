@@ -59,6 +59,7 @@ import {
   extractConfigConnectOrigins,
 } from "./scripts/lib/browser-csp-policy.mjs";
 import { checkLoopbackRequestHost } from "./server/security-boundaries.mjs";
+import { handlePendingHandoffRoute } from "./scripts/lib/desktop-handoff-pending.mjs";
 import {
   buildDashboardRelayTokenResponse,
   readRelayCredential,
@@ -3728,6 +3729,12 @@ function createRequestHandler({
         return;
       }
       handlePing(req, res, pagesOrigin, pingBody);
+      return;
+    }
+
+    // W3-S4 / Sol F13: the setup-copy page asks its own server which app
+    // receiver is pending, instead of trusting the port in its link.
+    if (handlePendingHandoffRoute(req, res, { pathname, dashboardConfigPath, port: normalizePort(currentPort) })) {
       return;
     }
 
