@@ -28,7 +28,12 @@
  *   pdf-wall-off   the API's PDF browser is launched without the product's
  *                  network wall (pdf-netlog-hook.mjs removes it at the
  *                  Playwright import; the product is untouched): its own
- *                  network log must show it reaching out, and RC-8 must fail.
+ *                  network log must show it ran without the wall (C5: from
+ *                  the hook's probe, so a browser with no background traffic
+ *                  of its own is caught too), and RC-8 must fail with
+ *                  [RC-8:pdf-egress]. The driver keeps every soft failure's
+ *                  tag in the detail, so another failure beside it cannot
+ *                  hide it; the tag must be there.
  *
  * Packaged break (--app only; it changes nothing in the app):
  *   window-bridge-missing  RC-9 points the app's own window at the dashboard
@@ -46,8 +51,10 @@ const DRIVER = join(REPO_ROOT, "scripts", "desktop-release-check.mjs");
 const OUT_ROOT = join(REPO_ROOT, "desktop", "dist", "release-check-canary");
 
 /**
- * @typedef {{ check: string, tag: string }} Expectation  a check id (RC-n, or
- *   a driver step name) and the reason tag its failure detail must carry
+ * @typedef {{ check: string, tag: string, says?: string }} Expectation  a check id (RC-n, or
+ *   a driver step name) and the reason tag its failure detail must carry;
+ *   `says`, when given, is the reason itself, which must follow the tag (one
+ *   tag can carry several reasons)
  */
 export const CASES = Object.freeze([
   {
@@ -72,7 +79,9 @@ export const CASES = Object.freeze([
   },
   {
     name: "pdf-wall-off",
-    expect: [{ check: "RC-8", tag: "[RC-8:pdf-egress]" }],
+    // C5: the reason, not only the tag: "[RC-8:pdf-egress] the PDF browser
+    // left no network log" is a blind check, not the break being caught.
+    expect: [{ check: "RC-8", tag: "[RC-8:pdf-egress]", says: "ran without the wall" }],
   },
   {
     name: "window-bridge-missing",
@@ -99,7 +108,7 @@ export function judgeCase(kase, report, runId) {
   const startupIsTheCheck = kase.expect.some((e) => e.check === "stack");
   if (!startupIsTheCheck && !report.steps?.stack?.ok) problems.push(`the stack did not start (${report.steps?.stack?.detail || "no detail"}), so no check was exercised`);
   if (report.ok !== false) problems.push("the report says ok: the break went unnoticed");
-  for (const { check, tag } of kase.expect) {
+  for (const { check, tag, says } of kase.expect) {
     const rc = report.checks?.find((c) => c.id === check);
     const step = report.steps?.[check];
     const seen = rc || step;
@@ -115,7 +124,14 @@ export function judgeCase(kase, report, runId) {
       problems.push(`${check} passed`);
       continue;
     }
-    if (!String(seen.detail || "").includes(tag)) problems.push(`${check} failed for another reason: ${seen.detail}`);
+    const detail = String(seen.detail || "");
+    if (!detail.includes(tag)) {
+      problems.push(`${check} failed for another reason: ${seen.detail}`);
+      continue;
+    }
+    // Every reason under this tag, each up to the next " / " the driver joins reasons with.
+    const reasons = detail.split(tag).slice(1).map((rest) => rest.split(" / ")[0]);
+    if (says && !reasons.some((reason) => reason.includes(says))) problems.push(`${check} failed with ${tag}, but not because it ${says}: ${seen.detail}`);
   }
   for (const kind of kase.egress || []) {
     if (!(report.network?.serverEgress || []).some((e) => e.kind === kind)) {

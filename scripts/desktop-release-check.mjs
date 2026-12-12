@@ -774,7 +774,7 @@ export function renderSummary(report) {
   for (const s of report.screenshots) lines.push(`- ${s.file} (${s.bytes ? `${Math.round(s.bytes / 1024)} kB` : "missing"})`);
   const n = report.network;
   const zeros = Array.isArray(n.pdfBrowserEgress)
-    ? `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends, ${n.serverEgress.length} server-side outbound attempts and ${n.pdfBrowserEgress.length} outside connections or lookups by the PDF browser, from its own network log (each of those five must be 0).`
+    ? `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends, ${n.serverEgress.length} server-side outbound attempts and ${n.pdfBrowserEgress.length} problems in the PDF browser's own network log (an outside connection or lookup, or a launch without its wall) (each of those five must be 0).`
     : `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`;
   lines.push(
     "",
