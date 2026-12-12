@@ -150,6 +150,8 @@ function normalizeDiscoveryRuntimeHints(data) {
       execPath: typeof node.execPath === "string" ? node.execPath.trim() : "",
     },
     wranglerAvailable: data.wranglerAvailable !== false,
+    jobboredHome:
+      typeof data.jobboredHome === "string" ? data.jobboredHome.trim() : "",
   };
 }
 
@@ -191,6 +193,7 @@ function getDiscoveryRuntimeHints(runtime) {
     bootstrapStatePath: (server && server.bootstrapStatePath) || "",
     nodeRuntime: (server && server.nodeRuntime) || { kind: "node", execPath: "" },
     wranglerAvailable: !server || server.wranglerAvailable !== false,
+    jobboredHome: (server && server.jobboredHome) || "",
     serverKnown: !!server,
   };
 }
@@ -233,11 +236,15 @@ function adaptDiscoveryCommandForRuntime(cmd, hints) {
   const match = c.match(/^npm run ([\w:-]+)(?:\s+--(?=\s|$))?(.*)$/);
   if (!match || !DESKTOP_NPM_SCRIPT_FILES[match[1]]) return c;
   const rest = match[2].trim();
-  const parts = [
-    "JOBBORED_DESKTOP=1",
+  const parts = ["JOBBORED_DESKTOP=1"];
+  if (hints.jobboredHome) {
+    // The app's own data folder, when it was launched with a custom one.
+    parts.push(`JOBBORED_HOME=${quoteWizardShellPath(hints.jobboredHome)}`);
+  }
+  parts.push(
     desktopNodeInvocation(hints),
     DESKTOP_NPM_SCRIPT_FILES[match[1]],
-  ];
+  );
   if (
     match[1] === "discovery:bootstrap-local" &&
     hints.bootstrapStatePath &&
@@ -4228,6 +4235,7 @@ async function handleDiscoveryWizardAction(actionId) {
   // finish handler so its persist + goLiveDone gate can be driven behaviorally.
   ui._internal = {
     adaptDiscoveryCommandForRuntime,
+    normalizeDiscoveryRuntimeHints,
     buildDiscoveryTerminalCommand,
     buildRunInRepoCommand,
     buildDiscoveryRunCommandFileBody,
