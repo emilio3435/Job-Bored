@@ -1079,3 +1079,117 @@ for (const status of [404, 405]) {
     w.timer.stop();
   });
 }
+
+// ---- Wave 6: contract r4.1, the rows a FAILED search wrote ---------------------------
+
+const EXPIRED = "Google sign-in expired. Open JobBored and sign in again.";
+
+test("r4.1: a failed search that wrote rows hands them to the API before the prepare run, and the log says it stopped", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1, "the rows that landed were handed over");
+  assert.deepEqual(w.state.appended[0], { sheetId: SHEET_ID, rows: WRITTEN_ROWS });
+  const append = w.state.requests.find((r) => new URL(r.url).pathname === "/api/workflow/autopilot/candidates/append");
+  const claim = w.posts()[0];
+  assert.ok(append && claim && w.state.requests.indexOf(append) < w.state.requests.indexOf(claim), "appended before the prepare run");
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.`);
+  assertTokenOnlyInWorkerPost(w);
+  w.timer.stop();
+});
+
+test("r4.1: a done search that wrote rows says it finished; the same rows are handed over", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { ...w.state.search.final, writtenRows: WRITTEN_ROWS.slice(0, 1) };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1);
+  assert.equal(w.state.appended[0].rows.length, 1);
+  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.ok(w.logs.some((line) => /handed 1 row from the finished search to tonight's prepare run/.test(line)), w.logs.join("\n"));
+  w.timer.stop();
+});
+
+test("r4.1: a failed search whose rows the API refuses still gets the prepare run, and the log says when they will be prepared", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, writtenRows: WRITTEN_ROWS };
+  w.state.appendStatus = 500;
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped. The new roles will be prepared the next night, or after you open JobBored.`);
+  w.timer.stop();
+});
+
+test("r4.1: a failed search with an empty writtenRows hands nothing over and says only that it did not finish", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 0, written: 0, message: EXPIRED, writtenRows: [] };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 0);
+  assert.equal(searchSaid(w), `Nightly search did not finish: ${EXPIRED}`);
+  w.timer.stop();
+});
+
+test("r4.1: relaunch after a failed search with rows: the worker answers reused, the rows go over once more and nothing is searched again", async () => {
+  const first = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  first.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, writtenRows: WRITTEN_ROWS };
+  first.state.search.readsToFinish = 4;
+  first.timer.start();
+  await settle();
+  first.timer.stop(); // quit while the search runs, before anything was handed over
+  const second = world({ at: local("2026-12-14T03:10:00"), worker: OWN_WORKER, shared: { runs: first.state.runs, search: first.state.search } });
+  second.timer.start();
+  await settle();
+  for (let i = 0; i < 4; i += 1) {
+    await second.advance(SEARCH_POLL_MS);
+    await settle();
+  }
+  assert.equal(first.state.search.searches, 1, "one search for the night");
+  assert.equal(second.state.appended.length, 1, "the relaunched timer handed the rows over");
+  assert.match(searchSaid(second), /before it stopped; JobBored is preparing them tonight\.$/);
+  second.timer.stop();
+});
+
+test("r4.1: at most 200 rows from a failed search are handed over", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  const many = Array.from({ length: 250 }, (_, i) => ({ ...WRITTEN_ROWS[0], link: `https://example.invalid/jobs/n-${i}` }));
+  w.state.search.final = { state: "failed", found: 250, written: 0, message: EXPIRED, writtenRows: many };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended[0].rows.length, 200);
+  assert.match(searchSaid(w), /It added 200 roles to your Sheet before it stopped/);
+  w.timer.stop();
+});
+
+test("r4.1: a search that failed before its POST answered but wrote rows reads as stopped, not as unable to start", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.failAtStart = true; // the POST already answers state "failed"
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, writtenRows: WRITTEN_ROWS };
+  w.state.search.readsToFinish = 1;
+  // The failed run lists the rows that landed before Google refused the token.
+  const realRuns = w.state.search.runs;
+  const set = realRuns.set.bind(realRuns);
+  realRuns.set = (key, run) => set(key, Object.assign(run, { writtenRows: WRITTEN_ROWS, message: EXPIRED }));
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1);
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.`);
+  w.timer.stop();
+});
