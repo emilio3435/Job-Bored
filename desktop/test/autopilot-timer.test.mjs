@@ -11,13 +11,17 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  CHECK_INTERVAL_MS, OFF_RETRY_MS, RUN_POLL_MS, TOKEN_HEADER,
-  createAutopilotTimer, nightKeyFor, runFinishedNotice,
+  CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
+  createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
 } from "../autopilot-timer.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz012345";
 const MIN = 60_000;
+/** A sample Google access token; real ones never reach a test. */
+const GOOGLE = "ya29.sample-google-access-token-for-tests";
+const SHEET_ID = "sheet-abc123";
+const WORKER_PORT = 19541;
 
 /** Local wall-clock time in America/Chicago. */
 const local = (/** @type {string} */ s) => new Date(s);
@@ -27,9 +31,40 @@ const flush = async () => {
 };
 
 /**
- * @param {{ at: Date, nightly?: boolean, hour?: number, api?: { own: boolean, state: string, port?: number }, smoke?: boolean }} options
+ * A fake discovery worker that keeps the contract's rules: one run per Sheet
+ * and night (a second POST answers `reused: true`), the gate order, and a
+ * run that ends after a set number of reads.
  */
-function world({ at, nightly = true, hour = 2, api = { own: true, state: "running", port: 19531 }, smoke = false }) {
+function fakeWorker() {
+  return {
+    /** "up" | "down" (connection refused) */
+    mode: "up",
+    /** Answer every POST with this refusal. @type {{ status: number, body: any } | null} */
+    refuse: null,
+    /** POSTs left to answer `409 busy`. */
+    busy: 0,
+    busyWithRunId: true,
+    /** The night cannot start: saved as one failed run. */
+    failAtStart: false,
+    /** Reads before a run ends; Infinity never ends. */
+    readsToFinish: 2,
+    final: { state: "done", found: 3, written: 2, message: "Added 2 new roles to Pipeline." },
+    /** @type {Map<string, any>} */
+    runs: new Map(),
+    /** Searches actually started. */
+    searches: 0,
+  };
+}
+
+/**
+ * @param {{ at: Date, nightly?: boolean, hour?: number, api?: { own: boolean, state: string, port?: number }, smoke?: boolean,
+ *   worker?: { own: boolean, state: string, port?: number } | null, mint?: (() => any) | null, sheetId?: string,
+ *   shared?: { runs: Map<string, any>, search: ReturnType<typeof fakeWorker> } }} options
+ */
+function world({
+  at, nightly = true, hour = 2, api = { own: true, state: "running", port: 19531 }, smoke = false,
+  worker = null, mint = undefined, sheetId = SHEET_ID, shared = undefined,
+}) {
   let ms = at.getTime();
   /** @type {Map<number, { fn: () => void, every: number, next: number }>} */
   const intervals = new Map();
@@ -47,7 +82,11 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
     runs: new Map(),
     /** @type {{ url: string, init: any, at: number }[]} */
     requests: [],
+    worker, sheetId,
+    search: shared?.search ?? fakeWorker(),
+    mints: 0,
   };
+  if (shared) state.runs = shared.runs;
   /** @type {any[]} */
   const finished = [];
   /** @type {string[]} */
@@ -61,7 +100,10 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
     if (state.mode === "500") return new Response(JSON.stringify({ error: "boom", code: "internal" }), { status: 500 });
     const u = new URL(url);
     const json = (/** @type {any} */ body, status = 200) => new Response(JSON.stringify(body), { status });
-    if (u.pathname === "/api/workflow/autopilot/settings") return json({ settings: { nightly: state.nightly, hour: state.hour } });
+    if (Number(u.port) === WORKER_PORT) return workerAnswer(u, init, json);
+    if (u.pathname === "/api/workflow/autopilot/settings") {
+      return json({ settings: { nightly: state.nightly, hour: state.hour }, ...(state.sheetId ? { sheetId: state.sheetId } : {}) });
+    }
     if (u.pathname === "/api/workflow/autopilot/runs" && init.method === "POST") {
       if (state.failPosts > 0) {
         state.failPosts -= 1;
@@ -78,7 +120,7 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
       if (!state.nightly) return json({ skipped: "off", reason: "Nightly work is off." });
       const latest = [...state.runs.keys()].sort().at(-1);
       if (latest && body.slotKey < latest) return json({ skipped: "older_night", reason: `A later night (${latest}) already ran.` });
-      const run = { id: body.slotKey, state: "running", ready: 0, needsYou: 0, documentsReady: 0, message: "Working on 2 roles." };
+      const run = { id: body.slotKey, state: "running", ready: 0, needsYou: 0, documentsReady: 0, message: "Working on 2 roles.", search: body.search };
       state.runs.set(body.slotKey, run);
       return json({ run: { ...run } }, 201);
     }
@@ -89,6 +131,41 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
     }
     return json({ error: "unexpected" }, 404);
   };
+
+  /** @param {URL} u @param {any} init @param {(body: any, status?: number) => Response} json */
+  function workerAnswer(u, init, json) {
+    const w = state.search;
+    if (w.mode === "down") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
+    if (u.pathname === "/runs" && init.method === "POST") {
+      if (w.refuse) return json(w.refuse.body, w.refuse.status);
+      const body = JSON.parse(init.body);
+      const key = `${body.sheetId}|${body.night}`;
+      const existing = w.runs.get(key);
+      if (existing) return json({ runId: existing.runId, state: existing.state, reused: true });
+      if (w.busy > 0) {
+        w.busy -= 1;
+        return json({ error: "A search is already running.", code: "busy", ...(w.busyWithRunId ? { runId: "manual-run-1" } : {}) }, 409);
+      }
+      const run = {
+        runId: `nightly-${body.night}`, trigger: "scheduled", kind: "nightly", night: body.night,
+        state: w.failAtStart ? "failed" : "running", found: 0, written: 0, reads: 0,
+        message: w.failAtStart ? "No saved roles or keywords for this Sheet." : "Searching.",
+      };
+      w.runs.set(key, run);
+      if (!w.failAtStart) w.searches += 1;
+      return json({ runId: run.runId, state: run.state, reused: false });
+    }
+    const one = /^\/runs\/(.+)$/.exec(u.pathname);
+    if (one && !init.method) {
+      const run = [...w.runs.values()].find((r) => r.runId === decodeURIComponent(one[1]));
+      if (!run) return json({ error: "missing" }, 404);
+      run.reads += 1;
+      if (run.state === "running" && run.reads >= w.readsToFinish) Object.assign(run, w.final);
+      const { reads: _reads, ...shown } = run;
+      return json(shown);
+    }
+    return json({ error: "unexpected" }, 404);
+  }
 
   const timer = createAutopilotTimer({
     now: () => new Date(ms),
@@ -102,6 +179,12 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
     power: /** @type {any} */ (power),
     apiState: () => state.api,
     apiPort: 19530,
+    workerState: () => state.worker,
+    workerPort: 19540,
+    mintGoogleAccessToken: mint === null ? null : async () => {
+      state.mints += 1;
+      return mint ? mint() : GOOGLE;
+    },
     token: TOKEN,
     onRunFinished: (f) => finished.push(f),
     smoke,
@@ -127,9 +210,15 @@ function world({ at, nightly = true, hour = 2, api = { own: true, state: "runnin
     ms = wake.getTime();
     for (const entry of intervals.values()) entry.next = ms + entry.every;
   }
-  const posts = () => state.requests.filter((r) => r.init.method === "POST");
+  const posts = () => state.requests.filter((r) => r.init.method === "POST" && new URL(r.url).pathname === "/api/workflow/autopilot/runs");
+  const workerRequests = () => state.requests.filter((r) => Number(new URL(r.url).port) === WORKER_PORT);
+  const workerPosts = () => workerRequests().filter((r) => r.init.method === "POST");
+  const workerReads = () => workerRequests().filter((r) => !r.init.method);
   const postedNights = () => posts().map((r) => JSON.parse(r.init.body).slotKey);
-  return { timer, state, power, intervals, finished, logs, advance, sleepUntil, posts, postedNights, now: () => new Date(ms) };
+  return {
+    timer, state, power, intervals, finished, logs, advance, sleepUntil, posts, postedNights, now: () => new Date(ms),
+    workerPosts, workerReads, workerRequests,
+  };
 }
 
 /** A night already run and finished before the scenario starts. */
@@ -335,7 +424,10 @@ test("token: every request carries X-JobBored-Autopilot-Token and no Origin", as
   const post = w.posts()[0];
   assert.equal(post.url, "http://127.0.0.1:19531/api/workflow/autopilot/runs");
   assert.equal(post.init.headers["content-type"], "application/json");
-  assert.deepEqual(JSON.parse(post.init.body), { trigger: "nightly", slotKey: "night-2026-12-11" });
+  assert.deepEqual(JSON.parse(post.init.body), {
+    trigger: "nightly", slotKey: "night-2026-12-11",
+    search: "Nightly search did not run: the search helper on this Mac is not this app's own.",
+  });
   w.timer.stop();
 });
 
@@ -567,6 +659,10 @@ test("main.mjs wires the timer once, in runApp only, after the supervisor is rea
   const wiring = main.slice(construct, main.indexOf("autopilotTimer.start();", construct));
   assert.match(wiring, /token: autopilotToken/);
   assert.match(wiring, /apiState: \(\) => supervisor\?\.snapshot\(\)\.api/);
+  // W1-S6: the worker's port and ownership, and the injected Google token minter.
+  assert.match(wiring, /workerState: \(\) => supervisor\?\.snapshot\(\)\.worker/);
+  assert.match(wiring, /workerPort: DEFAULT_PORTS\.worker/);
+  assert.match(wiring, /mintGoogleAccessToken/);
   assert.match(wiring, /app\.setBadgeCount\(notice\.badge\)/);
   assert.match(wiring, /new Notification\(/);
   const quit = main.slice(main.indexOf('app.on("before-quit"'));
@@ -579,4 +675,328 @@ test("never wakes the Mac: no power assertion, no launchd, no Electron in the ti
   assert.doesNotMatch(timer, /powerSaveBlocker|launchctl|LaunchAgents|pmset|caffeinate|setTimeout\(/);
   const main = readFileSync(join(DESKTOP, "main.mjs"), "utf8");
   assert.doesNotMatch(main, /powerSaveBlocker|pmset|caffeinate/);
+});
+
+// ---- W1-S6: the nightly search first (NIGHTLY-SEARCH-CONTRACT.md) ------------------------
+
+const OWN_WORKER = { own: true, state: "running", port: WORKER_PORT };
+/** Enough microtask turns for a whole chain of fake requests. */
+const settle = async () => {
+  for (let i = 0; i < 6; i += 1) await flush();
+};
+/** The sentence the prepare run carried for its log. */
+const searchSaid = (/** @type {ReturnType<typeof world>} */ w) => JSON.parse(w.posts().at(-1)?.init.body ?? "{}").search;
+/** The Google token appears nowhere but the one worker POST body. */
+function assertTokenOnlyInWorkerPost(/** @type {ReturnType<typeof world>} */ w, expectedSends = 1) {
+  const carrying = w.state.requests.filter((r) => JSON.stringify(r).includes(GOOGLE));
+  assert.equal(carrying.length, expectedSends, "the Google token is sent once");
+  for (const r of carrying) assert.equal(r.url, `http://127.0.0.1:${WORKER_PORT}/runs`);
+  for (const line of w.logs) assert.ok(!line.includes(GOOGLE), `never logged: ${line}`);
+  for (const r of w.posts()) assert.ok(!r.init.body.includes(GOOGLE), "never sent to the API");
+}
+
+test("isWeekdayNight: the night key's own date decides, Monday to Friday", () => {
+  assert.equal(isWeekdayNight("night-2026-12-14"), true); // Monday
+  assert.equal(isWeekdayNight("night-2026-12-18"), true); // Friday
+  assert.equal(isWeekdayNight("night-2026-12-12"), false); // Saturday
+  assert.equal(isWeekdayNight("night-2026-12-13"), false); // Sunday
+  assert.equal(isWeekdayNight("tonight"), false);
+});
+
+test("weekday: search first with the contract's body and header, read every 30 s, then the prepare run names the result", async () => {
+  const w = world({ at: local("2026-12-14T01:59:00"), worker: OWN_WORKER });
+  seedNight(w, "night-2026-12-13");
+  w.timer.start();
+  await settle();
+  const before = w.posts().length;
+  await w.advance(1 * MIN); // 02:00 Monday
+  await settle();
+  assert.equal(w.workerPosts().length, 1, "one search asked for");
+  const post = w.workerPosts()[0];
+  assert.equal(post.url, `http://127.0.0.1:${WORKER_PORT}/runs`);
+  assert.equal(post.init.headers[TOKEN_HEADER], TOKEN);
+  assert.equal(Object.keys(post.init.headers).some((k) => k.toLowerCase() === "origin"), false);
+  assert.deepEqual(JSON.parse(post.init.body), {
+    trigger: "nightly", night: "2026-12-14", sheetId: SHEET_ID, maxLeads: NIGHTLY_MAX_LEADS, googleAccessToken: GOOGLE,
+  });
+  assert.equal(w.posts().length, before, "the prepare run waits for the search");
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  const reads = w.workerReads();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].url, `http://127.0.0.1:${WORKER_PORT}/runs/nightly-2026-12-14`);
+  assert.equal(reads[1].at - reads[0].at, SEARCH_POLL_MS, "read every 30 s");
+  assert.deepEqual(w.postedNights().slice(before), ["night-2026-12-14"], "then the prepare run, once");
+  assert.equal(searchSaid(w), "Nightly search found 3 new roles and added 2 to your Sheet.");
+  assert.equal(w.state.runs.get("night-2026-12-14").search, searchSaid(w), "the API got the sentence for its run log");
+  assert.equal(w.state.mints, 1, "the token is requested once");
+  assertTokenOnlyInWorkerPost(w);
+  await w.advance(6 * 60 * MIN);
+  await settle();
+  assert.equal(w.workerPosts().length, 1, "no second search that night");
+  assert.equal(w.state.search.searches, 1);
+  w.timer.stop();
+});
+
+test("weekend: no search on Saturday or Sunday mornings; the prepare run still starts and says so", async () => {
+  for (const at of ["2026-12-12T03:00:00", "2026-12-13T03:00:00", "2026-12-14T01:00:00"]) {
+    // 2026-12-14 01:00 is still Sunday's night: the key's date decides, not the wall clock's.
+    const w = world({ at: local(at), worker: OWN_WORKER });
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerRequests().length, 0, `${at}: nothing asked of the worker`);
+    assert.equal(w.state.mints, 0, `${at}: no Google token minted`);
+    assert.equal(w.posts().length, 1, `${at}: the prepare run starts`);
+    assert.equal(searchSaid(w), "No nightly search on Saturday or Sunday mornings.");
+    w.timer.stop();
+  }
+});
+
+test("nobody signed in (the minter answers null): no search is posted; the run log says so; the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER, mint: () => null });
+  w.timer.start();
+  await settle();
+  assert.equal(w.state.mints, 1);
+  assert.equal(w.workerPosts().length, 0);
+  assert.equal(w.posts().length, 1);
+  assert.match(searchSaid(w), /nobody is signed in to Google in JobBored/);
+  assert.ok(w.logs.some((l) => /nobody is signed in/.test(l)), "the app log says it too");
+  w.timer.stop();
+});
+
+test("no minter wired, or a minter that throws: no search, plain sentence, prepare run starts, no error text logged", async () => {
+  const unwired = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER, mint: null });
+  unwired.timer.start();
+  await settle();
+  assert.equal(unwired.workerPosts().length, 0);
+  assert.match(searchSaid(unwired), /nobody is signed in/);
+  unwired.timer.stop();
+  const throwing = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER, mint: () => { throw new Error(`refresh failed for ${GOOGLE}`); } });
+  throwing.timer.start();
+  await settle();
+  assert.equal(throwing.workerPosts().length, 0);
+  assert.match(searchSaid(throwing), /could not get a fresh Google sign-in/);
+  for (const line of throwing.logs) assert.ok(!line.includes(GOOGLE));
+  throwing.timer.stop();
+});
+
+for (const worker of [null, { own: false, state: "attached", port: WORKER_PORT }, { own: false, state: "conflict", port: WORKER_PORT }]) {
+  test(`the worker is not this build's own (${worker ? worker.state : "no snapshot"}): nothing is posted to it, no token minted`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker });
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerRequests().length, 0);
+    assert.equal(w.state.mints, 0);
+    assert.equal(w.posts().length, 1, "the prepare run still starts");
+    assert.match(searchSaid(w), /not this app's own/);
+    w.timer.stop();
+  });
+}
+
+test("no Sheet known to the API: no search, no token; the prepare run is still asked for", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER, sheetId: "" });
+  w.timer.start();
+  await settle();
+  assert.equal(w.workerRequests().length, 0);
+  assert.equal(w.state.mints, 0);
+  assert.match(searchSaid(w), /does not know your Sheet yet/);
+  w.timer.stop();
+});
+
+const REFUSALS = [
+  { status: 401, code: "token_required", said: /did not accept this app's key/ },
+  { status: 403, code: "origin_not_allowed", said: /only takes requests from the JobBored app/ },
+  { status: 403, code: "loopback_only", said: /only takes requests from this Mac/ },
+  { status: 409, code: "google_access_missing", said: /no Google sign-in reached the search helper/ },
+  { status: 422, code: "invalid_request", said: /request was not valid/ },
+  { status: 500, code: "internal", said: /refused \(500 internal\)/ },
+];
+for (const refusal of REFUSALS) {
+  test(`refusal ${refusal.status} ${refusal.code}: asked once, not read, and the prepare run still starts`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.refuse = { status: refusal.status, body: { error: "Refused.", code: refusal.code } };
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerPosts().length, 1);
+    assert.equal(w.workerReads().length, 0);
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.match(searchSaid(w), refusal.said);
+    assertTokenOnlyInWorkerPost(w);
+    w.timer.stop();
+  });
+}
+
+for (const withRunId of [true, false]) {
+  test(`busy (${withRunId ? "with" : "without"} a runId): asked again after 30 s with the token minted once, then searched`, async () => {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.busy = 2;
+    w.state.search.busyWithRunId = withRunId;
+    w.timer.start();
+    await settle();
+    assert.equal(w.workerPosts().length, 1);
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(w.workerPosts().length, 2);
+    assert.equal(w.workerPosts()[1].at - w.workerPosts()[0].at, SEARCH_POLL_MS);
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(w.workerPosts().length, 3, "the third ask is accepted");
+    await w.advance(2 * SEARCH_POLL_MS);
+    await settle();
+    assert.equal(w.state.mints, 1, "requested once, whatever the retries");
+    assert.equal(w.state.search.searches, 1);
+    assert.equal(w.posts().length, 1);
+    assert.match(searchSaid(w), /found 3 new roles/);
+    // Only the accepted request started a run with the token; the two refused asks used nothing.
+    assertTokenOnlyInWorkerPost(w, 3);
+    w.timer.stop();
+  });
+}
+
+test("busy all night: gives up within 40 minutes and the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.busy = 10_000;
+  w.timer.start();
+  await settle();
+  for (let i = 0; i < 90; i += 1) {
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+  }
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w), "Nightly search did not run: another search was still running.");
+  assert.ok(w.posts()[0].at - local("2026-12-14T03:00:00").getTime() <= SEARCH_MAX_WAIT_MS);
+  assert.equal(w.state.mints, 1);
+  w.timer.stop();
+});
+
+test("a night that cannot start (one failed run): the log points at Find jobs and the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.failAtStart = true;
+  w.timer.start();
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.match(searchSaid(w), /^Nightly search could not start: No saved roles or keywords for this Sheet\. .*Find jobs/);
+  w.timer.stop();
+});
+
+test("Google rejects the token mid-run: the run ends failed with the sign-in sentence; the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: "Google sign-in expired. Open JobBored and sign in again." };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  w.timer.stop();
+});
+
+test("a slow search: read every 30 s for at most 40 minutes, then the prepare run starts anyway", async () => {
+  const start = local("2026-12-14T03:00:00");
+  const w = world({ at: start, worker: OWN_WORKER });
+  w.state.search.readsToFinish = Infinity;
+  w.timer.start();
+  await settle();
+  for (let i = 0; i < 39 * 2; i += 1) {
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+  }
+  assert.equal(w.posts().length, 0, "still waiting at 39 minutes");
+  for (let i = 0; i < 6; i += 1) {
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+  }
+  assert.equal(w.posts().length, 1, "the prepare run starts once the 40 minutes are up");
+  assert.ok(w.posts()[0].at - start.getTime() <= SEARCH_MAX_WAIT_MS, "never later than 40 minutes");
+  assert.ok(w.workerReads().length <= SEARCH_MAX_WAIT_MS / SEARCH_POLL_MS + 1);
+  assert.match(searchSaid(w), /still running after 40 minutes/);
+  w.timer.stop();
+});
+
+test("the worker does not answer: plain sentence, the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.mode = "down";
+  w.timer.start();
+  await settle();
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w), "Nightly search did not run: the search helper did not answer.");
+  w.timer.stop();
+});
+
+test("sleep catch-up: a Mac asleep at 02:00 searches once on waking, then prepares; later wakes ask nothing", async () => {
+  const w = world({ at: local("2026-12-13T23:00:00"), worker: OWN_WORKER });
+  seedNight(w, "night-2026-12-13");
+  w.timer.start();
+  await settle();
+  const before = w.posts().length; // the startup answer for the already-run Sunday night
+  w.sleepUntil(local("2026-12-14T08:15:00"));
+  w.power.emit("resume");
+  w.power.emit("unlock-screen");
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  w.power.emit("resume");
+  await settle();
+  await w.advance(3 * 60 * MIN);
+  await settle();
+  assert.equal(w.workerPosts().length, 1, "one search for the missed night");
+  assert.equal(JSON.parse(w.workerPosts()[0].init.body).night, "2026-12-14");
+  assert.deepEqual(w.postedNights().slice(before), ["night-2026-12-14"]);
+  assert.equal(w.state.mints, 1);
+  w.timer.stop();
+});
+
+test("asleep for three nights: one search, for the current night only", async () => {
+  const w = world({ at: local("2026-12-14T22:00:00"), worker: OWN_WORKER });
+  seedNight(w, "night-2026-12-14");
+  w.timer.start();
+  await settle();
+  w.sleepUntil(local("2026-12-17T10:00:00"));
+  w.power.emit("resume");
+  await settle();
+  await w.advance(60 * MIN);
+  await settle();
+  assert.deepEqual(w.workerPosts().map((r) => JSON.parse(r.init.body).night), ["2026-12-17"]);
+  w.timer.stop();
+});
+
+test("relaunch after the night was prepared: the API's claimed night means no second search and no token", async () => {
+  const first = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  first.timer.start();
+  await settle();
+  await first.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  first.timer.stop();
+  assert.equal(first.posts().length, 1);
+  const second = world({ at: local("2026-12-14T06:00:00"), worker: OWN_WORKER, shared: { runs: first.state.runs, search: first.state.search } });
+  second.timer.start();
+  await settle();
+  assert.equal(second.workerPosts().length, 0, "no second search");
+  assert.equal(second.state.mints, 0, "no token asked for");
+  assert.equal(first.state.search.searches, 1);
+  second.timer.stop();
+});
+
+test("relaunch mid-search (quit before the prepare run): the worker answers reused, so still one search", async () => {
+  const first = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  first.state.search.readsToFinish = 4;
+  first.timer.start();
+  await settle();
+  first.timer.stop(); // quit while the search runs
+  await first.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(first.posts().length, 0, "a stopped timer asks for nothing more");
+  const second = world({ at: local("2026-12-14T03:10:00"), worker: OWN_WORKER, shared: { runs: first.state.runs, search: first.state.search } });
+  second.timer.start();
+  await settle();
+  for (let i = 0; i < 4; i += 1) {
+    await second.advance(SEARCH_POLL_MS);
+    await settle();
+  }
+  assert.equal(first.state.search.searches, 1, "the worker started one search for the night");
+  assert.deepEqual(second.postedNights(), ["night-2026-12-14"]);
+  assert.match(searchSaid(second), /found 3 new roles/);
+  second.timer.stop();
 });

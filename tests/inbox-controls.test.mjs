@@ -112,7 +112,11 @@ describe("W1-PROV · inbox-controls.js run controls", () => {
     assert.equal(nightly.checked, false, "off until the owner turns it on (S-1)");
     assert.match(h.slot.text(), /Prepare now/);
     assert.match(h.slot.text(), /Last run [A-Z][a-z]{2} \d+, \d+:\d\d [AP]M: 2 roles chosen\. 2 researched\./);
-    assert.match(h.slot.text(), /never submits anything and never changes your Sheet/);
+    // The switch says what the night does (D-2): weekday search, then preparing; never a submit.
+    assert.match(h.slot.text(), /Find and prepare roles overnight/);
+    assert.match(h.slot.text(), /looks for new roles on weekday nights after 2 AM/);
+    assert.match(h.slot.text(), /then prepares the best ones\. It never submits anything\./);
+    assert.doesNotMatch(h.slot.text(), /never changes your Sheet/, "the search adds rows, so the copy must not promise otherwise");
     assert.doesNotMatch(markup, /data-morning-item|data-inbox-item|data-inbox-action/, "cards are W2's");
     // One solid primary per group (REPAINT-CONTRACT): the controls add none.
     assert.doesNotMatch(markup, /jb-btn--primary/);
@@ -140,7 +144,8 @@ describe("W1-PROV · inbox-controls.js run controls", () => {
     await h.settle();
     assert.deepEqual(h.calls.nightly, [true]);
     assert.equal(h.slot.find("data-inbox-nightly").checked, true);
-    assert.match(h.slot.text(), /Overnight preparing is on\./);
+    assert.match(h.slot.text(), /Overnight search and preparing is on\./);
+    assert.match(h.slot.text(), /On\. On weekday nights after 2 AM, while this Mac is awake, JobBored looks for new roles and adds them to your Sheet, then prepares the best ones\. Weekend nights only prepare\. It never submits anything\./);
   });
 
   it("with the helper down: no Prepare now, one plain line, and the switch is not offered", async () => {

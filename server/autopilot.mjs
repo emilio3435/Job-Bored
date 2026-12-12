@@ -291,7 +291,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
    * Start a run, or answer with the run that already covers this request. Whether the run may write
    * documents is decided first (it reads the evidence and launches the PDF browser once), then every
    * check is made again with no wait before the run is claimed, so two requests cannot both claim it.
-   * @param {unknown} body `{ trigger: "nightly", slotKey }` or `{ trigger: "manual", sheetId }`
+   * @param {unknown} body `{ trigger: "nightly", slotKey, search? }` or `{ trigger: "manual", sheetId }`; `search` is
+   *   the timer's one plain sentence about the night's search, written first in the run's log
    * @returns {Promise<StartAnswer>}
    */
   async function start(body) {
@@ -356,6 +357,9 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       runId, slotKey, trigger, sheetId, limits: settings, selection: selection.chosen,
       considered: selection.counts.considered, startedAt: now.toISOString(),
     });
+    /* The Mac app's timer says in one sentence what the night's search did, so the owner reads it in this log. */
+    const searchLine = trigger === "nightly" && typeof request.search === "string" ? request.search.replace(/\s+/g, " ").trim().slice(0, 400) : "";
+    if (searchLine) note(runId, null, "search", searchLine);
     note(runId, null, "chose", `Chose ${selection.chosen.length} of ${selection.counts.considered} new roles (fit ${settings.fitThreshold} or higher).`);
     if (selection.counts.jobBoard) {
       note(runId, null, "job_boards", selection.counts.jobBoard === 1 ? "Skipped 1 role that points at a job board." : `Skipped ${selection.counts.jobBoard} roles that point at job boards.`);
@@ -363,7 +367,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
     if (selection.counts.failedTwice) {
       note(runId, null, "failed_twice", `Left ${selection.counts.failedTwice} role${selection.counts.failedTwice === 1 ? "" : "s"} that failed twice before.`);
     }
-    note(runId, null, "scope", "Works only on roles already in your Sheet. It does not search for new ones, change your Sheet, or send anything.");
+    note(runId, null, "scope", "Prepares only roles in the row list your page last sent. It does not change your Sheet or send anything.");
     draftingByRun.set(runId, drafting);
     noteDrafting(/** @type {RunRecord} */ (store.run(runId)), drafting);
     activeId = runId;

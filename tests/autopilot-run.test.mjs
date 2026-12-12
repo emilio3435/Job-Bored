@@ -360,3 +360,25 @@ test("defect W1-5: a prepared New role, moved to Researching, accepts approval o
   assert.equal(approved.role.applying.approval.version, handoff.version, "the approval carrying the earlier handoff version is accepted");
   assert.equal(fixture.operations.count(GROWTH), 1, "approving did not read the posting again");
 });
+
+test("W1-S6: the night's search sentence from the timer is the first line of the nightly run's log; a manual run ignores it", async (t) => {
+  const clock = manualClock(new Date(2026, 11, 14, 3, 0));
+  const fixture = await setupRun(t, { clock });
+  sendRows(fixture, [row(GROWTH)], clock());
+  turnOn(fixture);
+  const slotKey = nightKey(clock(), 2);
+  const search = "Nightly search found 3 new roles and added 2 to your Sheet.";
+  const started = await fixture.autopilot.start({ trigger: "nightly", slotKey, search });
+  assert.equal(started.status, 201);
+  const events = fixture.store.events(slotKey);
+  assert.equal(events[0].code, "search");
+  assert.equal(events[0].message, search);
+  assert.ok(events.some((event) => event.code === "scope" && !/does not search/.test(event.message)), "the scope line no longer says nothing is searched");
+  await runToEnd(fixture, slotKey);
+
+  sendRows(fixture, [row(GROWTH), row(HARBOR)], clock());
+  const manual = await fixture.autopilot.start({ trigger: "manual", sheetId: SHEET, search: "Nightly search found 9 new roles." });
+  const manualId = manual.body.run?.id;
+  assert.ok(manualId, JSON.stringify(manual.body));
+  assert.ok(!fixture.store.events(manualId).some((event) => event.code === "search"), "only the nightly run takes the sentence");
+});

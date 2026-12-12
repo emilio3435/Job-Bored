@@ -10,8 +10,10 @@
  *   - Sol F10: Review on a prepared New role goes through the real adapter
  *     and outbox request path, reaches a terminal answer (no lock held
  *     twice), writes the Sheet once, and a second tap writes nothing;
- *   - D-1 / S-4: Review records no permission and never opens the
- *     employer's page; it opens Application prep;
+ *   - D-1 / S-4: Approve on a form with no open questions records the
+ *     form's permissions once and submits nothing; a form with open
+ *     questions reads Review, records no permission and opens Application
+ *     prep; neither opens the employer's page;
  *   - follow-ups and let-go are saved through the verified save and work
  *     with the helper down;
  *   - JBRoleWorkflow.request takes a fixed action id.
@@ -65,18 +67,14 @@ function serverItem(roleId, over = {}) {
   };
 }
 
-/* Decision D-1 is one constant; the "true" build is the same file with that
-   one line flipped, so both values run the real code. */
-const D1_LINE = "var APPROVE_RECORDS_PERMISSIONS = false;";
-function withD1(on) {
-  return scripts.map(([name, source]) => {
-    if (name !== "inbox-data.js" || !on) return [name, source];
-    assert.ok(source.includes(D1_LINE), "inbox-data.js holds the D-1 constant, default false");
-    return [name, source.replace(D1_LINE, "var APPROVE_RECORDS_PERMISSIONS = true;")];
-  });
+/** A checked form that still has a question only the owner can answer. */
+function openQuestions(roleOf) {
+  return [serverItem(roleOf(NORTHWIND), {
+    handoff: { status: "ready-for-review", version: "h-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [{ id: "q1" }] },
+  })];
 }
 
-function harness({ helper = "up", serverItems = null, approveRecords = false } = {}) {
+function harness({ helper = "up", serverItems = null } = {}) {
   const storage = memory();
   const events = [];
   const document = new EventTarget();
@@ -143,7 +141,7 @@ function harness({ helper = "up", serverItems = null, approveRecords = false } =
     },
   };
   const context = vm.createContext({ window, document, CustomEvent, URL, URLSearchParams, console, setTimeout, clearTimeout });
-  for (const [name, source] of withD1(approveRecords)) vm.runInContext(source, context, { filename: name });
+  for (const [name, source] of scripts) vm.runInContext(source, context, { filename: name });
 
   const fixture = window.JBRoleWorkflowFixture;
   const writer = window.JobBoredApp.sheetsWrite;
@@ -226,8 +224,8 @@ describe("W1-PROV · the provider passes the inbox contract", () => {
     assert.ok(h.events.some((e) => e.type === INBOX_CHANGED_EVENT), "jb:inbox:changed is fired");
   });
 
-  it("D-1: a ready application reads Review, says what it does, and offers Edit on the drafts tab", async () => {
-    const h = harness();
+  it("D-1: a ready application with open questions reads Review, says what it does, and offers Edit on the drafts tab", async () => {
+    const h = harness({ serverItems: openQuestions });
     await h.load();
     const app = h.item("application:");
     assert.equal(app.approveLabel, "Review");
@@ -331,8 +329,8 @@ describe("W1-PROV · Sol F10: one lock owner, through the real adapter and reque
     assert.equal(h2.moves().length, 1);
   });
 
-  it("D-1 / S-4: Review records no permission, opens Application prep, and never opens the employer's page", async () => {
-    const h = harness();
+  it("D-1 / S-4: Review (open questions) records no permission, opens Application prep, and never opens the employer's page", async () => {
+    const h = harness({ serverItems: openQuestions });
     await h.load();
     const app = h.item("application:");
     const result = await settles(h.inbox().act(app.id, "approve"));
@@ -340,7 +338,7 @@ describe("W1-PROV · Sol F10: one lock owner, through the real adapter and reque
     assert.match(result.message, /Application prep/);
     await new Promise((resolve) => setTimeout(resolve, 5));
     const types = [...h.net.actions.values()].map((a) => a.type);
-    assert.ok(!types.includes("approval"), "no approval is sent while D-1 is open");
+    assert.ok(!types.includes("approval"), "no approval is sent while the form has open questions");
     assert.ok(!h.net.decisions.some((d) => d.decision === "approved"), "no decision is recorded either");
     assert.deepEqual(h.windowOpens, [], "no window is opened");
     assert.deepEqual(h.opened, ["0"], "the dossier opens on the role's row");
@@ -511,46 +509,43 @@ describe("W1-PROV · run controls data", () => {
   });
 });
 
-describe("W1-INT · decision D-1 (APPROVE_RECORDS_PERMISSIONS)", () => {
+describe("W1-N · decision D-1: one-tap Approve on a form with no open questions", () => {
   const APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
   const approvals = (h) => h.net.posted.filter((a) => a.type === "approval");
+  /* Every action type that could start filling or sending a form; Approve may
+     record permissions, never start one of these. */
+  const SENDING = ["applying", "receipt", "recorded"];
 
-  it("ships false: the button reads Review, the effect names Application prep, and no permission is recorded", async () => {
-    const h = harness();
-    await h.load();
-    const app = h.item("application:");
-    assert.equal(app.approveLabel, "Review");
-    assert.ok(!app.approveEffect.includes(APPROVE_EFFECT), "the one-tap sentence is not shown while D-1 is off");
-    const result = await settles(h.inbox().act(app.id, "approve"));
-    assert.equal(result.ok, true, result.reason);
-    await h.window.JBRoleWorkflow.sync();
-    assert.deepEqual(approvals(h), [], "no approval reaches the helper");
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    assert.equal(h.events.find((e) => e.type === "jb:role:action").detail.tab, "application");
+  it("the provider holds no D-1 switch any more: the confirmed behaviour is the only one", () => {
+    const source = scripts.find(([name]) => name === "inbox-data.js")[1];
+    assert.ok(!/APPROVE_RECORDS_PERMISSIONS/.test(source), "the decision constant is gone");
   });
 
-  it("true: the button reads Approve with the confirmed effect sentence", async () => {
-    const h = harness({ approveRecords: true });
+  it("the button reads Approve with the confirmed effect sentence, and the card sends nothing", async () => {
+    const h = harness();
     await h.load();
     assertInboxProvider(h.inbox());
     const app = h.item("application:");
     assert.equal(app.approveLabel, "Approve");
+    assert.deepEqual([...app.verbs], ["approve", "edit", "skip"]);
+    assert.equal(app.editTab, "drafts");
     assert.ok(app.approveEffect.startsWith(APPROVE_EFFECT), app.approveEffect);
     assert.match(app.approveEffect, /Researching in your Sheet/);
     assert.match(app.approveEffect, /Nothing is sent to the employer/);
     assert.equal(app.sends, false);
   });
 
-  it("true: Approve moves the role once and records the form's permissions once, under a fixed inbox-approve id", async () => {
-    const h = harness({ approveRecords: true });
+  it("Approve moves the role once, records the form's permissions once under a fixed id, and submits nothing", async () => {
+    const h = harness();
     await h.load();
     const app = h.item("application:");
     const first = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
     assert.equal(first.ok, true, first.reason);
     assert.match(first.message, /stops before Submit/);
+    assert.match(first.message, /Nothing was sent/);
     await h.window.JBRoleWorkflow.sync();
     assert.equal(h.moves().length, 1, "one stage-move write");
-    assert.equal(h.pipeline()[1][12], "Researching");
+    assert.equal(h.pipeline()[1][12], "Researching", "the role moved forward");
     const sent = approvals(h);
     assert.ok(sent.length >= 1, "the approval reached the helper");
     assert.equal(new Set(sent.map((a) => a.actionId)).size, 1, "one action id");
@@ -562,21 +557,29 @@ describe("W1-INT · decision D-1 (APPROVE_RECORDS_PERMISSIONS)", () => {
     await h.window.JBRoleWorkflow.sync();
     assert.equal(new Set(approvals(h).map((a) => a.actionId)).size, 1, "a second tap records nothing new");
     assert.equal(h.moves().length, 1);
+
+    // Nothing is submitted to an employer: no form-filling or sending action left the page,
+    // no window opened, and the only network the page touched is the local helper (the fake
+    // fetch throws on any other host) and the fixture Sheet.
+    const types = [...h.net.actions.values()].map((a) => a.type);
+    for (const type of SENDING) assert.ok(!types.includes(type), `Approve sent no "${type}" action`);
     assert.deepEqual(h.windowOpens, [], "S-4: the employer's page is never opened");
+    assert.equal(h.pipeline()[1][13] || "", "", "no Applied date was written");
+    assert.notEqual(h.pipeline()[1][12], "Applied", "the role is not marked Applied");
   });
 
-  it("true: a form with open questions still reads Review and records nothing", async () => {
-    const h = harness({
-      approveRecords: true,
-      serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
-        handoff: { status: "ready-for-review", version: "h-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [{ id: "q1" }] },
-      })],
-    });
+  it("a form with open questions still reads Review, opens Application prep and records nothing", async () => {
+    const h = harness({ serverItems: openQuestions });
     await h.load();
     const app = h.item("application:");
     assert.equal(app.approveLabel, "Review");
-    await settles(h.inbox().act(app.id, "approve"));
+    assert.ok(!app.approveEffect.includes(APPROVE_EFFECT), "the one-tap sentence is not shown when the owner must answer first");
+    const result = await settles(h.inbox().act(app.id, "approve"));
+    assert.equal(result.ok, true, result.reason);
     await h.window.JBRoleWorkflow.sync();
-    assert.deepEqual(approvals(h), []);
+    assert.deepEqual(approvals(h), [], "no approval reaches the helper");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(h.events.find((e) => e.type === "jb:role:action").detail.tab, "application");
+    assert.deepEqual(h.windowOpens, []);
   });
 });

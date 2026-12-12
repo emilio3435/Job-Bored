@@ -248,6 +248,8 @@ test("a skip survives a restart and 'restored' removes it; the inbox lists work 
     assert.equal((await call(`${api.base}/api/workflow/inbox/decisions`, { method: "POST", body: { sheetId: SHEET, ...bad } })).status, 400, JSON.stringify(bad));
   }
   assert.equal((await call(`${api.base}/api/workflow/autopilot/settings`, { method: "PUT", body: { maxRoles: 99 } })).status, 400);
+  // W1-S6: the Mac app's nightly search reads the Sheet from the API's settings, never from the page.
+  assert.equal((await call(`${api.base}/api/workflow/autopilot/settings`)).body.sheetId, SHEET);
   assert.equal((await call(`${api.base}/api/workflow/autopilot/runs?limit=3`)).body.runs.length, 1);
   const health = await call(`${api.base}/api/workflow/autopilot/health`);
   assert.equal(health.body.evidence, "ok");

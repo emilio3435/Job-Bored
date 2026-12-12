@@ -810,6 +810,11 @@ async function runApp() {
     power: powerMonitor,
     apiState: () => supervisor?.snapshot().api,
     apiPort: DEFAULT_PORTS.api,
+    /* W1-S6: the weekday search goes only to this app's own worker. The integrator connects W3-F's
+       sign-in store as the minter; until then nobody counts as signed in and the night skips its search. */
+    workerState: () => supervisor?.snapshot().worker,
+    workerPort: DEFAULT_PORTS.worker,
+    mintGoogleAccessToken: async () => null,
     token: autopilotToken,
     onRunFinished: (finished) => {
       const notice = runFinishedNotice(finished);
