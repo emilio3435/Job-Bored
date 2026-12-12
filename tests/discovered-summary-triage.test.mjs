@@ -37,11 +37,12 @@ function viewModelFrom(jobs) {
   return { stages, untriaged: byStage.new.slice(), empty: jobs.length === 0 };
 }
 
-function mountBoard(jobs, { adapter, files = [] } = {}) {
+function mountBoard(jobs, { adapter, files = [], before } = {}) {
   const env = createBoardEnv({ html: '<section data-region="pipeline"></section>' });
   const w = env.window;
   w.JobBoredDawn = { data: { getPipelineViewModel: () => viewModelFrom(jobs) } };
   w.JobBored = { getPipelineJobs: () => jobs };
+  if (before) before(w, env);
   for (const f of files) vm.runInNewContext(read(f), w, { filename: f });
   if (adapter) w.JobBoredPipelineTransitionAdapter = adapter;
   vm.runInNewContext(pipelineJs, w, { filename: "pipeline.js" });
@@ -193,45 +194,63 @@ describe("Discovered card summary", () => {
 
 /* ---------------------------- why it matched ---------------------------- */
 
-describe("why it matched", () => {
+describe("why it matched: explicit scorer matches only", () => {
   const { api } = mountBoard([]);
+  const K = (matches, tail = " Concerns: on-call. Application: Easy.") =>
+    `Strong fit (score: 8/10). Great overlap. Matches: ${matches}.${tail}`;
 
   it("should lead with the fit score and the scorer's matches from Fit Assessment", () => {
-    const line = api.cardWhyLine({
-      fitScore: 8,
-      workMode: "remote",
-      tags: "Ignored, Tags",
-      fitAssessment: "Strong fit (score: 8/10). Great overlap. Matches: React · Node.js · design systems. Concerns: on-call.",
-    });
-    assert.equal(line, "Fit 8 · matches React, Node.js, design systems · remote");
+    const line = api.cardWhyLine({ fitScore: 8, workMode: "remote", tags: "Full-time, Engineering", fitAssessment: K("React · Node.js · design systems") });
+    assert.equal(line, "Fit 8 · matches React, Node.js, design systems", "no work-mode word, no tags");
   });
 
-  it("should fall back to the row's tags and say the work mode in plain words", () => {
-    assert.equal(api.cardWhyLine({ fitScore: 7, workMode: "onsite", tags: "Growth; SQL" }), "Fit 7 · matches Growth, SQL · on-site");
-    assert.equal(api.cardWhyLine({ tags: "Growth" }), "matches Growth", "no score, no mode: just the match");
+  it("should keep a match that has its own full stops, up to Concerns or Application", () => {
+    assert.equal(
+      api.cardWhyLine({ fitScore: 7, fitAssessment: K("U.S. federal contracts · React") }),
+      "Fit 7 · matches U.S. federal contracts, React",
+    );
+    assert.equal(
+      api.cardWhyLine({ fitScore: 7, fitAssessment: "Strong fit (score: 7/10). Matches: Go · SQL. Application: Workday." }),
+      "Fit 7 · matches Go, SQL",
+    );
   });
 
-  it("should stay within about 70 characters by dropping terms, then the mode", () => {
-    const long = { fitScore: 9, workMode: "hybrid", tags: "Distributed systems engineering, Observability platforms, Kubernetes operators" };
-    const line = api.cardWhyLine(long);
-    assert.ok(line.length <= 70, `${line.length}: ${line}`);
-    assert.match(line, /^Fit 9 · matches Distributed systems engineering/);
-    const huge = api.cardWhyLine({ fitScore: 6, tags: "x".repeat(120) });
-    assert.ok(huge.length <= 70 && huge.endsWith("…"), huge);
-  });
-
-  it("should hide when the row names nothing it matched", () => {
+  it("should not fall back to tags or the work mode", () => {
+    assert.equal(api.cardWhyLine({ fitScore: 8, workMode: "remote", tags: "Full-time, Engineering" }), "");
     assert.equal(api.cardWhyLine({ fitScore: 8, workMode: "remote", salary: "$1" }), "");
-    assert.equal(api.cardWhyLine({ fitScore: 8, fitAssessment: "Strong fit (score: 8/10). Fit rationale: General fit." }), "");
+  });
+
+  it("should stay hidden for \"No matches:\" and for a scorer note with no Matches section", () => {
+    assert.equal(api.cardWhyLine({ fitScore: 3, fitAssessment: "Low fit (score: 3/10). No matches: none found." }), "");
+    assert.equal(api.cardWhyLine({ fitScore: 3, fitAssessment: "Low fit (score: 3/10). no matches: none." }), "");
+    assert.equal(api.cardWhyLine({ fitScore: 8, fitAssessment: "Strong fit for X at Y (score: 8/10). Fit rationale: General fit." }), "");
     assert.equal(api.cardWhyLine(null), "");
   });
 
+  it("should never show a bare score", () => {
+    assert.equal(api.cardWhyLine({ fitScore: 9 }), "");
+    assert.equal(api.cardWhyLine({ fitAssessment: K("Go") }), "matches Go", "matches without a score still read");
+  });
+
+  it("should stay within about 70 characters by dropping terms", () => {
+    const line = api.cardWhyLine({ fitScore: 9, fitAssessment: K("Distributed systems engineering · Observability platforms · Kubernetes operators") });
+    assert.ok(line.length <= 70, `${line.length}: ${line}`);
+    assert.match(line, /^Fit 9 · matches Distributed systems engineering/);
+    const huge = api.cardWhyLine({ fitScore: 6, fitAssessment: K("x".repeat(120)) });
+    assert.ok(huge.length <= 70 && huge.endsWith("…"), huge);
+  });
+
   it("should render on the card with a screen-reader label, as text", () => {
-    const { region } = mountBoard([{ ...DISCOVERED, tags: "<script>x</script>, React" }]);
+    const { region } = mountBoard([{ ...DISCOVERED, fitAssessment: K("<script>x</script> · React") }]);
     const why = card(region, "0").querySelector(".pipe-sticker__why");
     assert.ok(why);
-    assert.equal(why.textContent, "Why it matched: Fit 8 · matches <script>x</script>, React · remote");
+    assert.equal(why.textContent, "Why it matched: Fit 8 · matches <script>x</script>, React");
     assert.equal(why.querySelector("script"), null);
+  });
+
+  it("should render no why line from tags alone", () => {
+    const { region } = mountBoard([DISCOVERED]);
+    assert.equal(card(region, "0").querySelector(".pipe-sticker__why"), null);
   });
 });
 
@@ -413,5 +432,201 @@ describe("Keep / Skip through the real adapter: the move event, and Undo", () =>
     assert.equal(card(region, "0").getAttribute("data-stage"), "researching", "the kept role now sits in Researching");
     const next = card(region, "1").querySelector('[data-card-action="open"]');
     assert.equal(env.document.activeElement, next, "focus moves to the next Discovered card");
+  });
+});
+
+/* ------------------------- Sol round 1 regressions ----------------------- */
+
+/** A stage-menu stand-in: records each card's commitMove and paints the
+ *  real trigger's data-action, so focus restoration has a Move button. */
+function stageMenuStub(menus) {
+  return (w) => {
+    w.JobBoredA11y = {
+      stageMenu: {
+        attach(el, opts) {
+          menus[opts.jobKey] = opts;
+          const btn = w.document.createElement("button");
+          btn.setAttribute("type", "button");
+          btn.setAttribute("data-action", "move-to-stage");
+          btn.setAttribute("aria-expanded", "false");
+          el.appendChild(btn);
+        },
+      },
+    };
+  };
+}
+
+function deferredAdapter() {
+  const calls = [];
+  const pending = [];
+  return {
+    calls,
+    settle: (result) => pending.shift()(result),
+    adapter: { move: (p) => { calls.push(p); return new Promise((r) => pending.push(r)); } },
+  };
+}
+
+function plannerHost(board, jobs) {
+  const writes = [];
+  const row = { sheetRow: 7, status: "New", notes: "", appliedDate: "", followUpDate: "", lastContact: "", dismissedAt: "" };
+  board.w.JobBoredPipelineTransitionAdapter.host = {
+    getRow: () => ({ ...row }),
+    patchApi: { applyCells: async (patches) => { writes.push(patches); return true; } },
+    applyLocal: (key, patches) => {
+      for (const p of patches) if (p.column === "M") { row.status = p.value; jobs[Number(key)].status = p.value; }
+    },
+  };
+  return { writes, row };
+}
+
+const PLANNER_FILES = ["flowing-writes.js", "pipeline-transitions.js", "pipeline-transition-adapter.js"];
+const settleAll = async () => { for (let i = 0; i < 6; i++) await tick(); };
+
+describe("B1: one move per role at a time, across Keep / Skip, the stage menu and a re-render", () => {
+  it("should refuse a stage-menu move while Keep is still being written", async () => {
+    const menus = {};
+    const { calls, adapter, settle } = deferredAdapter();
+    const { region } = mountBoard([DISCOVERED], { adapter, before: stageMenuStub(menus) });
+    card(region, "0").querySelector('[data-card-action="triage-keep"]').click();
+    const menuResult = await menus["0"].commitMove("0", "passed", "new");
+    assert.equal(menuResult, false, "the menu reverts its label: nothing moved");
+    assert.deepEqual(calls.map((c) => c.toStage), ["researching"], "only Keep reached the writer");
+    settle({ ok: true, handled: true });
+    await tick();
+    const later = menus["0"].commitMove("0", "passed", "new");
+    settle({ ok: true, handled: true });
+    assert.equal(await later, true, "once Keep has landed the menu works again");
+    assert.deepEqual(calls.map((c) => c.toStage), ["researching", "passed"]);
+  });
+
+  it("should keep the guard when a render replaces the card mid-flight", async () => {
+    const jobs = [{ ...DISCOVERED }];
+    const { calls, adapter, settle } = deferredAdapter();
+    const { env, region, api } = mountBoard(jobs, { adapter });
+    const first = card(region, "0");
+    first.querySelector('[data-card-action="triage-keep"]').click();
+    jobs[0].title = "Senior Frontend Engineer (renamed)";
+    jobs[0].summary = "A different summary, so the card is redrawn.";
+    api.scheduleRender();
+    env.flush();
+    const replaced = card(region, "0");
+    assert.notEqual(replaced, first, "the render drew a new card node");
+    assert.equal(replaced.getAttribute("data-triage-pending"), "true", "the new node still shows the move in flight");
+    assert.equal(replaced.querySelector('[data-card-action="triage-skip"]').disabled, true);
+    replaced.querySelector('[data-card-action="triage-skip"]').disabled = false;
+    replaced.querySelector('[data-card-action="triage-skip"]').click();
+    const open = replaced.querySelector('[data-card-action="open"]');
+    open.focus();
+    env.fire(open, "keydown", { props: { key: "x" } });
+    await tick();
+    assert.deepEqual(calls.map((c) => c.toStage), ["researching"], "Skip and X cannot start a second move");
+    settle({ ok: false, handled: true, code: "write_failed" });
+    await tick();
+    env.flush();
+    assert.equal(card(region, "0").querySelector('[data-card-action="triage-skip"]').disabled, false, "a refused move frees the role");
+  });
+});
+
+describe("B2: an older Undo never overwrites a newer move", () => {
+  it("should refuse Keep's Undo after the role was moved again, and write nothing", async () => {
+    const menus = {};
+    const jobs = [{ ...DISCOVERED }];
+    const board = mountBoard(jobs, { files: PLANNER_FILES, before: stageMenuStub(menus) });
+    const { writes, row } = plannerHost(board, jobs);
+    const events = [];
+    board.env.document.addEventListener("jb:write:succeeded", (e) => events.push(e.detail));
+    const painted = () => board.env.document.querySelectorAll(".toast").map((t) => ({
+      text: (t.querySelector(".toast-message") || t).textContent,
+      action: t.querySelector(".toast-action-btn"),
+    }));
+
+    card(board.region, "0").querySelector('[data-card-action="triage-keep"]').click();
+    await settleAll();
+    const keepUndo = painted().find((t) => /Researching/.test(t.text)).action;
+    assert.ok(keepUndo, "Keep offered Undo");
+    // A newer move: the stage menu takes the role from Researching to Passed.
+    assert.equal(await menus["0"].commitMove("0", "passed", "researching"), true);
+    await settleAll();
+    assert.equal(row.status, "Passed");
+    assert.equal(writes.length, 2);
+
+    keepUndo.click();
+    await settleAll();
+    assert.equal(writes.length, 2, "the stale Undo writes nothing");
+    assert.equal(row.status, "Passed", "the newer move stands");
+    assert.equal(events.length, 2, "and emits no move event");
+    assert.ok(painted().some((t) => t.text === "This role has moved since. Nothing was undone."), "it says so plainly");
+  });
+});
+
+describe("B3: K and X only as plain, committed keystrokes", () => {
+  it("should ignore Shift, IME composition and keyCode 229", async () => {
+    const { calls, adapter } = recordingAdapter();
+    const { env, region } = mountBoard([DISCOVERED], { adapter });
+    const open0 = card(region, "0").querySelector('[data-card-action="open"]');
+    open0.focus();
+    env.fire(open0, "keydown", { props: { key: "K", shiftKey: true } });
+    env.fire(open0, "keydown", { props: { key: "x", isComposing: true } });
+    env.fire(open0, "keydown", { props: { key: "x", keyCode: 229 } });
+    await tick();
+    assert.equal(calls.length, 0);
+  });
+
+  it("should ignore K and X while the expanded +N tag list's trigger has focus", async () => {
+    const { calls, adapter } = recordingAdapter();
+    const { env, region } = mountBoard([{ ...DISCOVERED, tags: "React, TypeScript, Go, SQL" }], { adapter });
+    const more = card(region, "0").querySelector(".pipe-sticker__chip-more");
+    assert.ok(more, "the +N trigger renders");
+    more.click();
+    assert.equal(more.getAttribute("aria-expanded"), "true");
+    env.fire(more, "keydown", { props: { key: "x" } });
+    env.fire(more, "keydown", { props: { key: "k" } });
+    await tick();
+    assert.equal(calls.length, 0);
+  });
+});
+
+describe("#4: focus after triage", () => {
+  it("should send focus to the next Discovered card, not the moved card's Move button", async () => {
+    const menus = {};
+    const jobs = [{ ...DISCOVERED }, { ...DISCOVERED, title: "Second role" }];
+    const board = mountBoard(jobs, { files: PLANNER_FILES, before: stageMenuStub(menus) });
+    plannerHost(board, jobs);
+    const move0 = card(board.region, "0").querySelector('[data-action="move-to-stage"]');
+    move0.focus();
+    board.env.fire(move0, "keydown", { props: { key: "k" } });
+    await settleAll();
+    board.env.flush();
+    assert.equal(card(board.region, "0").getAttribute("data-stage"), "researching");
+    assert.equal(board.env.document.activeElement, card(board.region, "1").querySelector('[data-card-action="open"]'));
+  });
+
+  it("should not pull focus back after a refusal once the person has moved on", async () => {
+    const { adapter, settle } = deferredAdapter();
+    const { env, region } = mountBoard([DISCOVERED, { ...DISCOVERED, title: "Second role" }], { adapter });
+    const keep0 = card(region, "0").querySelector('[data-card-action="triage-keep"]');
+    keep0.focus();
+    keep0.click();
+    const elsewhere = card(region, "1").querySelector('[data-card-action="open"]');
+    elsewhere.focus();
+    settle({ ok: false, handled: true, code: "write_failed" });
+    await tick();
+    env.flush();
+    assert.equal(env.document.activeElement, elsewhere, "focus stays where the person put it");
+  });
+
+  it("should give focus back to the control after a refusal when it fell to the page", async () => {
+    const { adapter, settle } = deferredAdapter();
+    const { env, region } = mountBoard([DISCOVERED, { ...DISCOVERED, title: "Second role" }], { adapter });
+    const keep0 = card(region, "0").querySelector('[data-card-action="triage-keep"]');
+    keep0.focus();
+    keep0.click();
+    env.document.activeElement = env.document.body;
+    settle({ ok: false, handled: true, code: "write_failed" });
+    await tick();
+    env.flush();
+    const active = env.document.activeElement;
+    assert.equal(active.getAttribute("data-card-action"), "triage-keep");
+    assert.equal(active.closest(".pipe-sticker").getAttribute("data-stable-key"), "0");
   });
 });

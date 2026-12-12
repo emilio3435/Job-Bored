@@ -216,6 +216,7 @@ function fullPipeline() {
     row("Senior Product Designer", "Lumen Labs", "New", {
       location: "Remote (US)", salary: "$170–210k", tags: "Design, Systems, Figma",
       summary: "Shape the <b>design system</b> behind Lumen's scheduling tools, from research to shipped components.",
+      fitAssessment: "Strong fit (score: 8/10). Matches: Figma · U.S. design systems. Concerns: none. Application: Easy.",
     }),
     row("Staff Frontend Engineer", "Kestrel", "Researching", { location: "Remote", salary: "$190–240k" }),
     row("Product Engineer", "Juniper Bank", "Applied", { location: "Brooklyn", salary: "$160–200k", appliedDate: "2026-09-19" }),
@@ -319,7 +320,7 @@ test("should show a Discovered card's summary as text, why it matched, and Keep 
   await expect(summary.locator("b")).toHaveCount(0);
   const lines = await summary.evaluate((el) => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
   expect(lines, "the summary clamps at two lines").toBeLessThanOrEqual(2);
-  await expect(card.locator(".pipe-sticker__why")).toHaveText(/Why it matched: Fit 8 · matches Design, Systems/);
+  await expect(card.locator(".pipe-sticker__why")).toHaveText("Why it matched: Fit 8 · matches Figma, U.S. design systems");
   const keep = card.getByRole("button", { name: /^Keep: Senior Product Designer at Lumen Labs$/ });
   const skip = card.getByRole("button", { name: /^Skip: Senior Product Designer at Lumen Labs$/ });
   await expect(keep).toBeVisible();
