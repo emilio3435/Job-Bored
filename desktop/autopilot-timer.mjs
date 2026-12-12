@@ -320,7 +320,7 @@ export function createAutopilotTimer({
       });
       if (res.ok) {
         log(`autopilot timer: handed ${n} row${n === 1 ? "" : "s"} from the ${failed ? "failed" : "finished"} search to tonight's prepare run`);
-        return failed ? `${search.line}${stopped}; JobBored is preparing them tonight.` : search.line;
+        return failed ? `${search.line}${stopped}; JobBored is preparing ${n === 1 ? "it" : "them"} tonight.` : search.line;
       }
       log(`autopilot timer: the API did not take the search's new rows (${res.status})`);
     } catch (err) {

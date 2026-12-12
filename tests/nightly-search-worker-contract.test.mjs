@@ -310,7 +310,7 @@ test("autopilot-w1-train-B6: the timer's nightly search against the worker's rea
   assert.deepEqual(wednesday.seen.appended, [{ sheetId: SHEET, rows: WRITTEN }]);
   assert.deepEqual(wednesday.seen.order, ["append", "claim"]);
   assert.equal(wednesday.seen.claims[0].search,
-    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 1 role to your Sheet before it stopped; JobBored is preparing them tonight.");
+    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 1 role to your Sheet before it stopped; JobBored is preparing it tonight.");
 
   // 5. No credential in any log line (the app's and the worker's) or run record (on disk and as served).
   const served = await (await fetch(`http://127.0.0.1:${port2}/runs/${encodeURIComponent(answer.body.runId)}`)).text();

@@ -1102,6 +1102,19 @@ test("r4.1: a failed search that wrote rows hands them to the API before the pre
   w.timer.stop();
 });
 
+test("r4.1: a failed search that wrote one row says it is preparing it, not them", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 1, written: 0, message: EXPIRED, writtenRows: WRITTEN_ROWS.slice(0, 1) };
+  w.timer.start();
+  await settle();
+  await w.advance(2 * SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.state.appended.length, 1);
+  assert.equal(searchSaid(w),
+    `Nightly search did not finish: ${EXPIRED} It added 1 role to your Sheet before it stopped; JobBored is preparing it tonight.`);
+  w.timer.stop();
+});
+
 test("r4.1: a done search that wrote rows says it finished; the same rows are handed over", async () => {
   const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
   w.state.search.final = { ...w.state.search.final, writtenRows: WRITTEN_ROWS.slice(0, 1) };
