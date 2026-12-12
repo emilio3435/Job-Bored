@@ -132,7 +132,10 @@ describe("Sol autopilot-w2-train-B3 · two Snoozes in flight through the real wr
     assert.deepEqual(busy(t), []);
   });
 
-  it("should keep A's Done saving until both its writes answer, and apply only the one that landed, with B's snooze in flight under the same key", async () => {
+  /* Train 4 (W1-S0): Done saves Last contact and Follow-up Date as ONE
+     verified save of A's row, answered once per cell with the same
+     operation id. A's card stays saving until both cells have answered. */
+  async function doneThenSnooze() {
     const t = mountPage({ rows: twoApplied, bridge: true });
     const [a, b] = t.box.rows;
     t.q('[data-region="today"] [data-today-action="done"][data-today-key="0"]').click();
@@ -142,25 +145,43 @@ describe("Sol autopilot-w2-train-B3 · two Snoozes in flight through the real wr
     t.repaint();
     pickDate(t, 0, "2023-11-20");
     await settle(t);
-    const heard = t.net.putIndex("Pipeline!R2");
-    const next = t.net.putIndex("Pipeline!P2");
+    const done = t.net.putIndex("Pipeline!A2:Z2");
     const bPut = t.net.putIndex("Pipeline!P3");
-    assert.ok(heard >= 0 && next >= 0 && bPut >= 0, "Done wrote A's Last contact and Follow-up Date; the snooze wrote B's");
-    const aNext = t.net.puts().find((x) => x.range === "Pipeline!P2").value;
-    t.net.fail(heard);
-    await settle(t);
-    t.repaint();
-    assert.deepEqual(busy(t).sort(), ["0", "1"], "A still has a write in flight, and so does B");
+    assert.ok(done >= 0 && bPut >= 0, "Done wrote A's row in one save; the snooze wrote B's Follow-up Date");
+    const cells = t.net.puts().find((x) => x.range === "Pipeline!A2:Z2").values;
+    return { t, a, b, done, bPut, aHeard: cells[17], aNext: cells[15] };
+  }
+
+  it("should keep A's Done saving while B's snooze lands under the same key, then show neither of A's cells when its save fails", async () => {
+    const { t, a, b, done, bPut } = await doneThenSnooze();
     t.net.ok(bPut);
     await settle(t);
     t.repaint();
     assert.equal(b.followUpDate, "2023-11-20");
     assert.equal(a.followUpDate, "2023-11-11", "A's follow-up has not landed yet");
-    t.net.ok(next);
+    assert.deepEqual(busy(t), ["1"], "A, now second, is still saving");
+    t.net.fail(done);
+    await settle(t);
+    t.repaint();
+    assert.equal(a.followUpDate, "2023-11-11", "A's save failed: A keeps the date the Sheet still holds");
+    assert.equal(a.lastHeardFrom == null || a.lastHeardFrom === "", true, "and no Last contact");
+    assert.equal(b.followUpDate, "2023-11-20");
+    assert.deepEqual(busy(t), []);
+  });
+
+  it("should apply both of A's cells when its Done lands first, with B's snooze still in flight", async () => {
+    const { t, a, b, done, bPut, aHeard, aNext } = await doneThenSnooze();
+    t.net.ok(done);
     await settle(t);
     t.repaint();
     assert.equal(a.followUpDate, aNext, "A's follow-up landed");
-    assert.equal(a.lastHeardFrom == null || a.lastHeardFrom === "", true, "A's Last contact did not");
+    assert.equal(a.lastHeardFrom, aHeard, "and its Last contact");
+    assert.equal(b.followUpDate, "2023-11-12", "B is unchanged until its own answer");
+    assert.deepEqual(busy(t), ["0"], "B, now first, is still saving");
+    t.net.ok(bPut);
+    await settle(t);
+    t.repaint();
+    assert.equal(b.followUpDate, "2023-11-20");
     assert.deepEqual(busy(t), []);
   });
 

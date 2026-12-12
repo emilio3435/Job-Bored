@@ -39,7 +39,13 @@ export function emit(env, type, detail) {
 }
 
 export async function settle(env) {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  /* A verified save (train 4) reads the row, writes, then reads it back:
+     more steps than a bare PUT. A write still waits for the test's answer,
+     so letting the rest run out never changes which write lands first. */
+  for (let round = 0; round < 4; round++) {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
   env.flush();
 }
 
@@ -55,26 +61,99 @@ function listableStorage() {
   };
 }
 
-/* The Sheets API, faked at fetch: every request waits until the test
-   answers it, so two writes can be in flight and land in either order. */
-function fakeSheetsNetwork() {
+/* The Sheets API, faked at fetch: every write waits until the test answers
+   it, so two writes can be in flight and land in either order.
+   Train 4 (W1-S0 verified saves) checks a role's row before it writes and
+   reads it back after, both with one read of the whole Pipeline tab. Those
+   reads are answered at once from a small Sheet kept here, built from the
+   page's rows by their Sheet row (_rawIndex + 2) the first time a
+   spreadsheet is read; a write the test answers "ok" lands in it. */
+const PIPELINE_ALL = "Pipeline!A1:Z";
+const COLUMN_OF = { title: 1, company: 2, link: 4, contact: 11, status: 12, followUpDate: 15, lastHeardFrom: 17, responseFlag: 18 };
+
+function sheetFromRows(rows) {
+  const grid = [new Array(26).fill("")];
+  for (const r of rows || []) {
+    if (!r || r._rawIndex == null) continue;
+    const cells = new Array(26).fill("");
+    for (const [field, i] of Object.entries(COLUMN_OF)) cells[i] = r[field] == null ? "" : String(r[field]);
+    grid[r._rawIndex + 1] = cells;
+  }
+  for (let i = 0; i < grid.length; i++) if (!grid[i]) grid[i] = new Array(26).fill("");
+  return grid;
+}
+
+function fakeSheetsNetwork(rowsOf) {
   const calls = [];
+  const reads = [];
+  const sheets = new Map();
+  const sidOf = (url) => (String(url).match(/\/spreadsheets\/([^/]+)\//) || [])[1] || "";
+  const sheetFor = (sid) => {
+    if (!sheets.has(sid)) sheets.set(sid, sheetFromRows(rowsOf()));
+    return sheets.get(sid);
+  };
+  const cellAt = (range) => {
+    const m = /^Pipeline!([A-Z])(\d+)$/.exec(range);
+    return m ? { col: m[1].charCodeAt(0) - 65, row: Number(m[2]) } : null;
+  };
+  const rowOf = (range) => {
+    const m = /^Pipeline!A(\d+):Z\1$/.exec(range);
+    return m ? Number(m[1]) : null;
+  };
+  const rangeOf = (c) => (c.method === "POST"
+    ? (c.body && c.body.data && c.body.data[0] ? c.body.data[0].range : "")
+    : decodeURIComponent(c.url.split("/values/")[1].split("?")[0]));
   function fetch(url, opts = {}) {
+    const method = opts.method || "GET";
+    const call = { url: String(url), method, body: opts.body ? JSON.parse(opts.body) : null, auth: (opts.headers || {}).Authorization || "" };
+    if (method === "GET" && rangeOf(call) === PIPELINE_ALL) {
+      reads.push(call);
+      const values = sheetFor(sidOf(url)).map((r) => r.slice());
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ range: PIPELINE_ALL, values }) });
+    }
     return new Promise((resolve) => {
-      calls.push({ url: String(url), method: opts.method || "GET", body: opts.body ? JSON.parse(opts.body) : null, auth: (opts.headers || {}).Authorization || "", resolve });
+      calls.push({ ...call, resolve });
     });
   }
-  const rangeOf = (c) => decodeURIComponent(c.url.split("/values/")[1].split("?")[0]);
+  /* A write the test lets land: put it in the Sheet and answer as Google does. */
+  function land(c) {
+    const grid = sheetFor(sidOf(c.url));
+    if (c.method === "PUT") {
+      const at = cellAt(rangeOf(c));
+      const value = c.body.values[0][0];
+      if (at && grid[at.row - 1]) grid[at.row - 1][at.col] = value == null ? "" : String(value);
+      return { updatedData: { range: rangeOf(c), values: [[value]] } };
+    }
+    if (c.method === "POST" && c.body && Array.isArray(c.body.data)) {
+      return {
+        responses: c.body.data.map((d) => {
+          const row = rowOf(d.range);
+          const cells = row && grid[row - 1];
+          if (cells) d.values[0].forEach((v, i) => { if (v != null) cells[i] = String(v); });
+          return { updatedData: { range: d.range, values: [cells ? cells.slice() : []] } };
+        }),
+      };
+    }
+    return {};
+  }
   return {
     fetch,
     calls,
-    puts: () => calls.filter((c) => c.method === "PUT").map((c) => ({ range: rangeOf(c), value: c.body.values[0][0] })),
-    ok(n) { calls[n].resolve({ ok: true, status: 200, json: async () => ({}) }); },
+    reads,
+    /* Every write, in the order sent: a one-cell PUT names its cell; a
+       several-cell save (one batchUpdate) names its row, with its values. */
+    puts: () => calls.filter((c) => c.method === "PUT" || c.method === "POST").map((c) => (c.method === "PUT"
+      ? { range: rangeOf(c), value: c.body.values[0][0] }
+      : { range: rangeOf(c), values: c.body.data[0].values[0] })),
+    ok(n) {
+      const reply = land(calls[n]);
+      calls[n].resolve({ ok: true, status: 200, json: async () => reply });
+    },
     fail(n, message = "The service is currently unavailable.") {
       calls[n].resolve({ ok: false, status: 503, json: async () => ({ error: { message } }) });
     },
-    /* The n-th PUT to a range, by its place among PUTs. */
-    putIndex(range) { return calls.findIndex((c) => c.method === "PUT" && rangeOf(c) === range); },
+    /* The n-th write to a range, by its place among the writes. */
+    putIndex(range) { return calls.findIndex((c) => (c.method === "PUT" || c.method === "POST") && rangeOf(c) === range); },
   };
 }
 
@@ -155,7 +234,7 @@ export function mountPage({ rows, inbox = null, auth = false, bridge = false, ad
   vm.runInNewContext(read("sheets-writeback.js"), w, { filename: "sheets-writeback.js" });
   let net = null;
   if (bridge) {
-    net = fakeSheetsNetwork();
+    net = fakeSheetsNetwork(() => box.rows);
     w.fetch = net.fetch;
     w.showToast = (m) => toasts.push(String(m));
     vm.runInNewContext(read("flowing-writes.js"), w, { filename: "flowing-writes.js" });
