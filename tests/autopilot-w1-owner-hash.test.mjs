@@ -431,3 +431,181 @@ describe("the same refresh order with an account id (userinfo itself on its way)
     assert.deepEqual(outboxOwners(h), [], "deleted");
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* A token Google cannot name (userinfo down or 401, the address hash
+   rejected) after it had named the account in this sign-in. The records
+   that token's window wrote wait, unread, for the account named before
+   it: theirs again when Google names the same account for a later token,
+   deleted when it names another. Before this, the next refresh's naming
+   deleted them even for the same account (a network blip on an hourly
+   refresh lost the hour's queued moves). */
+
+const ID_A = "a:104200000000000000001";
+const ID_B = "a:104200000000000000002";
+
+/** Google answers the next userinfo question with 401 once `answer.open()` is called. */
+function expireNextUserinfo(h) {
+  const realFetch = h.ctx.fetch;
+  const answer = gate();
+  let armed = true;
+  h.ctx.fetch = async (url, options) => {
+    if (armed && /userinfo/.test(String(url))) {
+      armed = false;
+      await answer.promise;
+      return { ok: false, status: 401, json: async () => ({}) };
+    }
+    return realFetch(url, options);
+  };
+  return answer;
+}
+
+/** A signed in, Google named A by account id; then an hourly refresh whose userinfo fails, and a move in that hour. */
+async function namedThenBlip(token = "tok-a") {
+  const h = signOutWall();
+  await h.signIn("tok-a");
+  await h.settle();
+  assert.equal(owner(h).current(), ID_A, "A is named");
+  h.net.userinfo = "down";
+  await silentRefresh(h, token);
+  await h.settle();
+  assert.equal(owner(h).remembered(), ID_A, "the refreshed token is unconfirmed");
+  await queueMove(h);
+  assert.match(outboxOwners(h)[0], /^s:/, "the hour's move is kept under the window's own tag");
+  h.net.userinfo = "up";
+  return h;
+}
+
+describe("a token Google cannot name after it had named the account in this sign-in", () => {
+  it("userinfo down on an hourly refresh, a move queued, the next refresh is named A: the move is kept and posted exactly once", async () => {
+    const h = await namedThenBlip();
+    await silentRefresh(h, "tok-a2");
+    await h.settle();
+    assert.equal(owner(h).current(), ID_A);
+    assert.deepEqual(outboxOwners(h), [ID_A], "kept as A's");
+    assert.deepEqual(await pollEverything(h), ["Growth Analyst"], "posted once");
+    assert.deepEqual(await pollEverything(h), ["Growth Analyst"], "and only once");
+    assert.deepEqual(outboxOwners(h), []);
+  });
+
+  it("the same hour, the next refresh is named B: the move is never posted, drawn or adopted for B, and is deleted", async () => {
+    const h = await namedThenBlip();
+    await silentRefresh(h, "tok-b");
+    await h.settle();
+    assert.equal(owner(h).current(), ID_B);
+    assert.deepEqual(await pollEverything(h), [], "not posted for B");
+    assert.equal(h.workflow().statusFor(h.jobs()[indexOf(h, GROWTH)]).queued, false, "not drawn as queued");
+    assert.deepEqual(outboxOwners(h), [], "deleted");
+  });
+
+  it("two blips in a row: the move waits through the second failed naming, and is posted once when A is named", async () => {
+    const h = await namedThenBlip();
+    h.net.userinfo = "down";
+    await silentRefresh(h, "tok-a2");
+    await h.settle();
+    assert.deepEqual(await pollEverything(h), [], "unread while nothing is named");
+    assert.equal(outboxOwners(h).length, 1, "and kept");
+    h.net.userinfo = "up";
+    await silentRefresh(h, "tok-a");
+    await h.settle();
+    assert.equal(owner(h).current(), ID_A);
+    assert.deepEqual(await pollEverything(h), ["Growth Analyst"]);
+    assert.deepEqual(outboxOwners(h), []);
+  });
+
+  for (const [who, token, tag] of [["A", "tok-a2", ID_A], ["B", "tok-b", ID_B]]) {
+    it(`a reload while the next refresh's answer is on its way, the reload named ${who}: the move is ${who === "A" ? "posted once" : "deleted, never posted"}`, async () => {
+      const h = await namedThenBlip();
+      const answer = gate();
+      h.net.holdUserinfo = answer.promise;
+      await silentRefresh(h, token);
+      h.net.holdUserinfo = null;
+      const reloaded = await nextPage(h, token, { reload: true });
+      assert.equal(reloaded.auth.getAccessToken(), token);
+      assert.equal(owner(reloaded).current(), tag);
+      if (who === "A") {
+        assert.equal(transitions(reloaded).length, 1, "posted once for A after the reload");
+      } else {
+        assert.equal(transitions(reloaded).length, 0, "never posted for B");
+      }
+      assert.deepEqual(outboxOwners(reloaded), []);
+    });
+  }
+
+  for (const [who, token, tag] of [["A", "tok-a2", ID_A], ["B", "tok-b", ID_B]]) {
+    it(`userinfo answers 401 for an hourly refresh's token, the refresh after it brings ${who}: the move is ${who === "A" ? "posted once" : "never posted, and deleted"}`, async () => {
+      const h = signOutWall();
+      await h.signIn("tok-a");
+      await h.settle();
+      assert.equal(owner(h).current(), ID_A);
+      const expired = expireNextUserinfo(h);
+      await silentRefresh(h, "tok-a");
+      await queueMove(h);
+      expired.open(); // auth-session refreshes on the 401 and asks again
+      await h.settle();
+      h.gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
+      await h.settle();
+      await h.settle();
+      assert.equal(owner(h).current(), tag);
+      assert.deepEqual(await pollEverything(h), who === "A" ? ["Growth Analyst"] : []);
+      assert.deepEqual(outboxOwners(h), []);
+    });
+  }
+
+  for (const late of ["fails", "names A"]) {
+    it(`the hourly refresh's own answer is late and ${late} after the next refresh was named A: the move is posted once`, async () => {
+      const h = signOutWall();
+      await h.signIn("tok-a");
+      await h.settle();
+      const first = gate();
+      h.net.holdUserinfo = first.promise;
+      await silentRefresh(h, "tok-a");
+      await queueMove(h);
+      h.net.holdUserinfo = null;
+      await silentRefresh(h, "tok-a2");
+      await h.settle();
+      assert.equal(owner(h).current(), ID_A);
+      assert.deepEqual(await pollEverything(h), [], "unread while its own answer is on its way");
+      if (late === "fails") h.net.userinfo = "down";
+      first.open();
+      await h.settle();
+      h.net.userinfo = "up";
+      assert.deepEqual(await pollEverything(h), ["Growth Analyst"], "A's, whichever way its answer lands");
+      assert.deepEqual(outboxOwners(h), []);
+    });
+  }
+
+  it("address only: the hourly refresh's hash rejects, a move waits, the next refresh's hash names A: posted once", async () => {
+    const h = signOutWall();
+    h.net.userinfo = "no-sub";
+    answeringDigest(h);
+    await h.signIn("tok-a");
+    await h.settle();
+    assert.equal(owner(h).current(), A_TAG);
+    h.ctx.crypto.subtle = { digest: async () => { throw new Error("OperationError"); } };
+    await silentRefresh(h, "tok-a");
+    await h.settle();
+    await queueMove(h);
+    answeringDigest(h);
+    await silentRefresh(h, "tok-a2");
+    await h.settle();
+    assert.equal(owner(h).current(), A_TAG);
+    assert.deepEqual(await pollEverything(h), ["Growth Analyst"]);
+    assert.deepEqual(outboxOwners(h), []);
+  });
+
+  it("no account named yet in this sign-in: a 401 for the first token, then A's own refreshed token: the move is deleted (as for B: nothing tells them apart)", async () => {
+    const h = signOutWall();
+    const expired = expireNextUserinfo(h);
+    await h.signIn("tok-a");
+    await queueMove(h);
+    expired.open();
+    await h.settle();
+    h.gis.config.callback({ access_token: "tok-a2", expires_in: 3600, scope: SCOPES });
+    await h.settle();
+    await h.settle();
+    assert.equal(owner(h).current(), ID_A);
+    assert.deepEqual(await pollEverything(h), [], "not provably A's: the first token was never named and no account came before it");
+    assert.deepEqual(outboxOwners(h), []);
+  });
+});

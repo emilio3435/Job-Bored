@@ -144,9 +144,9 @@ function ownerRecords() {
 }
 
 /** A new token from a sign-in, a silent restore or the app: its account is unknown until Google names it. */
-function beginOwnerSession(kept, pending) {
+function beginOwnerSession(kept, pending, aside) {
   try {
-    ownerRecords()?.begin?.(kept, pending);
+    ownerRecords()?.begin?.(kept, pending, aside);
   } catch (_) {
     /* best effort: without the records module nothing owned is kept */
   }
@@ -330,6 +330,8 @@ function persistRuntimeOAuthSession() {
         owner: ownerRecords()?.current?.() || "",
         // After a silent refresh: the account not yet confirmed for this token, whose records a reload keeps unread.
         ownerUnconfirmed: ownerRecords()?.remembered?.() || "",
+        // Earlier tokens Google could not name, whose records wait for the account named before them.
+        ownerAside: ownerRecords()?.asideTags?.() || [],
       }),
     );
     console.info(
@@ -789,7 +791,7 @@ function restoreOAuthSession() {
       runtimeSession.grantedOauthScopes || GOOGLE_SIGNIN_SCOPES,
     );
     // Before anything loads: the records this token's account kept are known to be its own.
-    beginOwnerSession(runtimeSession.owner, runtimeSession.ownerUnconfirmed);
+    beginOwnerSession(runtimeSession.owner, runtimeSession.ownerUnconfirmed, runtimeSession.ownerAside);
     updateAuthUI();
     if (sheetId()) {
       host().loadAllData().then((ok) => {
