@@ -268,7 +268,7 @@ test("assembleReport: ok when every step, check, picture and network list is cle
     assert.equal(report.ok, true, report.failures.join("\n"));
     assert.equal(report.schema, "jobbored-release-check.v1");
     assert.equal(report.mode, "source");
-    assert.equal(report.checks.length, 7);
+    assert.equal(report.checks.length, 8);
     assert.equal(report.screenshots.length, 6);
     assert.deepEqual(report.notChecked, [...NOT_CHECKED]);
   });

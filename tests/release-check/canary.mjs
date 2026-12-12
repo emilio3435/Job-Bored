@@ -21,6 +21,9 @@
  *   server-egress  the API process reaches out once from Node and once from
  *                  a subprocess (finding F6): both attempts must be caught by
  *                  the server fence, and RC-7 must fail on them.
+ *   inbox-unregistered  the fence serves the inbox provider's script empty,
+ *                  so window.JobBoredInbox is never registered: RC-8 must
+ *                  fail even though the prepare run made a real card.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -50,6 +53,10 @@ export const CASES = Object.freeze([
     name: "server-egress",
     expect: [{ check: "RC-7", tag: "[RC-7:server-egress]" }],
     egress: ["socket", "proxy"],
+  },
+  {
+    name: "inbox-unregistered",
+    expect: [{ check: "RC-8", tag: "[RC-8:provider]" }],
   },
 ]);
 
