@@ -149,10 +149,14 @@
   }
 
   /** The session tags of earlier tokens set aside for the account named before them (held, or the
-   *  account now): a reload in this tab keeps them, unread, with its token. */
+   *  account now): a reload in this tab keeps them, unread, with its token. Only a token whose own
+   *  question to Google is closed (prior.ask is "") is kept: while its answer is still on its way it
+   *  may name another account, and a reload ends the page that would have heard it, so its records
+   *  are left behind and deleted at the next naming. That can cost the same account a move queued
+   *  in that window; the other choice posts another account's move (C6, ATK1r). */
   function asideTags() {
     var named = held || account;
-    return priors.filter(function (prior) { return named && prior.anchor === named; })
+    return priors.filter(function (prior) { return named && !prior.ask && prior.anchor === named; })
       .map(function (prior) { return prior.tag; });
   }
 

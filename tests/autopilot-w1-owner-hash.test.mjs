@@ -609,3 +609,42 @@ describe("a token Google cannot name after it had named the account in this sign
     assert.deepEqual(outboxOwners(h), []);
   });
 });
+
+/** Google answers the next userinfo question as `ident` once `answer.open()` is called. */
+function answerNextUserinfoAs(h, ident) {
+  const realFetch = h.ctx.fetch;
+  const answer = gate();
+  let armed = true;
+  h.ctx.fetch = async (url, options) => {
+    if (armed && /userinfo/.test(String(url))) {
+      armed = false;
+      await answer.promise;
+      return { ok: true, status: 200, json: async () => ident };
+    }
+    return realFetch(url, options);
+  };
+  return answer;
+}
+
+describe("a reload while an earlier token's own answer is still on its way (C6, ATK1r)", () => {
+  it("A named, a refresh whose answer is held and would name B, a move, the next refresh named A, then a reload: the move is not adopted or posted for A", async () => {
+    const h = signOutWall();
+    await h.signIn("tok-a");
+    await h.settle();
+    assert.equal(owner(h).current(), ID_A, "A is named");
+    answerNextUserinfoAs(h, { sub: "104200000000000000002", email: "other-b@example.com" });
+    await silentRefresh(h, "tok-a");
+    await queueMove(h);
+    await silentRefresh(h, "tok-a2");
+    await h.settle();
+    assert.equal(owner(h).current(), ID_A, "the second refresh is named A");
+    assert.equal(owner(h).asideTags().length, 0, "a token still waiting for its own answer is not kept for a reload");
+    const reloaded = signOutWall({ from: h, reload: true });
+    reloaded.net.helper = "up";
+    await reloaded.settle();
+    await reloaded.tickPoll();
+    await reloaded.tickPoll();
+    assert.equal(transitions(reloaded).length, 0, "the reload posts nothing of the token Google had not named");
+    assert.equal(outboxOwners(reloaded).includes(ID_A), false, "and adopts nothing of it for A");
+  });
+});
