@@ -6,7 +6,7 @@ It is **not a required check**. It is not in `ci.yml`'s list or the `main` rules
 
 ## 1. Secrets (add them yourself)
 
-In this repo: **Settings → Secrets and variables → Actions → New repository secret**. No agent handles these.
+In this repo: **Settings → Environments → New environment**, name it `desktop-release`, set **Deployment branches and tags** to *Selected branches* with the single rule `main`, then add the secrets below as **environment secrets** there (not repository secrets). If any of them already exist as repository secrets, delete those copies: a repository secret is readable by any workflow job, and the environment is what keeps pull-request jobs away from them. No agent handles these.
 
 | Secret | Value |
 |---|---|
@@ -18,7 +18,7 @@ In this repo: **Settings → Secrets and variables → Actions → New repositor
 | `APPLE_TEAM_ID` | your 10-character Team ID (developer.apple.com → Membership) |
 | `DESKTOP_RELEASES_TOKEN` | a **fine-grained PAT**, resource owner `emilio3435`, repository access *only* `jobbored-desktop`, permission **Contents: Read and write**. Nothing else. |
 
-Signing turns on only when `MAC_CSC_LINK` is non-empty **and** the run is a manual dispatch. The workflow never prints these: the `.p12` and `.p8` are written under `$RUNNER_TEMP` with mode 600 and removed in an `always()` step, with the temporary keychain.
+Signing turns on only when `MAC_CSC_LINK` is non-empty **and** the run is a manual dispatch **from `main`**; only that run attaches the `desktop-release` environment, and a dispatch from any other branch builds unsigned. The workflow never prints these: the `.p12` and `.p8` are written under `$RUNNER_TEMP` with mode 600 and removed, with the temporary keychain, right after notarization and before the release check launches the app and a browser (and again in an `always()` step at the end).
 
 ## 2. Create the feed repo (once)
 
