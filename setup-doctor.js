@@ -752,6 +752,17 @@
               : "fix-setup failed"),
         };
       }
+      // The local side is fixed, but the server only redeploys the Cloudflare
+      // relay after a confirmation that names it. Until then the relay still
+      // points at the old address, so this issue is not fixed.
+      if (body.relayUpdateNeeded) {
+        return {
+          ok: false,
+          error:
+            "Your Cloudflare relay still points at the old address. Open Discovery setup and press Fix setup to approve the relay update.",
+          needsUserClick: true,
+        };
+      }
       return { ok: true, body };
     },
   });

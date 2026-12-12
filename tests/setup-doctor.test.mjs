@@ -274,6 +274,29 @@ describe("SetupDoctor.autoHeal", () => {
     assert.equal(out.stoppedForUser.id, "ngrok_rotated");
   });
 
+  it("a pending relay update is not reported as fixed", async () => {
+    const { api } = loadDoctor({
+      fetch: async () => ({
+        ok: true,
+        status: 200,
+        async json() {
+          return { ok: true, relayUpdateNeeded: true, errorCode: "relay_update_needs_confirmation" };
+        },
+      }),
+    });
+    const out = await api.autoHeal({
+      ctx: {
+        diagnosis: {
+          tunnel: { stale: true, status: "stale_url" },
+          relay: { targetMismatch: true },
+        },
+      },
+    });
+    assert.equal(out.fixed.length, 0);
+    assert.ok(out.stoppedForUser);
+    assert.equal(out.stoppedForUser.id, "ngrok_rotated");
+  });
+
   it("does not auto-fix ngrok rotation when not on localhost", async () => {
     let fetchCalled = false;
     const { api } = loadDoctor({
