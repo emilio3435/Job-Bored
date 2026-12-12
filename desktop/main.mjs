@@ -127,16 +127,18 @@ if (!smoke) {
     });
     /* macOS reopens a running app (Finder, Launchpad, Spotlight, the DMG, a
        Dock click) with 'activate', not a second instance. */
-    app.on("activate", () => showWindow());
+    app.on("activate", () => showWindow("activate"));
   }
 }
 
 /**
  * The owner asked for JobBored: show and focus the window, recreate it if
  * it was destroyed, or have startup show it.
+ * @param {"activate" | "request"} [source]
  */
-function showWindow() {
-  const decision = showDecision({ startupSettled, hasWindow: Boolean(mainWindow && !mainWindow.isDestroyed()) });
+function showWindow(source = "request") {
+  const decision = showDecision({ startupSettled, hasWindow: Boolean(mainWindow && !mainWindow.isDestroyed()), source });
+  if (decision === "ignore") return;
   if (decision === "queue") {
     showRequested = true;
     return;

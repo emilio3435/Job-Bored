@@ -39,6 +39,12 @@ test("activate and second launch show the window, recreate it, or wait for start
   assert.equal(showDecision({ startupSettled: false, hasWindow: false }), "queue");
 });
 
+test("the launch's own activate does not break a quiet login start; a Dock click on the hidden window shows it", () => {
+  assert.equal(showDecision({ startupSettled: false, hasWindow: false, source: "activate" }), "ignore");
+  assert.equal(showDecision({ startupSettled: false, hasWindow: true, source: "activate" }), "show");
+  assert.equal(showDecision({ startupSettled: true, hasWindow: false, source: "activate" }), "create");
+});
+
 test("closing the last window never quits", () => {
   assert.equal(windowAllClosedDecision(), "stay");
 });

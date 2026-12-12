@@ -35,14 +35,17 @@ export function closeDecision({ quitting }) {
  * The owner asked for JobBored: a Dock click (`activate`), a second launch,
  * the tray's Show item or a jobbored:// link.
  *   "queue"  startup has not created the window yet; startup shows it.
+ *   "ignore" an `activate` before the window exists: macOS also sends one
+ *            for the launch itself, and a login-item start must stay quiet.
  *   "create" the window was destroyed; make a new one and show it.
  *   "show"   show and focus the window that exists.
- * @param {{ startupSettled: boolean, hasWindow: boolean }} input
- * @returns {"queue" | "create" | "show"}
+ * @param {{ startupSettled: boolean, hasWindow: boolean, source?: "activate" | "request" }} input
+ * @returns {"queue" | "ignore" | "create" | "show"}
  */
-export function showDecision({ startupSettled, hasWindow }) {
+export function showDecision({ startupSettled, hasWindow, source = "request" }) {
   if (hasWindow) return "show";
-  return startupSettled ? "create" : "queue";
+  if (startupSettled) return "create";
+  return source === "activate" ? "ignore" : "queue";
 }
 
 /**
