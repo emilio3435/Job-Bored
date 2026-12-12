@@ -96,6 +96,14 @@ export function freshUncertainRows(written, uncertain) {
 
 /** What the run log says when the search's new rows could not be handed to this night's prepare run. */
 export const PREPARED_LATER = "The new roles will be prepared the next night, or after you open JobBored.";
+/**
+ * What the run log says when Google refused the search's sign-in (NIGHTLY-SEARCH-CONTRACT r6: the worker's
+ * `errorCode: "google_signin_expired"`). The same sentence the timer already wrote for an expired sign-in before
+ * r6, as the timer's own words: the worker's message text is not copied.
+ */
+export const SIGN_IN_EXPIRED = "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.";
+/** The worker's stable code for a sign-in Google refused (r6). Any other code is ignored. */
+const GOOGLE_SIGNIN_EXPIRED_CODE = "google_signin_expired";
 /** A worker built before the nightly route (WAVE5 B6): it answers POST /runs with 404 or 405. */
 export const NO_NIGHTLY_ROUTE = "Nightly search did not run: this build's search helper cannot run a nightly search yet. JobBored prepared the roles already in your Sheet.";
 
@@ -566,7 +574,7 @@ export function createAutopilotTimer({
         const rows = Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
         /* r5: rows whose save was not confirmed but that a re-read found in the Sheet; not counted in `written`. */
         const uncertain = freshUncertainRows(rows, run.uncertainRows);
-        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length);
+        const line = searchSentence(run, failedAtStart && !rows.length && !uncertain.length, googleAccessToken);
         if (rows.length || uncertain.length) return { line, rows, uncertain, state: run.state };
         /* An older worker lists no rows: whatever it added waits for the next night or the page's next send. */
         return Number.isInteger(run.written) && run.written > 0 ? `${line} ${PREPARED_LATER}` : line;
@@ -578,9 +586,18 @@ export function createAutopilotTimer({
     }
   }
 
-  /** @param {any} run @param {boolean} failedAtStart */
-  function searchSentence(run, failedAtStart) {
-    const message = typeof run.message === "string" ? run.message.trim() : "";
+  /**
+   * The run log's sentence for a search that ended. A failed run Google refused (r6 `errorCode`) gets the
+   * timer's own sign-in sentence and nothing of the worker's text; a failed run without that code (an older
+   * worker, or another failure) reads as it did before r6, except that a message carrying the Google access
+   * token sent tonight or this app's key is never repeated.
+   * @param {any} run @param {boolean} failedAtStart @param {string} googleAccessToken
+   */
+  function searchSentence(run, failedAtStart, googleAccessToken) {
+    if (run.state === "failed" && run.errorCode === GOOGLE_SIGNIN_EXPIRED_CODE) return SIGN_IN_EXPIRED;
+    const raw = typeof run.message === "string" ? run.message.trim() : "";
+    const secret = (googleAccessToken && raw.includes(googleAccessToken)) || (token && raw.includes(token));
+    const message = secret ? "" : raw;
     if (run.state === "failed") {
       if (failedAtStart) {
         return `Nightly search could not start${message ? `: ${message.replace(/\.$/, "")}` : ""}. Fix your search settings, then use Find jobs to search now; tonight will not search again.`;

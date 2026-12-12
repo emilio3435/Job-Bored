@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
-  appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
+  SIGN_IN_EXPIRED, appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
 } from "../autopilot-timer.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1371,4 +1371,161 @@ test("r5: more than 200 rows across both lists go over in a second request, neve
   assert.deepEqual(w.state.appended.map((b) => b.rows.length), [200, 30]);
   assert.match(searchSaid(w), /80 more roles were found already in your Sheet after a save JobBored could not confirm\.$/);
   w.timer.stop();
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (a): Google refused the sign-in, said by a stable code -------------------------
+// The worker adds `errorCode: "google_signin_expired"` next to its sign-in message. The timer keys its own
+// sign-in sentence on that code and never repeats the worker's text; a failed run without the code (an older
+// worker) reads as it did before r6.
+
+const SIGNIN_CODE = "google_signin_expired";
+/** Text the timer must never repeat: a marker and a token-shaped string inside the worker's message. */
+const MARKER = "WORKER-FREE-TEXT-7f3c9a";
+const FAKE_LEAKED = "ya29.fake-leaked-provider-token-0000";
+const NOISY_MESSAGE = `${MARKER}: Sheets said 401 for Bearer ${FAKE_LEAKED}`;
+
+/** Everything the timer wrote: its log lines, every request body it sent to the API, and what it announced. */
+function everythingWritten(/** @type {ReturnType<typeof world>} */ w) {
+  const toApi = w.state.requests.filter((r) => Number(new URL(r.url).port) !== WORKER_PORT).map((r) => r.init.body ?? "");
+  return [...w.logs, ...toApi, JSON.stringify(w.finished), JSON.stringify([...w.state.runs.values()])].join("\n");
+}
+
+test("r6: a failed search with the sign-in code says the timer's own sign-in sentence; the prepare run starts", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: EXPIRED, errorCode: SIGNIN_CODE };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(SIGN_IN_EXPIRED, "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  w.timer.stop();
+});
+
+test("r6: with the sign-in code the sentence is the same whatever the worker's message says, or with none", async () => {
+  for (const message of [undefined, "", "Something else entirely.", NOISY_MESSAGE]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 1, written: 0, errorCode: SIGNIN_CODE, ...(message === undefined ? {} : { message }) };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.", String(message));
+    w.timer.stop();
+  }
+});
+
+test("r6: a failed search with the sign-in code that wrote rows hands them over and says to sign in again", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 2, message: EXPIRED, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight.");
+  w.timer.stop();
+});
+
+test("r6: a night that could not start because Google refused the sign-in says to sign in again, not to fix the settings", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.failAtStart = true;
+  const realRuns = w.state.search.runs;
+  const set = realRuns.set.bind(realRuns);
+  realRuns.set = (key, run) => set(key, Object.assign(run, { message: EXPIRED, errorCode: SIGNIN_CODE }));
+  w.timer.start();
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again.");
+  w.timer.stop();
+});
+
+test("r6: a failed search without the code (an older worker) reads exactly as before r6", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "failed", found: 4, written: 0, message: "The search stopped early." };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.");
+  const bare = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  bare.state.search.final = { state: "failed", found: 4, written: 0, message: "" };
+  bare.timer.start();
+  await settle();
+  await bare.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(bare), "Nightly search did not finish.");
+  w.timer.stop();
+  bare.timer.stop();
+});
+
+test("r6: an unknown code, a code in the wrong case or a code that is not text is ignored", async () => {
+  for (const errorCode of ["google_quota_exceeded", "GOOGLE_SIGNIN_EXPIRED", true, 401, { code: SIGNIN_CODE }]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 4, written: 0, message: "The search stopped early.", errorCode };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish: The search stopped early.", JSON.stringify(errorCode));
+    w.timer.stop();
+  }
+});
+
+test("r6: a done search carrying the sign-in code still reads as done (the code only names why a run failed)", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS };
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: the worker's message text and a token in it reach no log line, no request to the API and no stored record", async () => {
+  const answers = [
+    { state: "failed", found: 4, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS },
+    { state: "failed", found: 4, written: 0, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE, writeUnconfirmed: true, unconfirmedRowCount: 3 },
+    { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW] },
+    { state: "done", found: 3, written: 0, message: NOISY_MESSAGE, writeUnconfirmed: true, unconfirmedRowCount: 200 },
+    { state: "done", found: 3, written: 2, message: NOISY_MESSAGE, errorCode: SIGNIN_CODE },
+  ];
+  for (const final of answers) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = final;
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    // The prepare run ends too, so the announcement is part of what is checked.
+    Object.assign(w.state.runs.get("night-2026-12-14"), { state: "done", ready: 1, message: "1 ready." });
+    await w.advance(RUN_POLL_MS);
+    await settle();
+    assert.equal(w.finished.length, 1, "the prepare run was announced");
+    const written = everythingWritten(w);
+    assert.ok(written.length > 0);
+    assert.ok(!written.includes(MARKER), `the worker's text was repeated: ${JSON.stringify(final)}\n${written}`);
+    assert.ok(!written.includes(FAKE_LEAKED), `a token was repeated: ${JSON.stringify(final)}`);
+    assert.ok(!written.includes(GOOGLE), "the Google access token sent tonight is not repeated");
+    assert.ok(!written.includes(TOKEN), "the app's key is not repeated");
+    w.timer.stop();
+  }
+});
+
+test("r6: a failed run without the code never repeats a message carrying tonight's Google token or the app's key", async () => {
+  for (const message of [`Sheets refused ${GOOGLE}.`, `Bad key ${TOKEN}.`]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 4, written: 0, message };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish.");
+    const written = everythingWritten(w);
+    assert.ok(!written.includes(GOOGLE) && !written.includes(TOKEN));
+    w.timer.stop();
+  }
 });
