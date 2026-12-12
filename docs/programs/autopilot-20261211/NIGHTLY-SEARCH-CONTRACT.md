@@ -123,3 +123,13 @@ Reason: the app's prepare run only knows the rows the page last sent, so the sam
 - The caller posts those rows to its own API (`POST /api/workflow/autopilot/candidates/append`) before starting the prepare run.
 - No Google token, no Sheet id beyond what the run already carries, and no other personal data in the response.
 - Worker test owed: a run that appended N rows returns exactly those N in `writtenRows`; a failed run returns none.
+
+### r4 as built (worker `eed39254`) and one extension (r4.1)
+
+- Built: only a finished nightly run (`state: "done"`) carries `writtenRows`: what Google accepted for the append, in append order,
+  capped at 200; `fitScore` a number or null; `summary` without the writer's leading apostrophe. Manual runs carry none; runs recorded
+  before this commit report `[]`.
+- **r4.1 (asked of the worker 2026-12-12):** a nightly run that ends `failed` after some rows were accepted also carries those rows in
+  `writtenRows`. They are in the Sheet, so the prepare run should see them the same night.
+- **Caller follow-up (this program, after wave 5):** the timer posts `writtenRows` to `candidates/append` whenever the field is non-empty,
+  on `done` and on `failed`, and the run log says which.
