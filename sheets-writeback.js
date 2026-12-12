@@ -286,8 +286,6 @@ const JOB_FIELD_BY_COLUMN = {
   N: "appliedDate", O: "_rawNotes", P: "followUpDate", R: "lastHeardFrom", S: "responseFlag",
   V: "favorite", W: "dismissedAt", Y: "_editLock",
 };
-/* The cells a person's work lives in (status, dates, notes, contact). */
-const TRACKED_COLUMNS = ["M", "N", "O", "P", "R", "S", "W"];
 const WRITE_INCIDENT_KEY = "jobBored:writeIncident:v1";
 const WRITE_INCIDENT_LIMIT = 20;
 
