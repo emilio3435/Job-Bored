@@ -85,7 +85,7 @@ export const WORKER_ENTRY = "integrations/browser-use-discovery/src/server.ts";
 export const BOOTSTRAP_STATE_FILENAME = "discovery-local-bootstrap.json";
 const SYSTEM_PATH_DIRS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const DESKTOP_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/;
-/* "<version>+<buildId>" or "<version>+src:<absolute appRoot>": printable,
+/* "<version>+<buildId>" or "<version>+src:<hash of appRoot>": printable,
    no control characters, bounded. It is an env value, never a shell word. */
 const DESKTOP_BUILD_PATTERN = /^[0-9A-Za-z][\x20-\x7e]{0,1023}$/;
 /* server/autopilot-api.mjs reads at most 400 characters of it. */

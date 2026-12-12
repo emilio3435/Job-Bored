@@ -16,8 +16,9 @@
  * Electron-free and side-effect free apart from one file read.
  */
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export const BUILD_ID_FILE = "build-id.json";
 const BUILD_ID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
@@ -41,8 +42,10 @@ export function isHealthyBody(service, status, body) {
 
 /**
  * This build's fingerprint: "<app version>+<buildId>" from the staged
- * bundle's build-id.json, or "<app version>+src:<appRoot>" for an unstaged
- * run, so two checkouts never share one.
+ * bundle's build-id.json, or "<app version>+src:<hash>" for an unstaged
+ * run, where the hash is of the checkout's resolved path, so two checkouts
+ * never share one. A hash, not the path itself: a folder name with accents
+ * or other non-ASCII letters must not stop the app (Sol S5).
  * @param {string} appRoot
  * @param {string | undefined} version
  * @param {{ readFile?: (path: string) => string }} [io]
@@ -56,7 +59,9 @@ export function readBuildFingerprint(appRoot, version, { readFile = (p) => readF
   } catch {
     // No staged bundle (or an unreadable one): fall through to the source form.
   }
-  return buildId ? `${v}+${buildId}` : `${v}+src:${appRoot}`;
+  if (buildId) return `${v}+${buildId}`;
+  const folder = createHash("sha256").update(resolve(String(appRoot)).normalize("NFC"), "utf8").digest("hex").slice(0, 16);
+  return `${v}+src:${folder}`;
 }
 
 /**
