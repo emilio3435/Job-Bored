@@ -67,6 +67,9 @@ function loadStatus(state, { signedIn = true, isActive = false } = {}) {
   });
   const status = window.JobBoredDiscovery.status;
   window.JobBoredDiscovery.runTracker = {
+    // Run privacy: this test is about copy, so the viewer owns the run
+    // (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
     discoveryRunTracker: {
       getState: () => state,
       isActive: () => isActive,
