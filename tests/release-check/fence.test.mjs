@@ -12,7 +12,7 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { sheetsAnswer } from "./fence.mjs";
+import { LIVE_PORTS, loopbackRule, sheetsAnswer } from "./fence.mjs";
 import { SAMPLE_COMPANIES, DOSSIER_COMPANY, sampleRows, PIPELINE_HEADERS, localIso } from "./fixtures.mjs";
 import { connectTarget, isLoopbackHost } from "./server-fence.mjs";
 import { startEgressProxy, proxyEnv } from "./egress-proxy.mjs";
@@ -25,6 +25,19 @@ test("fixtures: five fictional rows, and the dossier row is a phone screen tomor
   assert.equal(row[PIPELINE_HEADERS.indexOf("Status")], "Phone Screen");
   assert.equal(row[PIPELINE_HEADERS.indexOf("Follow-up Date")], localIso(1));
   for (const r of sampleRows()) assert.equal(r.length, PIPELINE_HEADERS.length);
+});
+
+test("loopback rule (C-11): 3847 and 8080 are live-port failures, never re-pointed; only 8644 moves to the check worker", () => {
+  const ports = { dashboard: 18580, api: 18581, worker: 18582 };
+  assert.equal(LIVE_PORTS.api, 3847);
+  assert.equal(loopbackRule(3847, ports), "live-port");
+  assert.equal(loopbackRule(8080, ports), "live-port");
+  assert.equal(loopbackRule(8644, ports), "repoint-worker");
+  assert.equal(loopbackRule(18581, ports), "continue");
+  assert.equal(loopbackRule(18582, ports), "continue");
+  assert.equal(loopbackRule(5432, ports), "outside");
+  const text = readFileSync(join(import.meta.dirname, "fence.mjs"), "utf8");
+  assert.doesNotMatch(text, /ports\.api\]|\[LIVE_PORTS\.api\]/, "no table maps 3847 to the check API");
 });
 
 test("sheets stub: reads get the sample rows, the tab list or empty values", () => {

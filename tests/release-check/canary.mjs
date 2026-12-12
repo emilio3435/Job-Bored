@@ -3,6 +3,7 @@
  * Proves the release check can fail (W4 3.5, finding F7). Runs the source
  * check once per deliberate break and passes only when:
  *   - the stack started (a startup failure proves nothing about the checks),
+ *     except for a break whose expected failure IS the startup step,
  *   - every named check ran and failed (a skip or "not run" is a canary
  *     failure, not a pass), with the reason tag the break must cause,
  *   - the report as a whole is not ok.
@@ -12,8 +13,11 @@
  * Breaks, source mode only (the driver refuses them with --app):
  *   switch-off     the fence turns the dossier's page switch off at the end
  *                  of the real /config.js: RC-1 and RC-5 must fail.
- *   api-unmounted  the API's workflow variable set to 0: the driver's
- *                  workflow health step and RC-6 must fail.
+ *   api-unmounted  the API's resolved spec turns the workflow variable off through
+ *                  a source-mode wrapper around runtime-env (conflict C-9):
+ *                  the app's supervisor must refuse that API, so the stack
+ *                  step fails with "the API did not start: dossier service
+ *                  missing".
  *   server-egress  the API process reaches out once from Node and once from
  *                  a subprocess (finding F6): both attempts must be caught by
  *                  the server fence, and RC-7 must fail on them.
@@ -40,10 +44,7 @@ export const CASES = Object.freeze([
   },
   {
     name: "api-unmounted",
-    expect: [
-      { check: "workflowHealth", tag: "/api/workflow/health answered 404" },
-      { check: "RC-6", tag: "[RC-6:roles]" },
-    ],
+    expect: [{ check: "stack", tag: "the API did not start: dossier service missing" }],
   },
   {
     name: "server-egress",
@@ -62,7 +63,8 @@ export function judgeCase(kase, report) {
   const problems = [];
   if (!report) return ["no report.json was written"];
   if (report.break !== kase.name) problems.push(`report is for break ${report.break || "none"}, not ${kase.name}`);
-  if (!report.steps?.stack?.ok) problems.push(`the stack did not start (${report.steps?.stack?.detail || "no detail"}), so no check was exercised`);
+  const startupIsTheCheck = kase.expect.some((e) => e.check === "stack");
+  if (!startupIsTheCheck && !report.steps?.stack?.ok) problems.push(`the stack did not start (${report.steps?.stack?.detail || "no detail"}), so no check was exercised`);
   if (report.ok !== false) problems.push("the report says ok: the break went unnoticed");
   for (const { check, tag } of kase.expect) {
     const rc = report.checks?.find((c) => c.id === check);

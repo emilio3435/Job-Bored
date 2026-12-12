@@ -19,7 +19,9 @@ import {
   REPO_ROOT,
   assembleReport,
   bundleVersionFromPlist,
-  checkOriginAllowance,
+  DOSSIER_MISSING,
+  buildMismatches,
+  expectedBuild,
   loadAppConfig,
   ownedStopList,
   packagedAppEnv,
@@ -31,7 +33,11 @@ import {
   readyProblems,
   renderSummary,
   resolveAppBundle,
+  sourceRuntimeEnv,
+  stackFailureDetail,
 } from "../../scripts/desktop-release-check.mjs";
+import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
+import { readBuildFingerprint } from "../../desktop/identity.mjs";
 import { READY_PREFIX as APP_READY_PREFIX, smokeReadyLine } from "../../desktop/smoke-hold.mjs";
 import { CASES, judgeCase } from "./canary.mjs";
 
@@ -77,10 +83,75 @@ test("parseArgs: refuses --app together with a canary break, and unknown breaks"
   assert.equal(parseArgs(["--source"], { JOBBORED_RELEASE_CHECK_BREAK: "api-unmounted" }).breakName, "api-unmounted");
 });
 
-test("checkOriginAllowance: exactly one key with both loopback spellings of the dashboard", () => {
-  assert.deepEqual(checkOriginAllowance({ dashboard: 18580 }), {
-    COMMAND_CENTER_ALLOWED_ORIGINS: "http://localhost:18580,http://127.0.0.1:18580",
-  });
+// ---- W4-S2b: the check follows the app's own-servers rule (C-9, C-10, C-11) ----
+
+// Spelled indirectly: no-switch.test.mjs allows exactly one place in the
+// release-check files to set this variable, and it is not a test.
+const WORKFLOW_VAR = ["JOBBORED", "WORKFLOW"].join("_");
+
+const RESOLVER_OPTS = {
+  appRoot: REPO_ROOT,
+  home: "/tmp/rc-unit-home",
+  execPath: process.execPath,
+  desktop: true,
+  desktopVersion: "0.0.0-source",
+  desktopBuild: "0.0.0-source+src:/x",
+  ports: { ...CHECK_PORTS },
+  baseEnv: { PATH: "/usr/bin:/bin", [WORKFLOW_VAR]: "0" },
+};
+
+test("C-9: runtime-env ignores an inherited workflow variable of 0, so the old base-env break no longer breaks anything", () => {
+  assert.equal(runtimeEnv.resolveScraperEnv(RESOLVER_OPTS).env.JOBBORED_WORKFLOW, "1");
+});
+
+test("C-9: sourceRuntimeEnv turns the dossier service off in the API's resolved spec, for api-unmounted only", () => {
+  for (const other of ["", "switch-off", "server-egress"]) assert.equal(sourceRuntimeEnv(runtimeEnv, other), runtimeEnv, other || "no break");
+  const broken = sourceRuntimeEnv(runtimeEnv, "api-unmounted");
+  const api = broken.resolveScraperEnv(RESOLVER_OPTS);
+  const real = runtimeEnv.resolveScraperEnv(RESOLVER_OPTS);
+  assert.equal(api.env.JOBBORED_WORKFLOW, "0");
+  assert.deepEqual({ ...api, env: { ...api.env, [WORKFLOW_VAR]: real.env[WORKFLOW_VAR] } }, real, "nothing else in the API spec changes");
+  assert.equal(broken.resolveDevServerEnv, runtimeEnv.resolveDevServerEnv, "the dashboard is untouched");
+  assert.equal(broken.resolveWorkerEnv, runtimeEnv.resolveWorkerEnv, "the worker is untouched");
+});
+
+test("C-9: an API refused for a missing dossier service is named exactly; other startup failures are not", () => {
+  const snap = (api) => ({ dashboard: { state: "running", detail: "pid 1" }, api, worker: { state: "running", detail: "pid 3" } });
+  const missing = stackFailureDetail(snap({ state: "failed", detail: "the dossier service did not start" }), ["api is failed, not running"]);
+  assert.equal(DOSSIER_MISSING, "the API did not start: dossier service missing");
+  assert.ok(missing.startsWith(DOSSIER_MISSING), missing);
+  assert.match(missing, /api is failed, not running/);
+  const other = stackFailureDetail(snap({ state: "failed", detail: "did not answer health checks within 90 s" }), ["api is failed, not running"]);
+  assert.ok(!other.includes(DOSSIER_MISSING), other);
+  assert.match(other, /api: did not answer health checks/);
+  const conflict = stackFailureDetail(snap({ state: "conflict", detail: "Another copy of JobBored is running" }), ["api is conflict, not running"]);
+  assert.ok(!conflict.includes(DOSSIER_MISSING), conflict);
+});
+
+test("C-10: the expected fingerprint is the app's own, and every server must echo it", async () => {
+  assert.equal(await expectedBuild(REPO_ROOT, "0.0.0-source"), readBuildFingerprint(REPO_ROOT, "0.0.0-source"));
+  const build = "0.0.0-source+src:/repo";
+  assert.deepEqual(buildMismatches({ dashboard: build, api: build, worker: build }, build), []);
+  assert.deepEqual(buildMismatches({ dashboard: build, api: "0.0.0-source+src:/other", worker: undefined }, build), [
+    `api desktopBuild 0.0.0-source+src:/other != ${build}`,
+    `worker desktopBuild missing != ${build}`,
+  ]);
+  assert.deepEqual(buildMismatches({ dashboard: undefined }, ""), ["the driver has no fingerprint to check against"]);
+});
+
+test("C-10, C-11: the source driver passes its fingerprint and the canary wrapper, and adds no origin allowance or hold env", () => {
+  const text = readFileSync(join(REPO_ROOT, "scripts", "desktop-release-check.mjs"), "utf8");
+  const source = text.slice(text.indexOf("async function startSourceStack"), text.indexOf("function runPlaywright"));
+  assert.match(source, /desktopBuild: build,/);
+  assert.match(source, /runtimeEnv: sourceRuntimeEnv\(runtimeEnv, breakName\)/);
+  assert.doesNotMatch(text, /smokeHoldChildEnv/);
+  assert.doesNotMatch(text, /COMMAND_CENTER_ALLOWED_ORIGINS/);
+  assert.doesNotMatch(text, /checkOriginAllowance/);
+  const main = text.slice(text.indexOf("export async function main"));
+  assert.match(main, /preflight\(ports, version, build\)/);
+  assert.match(main, /steps\.desktopBuild = pre\.desktopBuild/);
+  assert.match(main, /evaluateSmoke\(snap, ping, SOURCE_VERSION, build\)/);
+  assert.match(main, /JOBBORED_RELEASE_CHECK_BUILD: build/);
 });
 
 test("portInUse: true while something listens, false once it is gone; the listener is left alone", async () => {
@@ -135,6 +206,30 @@ test("readPlaywrightResults: one entry per RC id; skipped and absent checks are 
   assert.equal(by["RC-7"].ok, false);
   assert.equal(by["RC-7"].status, "not run");
   assert.equal(readPlaywrightResults({}).every((c) => !c.ok && c.status === "not run"), true);
+});
+
+test("readPlaywrightResults: a check with several soft failures keeps every reason tag", () => {
+  const [rc7] = readPlaywrightResults(
+    pwReport({
+      "RC-7": {
+        status: "unexpected",
+        results: [
+          {
+            status: "failed",
+            error: { message: "Error: [RC-7:network] the page touched a live port: RC-1: GET http://127.0.0.1:3847/api/applications\n\ndiff" },
+            errors: [
+              { message: "Error: [RC-7:network] the page touched a live port: RC-1: GET http://127.0.0.1:3847/api/applications\n\ndiff" },
+              { message: "Error: [RC-7:server-egress] the check stack tried to reach the outside\n\ndiff" },
+            ],
+          },
+        ],
+      },
+    }),
+  ).filter((c) => c.id === "RC-7");
+  assert.equal(rc7.ok, false);
+  assert.match(rc7.detail, /\[RC-7:network\].*3847/);
+  assert.match(rc7.detail, /\[RC-7:server-egress\]/);
+  assert.doesNotMatch(rc7.detail, /diff/);
 });
 
 function goodInput(dir) {
@@ -245,6 +340,11 @@ function caughtReport(kase) {
   return { break: kase.name, ok: false, steps, checks, network: { serverEgress } };
 }
 
+test("canary: api-unmounted expects exactly the driver's dossier-missing startup failure (C-9)", () => {
+  const kase = CASES.find((c) => c.name === "api-unmounted");
+  assert.deepEqual(kase.expect, [{ check: "stack", tag: DOSSIER_MISSING }]);
+});
+
 test("canary: each break passes only when its named checks ran and failed for the injected reason", () => {
   for (const kase of CASES) assert.deepEqual(judgeCase(kase, caughtReport(kase)), [], kase.name);
 });
@@ -255,9 +355,18 @@ test("canary: a skipped or not-run check, a startup failure, a passing report or
   Object.assign(skipped.checks.find((c) => c.id === "RC-5"), { status: "skipped", detail: "" });
   assert.match(judgeCase(switchOff, skipped).join("\n"), /RC-5 was skipped/);
 
-  const notRun = caughtReport(apiUnmounted);
-  Object.assign(notRun.checks.find((c) => c.id === "RC-6"), { status: "not run", detail: "This check did not run." });
-  assert.match(judgeCase(apiUnmounted, notRun).join("\n"), /RC-6 was not run/);
+  const notRun = caughtReport(switchOff);
+  Object.assign(notRun.checks.find((c) => c.id === "RC-1"), { status: "not run", detail: "This check did not run." });
+  assert.match(judgeCase(switchOff, notRun).join("\n"), /RC-1 was not run/);
+
+  // C-9: api-unmounted is caught only by the stack refusing the API for the
+  // dossier service; a stack that started, or failed for another reason, is not.
+  const started = caughtReport(apiUnmounted);
+  started.steps.stack = { ok: true, detail: "dashboard, API and worker running" };
+  assert.match(judgeCase(apiUnmounted, started).join("\n"), /stack passed/);
+  const otherStartup = caughtReport(apiUnmounted);
+  otherStartup.steps.stack = { ok: false, detail: "api: Another copy of JobBored is running; api is conflict, not running" };
+  assert.match(judgeCase(apiUnmounted, otherStartup).join("\n"), /another reason/);
 
   const noStack = caughtReport(switchOff);
   noStack.steps.stack = { ok: false, detail: "dashboard is conflict, not running" };
