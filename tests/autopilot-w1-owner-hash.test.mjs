@@ -233,3 +233,178 @@ describe("address-only owner tag: a move queued around the asynchronous SHA-256"
     });
   }
 });
+
+/* ------------------------------------------------------------------ */
+/* A silent refresh before Google named the account. The refreshed token
+   may be another account's (the owner switched Google accounts in the
+   browser). Before the fix the session kept its tag across the refresh,
+   so the earlier token's move was posted in the refreshed token's window
+   and adopted by whichever account Google named for it. */
+
+const SCOPES = [
+  "https://www.googleapis.com/auth/spreadsheets",
+  "https://www.googleapis.com/auth/userinfo.email",
+  "https://www.googleapis.com/auth/userinfo.profile",
+].join(" ");
+
+/** Google's silent refresh answers with `token`. */
+async function silentRefresh(h, token) {
+  const refreshed = h.auth.refreshAccessTokenSilently();
+  h.gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
+  await h.settle();
+  assert.equal(await refreshed, true, "the refresh took the token");
+  assert.equal(h.auth.getAccessToken(), token);
+}
+
+/** The helper is up and every refresh path runs: what the page posts now. */
+async function pollEverything(h) {
+  h.net.helper = "up";
+  await h.tickPoll();
+  await h.fire("jb:workflow:changed");
+  await h.fireWindow("online");
+  await h.tickPoll();
+  return transitions(h).map((p) => p.role.title);
+}
+
+describe("address-only owner tag: a silent refresh while the first token's hash is pending", () => {
+  for (const first of ["the refreshed token's hash", "the first token's hash"]) {
+    it(`the refresh brings B's token; ${first} lands first: A's move is never posted, drawn or adopted for B, and is deleted`, async () => {
+      const { h, digest: hashA } = addressOnlyPage();
+      await h.signIn("tok-a");
+      await queueMove(h);
+      const hashB = heldDigest(h);
+      await silentRefresh(h, "tok-b");
+      assert.deepEqual(await pollEverything(h), [], "not posted in B's token window");
+      assert.equal(h.workflow().statusFor(h.jobs()[indexOf(h, GROWTH)]).queued, false, "not drawn as queued");
+      if (first === "the refreshed token's hash") {
+        hashB.open();
+        await h.settle();
+        assert.equal(owner(h).current(), B_TAG);
+        assert.equal(outboxOwners(h).length, 1, "kept, unread, while A's own answer is on its way");
+        assert.match(outboxOwners(h)[0], /^s:/);
+        assert.deepEqual(await pollEverything(h), [], "B is named: still not posted");
+        hashA.open();
+        await h.settle();
+      } else {
+        hashA.open();
+        await h.settle();
+        assert.deepEqual(outboxOwners(h), [A_TAG], "named A's by its own token's answer, unread");
+        assert.equal(owner(h).known(), false);
+        assert.deepEqual(await pollEverything(h), []);
+        hashB.open();
+        await h.settle();
+        assert.equal(owner(h).current(), B_TAG);
+      }
+      assert.deepEqual(await pollEverything(h), [], "A's move is never posted in B's session");
+      assert.deepEqual(outboxOwners(h), [], "and deleted once both answers are in");
+    });
+
+    it(`the refresh brings A's token again; ${first} lands first: A's move is kept and posted exactly once`, async () => {
+      const { h, digest: hashA } = addressOnlyPage();
+      await h.signIn("tok-a");
+      await queueMove(h);
+      const hashA2 = heldDigest(h);
+      await silentRefresh(h, "tok-a2");
+      assert.deepEqual(await pollEverything(h), [], "unread until the refreshed token is named");
+      const order = first === "the refreshed token's hash" ? [hashA2, hashA] : [hashA, hashA2];
+      for (const hash of order) {
+        hash.open();
+        await h.settle();
+      }
+      assert.equal(owner(h).current(), A_TAG);
+      assert.deepEqual(await pollEverything(h), ["Growth Analyst"], "posted once");
+      assert.deepEqual(await pollEverything(h), ["Growth Analyst"], "and only once");
+      assert.deepEqual(outboxOwners(h), []);
+    });
+  }
+
+  it("the first token's hash rejects after the refresh: its move is deleted, not adopted by the refreshed token's account", async () => {
+    const h = signOutWall();
+    h.net.userinfo = "no-sub";
+    const held = gate();
+    h.ctx.crypto.subtle = { digest: async () => { await held.promise; throw new Error("OperationError"); } };
+    await h.signIn("tok-a");
+    await queueMove(h);
+    answeringDigest(h);
+    await silentRefresh(h, "tok-a2");
+    assert.equal(owner(h).current(), A_TAG, "the refreshed token is named");
+    assert.equal(outboxOwners(h).length, 1, "the first token's move waits for its own answer");
+    held.open();
+    await h.settle();
+    assert.deepEqual(outboxOwners(h), [], "Google's answer could not name the first token: not provably A's");
+    assert.deepEqual(await pollEverything(h), []);
+  });
+
+  it("a reload after the refresh, the first token's hash still pending: the first token's move is not adopted on the new page", async () => {
+    const { h } = addressOnlyPage();
+    await h.signIn("tok-a");
+    await queueMove(h);
+    heldDigest(h);
+    await silentRefresh(h, "tok-b");
+    const reloaded = await nextPage(h, "tok-b", { reload: true });
+    assert.equal(reloaded.auth.getAccessToken(), "tok-b");
+    assert.equal(owner(reloaded).current(), B_TAG);
+    assert.deepEqual(transitions(reloaded), [], "never posted for B");
+    assert.deepEqual(outboxOwners(reloaded), [], "deleted at B's naming");
+  });
+});
+
+describe("the same refresh order with an account id (userinfo itself on its way)", () => {
+  it("A's userinfo is held, a move waits, the refresh brings B's token: A's move is not posted or adopted for B; A's late answer deletes it", async () => {
+    const h = signOutWall();
+    const answerA = gate();
+    h.net.holdUserinfo = answerA.promise;
+    await h.signIn("tok-a");
+    await queueMove(h);
+    h.net.holdUserinfo = null;
+    await silentRefresh(h, "tok-b");
+    await h.settle();
+    assert.equal(owner(h).current(), "a:104200000000000000002", "B is named");
+    assert.deepEqual(await pollEverything(h), [], "A's move is not posted in B's session");
+    assert.equal(outboxOwners(h).length, 1, "kept, unread, while A's answer is on its way");
+    answerA.open();
+    await h.settle();
+    assert.deepEqual(await pollEverything(h), []);
+    assert.deepEqual(outboxOwners(h), [], "named A's, and B is signed in: deleted");
+  });
+
+  it("userinfo answers 401 for the first token and the refresh brings B's: the 401 names nobody, so B adopts nothing", async () => {
+    const h = signOutWall();
+    const realFetch = h.ctx.fetch;
+    const expired = gate();
+    let first = true;
+    h.ctx.fetch = async (url, options) => {
+      if (first && /userinfo/.test(String(url))) {
+        first = false;
+        await expired.promise;
+        return { ok: false, status: 401, json: async () => ({}) };
+      }
+      return realFetch(url, options);
+    };
+    await h.signIn("tok-a");
+    await queueMove(h);
+    // Google answers the first token's userinfo with 401; auth-session refreshes and asks again.
+    expired.open();
+    await h.settle();
+    h.gis.config.callback({ access_token: "tok-b", expires_in: 3600, scope: SCOPES });
+    await h.settle();
+    await h.settle();
+    assert.equal(h.auth.getAccessToken(), "tok-b");
+    assert.equal(owner(h).current(), "a:104200000000000000002");
+    assert.deepEqual(await pollEverything(h), [], "the first token's move is never posted in B's session");
+    assert.deepEqual(outboxOwners(h), [], "nor kept for B");
+  });
+
+  it("a session never named (userinfo down) is refreshed to B: its move is not posted or adopted for B", async () => {
+    const h = signOutWall();
+    h.net.userinfo = "down";
+    await h.signIn("tok-a");
+    await queueMove(h);
+    h.net.userinfo = "up";
+    await silentRefresh(h, "tok-b");
+    await h.settle();
+    assert.equal(owner(h).current(), "a:104200000000000000002");
+    assert.deepEqual(await pollEverything(h), [], "not posted for B");
+    assert.deepEqual(outboxOwners(h), [], "deleted");
+  });
+});

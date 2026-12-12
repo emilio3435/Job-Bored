@@ -33,6 +33,15 @@
    sign-in. If Google cannot say, they stay hidden and are NOT deleted (a
    network blip must not lose queued work); the next refresh asks again.
 
+   A refresh can also come before Google named the account at all (its
+   userinfo answer, or the SHA-256 of an address-only answer, is still on
+   its way). The records the earlier token wrote under the session's tag
+   are then set aside, unread: the refreshed token writes under a new
+   session tag. The earlier token's own answer names them (they stay for
+   that account, readable once the refreshed token is named the same, and
+   deleted if it is another's); if that answer cannot name it, they are
+   deleted. They are never adopted by the refreshed token's account.
+
    Public surface: window.JobBoredOwner = { current, known, ticket,
    question, remembered, read, write, begin, refresh, learn, failed, end,
    sweep, owns }. Fires jb:owner:changed
@@ -61,6 +70,8 @@
   var held = "";     // "a:..." the account before a silent refresh, until Google names the refreshed token's
   var epoch = 0;     // bumped by every begin and end: the sign-in a Sheet was read in
   var asks = 0;      // bumped by every refresh: a late answer names the token it was asked for
+  var pending = "";  // the question no answer has settled yet
+  var priors = [];   // [{ tag: "s:...", ask }] tokens refreshed away before Google named them; their records unread
   var previewEnded = false;
 
   function owns(key) {
@@ -146,10 +157,8 @@
     return true;
   }
 
-  /* Deletes every owned record not tagged `keep`; one tagged `adopt` is
-     tagged `keep` instead. Answers how many were deleted. */
-  function sweep(keep, adopt) {
-    var dropped = 0;
+  /* Calls visit(storage, key, raw, tag) for every owned record in every store. */
+  function each(visit) {
     stores().forEach(function (storage) {
       var keys = [];
       try {
@@ -163,20 +172,58 @@
       keys.forEach(function (key) {
         try {
           var raw = storage.getItem(key);
-          var tag = tagOf(raw);
-          if (keep && tag === keep) return;
-          if (keep && adopt && tag === adopt) {
-            var value = parse(raw);
-            value.owner = keep;
-            storage.setItem(key, JSON.stringify(value));
-            return;
-          }
-          storage.removeItem(key);
-          dropped += 1;
+          visit(storage, key, raw, tagOf(raw));
         } catch (_) {}
       });
     });
+  }
+
+  function retag(storage, key, raw, owner) {
+    var value = parse(raw);
+    value.owner = owner;
+    storage.setItem(key, JSON.stringify(value));
+  }
+
+  /* The tags of earlier tokens whose answer may still name them. */
+  function waiting() {
+    return priors.map(function (prior) { return prior.tag; });
+  }
+
+  /* Deletes every owned record not tagged `keep`; one tagged `adopt` is
+     tagged `keep` instead. A record whose tag is in `spare` (an earlier
+     token's, its answer still on its way) is left as it is, unread.
+     Answers how many were deleted. */
+  function sweep(keep, adopt, spare) {
+    var dropped = 0;
+    each(function (storage, key, raw, tag) {
+      if (keep && tag === keep) return;
+      if (spare && tag && spare.indexOf(tag) !== -1) return;
+      if (keep && adopt && tag === adopt) return retag(storage, key, raw, keep);
+      storage.removeItem(key);
+      dropped += 1;
+    });
     return dropped;
+  }
+
+  function priorFor(asked) {
+    for (var i = 0; i < priors.length; i++) if (priors[i].ask === asked) return priors[i];
+    return null;
+  }
+
+  /* An earlier token's answer, after a refresh replaced it: `tag` names the
+     account its records belong to ("" when Google could not say). */
+  function settlePrior(prior, tag) {
+    priors.splice(priors.indexOf(prior), 1);
+    var named = /^a:./.test(String(tag || "")) && (!account || tag === account) ? tag : "";
+    each(function (storage, key, raw, owner) {
+      if (owner !== prior.tag) return;
+      if (named) retag(storage, key, raw, named);
+      else storage.removeItem(key);
+    });
+    // Unread until the refreshed token is named the same account (learn keeps them) or another (learn deletes them).
+    if (named && !account && !held) held = named;
+    announce();
+    return !!named;
   }
 
   function announce() {
@@ -197,14 +244,16 @@
    * A sign-in: a new token, from the Sign in button, a silent restore or the
    * app. `tag` is what a reload in this tab kept with its token (the
    * account's tag, or the session's own); a new token passes nothing, and
-   * the account stays unknown until learn(). `pending` is the account a
+   * the account stays unknown until learn(). `unconfirmed` is the account a
    * reload kept as unconfirmed (remembered()): its records are kept, unread,
    * until Google answers. Answers the question for that.
    */
-  function begin(tag, pending) {
+  function begin(tag, unconfirmed) {
     epoch += 1;
     previewEnded = true;
     held = "";
+    priors = [];
+    pending = question();
     var kept = typeof tag === "string" ? tag : "";
     if (/^a:./.test(kept)) {
       // The token and this tag were kept together, so they name one account.
@@ -215,7 +264,7 @@
     } else {
       account = "";
       session = /^s:./.test(kept) ? kept : sessionTag();
-      if (/^s:./.test(kept) && typeof pending === "string" && /^a:./.test(pending)) held = pending;
+      if (/^s:./.test(kept) && typeof unconfirmed === "string" && /^a:./.test(unconfirmed)) held = unconfirmed;
     }
     return question();
   }
@@ -226,10 +275,18 @@
    * and the session writes under a tag of its own. Answers the question for that.
    */
   function refresh() {
+    var before = question();
+    var unanswered = pending === before;
     asks += 1;
+    pending = question();
     if (account) {
       held = account;
       account = "";
+      session = sessionTag();
+      announce();
+    } else if (session) {
+      // Google has not named the token this session wrote with: its records are not the refreshed token's to adopt.
+      if (unanswered) priors.push({ tag: session, ask: before });
       session = sessionTag();
       announce();
     }
@@ -238,15 +295,18 @@
 
   /** Google named the account of the token `asked` was asked for. */
   function learn(tag, asked) {
+    var prior = priorFor(asked);
+    if (prior) return settlePrior(prior, tag);
     if (asked !== question() || (!account && !session)) return false;
     if (!/^a:./.test(String(tag || ""))) return failed(asked);
+    pending = "";
     if (account === tag) return true;
     var adopt = account ? "" : session;
     account = tag;
     session = "";
     held = "";
     // The same account as before a refresh keeps its records; another's are deleted.
-    sweep(account, adopt);
+    sweep(account, adopt, waiting());
     announce();
     return true;
   }
@@ -254,9 +314,13 @@
   /** Google could not say who is signed in: no record of an earlier session is this one's.
    *  After a refresh they stay kept and unread until Google answers for a later token. */
   function failed(asked) {
-    if (asked !== question() || account || !session) return false;
+    var prior = priorFor(asked);
+    if (prior) return settlePrior(prior, "");
+    if (asked !== question()) return false;
+    pending = "";
+    if (account || !session) return false;
     if (held) return false;
-    sweep(session);
+    sweep(session, "", waiting());
     announce();
     return true;
   }
@@ -267,6 +331,8 @@
     account = "";
     session = "";
     held = "";
+    pending = "";
+    priors = [];
     previewEnded = true;
     var dropped = sweep("");
     announce();
@@ -305,7 +371,7 @@
     failed: failed,
     end: end,
     owns: owns,
-    sweep: function () { return account ? sweep(account) : 0; },
+    sweep: function () { return account ? sweep(account, "", waiting()) : 0; },
     EVENT: EVENT,
   };
 })(typeof window !== "undefined" ? window : this);

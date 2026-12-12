@@ -1501,7 +1501,7 @@ async function fetchUserEmail() {
   if (!accessToken) return;
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
   // WAVE8: the answer names the account of the session this asked for; a later session ignores it.
-  const asked = ownerRecords()?.question?.();
+  let asked = ownerRecords()?.question?.();
   let answered = false;
   try {
     let resp = await fetch(userInfoUrl, {
@@ -1524,6 +1524,9 @@ async function fetchUserEmail() {
     if (resp.status === 401) {
       const ok = await refreshAccessTokenSilently();
       if (!ok || !accessToken) return;
+      // Google named nobody for the token this asked about; the retry asks about the refreshed one.
+      await settleOwner(null, asked);
+      asked = ownerRecords()?.question?.();
       resp = await fetch(userInfoUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
