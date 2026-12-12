@@ -1,0 +1,760 @@
+// Nightly search, worker side: POST /runs from the Mac app's timer and the
+// contract fields on GET /runs/:id
+// (docs/programs/autopilot-20261211/NIGHTLY-SEARCH-CONTRACT.md).
+//
+// The router, the nightly handler, the real /webhook handler and the real
+// on-disk run-status store run together on node:http port 0; only the search
+// itself (runDiscovery) and the Sheet writer are fakes.
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer, request as httpRequest, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+
+import type {
+  DiscoveryWebhookRequestV1,
+  NormalizedLead,
+  PipelineWriteResult,
+  StoredWorkerConfig,
+} from "../../src/contracts.ts";
+import { createPipelineWriter } from "../../src/sheets/pipeline-writer.ts";
+import { createDiscoveryRunStatusStore } from "../../src/state/run-status-store.ts";
+import {
+  createDiscoveryRunAdmission,
+  deriveIdempotentRunId,
+  handleDiscoveryWebhook,
+  type WebhookRequestLike,
+} from "../../src/webhook/handle-discovery-webhook.ts";
+import {
+  createNightlyRunHandler,
+  GOOGLE_SIGN_IN_EXPIRED_MESSAGE,
+  isGoogleAccessRejected,
+  nightlyRunId,
+  runStatusContractFields,
+} from "../../src/webhook/handle-nightly-run.ts";
+import { createRunCancelRegistry } from "../../src/webhook/run-async-lifecycle.ts";
+import { createWorkerRequestListener } from "../../src/webhook/worker-router.ts";
+
+const SECRET = "nightly-webhook-secret";
+const APP_TOKEN = "app-token-0123456789abcdef";
+const GOOGLE_TOKEN = "ya29.nightly-google-access-token-SECRET";
+const SHEET = "sheet_nightly_1";
+const NIGHT = "2026-12-14";
+
+type RunScript = (ctx: {
+  request: DiscoveryWebhookRequestV1;
+  trigger: "manual" | "scheduled";
+  deps: Record<string, unknown>;
+  runId: string;
+}) => Promise<Record<string, unknown>>;
+
+function lead(n: number): NormalizedLead {
+  return { title: `Role ${n}`, company: "Acme", url: `https://example.com/jobs/${n}` } as unknown as NormalizedLead;
+}
+
+function successResult(
+  ctx: { request: DiscoveryWebhookRequestV1; trigger: string; runId: string },
+  writeResult: Partial<PipelineWriteResult> & { appended: number },
+  candidates = 3,
+): Record<string, unknown> {
+  const at = new Date().toISOString();
+  const writeError = (writeResult as PipelineWriteResult).writeError;
+  return {
+    run: {
+      runId: ctx.runId,
+      trigger: ctx.trigger,
+      request: ctx.request,
+      config: { sheetId: ctx.request.sheetId },
+    },
+    lifecycle: {
+      runId: ctx.runId, trigger: ctx.trigger, startedAt: at, completedAt: at,
+      state: writeError ? "partial" : "completed",
+      companyCount: 1, detectionCount: 1, listingCount: candidates, normalizedLeadCount: candidates,
+    },
+    runStats: { schemaVersion: 1, funnel: { candidates, written: writeResult.appended } },
+    extractionResults: [],
+    sourceSummary: [],
+    writeResult: {
+      sheetId: ctx.request.sheetId, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [],
+      ...writeResult,
+    },
+    warnings: [],
+  };
+}
+
+interface Rig {
+  port: number;
+  send(path: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }): Promise<{ status: number; body: Record<string, unknown> }>;
+  post(body: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }>;
+  calls: Array<{ request: DiscoveryWebhookRequestV1; trigger: string; runtimeGoogleToken: string; runId: string }>;
+  logs: string[];
+  stateDir: string;
+  writerConfigs: Array<Record<string, unknown>>;
+  waitForTerminal(runId: string): Promise<Record<string, unknown>>;
+  close(): Promise<void>;
+}
+
+async function boot(options: {
+  stateDir?: string;
+  script?: RunScript;
+  runMode?: "local" | "hosted";
+  allowedOrigins?: string[];
+  allowedHosts?: string[];
+  appToken?: () => string;
+  stored?: Partial<StoredWorkerConfig>;
+  asyncAckByDefault?: boolean;
+} = {}): Promise<Rig> {
+  const stateDir = options.stateDir || mkdtempSync(join(tmpdir(), "nightly-runs-"));
+  const logs: string[] = [];
+  const record = (event: string, details: Record<string, unknown> = {}) => {
+    logs.push(JSON.stringify({ event, ...details }));
+  };
+  const runStatusStore = createDiscoveryRunStatusStore(stateDir, { log: record });
+  const cancelRegistry = createRunCancelRegistry();
+  const activeRunId = () =>
+    runStatusStore.list({ limit: 25 })?.runs.find((run) => run.status === "accepted" || run.status === "running")?.runId ?? null;
+  const admission = createDiscoveryRunAdmission(() => cancelRegistry.size() > 0 || !!activeRunId());
+  const isRunActive = () => admission.isPending() || cancelRegistry.size() > 0 || !!activeRunId();
+  const calls: Rig["calls"] = [];
+  const writerConfigs: Array<Record<string, unknown>> = [];
+  const stored: StoredWorkerConfig = {
+    sheetId: SHEET,
+    mode: "local",
+    companies: [],
+    atsCompanies: [],
+    includeKeywords: ["typescript"],
+    excludeKeywords: [],
+    targetRoles: ["Staff Engineer"],
+    locations: ["Remote"],
+    remotePolicy: "",
+    seniority: "",
+    maxLeadsPerRun: 50,
+    enabledSources: ["greenhouse"],
+    ...(options.stored || {}),
+  } as unknown as StoredWorkerConfig;
+  const script: RunScript = options.script || (async (ctx) => successResult(ctx, { appended: 2 }));
+  const runtimeConfig = {
+    runMode: options.runMode || ("local" as const),
+    webhookSecret: SECRET,
+    googleAccessToken: "",
+    googleServiceAccountJson: "",
+    googleServiceAccountFile: "",
+    googleOAuthTokenJson: "",
+    googleOAuthTokenFile: "",
+    allowedOrigins: options.allowedOrigins || [],
+    allowedHosts: options.allowedHosts || [],
+  };
+  const runDependencies = {
+    runtimeConfig,
+    loadStoredWorkerConfig: async () => stored,
+    mergeDiscoveryConfig: (s: Record<string, unknown>, request: Record<string, unknown>) => ({
+      ...s, companies: [], atsCompanies: [],
+      variationKey: request.variationKey, requestedAt: request.requestedAt,
+      allowlistResolution: { mode: "unrestricted", unknown: [] },
+    }),
+    now: () => new Date(),
+    pipelineWriter: { write: async () => { throw new Error("global writer must not be used"); } },
+    log: record,
+  };
+  const handleDiscovery = (request: WebhookRequestLike, forceAsync: boolean) =>
+    handleDiscoveryWebhook(request, {
+      runSynchronously: forceAsync ? false : options.asyncAckByDefault === false,
+      runStatusStore,
+      cancelRegistry,
+      admission,
+      log: record,
+      runDependencies: runDependencies as never,
+      createPipelineWriterForRequest: (config) => {
+        writerConfigs.push(config as unknown as Record<string, unknown>);
+        return { write: async () => ({ sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [] }) };
+      },
+      async runDiscovery(request, trigger, deps) {
+        const runId = String((deps as { runId?: string }).runId || "");
+        calls.push({
+          request, trigger, runId,
+          runtimeGoogleToken: String((deps.runtimeConfig as { googleAccessToken?: string }).googleAccessToken || ""),
+        });
+        return (await script({ request, trigger, deps: deps as unknown as Record<string, unknown>, runId })) as never;
+      },
+    });
+  const nightlyRuns = createNightlyRunHandler({
+    runMode: runtimeConfig.runMode,
+    webhookSecret: SECRET,
+    readAutopilotToken: options.appToken || (() => APP_TOKEN),
+    runStatusStore,
+    handleDiscovery: (request) => handleDiscovery(request, true),
+    loadStoredWorkerConfig: async () => stored,
+    isRunActive,
+    activeRunId,
+    now: () => new Date(),
+    log: record,
+  });
+  const server: Server = createServer(
+    createWorkerRequestListener({
+      runtimeConfig,
+      runStatusStore,
+      cancelRegistry,
+      buildHealthPayload: async () => ({ status: "ok" }),
+      nightlyRuns,
+      handlers: {
+        discovery: (request) => handleDiscovery(request, false),
+        discoveryProfile: async () => ({ status: 200, headers: {}, body: "{}" }),
+        pipelineUpdate: async () => ({ status: 200, headers: {}, body: "{}" }),
+        ingestUrl: async () => ({ status: 200, headers: {}, body: "{}" }),
+        cleanupExpired: async () => ({ status: 200, headers: {}, body: "{}" }),
+      },
+      logEvent: record,
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const send: Rig["send"] = (path, init = {}) =>
+    new Promise((resolve, reject) => {
+      const text = init.body === undefined ? "" : typeof init.body === "string" ? init.body : JSON.stringify(init.body);
+      const req = httpRequest(
+        {
+          host: "127.0.0.1", port, path, method: init.method || "GET",
+          headers: { host: `127.0.0.1:${port}`, "content-type": "application/json", ...(init.headers || {}) },
+        },
+        (res) => {
+          let data = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => { data += chunk; });
+          res.on("end", () => {
+            try {
+              resolve({ status: res.statusCode || 0, body: data ? JSON.parse(data) : {} });
+            } catch (error) {
+              reject(error);
+            }
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end(text);
+    });
+  const post: Rig["post"] = (body, headers = {}) =>
+    send("/runs", { method: "POST", body, headers: { "x-jobbored-autopilot-token": APP_TOKEN, ...headers } });
+  return {
+    port, send, post, calls, logs, stateDir, writerConfigs,
+    async waitForTerminal(runId) {
+      for (let i = 0; i < 200; i += 1) {
+        const current = runStatusStore.get(runId);
+        if (current?.terminal) return current as unknown as Record<string, unknown>;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error(`run ${runId} did not finish`);
+    },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+function nightlyBody(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { trigger: "nightly", night: NIGHT, sheetId: SHEET, maxLeads: 30, googleAccessToken: GOOGLE_TOKEN, ...overrides };
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+test("nightly: a POST starts one background run as scheduled-local with the saved settings and a capped maxLeads", async () => {
+  const rig = await boot({ asyncAckByDefault: false });
+  try {
+    const response = await rig.post(nightlyBody());
+    assert.equal(response.status, 200);
+    const runId = nightlyRunId(SHEET, NIGHT);
+    assert.equal(runId, deriveIdempotentRunId({ sheetId: SHEET, idempotencyKey: `nightly:${NIGHT}` }));
+    assert.equal(response.body.runId, runId);
+    assert.equal(response.body.reused, false);
+    assert.ok(["queued", "running"].includes(String(response.body.state)), `state ${response.body.state}`);
+    await rig.waitForTerminal(runId);
+    assert.equal(rig.calls.length, 1);
+    const call = rig.calls[0];
+    assert.equal(call.trigger, "scheduled");
+    assert.equal(call.request.trigger, "scheduled-local", "dispatched as the existing scheduled-local trigger");
+    assert.equal(call.request.idempotencyKey, `nightly:${NIGHT}`);
+    assert.equal(call.request.discoveryProfile?.maxLeadsPerRun, "30");
+    assert.equal(call.request.discoveryProfile?.targetRoles, "Staff Engineer", "search settings come from worker-config.json");
+    assert.equal(call.request.discoveryProfile?.keywordsInclude, "typescript");
+    assert.equal(call.request.googleAccessToken, undefined, "the token is stripped before the run sees the request");
+    assert.equal(call.runtimeGoogleToken, GOOGLE_TOKEN, "the per-request Sheets path gets the token");
+    assert.equal(rig.writerConfigs.length, 1, "a per-request Sheets writer was built");
+    assert.equal(rig.writerConfigs[0].googleAccessToken, GOOGLE_TOKEN);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: the smaller of maxLeads and the saved per-run cap wins through the settings merge", async () => {
+  const { mergeDiscoveryConfig } = await import("../../src/config.ts") as unknown as {
+    mergeDiscoveryConfig: (stored: unknown, request: unknown) => { maxLeadsPerRun: number };
+  };
+  const base = { event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "v", requestedAt: new Date().toISOString() };
+  const stored = { sheetId: SHEET, mode: "local", companies: [{ name: "Acme" }], maxLeadsPerRun: 20, targetRoles: ["X"] };
+  assert.equal(mergeDiscoveryConfig(stored, { ...base, discoveryProfile: { targetRoles: "X", maxLeadsPerRun: "30" } }).maxLeadsPerRun, 20);
+  assert.equal(mergeDiscoveryConfig(stored, { ...base, discoveryProfile: { targetRoles: "X", maxLeadsPerRun: "5" } }).maxLeadsPerRun, 5);
+});
+
+test("nightly: the same sheetId + night returns the same run (reused) during its own run, after it, and not busy", async () => {
+  const gate = deferred();
+  const rig = await boot({
+    script: async (ctx) => {
+      await gate.promise;
+      return successResult(ctx, { appended: 1 });
+    },
+  });
+  try {
+    const first = await rig.post(nightlyBody());
+    assert.equal(first.status, 200);
+    assert.equal(first.body.state, "running");
+    assert.equal(first.body.reused, false);
+    const during = await rig.post(nightlyBody());
+    assert.equal(during.status, 200, "a re-POST during its own run is not busy");
+    assert.equal(during.body.runId, first.body.runId);
+    assert.equal(during.body.reused, true);
+    assert.equal(during.body.state, "running");
+    const noToken = await rig.post(nightlyBody({ googleAccessToken: undefined }));
+    assert.equal(noToken.body.reused, true, "the earlier run answers before the Google check");
+    gate.resolve();
+    await rig.waitForTerminal(String(first.body.runId));
+    const after = await rig.post(nightlyBody());
+    assert.equal(after.body.runId, first.body.runId);
+    assert.equal(after.body.reused, true);
+    assert.equal(after.body.state, "done");
+    assert.equal(rig.calls.length, 1, "one search only");
+  } finally {
+    gate.resolve();
+    await rig.close();
+  }
+});
+
+test("nightly: the same night after a worker restart returns the persisted run", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "nightly-restart-"));
+  try {
+    const before = await boot({ stateDir });
+    const first = await before.post(nightlyBody());
+    await before.waitForTerminal(String(first.body.runId));
+    await before.close();
+
+    const after = await boot({ stateDir });
+    try {
+      const again = await after.post(nightlyBody());
+      assert.equal(again.status, 200);
+      assert.equal(again.body.runId, first.body.runId);
+      assert.equal(again.body.reused, true);
+      assert.equal(again.body.state, "done");
+      assert.equal(after.calls.length, 0, "no second search after the restart");
+    } finally {
+      await after.close();
+    }
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("nightly: two concurrent POSTs for the same night start one run", async () => {
+  const gate = deferred();
+  const rig = await boot({
+    script: async (ctx) => {
+      await gate.promise;
+      return successResult(ctx, { appended: 1 });
+    },
+  });
+  try {
+    const [a, b, c] = await Promise.all([rig.post(nightlyBody()), rig.post(nightlyBody()), rig.post(nightlyBody())]);
+    for (const answer of [a, b, c]) {
+      assert.equal(answer.status, 200);
+      assert.equal(answer.body.runId, a.body.runId);
+    }
+    assert.equal([a, b, c].filter((answer) => answer.body.reused === false).length, 1);
+    gate.resolve();
+    await rig.waitForTerminal(String(a.body.runId));
+    assert.equal(rig.calls.length, 1);
+  } finally {
+    gate.resolve();
+    await rig.close();
+  }
+});
+
+test("nightly: a different night is a new run; a run in progress makes it busy with that runId", async () => {
+  const gate = deferred();
+  const rig = await boot({
+    script: async (ctx) => {
+      if (ctx.request.idempotencyKey === `nightly:${NIGHT}`) await gate.promise;
+      return successResult(ctx, { appended: 1 });
+    },
+  });
+  try {
+    const first = await rig.post(nightlyBody());
+    const busy = await rig.post(nightlyBody({ night: "2026-12-15" }));
+    assert.equal(busy.status, 409);
+    assert.equal(busy.body.code, "busy");
+    assert.equal(busy.body.runId, first.body.runId, "busy names the active run");
+    assert.equal(typeof busy.body.error, "string");
+    gate.resolve();
+    await rig.waitForTerminal(String(first.body.runId));
+    const next = await rig.post(nightlyBody({ night: "2026-12-15" }));
+    assert.equal(next.status, 200);
+    assert.notEqual(next.body.runId, first.body.runId);
+    assert.equal(next.body.reused, false);
+    assert.equal(next.body.runId, nightlyRunId(SHEET, "2026-12-15"));
+    await rig.waitForTerminal(String(next.body.runId));
+    assert.equal(rig.calls.length, 2);
+  } finally {
+    gate.resolve();
+    await rig.close();
+  }
+});
+
+test("nightly: a manual run in progress makes a nightly POST busy", async () => {
+  const gate = deferred();
+  const rig = await boot({
+    script: async (ctx) => {
+      await gate.promise;
+      return successResult(ctx, { appended: 0 });
+    },
+  });
+  try {
+    const manual = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: {
+        event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "manual-1",
+        requestedAt: new Date().toISOString(), discoveryProfile: { targetRoles: "Engineer" },
+        googleAccessToken: "manual-token",
+      },
+    });
+    assert.equal(manual.status, 202);
+    const busy = await rig.post(nightlyBody());
+    assert.equal(busy.status, 409);
+    assert.equal(busy.body.code, "busy");
+    assert.equal(busy.body.runId, manual.body.runId);
+    gate.resolve();
+    await rig.waitForTerminal(String(manual.body.runId));
+  } finally {
+    gate.resolve();
+    await rig.close();
+  }
+});
+
+test("nightly: the app token is required (missing, wrong, or unset in the worker) -> 401 token_required", async () => {
+  let envToken = "";
+  const rig = await boot({ appToken: () => envToken });
+  try {
+    const unset = await rig.post(nightlyBody());
+    assert.equal(unset.status, 401);
+    assert.equal(unset.body.code, "token_required");
+    envToken = APP_TOKEN;
+    const missing = await rig.send("/runs", { method: "POST", body: nightlyBody() });
+    assert.equal(missing.status, 401);
+    assert.equal(missing.body.code, "token_required");
+    const wrong = await rig.post(nightlyBody(), { "x-jobbored-autopilot-token": `${APP_TOKEN}x` });
+    assert.equal(wrong.status, 401);
+    assert.equal(wrong.body.code, "token_required");
+    const webhookSecretIsNotTheAppToken = await rig.send("/runs", {
+      method: "POST", body: nightlyBody(), headers: { "x-discovery-secret": SECRET },
+    });
+    assert.equal(webhookSecretIsNotTheAppToken.status, 401);
+    assert.equal(rig.calls.length, 0);
+    const ok = await rig.post(nightlyBody());
+    assert.equal(ok.status, 200, "read at request time: setting the variable takes effect at once");
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: a POST carrying an Origin is refused, allowed origin or not", async () => {
+  const rig = await boot({ allowedOrigins: ["http://localhost:8080"] });
+  try {
+    for (const origin of ["http://localhost:8080", "https://evil.example"]) {
+      const answer = await rig.post(nightlyBody(), { origin });
+      assert.equal(answer.status, 403, origin);
+      assert.equal(answer.body.code, "origin_not_allowed", origin);
+      assert.equal(typeof answer.body.error, "string");
+    }
+    assert.equal(rig.calls.length, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: a tunnel Host, forwarding headers, or a hosted worker -> 403 loopback_only", async () => {
+  const rig = await boot({ allowedHosts: ["*.ts.net"] });
+  try {
+    const tunnel = await rig.post(nightlyBody(), { host: "mac.tail1234.ts.net" });
+    assert.equal(tunnel.status, 403);
+    assert.equal(tunnel.body.code, "loopback_only");
+    for (const header of ["x-forwarded-for", "forwarded", "x-forwarded-host", "x-real-ip"]) {
+      const answer = await rig.post(nightlyBody(), { [header]: "203.0.113.9" });
+      assert.equal(answer.status, 403, header);
+      assert.equal(answer.body.code, "loopback_only", header);
+    }
+    assert.equal(rig.calls.length, 0);
+  } finally {
+    await rig.close();
+  }
+  const hosted = await boot({ runMode: "hosted" });
+  try {
+    const answer = await hosted.post(nightlyBody());
+    assert.equal(answer.status, 403);
+    assert.equal(answer.body.code, "loopback_only");
+  } finally {
+    await hosted.close();
+  }
+});
+
+test("nightly: a malformed body -> 422 invalid_request, after the token check", async () => {
+  const rig = await boot();
+  try {
+    for (const body of [
+      "not json",
+      [],
+      nightlyBody({ trigger: "manual" }),
+      nightlyBody({ night: "2026-13-01" }),
+      nightlyBody({ night: "2026-02-30" }),
+      nightlyBody({ night: "tonight" }),
+      nightlyBody({ sheetId: "" }),
+      nightlyBody({ sheetId: "YOUR_SHEET_ID_HERE" }),
+      nightlyBody({ maxLeads: 0 }),
+      nightlyBody({ maxLeads: 2.5 }),
+      nightlyBody({ maxLeads: "30" }),
+      nightlyBody({ googleAccessToken: 42 }),
+      nightlyBody({ googleAccessToken: "x".repeat(4097) }),
+    ]) {
+      const answer = await rig.post(body);
+      assert.equal(answer.status, 422, JSON.stringify(body).slice(0, 80));
+      assert.equal(answer.body.code, "invalid_request");
+    }
+    const unauthenticated = await rig.send("/runs", { method: "POST", body: "not json" });
+    assert.equal(unauthenticated.status, 401, "the token gate comes before body validation");
+    assert.equal(rig.calls.length, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: no Google access token -> 409 google_access_missing and no run", async () => {
+  const rig = await boot();
+  try {
+    for (const body of [nightlyBody({ googleAccessToken: undefined }), nightlyBody({ googleAccessToken: "   " })]) {
+      const answer = await rig.post(body);
+      assert.equal(answer.status, 409);
+      assert.equal(answer.body.code, "google_access_missing");
+    }
+    assert.equal(rig.calls.length, 0);
+    const got = await rig.send(`/runs/${nightlyRunId(SHEET, NIGHT)}`);
+    assert.equal(got.status, 404, "no run record was created");
+    assert.deepEqual(readdirSync(rig.stateDir).filter((name) => name.endsWith(".json")), []);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: Google rejects the token mid-run -> failed with the sign-in message, rows already written kept", async () => {
+  const sheetRows: NormalizedLead[] = [];
+  const rig = await boot({
+    script: async (ctx) => {
+      // Two rows land, then Google answers 401 for the rest.
+      sheetRows.push(lead(1), lead(2));
+      return successResult(ctx, {
+        appended: 2,
+        warnings: ["Sheet write failed during append phase: HTTP 401"],
+        writeError: { phase: "append", message: "Sheet write failed during append phase: HTTP 401", httpStatus: 401 },
+      });
+    },
+  });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.status, 200);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+    assert.equal(got.body.written, 2);
+    assert.equal(got.body.status, "write_failed", "the worker status is unchanged");
+    assert.equal(sheetRows.length, 2, "rows already written stay");
+    assert.equal(typeof got.body.finishedAt, "string");
+    const again = await rig.post(nightlyBody({ googleAccessToken: "fresh-token" }));
+    assert.equal(again.body.reused, true, "no refresh, no second search the same night");
+    assert.equal(again.body.state, "failed");
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: the request-scoped Sheets writer's 401 text is recognized as a Google rejection", async () => {
+  const writer = createPipelineWriter(
+    { googleAccessToken: GOOGLE_TOKEN, sheetName: "Pipeline" } as never,
+    { requestScopedGoogleAccessToken: true, retries: 0, fetchImpl: (async () => new Response("{}", { status: 401 })) as never },
+  );
+  let message = "";
+  await writer.write(SHEET, [lead(1)]).catch((error: Error) => { message = error.message; });
+  assert.match(message, /sign-in/i);
+  assert.equal(message.includes(GOOGLE_TOKEN), false);
+  const status = {
+    runId: "r", status: "write_failed", terminal: true, message: "x", trigger: "scheduled",
+    request: { sheetId: SHEET, variationKey: `autopilot-nightly-${NIGHT}`, requestedAt: "t" },
+    acceptedAt: "t", updatedAt: "t", warnings: [], sources: [],
+    writeResult: { sheetId: SHEET, appended: 0, updated: 0, skippedDuplicates: 0, skippedBlacklist: 0, warnings: [], writeError: { phase: "read", message } },
+  } as never;
+  assert.equal(isGoogleAccessRejected(status), true);
+  assert.equal(runStatusContractFields(status).message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+  assert.equal(runStatusContractFields(status).state, "failed");
+});
+
+test("nightly: the Google token appears in no run record and no log line", async () => {
+  const captured: string[] = [];
+  const originals = { log: console.log, error: console.error, warn: console.warn };
+  const capture = (...args: unknown[]) => { captured.push(args.map(String).join(" ")); };
+  console.log = capture;
+  console.error = capture;
+  console.warn = capture;
+  const rig = await boot({
+    script: async (ctx) => {
+      (ctx.deps.log as ((e: string, d: Record<string, unknown>) => void) | undefined)?.("discovery.test.step", { runId: ctx.runId });
+      throw new Error("search blew up");
+    },
+  });
+  try {
+    const started = await rig.post(nightlyBody(), { "x-jobbored-autopilot-token": APP_TOKEN });
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(typeof got.body.message, "string");
+    const files = readdirSync(rig.stateDir).filter((name) => name.endsWith(".json"));
+    assert.ok(files.length >= 1, "the run record is on disk");
+    for (const name of files) {
+      const text = readFileSync(join(rig.stateDir, name), "utf8");
+      assert.equal(text.includes(GOOGLE_TOKEN), false, `run record ${name}`);
+      assert.equal(text.includes(APP_TOKEN), false, `run record ${name}`);
+    }
+    assert.ok(rig.logs.length > 0);
+    for (const line of [...rig.logs, ...captured]) {
+      assert.equal(line.includes(GOOGLE_TOKEN), false, line);
+      assert.equal(line.includes(APP_TOKEN), false, line);
+    }
+    assert.equal(JSON.stringify(got.body).includes(GOOGLE_TOKEN), false);
+  } finally {
+    console.log = originals.log;
+    console.error = originals.error;
+    console.warn = originals.warn;
+    await rig.close();
+  }
+});
+
+test("nightly: GET /runs/:id adds kind, night and the contract fields; existing fields are unchanged", async () => {
+  const rig = await boot({ script: async (ctx) => successResult(ctx, { appended: 2 }, 4) });
+  try {
+    const started = await rig.post(nightlyBody());
+    const runId = String(started.body.runId);
+    await rig.waitForTerminal(runId);
+    const got = await rig.send(`/runs/${runId}`);
+    assert.equal(got.status, 200);
+    assert.equal(got.body.ok, true);
+    assert.equal(got.body.runId, runId);
+    assert.equal(got.body.trigger, "scheduled", "run-status.v1 trigger stays manual|scheduled");
+    assert.equal(got.body.kind, "nightly");
+    assert.equal(got.body.night, NIGHT);
+    assert.equal(got.body.state, "done");
+    assert.equal(got.body.found, 4);
+    assert.equal(got.body.written, 2);
+    assert.equal(got.body.status, "completed");
+    assert.equal(got.body.finishedAt, got.body.completedAt);
+    assert.equal(typeof got.body.startedAt, "string");
+    assert.equal(typeof got.body.message, "string");
+
+    const manual = await rig.send("/webhook", {
+      method: "POST",
+      headers: { "x-discovery-secret": SECRET },
+      body: {
+        event: "command-center.discovery", schemaVersion: 1, sheetId: SHEET, variationKey: "manual-2",
+        requestedAt: new Date().toISOString(), discoveryProfile: { targetRoles: "Engineer" },
+        googleAccessToken: "manual-token",
+      },
+    });
+    const manualId = String(manual.body.runId);
+    await rig.waitForTerminal(manualId);
+    const manualGot = await rig.send(`/runs/${manualId}`);
+    assert.equal(manualGot.body.trigger, "manual");
+    assert.equal(manualGot.body.kind, undefined);
+    assert.equal(manualGot.body.night, undefined);
+    assert.equal(manualGot.body.state, "done");
+    assert.equal(manualGot.body.written, 2);
+    assert.equal(manualGot.body.message, "Discovery completed — worker processed the run.");
+    for (const key of ["runId", "status", "terminal", "message", "trigger", "request", "acceptedAt", "updatedAt", "warnings", "sources"]) {
+      assert.ok(key in manualGot.body, key);
+    }
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: contract state mapping and found fallback", () => {
+  const base = {
+    runId: "r", terminal: false, message: "m", trigger: "manual",
+    request: { sheetId: SHEET, variationKey: "v", requestedAt: "t" },
+    acceptedAt: "t", updatedAt: "t", warnings: [], sources: [],
+  };
+  const expected: Record<string, string> = {
+    accepted: "queued", running: "running", completed: "done", partial: "done", empty: "done",
+    failed: "failed", write_failed: "failed",
+  };
+  for (const [status, state] of Object.entries(expected)) {
+    assert.equal(runStatusContractFields({ ...base, status } as never).state, state, status);
+  }
+  const queued = runStatusContractFields({ ...base, status: "accepted" } as never);
+  assert.deepEqual(queued, { state: "queued", found: 0, written: 0, finishedAt: null });
+  const fallback = runStatusContractFields({
+    ...base, status: "completed", completedAt: "c",
+    lifecycle: { normalizedLeadCount: 7 },
+  } as never);
+  assert.equal(fallback.found, 7);
+  assert.equal(fallback.finishedAt, "c");
+  // A manual run never takes the nightly sentence.
+  const manualRejected = runStatusContractFields({
+    ...base, status: "write_failed", writeResult: { appended: 0, writeError: { phase: "append", message: "HTTP 401", httpStatus: 401 } },
+  } as never);
+  assert.equal(manualRejected.message, undefined);
+});
+
+test("nightly: saved settings with no roles or keywords end the night failed with a plain sentence", async () => {
+  const rig = await boot({ stored: { targetRoles: [], includeKeywords: [], atsCompanies: [] } });
+  try {
+    const answer = await rig.post(nightlyBody());
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.state, "failed");
+    assert.equal(answer.body.reused, false);
+    const got = await rig.send(`/runs/${answer.body.runId}`);
+    assert.equal(got.body.kind, "nightly");
+    assert.equal(got.body.state, "failed");
+    assert.match(String(got.body.message), /no saved roles or keywords/);
+    assert.equal(rig.calls.length, 0);
+  } finally {
+    await rig.close();
+  }
+});
+
+test("nightly: without a nightly handler POST /runs keeps its 405", async () => {
+  const server = createServer(
+    createWorkerRequestListener({
+      runtimeConfig: { runMode: "local", allowedOrigins: [], allowedHosts: [], webhookSecret: SECRET },
+      runStatusStore: { get: () => null, list: () => ({ runs: [], nextBefore: null }) },
+      buildHealthPayload: async () => ({}),
+      handlers: {} as never,
+      logEvent: () => {},
+    }),
+  );
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/runs`, { method: "POST", body: "{}" });
+    assert.equal(response.status, 405);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

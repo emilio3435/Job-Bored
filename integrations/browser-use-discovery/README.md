@@ -97,6 +97,20 @@ those notes plus aging New/Researching rows and renders every match with a
 direct link to the job posting plus per-row actions (`Mark Expired`,
 `Dismiss`, `Set Researching`) and a bulk select bar.
 
+### POST /runs (nightly search from the Mac app)
+
+The Mac app's timer starts one search per Sheet and night with `POST /runs`
+`{ "trigger": "nightly", "night": "YYYY-MM-DD", "sheetId": "...", "maxLeads": 30, "googleAccessToken": "..." }`
+and the header `X-JobBored-Autopilot-Token`, which must equal
+`JOBBORED_AUTOPILOT_TOKEN` in the worker's environment (unset means every
+nightly POST gets `401`). Only a local worker answers it, and only for a
+loopback request with no `Origin` and no forwarding headers. A repeat POST for
+the same Sheet and night returns the first run with `reused: true`. The run
+uses this worker's saved settings for the Sheet, runs in the background, shows
+as "Scheduled (local)" in DiscoveryRuns, and is polled with `GET /runs/:runId`
+(`state`, `found`, `written`, `finishedAt`, `kind: "nightly"`, `night`). Full
+rules: AGENT_CONTRACT.md, "Run status and cancel".
+
 ### POST /cleanup-expired (dashboard helper)
 
 The worker also exposes `POST /cleanup-expired` for the dashboard's **Run

@@ -64,6 +64,10 @@ import {
   createHuntRunDispatcher,
   createHuntsRouteHandler,
 } from "./webhook/handle-hunts.ts";
+import {
+  AUTOPILOT_TOKEN_ENV,
+  createNightlyRunHandler,
+} from "./webhook/handle-nightly-run.ts";
 import { createRunCancelRegistry } from "./webhook/run-async-lifecycle.ts";
 import {
   createWorkerRequestListener,
@@ -1012,10 +1016,10 @@ const discoveryAdmission = createDiscoveryRunAdmission(isDiscoveryRunActive);
 function handleDiscovery(
   request: WebhookRequestLike,
   log: RouteLog,
-  options: { allowMissingSheetsCredential?: boolean } = {},
+  options: { allowMissingSheetsCredential?: boolean; forceAsync?: boolean } = {},
 ) {
   return handleDiscoveryWebhook(request, {
-    runSynchronously: !runtimeConfig.asyncAckByDefault,
+    runSynchronously: options.forceAsync ? false : !runtimeConfig.asyncAckByDefault,
     runStatusPathForRun: buildRunStatusPath,
     runStatusStore,
     runDiscovery,
@@ -1040,9 +1044,13 @@ const huntStore = openHuntStore(runtimeConfig.stateDatabasePath);
 function isDiscoveryRunActive(): boolean {
   if (discoveryAdmission.isPending()) return true;
   if (runCancelRegistry.size() > 0) return true;
-  return !!runStatusStore
+  return !!activeDiscoveryRunId();
+}
+function activeDiscoveryRunId(): string | null {
+  return runStatusStore
     .list({ limit: 25 })
-    ?.runs.some((run) => run.status === "accepted" || run.status === "running");
+    ?.runs.find((run) => run.status === "accepted" || run.status === "running")
+    ?.runId ?? null;
 }
 const dispatchHuntRun = createHuntRunDispatcher({
   webhookSecret: runtimeConfig.webhookSecret,
@@ -1065,6 +1073,27 @@ const huntScheduler = createHuntScheduler({
   isRunActive: isDiscoveryRunActive,
   now: () => new Date(),
   tickMs: runtimeConfig.hunts?.tickMs,
+  log: logEvent,
+});
+
+// Nightly search (the Mac app's timer): POST /runs, started like a hunt run
+// through the in-process /webhook handler, always in the background.
+const nightlyRuns = createNightlyRunHandler({
+  runMode: runtimeConfig.runMode,
+  webhookSecret: runtimeConfig.webhookSecret,
+  readAutopilotToken: () => String(process.env[AUTOPILOT_TOKEN_ENV] || ""),
+  runStatusStore,
+  handleDiscovery: (request) =>
+    handleDiscovery(
+      request,
+      (event, details) => logEvent(event, { source: "nightly", ...(details || {}) }),
+      { forceAsync: true },
+    ),
+  loadStoredWorkerConfig: (sheetId: string) =>
+    loadStoredWorkerConfig(runtimeConfig, sheetId),
+  isRunActive: isDiscoveryRunActive,
+  activeRunId: activeDiscoveryRunId,
+  now: () => new Date(),
   log: logEvent,
 });
 
@@ -1091,6 +1120,7 @@ const server = createServer(
       now: () => new Date(),
       defaultExplorationShare: runtimeConfig.hunts?.explorationShare,
     }),
+    nightlyRuns,
     logEvent,
     handlers: {
       discoveryProfile: (request, log) =>
