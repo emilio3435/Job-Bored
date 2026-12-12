@@ -1475,6 +1475,19 @@ function endSessionLocally(message) {
   } catch (e) {
     /* best effort: the region may not be on this page */
   }
+  // Sol B1: the morning page's cards and answers, the open role and the
+  // recently-opened list (titles and companies in localStorage) go too.
+  try {
+    window.JobBoredMorning?.clearPrivateState?.();
+  } catch (e) {
+    /* best effort: the morning region may not be on this page */
+  }
+  try {
+    window.JobBoredFlowing?.openRole?.clear?.();
+    window.JobBoredFlowing?.recents?.clear?.();
+  } catch (e) {
+    /* best effort: the flowing store may not be on this page */
+  }
   // R-1: the hidden legacy brief still holds role titles and companies.
   try {
     window.JobBoredApp?.brief?.clear?.();

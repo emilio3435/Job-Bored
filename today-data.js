@@ -693,6 +693,7 @@
      appear nowhere) or appear twice (a New row with a reply ranked 8th). */
   var NEEDS_BANDS = ["reply", "prep", "follow-up", "due", "offer", "stale"];
   var OWNERS = ["ready", "needs", "fresh", "letgo"];
+  var NEWS_REASONS = ["reply", "prep", "offer"];
 
   /**
    * One owner per live row, first match wins:
@@ -703,12 +704,15 @@
    *   none   everything else; dismissed and archived rows never have one.
    *
    * readyKeys: { "<jobKey>": true | "skipped" } or an array of keys (all
-   * open). A skipped inbox item whose row also needs the owner (they
-   * replied) goes to needs, because a skipped draft is drawn in a closed
-   * list and the reply would otherwise be out of sight. Every other
-   * readyKeys row stays with ready; an open one that also has a needs
-   * reason carries it in `urgent`, so the reply line is shown exactly once:
-   * on the ready card, or as the needs item, never both.
+   * open). A skipped inbox item whose row has news the skip never weighed
+   * (a reply, an interview to prep, an offer: NEWS_REASONS) goes to needs,
+   * because a skipped item is drawn in a closed list and the news would
+   * otherwise be out of sight. A skipped follow-up that is simply still
+   * due stays with ready, in Skipped, until its skip runs out (Sol B5):
+   * the owner just said "not today" to exactly that. Every other readyKeys
+   * row stays with ready; an open one that also has a needs reason carries
+   * it in `urgent`, so the reply line is shown exactly once: on the ready
+   * card, or as the needs item, never both.
    *
    * @param {{jobs?: Array, now?: number|Date, readyKeys?: Object|Array}} [opts]
    */
@@ -730,8 +734,9 @@
       var key = String(i);
       var verdict = classify(job, stageKey, nowMs);
       var needsReason = !!verdict && NEEDS_BANDS.indexOf(verdict.reason) !== -1;
+      var news = needsReason && NEWS_REASONS.indexOf(verdict.reason) !== -1;
 
-      if (ready[key] && !(ready[key] === "skipped" && needsReason)) {
+      if (ready[key] && !(ready[key] === "skipped" && news)) {
         byKey[key] = "ready";
         readyList.push(key);
         if (needsReason) {

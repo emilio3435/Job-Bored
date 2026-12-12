@@ -37,6 +37,8 @@
   var wired = false;
   var bodyObserver = null;
   var showAllReady = false;
+  /* The Skipped disclosure as the owner left it; a repaint rebuilds it. */
+  var skippedOpen = false;
   var retrying = false;
   var lastModel = null;
   /* Per item id: a tap in flight or its answer, kept until the provider
@@ -49,6 +51,13 @@
   /* W1's run controls live in this node; it is moved, never rebuilt, so
      what inbox-controls.js drew survives every re-render. */
   var controlsSlot = null;
+  /* Per item id: the job ref of the row its card was drawn for (Sol B2).
+     A click resolves the role through it, so a reorder before the repaint
+     cannot hand the tap to whatever row now sits at the drawn index. */
+  var drawnRefs = Object.create(null);
+  /* Bumped when the session ends: an answer from before then belongs to a
+     signed-out session and is dropped, never drawn or announced. */
+  var session = 0;
 
   function data() {
     return (root.JobBoredMorning && root.JobBoredMorning.data) || null;
@@ -108,6 +117,13 @@
     return p && typeof p.getState === "function" ? p : null;
   }
 
+  /* Registered without act() or refresh(): every button it would draw
+     would do nothing, so the page draws none and gives the roles back to
+     their own sections (Sol B6). */
+  function isBroken(p) {
+    return !!p && (typeof p.act !== "function" || typeof p.refresh !== "function");
+  }
+
   function inboxState(p) {
     if (!p) return null;
     try {
@@ -122,6 +138,12 @@
      Sheet change, and it is read on demand (not kept current by a listener),
      so the order listeners run in on jb:inbox:changed cannot give a stale read. */
   var matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
+
+  function writer() {
+    var app = root.JobBoredApp;
+    var sw = app && app.sheetsWrite;
+    return sw && typeof sw.jobRefAt === "function" && typeof sw.indexOfJobRef === "function" ? sw : null;
+  }
 
   function inboxMatches(state) {
     var d = data();
@@ -152,8 +174,9 @@
    *  Today and the Brief read this same getter, so every region agrees. */
   function readyKeys() {
     var d = data();
-    if (!d) return {};
-    return d.readyKeysOf(inboxMatches(inboxState(provider())));
+    var p = provider();
+    if (!d || isBroken(p)) return {};
+    return d.readyKeysOf(inboxMatches(inboxState(p)));
   }
 
   function ownership() {
@@ -178,6 +201,7 @@
     var state = inboxState(p);
     var ready = d.readyOf({
       provider: !!p,
+      broken: isBroken(p),
       inbox: state,
       matches: inboxMatches(state),
       byKey: own ? own.byKey : null,
@@ -330,6 +354,17 @@
     ]);
   }
 
+  /* A skipped item whose role another section draws now: one line and a
+     jump there, so the role is never two full cards on the page. */
+  function elsewhereLine(c) {
+    var it = c.item;
+    var who = (it.title || "This role") + (it.company ? " at " + it.company : "");
+    return el("div", { class: "morning-ready__elsewhere", role: "listitem", "data-morning-skipped-elsewhere": String(it.id || "") }, [
+      el("span", { text: who + " needs you again, so it moved to " + c.elsewhereName + ". " }),
+      jumpButton(c.elsewhere, "Go to " + c.elsewhereName, "morning-ready__jump jb-btn jb-btn--ghost jb-btn--sm"),
+    ]);
+  }
+
   /* An Undo whose card has already left the list still needs a place. */
   function undoLine() {
     if (!lastUndo) return null;
@@ -351,7 +386,7 @@
       sectionTitle("ready", "Ready for your approval", r.count ? [" ", el("span", { class: "morning-section__n", text: String(r.count) })] : []),
       el("p", { class: "morning-ready__rule", text: "Nothing here is sent to an employer." }),
     ];
-    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.state === "failed" ? "warn" : null, text: r.line }));
+    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.lineTone || (r.state === "failed" ? "warn" : null), text: r.line }));
     if (r.retry) {
       kids.push(el("button", {
         type: "button",
@@ -378,9 +413,11 @@
       }
     }
     if (r.skipped.length) {
-      kids.push(el("details", { class: "morning-ready__skipped" }, [
+      kids.push(el("details", { class: "morning-ready__skipped", open: skippedOpen }, [
         el("summary", { text: "Skipped (" + r.skipped.length + ")" }),
-        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(inboxCard)),
+        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(function (c) {
+          return c.elsewhere ? elsewhereLine(c) : inboxCard(c);
+        })),
       ]));
     }
     kids.push(slot());
@@ -426,6 +463,12 @@
     return null;
   }
 
+  function sectionOfFocus(region) {
+    var ae = document.activeElement;
+    var section = ae && ae.closest ? ae.closest("[data-morning-section]") : null;
+    return section && region.contains(section) ? section.getAttribute("data-morning-section") : null;
+  }
+
   /* The Sheet's sync bar ("Synced … / Blocked / Refresh", sheets-read-load.js)
      inserts itself before the Today region, which put it between Ready and
      Needs. Its place is the head of the home page, above the date: moved
@@ -463,9 +506,16 @@
     if (!data()) return;
     placeSyncBar(region);
     var focusSel = captureFocus(region);
+    var focusSection = focusSel ? sectionOfFocus(region) : null;
+    /* W1's run controls are moved, not rebuilt: the very node keeps focus. */
+    var ae = document.activeElement;
+    var slotFocus = controlsSlot && ae && controlsSlot !== ae && controlsSlot.contains && controlsSlot.contains(ae) ? ae : null;
+    var skipped = region.querySelector("details.morning-ready__skipped");
+    if (skipped) skippedOpen = skipped.hasAttribute("open");
     var model = buildModel();
     lastModel = model;
     pruneActs(model.ready);
+    captureRefs(model.ready);
     if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
     region.innerHTML = "";
     region.setAttribute("data-morning-page-state", model.pageState);
@@ -473,9 +523,16 @@
     region.appendChild(changedSection(model));
     region.appendChild(readySection(model));
     bind(region);
-    if (focusSel) {
+    if (slotFocus && typeof slotFocus.focus === "function" && document.contains && document.contains(slotFocus)) {
+      slotFocus.focus();
+    } else if (focusSel) {
       var next = region.querySelector(focusSel);
       if (next && typeof next.focus === "function" && !next.disabled) next.focus();
+      /* The control left with its card: the section's heading, never body. */
+      if (document.activeElement !== next && focusSection) {
+        var heading = document.getElementById("morning-section-" + focusSection + "-title");
+        if (heading && !heading.closest("[hidden]") && typeof heading.focus === "function") heading.focus();
+      }
     }
     dispatch("jb:morning:rendered", { pageState: model.pageState, totals: model.totals });
   }
@@ -484,7 +541,13 @@
      the line goes with it. An Undo moves to the section's own line then. */
   function pruneActs(ready) {
     var listed = Object.create(null);
-    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) { listed[String(c.item.id)] = true; });
+    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) {
+      var id = String(c.item.id);
+      listed[id] = true;
+      /* A refused Open said the role had gone; once it resolves again the
+         refusal is old news. */
+      if (c.key != null && acts[id] && acts[id].verb === "open") delete acts[id];
+    });
     Object.keys(acts).forEach(function (id) {
       if (listed[id]) return;
       var tap = acts[id];
@@ -495,6 +558,43 @@
       delete acts[id];
     });
     if (lastUndo && listed[lastUndo.id] && acts[lastUndo.id]) lastUndo = null;
+  }
+
+  function captureRefs(ready) {
+    var sw = writer();
+    var next = Object.create(null);
+    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) {
+      if (c.key == null || !sw) return;
+      var ref = null;
+      try { ref = sw.jobRefAt(Number(c.key)) || null; } catch (_) { ref = null; }
+      if (ref) next[String(c.item.id)] = ref;
+    });
+    drawnRefs = next;
+  }
+
+  /** Where the role a card was drawn for sits now, or null when it no
+   *  longer resolves to exactly one row. Through the ref captured at draw
+   *  time when there is a writer; else the item's own identity, matched
+   *  again against the rows loaded now. */
+  function liveKeyOf(card) {
+    var id = String(card.item.id);
+    var sw = writer();
+    var ref = drawnRefs[id];
+    if (sw && ref) {
+      var at = -1;
+      try { at = sw.indexOfJobRef(ref); } catch (_) { at = -1; }
+      return Number.isInteger(at) && at >= 0 ? String(at) : null;
+    }
+    var d = data();
+    if (!d) return null;
+    var wf = root.JBRoleWorkflow;
+    var again = d.matchItems([card.item], {
+      rows: pipelineRows() || [],
+      sheetId: sheetId(),
+      indexOfJobRef: sw ? sw.indexOfJobRef : null,
+      roleIdFor: wf && typeof wf.roleIdFor === "function" ? wf.roleIdFor : null,
+    })[0];
+    return again && again.key != null && !again.listedTwice ? again.key : null;
   }
 
   function dispatch(name, detail) {
@@ -535,7 +635,9 @@
     if (!p || typeof p.refresh !== "function" || retrying) return;
     retrying = true;
     scheduleRender();
+    var started = session;
     var done = function () {
+      if (started !== session) return;
       retrying = false;
       scheduleRender();
     };
@@ -575,7 +677,9 @@
     acts[id] = { phase: "saving", verb: verb, line: "", undo: null };
     if (lastUndo && lastUndo.id === id) lastUndo = null;
     render();
+    var started = session;
     var settle = function (result) {
+      if (started !== session) return;
       var r = result && typeof result === "object" ? result : { ok: false };
       var line = data().resultLineOf(verb, r);
       acts[id] = {
@@ -607,7 +711,9 @@
     if (onCard) acts[id] = { phase: "saving", verb: "undo", line: "", undo: null };
     else lastUndo.saving = true;
     render();
+    var started = session;
     var settle = function (result) {
+      if (started !== session) return;
       var r = result && typeof result === "object" ? result : { ok: false };
       var line = data().resultLineOf("undo", r);
       if (onCard) {
@@ -661,11 +767,18 @@
         e.preventDefault();
         retryInbox();
       } else if (verb === "open") {
-        var key = act.getAttribute("data-morning-role");
-        if (key) {
+        var card = id != null ? findCard(id) : null;
+        if (card && act.getAttribute("data-morning-role")) {
           e.preventDefault();
-          var card = id != null ? findCard(id) : null;
-          openItem(key, card && card.item.editTab ? card.item.editTab : null);
+          var key = liveKeyOf(card);
+          if (key == null) {
+            /* The drawn role moved out from under the button: refuse rather
+               than open whichever role sits at its old place. */
+            acts[id] = { phase: "failed", verb: "open", line: "This role is not in your Pipeline right now.", undo: null };
+            render();
+            return;
+          }
+          openItem(key, card.item.editTab || null);
         }
       } else if (verb === "undo" && id != null) {
         e.preventDefault();
@@ -751,20 +864,44 @@
     bodyObserver.observe(document.body, { attributes: true, attributeFilter: ["class"] });
   }
 
+  /** Sign-out (auth-session.js): forget every answer, Undo and match this
+   *  page holds about the ended session's roles, and empty the region now
+   *  rather than at the next frame. W1's run controls keep their node. */
+  function clearPrivateState() {
+    session += 1;
+    acts = Object.create(null);
+    drawnRefs = Object.create(null);
+    lastUndo = null;
+    lastModel = null;
+    showAllReady = false;
+    skippedOpen = false;
+    retrying = false;
+    matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
+    var region = getRegion();
+    if (region) {
+      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      region.innerHTML = "";
+    }
+    if (shouldRun()) scheduleRender();
+  }
+
   root.JobBoredMorning = root.JobBoredMorning || {};
   root.JobBoredMorning.version = 1;
+  root.JobBoredMorning.clearPrivateState = clearPrivateState;
   root.JobBoredMorning.readyKeys = readyKeys;
   root.JobBoredMorning.jumpTo = jumpTo;
   /** C-4: open cards per kind in Ready, read the same way readyKeys is, so
    *  Today and the Brief can point at them instead of claiming "nothing". */
-  root.JobBoredMorning.inboxCounts = function () {
+  root.JobBoredMorning.inboxCounts = function (opts) {
     var d = data();
     var empty = { application: 0, "follow-up": 0, "let-go": 0 };
     if (!d) return empty;
     var p = provider();
     var state = inboxState(p);
-    if (!p || !state || state.status !== "ready") return empty;
-    var open = inboxMatches(state).filter(function (m) { return m.item.state !== "skipped"; })
+    if (!p || isBroken(p) || !state || state.status !== "ready") return empty;
+    /* opts.skipped: also the ones skipped for now, which Ready still holds. */
+    var withSkipped = !!(opts && opts.skipped);
+    var open = inboxMatches(state).filter(function (m) { return withSkipped || m.item.state !== "skipped"; })
       .map(function (m) { return { item: m.item }; });
     return d.kindCountsOf(open);
   };

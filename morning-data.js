@@ -112,9 +112,9 @@
 
   /* The new roles may belong to any section; the line points at one that
      actually holds some of them, so following it never lands on nothing. */
-  function newRolesTarget(keys, byKey) {
+  function newRolesTarget(keys, byKey, order) {
     var owners = byKey || {};
-    var order = ["fresh", "ready", "needs"];
+    order = order || ["fresh", "ready", "needs"];
     for (var i = 0; i < order.length; i++) {
       for (var j = 0; j < keys.length; j++) {
         if (owners[String(keys[j])] === order[i]) return order[i];
@@ -149,7 +149,14 @@
     }
     var replies = count(recap.replyCount);
     if (replies > 0) {
-      lines.push({ id: "replies", text: plural(replies, "new reply", "new replies"), jump: "needs" });
+      /* A reply is drawn in Needs, or on its Ready card when the inbox
+         holds the role: jump to where the replied rows are (Sol S3). */
+      var replyKeys = Array.isArray(recap.replyKeys) ? recap.replyKeys : null;
+      lines.push({
+        id: "replies",
+        text: plural(replies, "new reply", "new replies"),
+        jump: replyKeys ? newRolesTarget(replyKeys, o.byKey, ["needs", "ready"]) || "needs" : "needs",
+      });
     }
     var inbox = o.inbox;
     var lastRun = inbox && inbox.lastRun;
@@ -237,6 +244,7 @@
   /* ---------------- Ready cards (W2-S5) ---------------- */
 
   var KIND_ORDER = ["application", "follow-up", "let-go"];
+  var SECTION_NAMES = { needs: "Needs you today", fresh: "Apply while it\u2019s fresh", letgo: "Let these go" };
   var SUMMARY_MAX = 160;
 
   function textOf(v) {
@@ -381,6 +389,8 @@
   /**
    * The Ready section, from the provider (or its absence).
    *   provider  bool: window.JobBoredInbox is registered
+   *   broken    bool: it is registered without act() or refresh(), so no
+   *             button it would draw could do anything (Sol B6)
    *   inbox     its getState(), or null when that threw
    *   matches   matchItems(...) of inbox.items
    *   byKey     getOwnership().byKey (a skipped item whose row needs the
@@ -393,7 +403,7 @@
    */
   function readyOf(opts) {
     var o = opts || {};
-    var base = { hidden: false, state: "empty", count: 0, line: "", retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
+    var base = { hidden: false, state: "empty", count: 0, line: "", lineTone: null, retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
     if (!o.provider) {
       if (o.required) {
         base.state = "failed";
@@ -404,6 +414,11 @@
       }
       base.hidden = true;
       base.state = "unavailable";
+      return base;
+    }
+    if (o.broken) {
+      base.state = "failed";
+      base.line = "Approvals did not load. Nothing was approved or sent. Quit and reopen JobBored to try again.";
       return base;
     }
     var inbox = o.inbox;
@@ -424,9 +439,12 @@
       base.line = "Checking what's ready…";
       return base;
     }
-    if (inbox.status !== "ready") {
+    /* "ready" without the list it reports is a broken answer, not an empty
+       one: nothing on it can be called "nothing waiting" (Sol B6). */
+    if (inbox.status !== "ready" || !Array.isArray(inbox.items)) {
       base.state = "failed";
-      base.line = "Couldn't load what's ready." + (reason ? " " + reason : "");
+      base.line = /^couldn.t load what.s ready/i.test(reason) ? reason
+        : "Couldn't load what's ready." + (reason ? " " + reason : "");
       base.retry = true;
       return base;
     }
@@ -434,6 +452,9 @@
     var urgent = o.urgent || {};
     var rows = Array.isArray(o.rows) ? o.rows : [];
     (o.matches || []).forEach(function (m) {
+      /* With no rows held (signed out, or the Sheet not read yet) there is
+         no row an item could still be about; its title is not shown. */
+      if (m.key == null && !rows.length) return;
       var owned = m.key != null && byKey[m.key] === "ready";
       var it = m.item;
       /* Sol F16: the reason the row also needs the owner is drawn once, on
@@ -446,6 +467,14 @@
          due, in the provider's words, so the page's own "Follow up today" /
          "Follow-up slipped 2 days" would draw the same headline twice. */
       if (line && it.kind === "follow-up" && (why.reason === "follow-up" || why.reason === "due")) line = "";
+      /* A skipped item whose row another section owns now (they replied)
+         is drawn there; Skipped keeps one line pointing at it, never a
+         second full card for the same role (Sol B5). */
+      var elsewhere = !owned && it.state === "skipped" && m.key != null && SECTION_NAMES[byKey[m.key]] ? byKey[m.key] : "";
+      if (elsewhere) {
+        base.skipped.push({ item: it, key: m.key, elsewhere: elsewhere, elsewhereName: SECTION_NAMES[elsewhere] });
+        return;
+      }
       var card = {
         item: it,
         key: m.key,
@@ -464,7 +493,19 @@
     base.byKind = kindCountsOf(base.cards);
     base.count = base.cards.length;
     base.state = base.cards.length ? "ready" : "empty";
-    if (!base.cards.length) base.line = "Nothing is waiting for your approval.";
+    if (inbox.applications === "failed") {
+      /* The helper's part failed (W1 publishes "ready" with the people
+         kinds it could still build): say so in this section, offer Try
+         again, and keep any follow-up or let-go card actionable. */
+      base.line = reason || "Prepared applications did not load.";
+      base.lineTone = "warn";
+      base.retry = true;
+      if (!base.cards.length) base.state = "failed";
+    } else if (!base.cards.length && inbox.applications === "unavailable" && reason) {
+      base.line = reason;
+    } else if (!base.cards.length) {
+      base.line = "Nothing is waiting for your approval.";
+    }
     var run = runLineOf(inbox.lastRun);
     if (run && !base.cards.length) base.runLine = run;
     var updated = Date.parse(inbox.updatedAt);
