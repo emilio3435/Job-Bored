@@ -1,14 +1,14 @@
 # JobBored for Mac: security notes
 
-The desktop app is a menu-bar supervisor. It runs JobBored's three local servers from a read-only copy inside the app, and opens `http://localhost:8080/` in the user's browser. It has no windows and loads no remote content.
+The desktop app runs JobBored's three local servers from a read-only copy inside the app and shows `http://localhost:8080/` in one window of its own. The window loads only that origin (and a static "Starting JobBored…" page); it loads no remote content.
 
 ## jobbored:// links (`protocol.mjs`)
 
 Any web page can fire a `jobbored://` link, so the handler trusts none of it.
 
-- It accepts exactly two strings: `jobbored://open` and `jobbored://open?beat=<id>`, where `<id>` is one of `google`, `ai`, `resume`, `fit`, `discovery`, `payoff`. Nothing is decoded or normalised, so encodings, whitespace, credentials, fragments, extra or duplicate parameters, and case variants all fail the comparison.
+- It accepts exactly two strings: `jobbored://open` and `jobbored://open?beat=<id>`, where `<id>` is one of `google`, `ai`, `resume`, `details`, `voice`, `fit`, `discovery`, `payoff`. Nothing is decoded or normalised, so encodings, whitespace, credentials, fragments, extra or duplicate parameters, and case variants all fail the comparison.
 - `returnTo` is never accepted (GFX R4). A beat is only a re-entry hint; the dashboard still enforces its own prerequisites.
-- The target URL is picked from a table of constants, never built from the input, and is passed only to `shell.openExternal`. No shell, spawn or file API ever sees link content.
+- The target URL is picked from a table of constants, never built from the input, and is only ever loaded into the app window, after the fingerprint check below. No shell, spawn or file API ever sees link content.
 - Launches are limited to one per 2 seconds. The raw URL is never logged; only a reason code or the accepted beat is.
 
 ## Supervising the servers (`supervisor.mjs`)
@@ -16,9 +16,21 @@ Any web page can fire a `jobbored://` link, so the handler trusts none of it.
 - Children are spawned with `spawn(cmd, args, { cwd, env })` from the spec in `scripts/lib/runtime-env.mjs`, which is the frozen contract. They are never spawned with `shell: true`.
 - Children start from a curated environment (`app-config.mjs` `childBaseEnv`): a system PATH plus locale and user name. The app's own environment (API keys, `NODE_OPTIONS`, `DYLD_*`) is not passed on.
 - **Only our own servers (`identity.mjs`).** Each child gets this build's fingerprint (`JOBBORED_DESKTOP_BUILD`: the app version plus the staged bundle's `build-id.json`, or the app folder for an unstaged run) and echoes it in its health answer. A port is attached to only when its server echoes exactly that fingerprint, and the API must also report the dossier (workflow) service mounted. A same-build server left behind by a crash is still attached to.
-- **Another JobBored is a conflict, not a server.** A healthy JobBored with any other fingerprint, or none (a source checkout, an older app, an earlier LaunchAgent), is never attached to or shown. Neither is another app on one of the three ports. The app names it in a dialog (command, folder, version) with **Try again** and **Quit JobBored**, and opens nothing until it is gone. Before opening the dashboard, the app also checks that the dashboard's ping carries this build's fingerprint, which closes the gap between the 15-second monitor passes.
+- **Another JobBored is a conflict, not a server.** A healthy JobBored with any other fingerprint, or none (a source checkout, an older app, an earlier LaunchAgent), is never attached to or shown. Neither is another app on one of the three ports. The app names it in a dialog (command, folder, version) with **Try again** and **Quit JobBored**, and shows nothing but "Starting JobBored…" until it is gone. Before loading the dashboard, the app also checks that the dashboard's ping carries this build's fingerprint, which closes the gap between the 15-second monitor passes.
 - **Never kill what we didn't start.** A foreign process on a port is named (via `/usr/sbin/lsof`, argv only) and left alone. There is no "Stop the other copy" button: whether the app may ever stop another JobBored is open owner decision D-5. Quit and Restart signal only children this app spawned, together with their process groups, which contain only processes those children started.
+- **The nightly timer's secret.** At each launch the app makes a random `JOBBORED_AUTOPILOT_TOKEN` (32 bytes, base64url, memory only) and gives it to the API child alone; the dashboard and worker never see it, and an inherited value is dropped. The API requires it on the timer's nightly claim (`X-JobBored-Autopilot-Token`).
 - **The fingerprint is not authentication.** It stops the app from showing a stale or different copy. A hostile local process could copy it, but such a process can already do anything as the user.
+
+## The window (`window.mjs`, `nav-policy.mjs`, `preload.cjs`, `ipc.mjs`)
+
+- **Preferences.** `contextIsolation`, `sandbox` and `webSecurity` on; `nodeIntegration`, `webviewTag` and insecure content off; developer tools only in an unpackaged run. Smoke runs use the same settings with an in-memory profile, so the release check exercises the shipped configuration.
+- **What it loads.** "Starting JobBored…" (`starting.html`: no script, no links, `default-src 'none'`), then a constant target, and only after the dashboard's ping echoes this build's fingerprint. The check runs before every load, including Reload.
+- **Navigation.** Only `http:` on the app origin (compared as a parsed origin, so look-alike hosts and `user@host` tricks fail) stays in the window. Other `http:`/`https:` and `mailto:` links open in the system browser, at most five per ten seconds. Everything else (`file:`, `data:`, `javascript:`, `blob:`, `jobbored:`, unknown schemes) is blocked and only its scheme is logged.
+- **No child windows.** `setWindowOpenHandler` always denies; an external link goes to the browser, a same-origin one loads in the window. `<webview>` is refused. The same locks are applied to every webContents the app creates.
+- **Permissions.** Everything is denied except `clipboard-sanitized-write` for the app origin (Copy buttons).
+- **Google's embedded sign-in script** (`accounts.google.com/gsi/*`) is cancelled in the window's session. Until sign-in moves into the app (W3-S3), the page sends sign-in to the browser and says so.
+- **The bridge** (`window.jobboredDesktop`) exists only on the app origin. It holds static app info and `openInBrowser()`, which opens a constant URL. There is no `openExternal` and no `setBadgeCount`, and the page can never pass a URL, path or channel name through it. Every IPC handler checks that the sender is the window's own top frame on the app origin.
+- **Page console** warnings and errors are written to `~/.jobbored/logs/desktop.log` (first 500 characters) so a packaged failure can be diagnosed without developer tools.
 
 ## LaunchAgent migration (`launchagents.mjs`)
 

@@ -1,0 +1,301 @@
+/* ============================================================
+   jb-toys.css — PAINT toys (owner: lane T; SPEC §3.5)
+   Momentum strip, milestone card, weekly recap. (The tab badge draws on
+   a canvas and has no CSS.) Every rule is scoped under its toy's own
+   host or root class and uses tokens only (tokens-v2.css), so Paper and
+   Night shift both follow the theme. Hosts stay display:none while
+   empty (style.css), so nothing takes space until it has something
+   true to show.
+   ============================================================ */
+
+.jb-toy-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 1. Momentum strip (top bar) ----------
+   Compact by design: bean + day count + seven dots, capped so the top
+   bar's right cluster never overflows. The sentence lives in the
+   accessible name and the title tooltip. */
+
+[data-jb-host="momentum"] .jb-momentum {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 150px;
+  padding-inline: var(--jb-space-1);
+  color: var(--jb-ink);
+  font: 700 var(--jb-type-small) / 1 var(--jb-font-body);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+[data-jb-host="momentum"] .jb-momentum__bean {
+  flex: none;
+}
+
+[data-jb-host="momentum"] .jb-momentum__count {
+  flex: none;
+  min-width: 1ch;
+}
+
+[data-jb-host="momentum"] .jb-momentum__dots {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+}
+
+[data-jb-host="momentum"] .jb-momentum__dot {
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--jb-radius-pill);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  background: var(--jb-paper-2);
+}
+
+[data-jb-host="momentum"] .jb-momentum__dot[data-state="on"] {
+  background: var(--jb-mint);
+}
+
+[data-jb-host="momentum"] .jb-momentum__dot[data-state="future"] {
+  border-style: dashed;
+  border-color: var(--jb-line);
+}
+
+[data-jb-host="momentum"] .jb-momentum__dot[data-state="off"] {
+  border-color: var(--jb-line);
+}
+
+/* Today wears a ring so the week reads left to right from here. */
+[data-jb-host="momentum"] .jb-momentum__dot[data-today] {
+  box-shadow: 0 0 0 1.5px var(--jb-paper), 0 0 0 2.5px var(--jb-edge);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-jb-host="momentum"] .jb-momentum__dot[data-just] {
+    animation: jb-toy-pop var(--jb-duration-slow) var(--jb-ease);
+  }
+}
+
+@keyframes jb-toy-pop {
+  0% { transform: scale(0.4); }
+  70% { transform: scale(1.25); }
+  100% { transform: scale(1); }
+}
+
+/* Narrow bar: bean and count only. */
+@media (max-width: 760px) {
+  [data-jb-host="momentum"] .jb-momentum__dots {
+    display: none;
+  }
+}
+
+/* jb-momentum.js steps the strip down while the top bar would overflow. */
+[data-jb-host="momentum"] .jb-momentum[data-fit="mini"] .jb-momentum__dots,
+[data-jb-host="momentum"] .jb-momentum[data-fit="count"] .jb-momentum__dots,
+[data-jb-host="momentum"] .jb-momentum[data-fit="count"] .jb-momentum__bean,
+[data-jb-host="momentum"] .jb-momentum[data-fit="none"] > :not(.jb-toy-sr) {
+  display: none;
+}
+
+[data-jb-host="momentum"] .jb-momentum[data-fit="count"] {
+  gap: 0;
+}
+
+[data-jb-host="momentum"] .jb-momentum[data-fit="none"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* ---------- 2. Milestone moment (fixed layer, toast height) ---------- */
+
+[data-jb-host="milestone"] .jb-milestone {
+  max-width: min(440px, 100%);
+  transition: margin-bottom var(--jb-duration-base) var(--jb-ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-jb-host="milestone"] .jb-milestone {
+    transition: none;
+  }
+}
+
+[data-jb-host="milestone"] .jb-milestone__card {
+  display: flex;
+  align-items: center;
+  gap: var(--jb-space-3);
+  padding: var(--jb-space-3) var(--jb-space-3) var(--jb-space-3) var(--jb-space-4);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-mint-soft);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-float);
+  font-family: var(--jb-font-body);
+}
+
+[data-jb-host="milestone"] .jb-milestone__bean {
+  flex: none;
+}
+
+[data-jb-host="milestone"] .jb-milestone__copy {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+[data-jb-host="milestone"] .jb-milestone__title {
+  margin: 0;
+  font: 700 var(--jb-type-body) / 1.3 var(--jb-font-body);
+  color: var(--jb-ink);
+}
+
+[data-jb-host="milestone"] .jb-milestone__body {
+  margin: 2px 0 0;
+  font: 400 var(--jb-type-small) / 1.4 var(--jb-font-body);
+  color: var(--jb-ink-2);
+}
+
+[data-jb-host="milestone"] .jb-milestone__close {
+  flex: none;
+  align-self: flex-start;
+  color: var(--jb-ink-2);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-jb-host="milestone"] .jb-milestone {
+    animation: jb-toy-rise var(--jb-duration-slow) var(--jb-ease);
+  }
+}
+
+@keyframes jb-toy-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: none; }
+}
+
+
+/* ---------- 3. Weekly recap (after the Daily Brief) ---------- */
+
+body:not(.jb-v2) [data-jb-host="recap"],
+html body.jb-v2[data-jb-view]:not([data-jb-view="today"]) [data-jb-host="recap"] {
+  display: none;
+}
+
+body.jb-v2 [data-jb-host="recap"]:not(:empty) {
+  display: block;
+  box-sizing: border-box;
+  width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));
+  margin: 0 auto;
+  padding: 0 0 var(--jb-space-14);
+  /* Continue the Daily Brief's desk colour to the page edges. */
+  background: var(--jb-paper-2);
+  box-shadow: 0 0 0 100vmax var(--jb-paper-2);
+  clip-path: inset(0 -100vmax);
+}
+
+[data-jb-host="recap"] .jb-recap {
+  --jb-recap-bg: var(--jb-action);
+  --jb-recap-ink: var(--jb-on-action);
+  --jb-recap-accent: var(--jb-mint);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--jb-space-3) var(--jb-space-4);
+  font-family: var(--jb-font-body);
+}
+
+html[data-theme="night"] [data-jb-host="recap"] .jb-recap {
+  /* Night: the action fill turns mint and would swallow the mint bean and
+     heading, so the card sits on paper with mint ink instead. */
+  --jb-recap-bg: var(--jb-paper);
+  --jb-recap-ink: var(--jb-ink);
+}
+
+[data-jb-host="recap"] .jb-recap__card {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: end;
+  gap: var(--jb-space-3) var(--jb-space-8);
+  padding: var(--jb-space-5) var(--jb-space-6);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  background: var(--jb-recap-bg);
+  color: var(--jb-recap-ink);
+  box-shadow: var(--jb-shadow-rest);
+}
+
+[data-jb-host="recap"] .jb-recap__head {
+  grid-column: 1 / -1;
+}
+
+[data-jb-host="recap"] .jb-recap__title {
+  margin: 0;
+  font: 700 var(--jb-type-display) / 1 var(--jb-font-display);
+  color: var(--jb-recap-accent);
+  letter-spacing: 0;
+}
+
+[data-jb-host="recap"] .jb-recap__range {
+  margin: var(--jb-space-1) 0 0;
+  font: 400 var(--jb-type-small) / 1.3 var(--jb-font-body);
+  color: inherit;
+  opacity: 0.82;
+}
+
+[data-jb-host="recap"] .jb-recap__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--jb-space-3) var(--jb-space-8);
+}
+
+[data-jb-host="recap"] .jb-recap__stat {
+  display: grid;
+  gap: 2px;
+  min-width: 3.5rem;
+}
+
+[data-jb-host="recap"] .jb-recap__num {
+  font: 800 2.25rem / 1 var(--jb-font-body);
+  font-variant-numeric: tabular-nums;
+}
+
+[data-jb-host="recap"] .jb-recap__label {
+  font: 500 var(--jb-type-small) / 1.2 var(--jb-font-body);
+  opacity: 0.82;
+}
+
+[data-jb-host="recap"] .jb-recap__bean {
+  justify-self: end;
+}
+
+[data-jb-host="recap"] .jb-recap__save {
+  gap: var(--jb-space-2);
+}
+
+@media (max-width: 760px) {
+  [data-jb-host="recap"] .jb-recap {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  [data-jb-host="recap"] .jb-recap__card {
+    gap: var(--jb-space-3) var(--jb-space-4);
+    padding: var(--jb-space-4) var(--jb-space-5);
+  }
+  [data-jb-host="recap"] .jb-recap__stats {
+    gap: var(--jb-space-3) var(--jb-space-5);
+  }
+  [data-jb-host="recap"] .jb-recap__save {
+    align-self: flex-start;
+  }
+}

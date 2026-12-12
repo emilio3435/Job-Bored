@@ -42,13 +42,19 @@ const allSteps = Object.entries(jobs).flatMap(([job, j]) =>
 const SIGN_SECRET = /secrets\.(MAC_CSC_|APPLE_)/;
 const envText = (step) => JSON.stringify(step.env ?? {});
 
-test("triggers: workflow_dispatch with version, pull_request on desktop paths only", () => {
+test("triggers: workflow_dispatch with version, pull_request on desktop and release-check paths only", () => {
   assert.deepEqual(Object.keys(triggers).sort(), ["pull_request", "workflow_dispatch"]);
   assert.ok(triggers.workflow_dispatch.inputs?.version, "dispatch needs a version input");
   assert.equal(triggers.workflow_dispatch.inputs.version.required, true);
   assert.deepEqual(
     [...triggers.pull_request.paths].sort(),
-    [".github/workflows/desktop-mac.yml", "desktop/**", "scripts/lib/runtime-env.mjs"],
+    [
+      ".github/workflows/desktop-mac.yml",
+      "desktop/**",
+      "scripts/desktop-release-check.mjs",
+      "scripts/lib/runtime-env.mjs",
+      "tests/release-check/**",
+    ],
   );
 });
 
@@ -139,13 +145,16 @@ test("permissions are minimal: contents read, nothing writable", () => {
   assert.doesNotMatch(raw, /write-all/);
 });
 
-test("smoke test runs the packaged app on alternate ports, never the live ones", () => {
-  const smoke = allSteps.find((s) => String(s.env?.JOBBORED_DESKTOP_SMOKE) === "1");
-  assert.ok(smoke, "a step runs with JOBBORED_DESKTOP_SMOKE=1");
-  const text = `${envText(smoke)}\n${smoke.run}`;
-  const ports = Object.entries(smoke.env).filter(([k]) => /PORT/.test(k)).map(([, v]) => String(v));
-  assert.ok(ports.length >= 3, "smoke declares its alternate ports");
-  for (const p of LIVE_PORTS) assert.ok(!text.includes(p), `smoke must not use live port ${p}`);
+// W4-S3 folded the old smoke step into the release check: the driver
+// launches the app in smoke hold mode on 18580-18582, set in the driver
+// (tests/release-check/workflow.test.mjs pins the step itself).
+test("the packaged app is checked through the release-check driver, never on the live ports", () => {
+  const check = allSteps.find((s) => /scripts\/desktop-release-check\.mjs --app/.test(s.run ?? ""));
+  assert.ok(check, "a step drives the packaged app through the release check");
+  const text = `${envText(check)}\n${check.run}`;
+  for (const p of LIVE_PORTS) assert.ok(!text.includes(p), `release check must not use live port ${p}`);
+  const driver = readFileSync(path.join(ROOT, "scripts/desktop-release-check.mjs"), "utf8");
+  assert.match(driver, /CHECK_PORTS = Object\.freeze\(\{ dashboard: 18580, api: 18581, worker: 18582 \}\)/);
   assert.ok(allSteps.some((s) => /app-bundle/.test(s.run ?? "") && /excluded/i.test(s.name ?? "")));
 });
 

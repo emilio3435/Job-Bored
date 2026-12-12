@@ -76,9 +76,12 @@
     region.innerHTML = '' +
       '<div class="jb-shelf">' +
         '<div class="jb-shelf__rule"></div>' +
-        '<div class="jb-shelf__num">PART <em>03</em> · WAITING</div>' +
-        '<h2 class="jb-shelf__title">Open a role to <em>read</em>.</h2>' +
-        '<p class="jb-shelf__sub">Open any card in the pipeline. The dossier and your tailored materials will unfold here.</p>' +
+        '<div class="jb-empty role-shelf-empty">' +
+          '<jb-bean class="jb-empty__bean" mood="curious" size="lg" decorative></jb-bean>' +
+          '<div class="jb-shelf__num">PART <em>03</em> · WAITING</div>' +
+          '<h2 class="jb-shelf__title">Open a role to <em>read</em>.</h2>' +
+          '<p class="jb-shelf__sub">Open any card in the pipeline. The dossier and your tailored materials will unfold here.</p>' +
+        '</div>' +
         '<div class="jb-shelf__hints">' +
           '<div class="jb-hint">' +
             '<div class="jb-hint__eyebrow">THE DOSSIER</div>' +

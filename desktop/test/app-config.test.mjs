@@ -5,8 +5,10 @@ import assert from "node:assert/strict";
 import {
   LIVE_PORTS,
   SMOKE_DEFAULT_PORTS,
+  WINDOW_PROBE,
   childBaseEnv,
   evaluateSmoke,
+  evaluateWindow,
   isSmokeMode,
   resolveAppRoot,
   resolveSmokePorts,
@@ -90,4 +92,32 @@ test("W3-S1: evaluateSmoke fails a ping without this build's fingerprint, or a s
   assert.deepEqual(evaluateSmoke(snap, ping, "0.1.0", "0.1.0+zzz").failures, ["ping desktopBuild 0.1.0+abc != 0.1.0+zzz"]);
   const stranger = { ...snap, worker: { ...running, own: false } };
   assert.deepEqual(evaluateSmoke(stranger, ping, "0.1.0").failures, ["worker is not this build's server"]);
+});
+
+const SMOKE_ORIGIN = "http://localhost:18680";
+const GOOD_WINDOW = { loaded: true, origin: SMOKE_ORIGIN, title: "JobBored", view: "today", bridge: "object", roleWorkflowEnabled: true };
+
+test("W3-S2: a window that loaded the smoke dashboard with the bridge and the dossier passes", () => {
+  assert.deepEqual(evaluateWindow(GOOD_WINDOW, SMOKE_ORIGIN), []);
+  assert.deepEqual(evaluateWindow({ ...GOOD_WINDOW, view: null }, SMOKE_ORIGIN), [], "a signed-out page has no view yet");
+});
+
+test("W3-S2: the window fails when it did not load, shows another origin, lacks the bridge or the dossier", () => {
+  assert.deepEqual(evaluateWindow({ ...GOOD_WINDOW, loaded: false }, SMOKE_ORIGIN), ["the app window did not load the dashboard"]);
+  assert.match(evaluateWindow({ ...GOOD_WINDOW, origin: "http://localhost:8080" }, SMOKE_ORIGIN).join(), /shows http:\/\/localhost:8080/);
+  assert.match(evaluateWindow({ ...GOOD_WINDOW, bridge: "undefined" }, SMOKE_ORIGIN).join(), /no jobboredDesktop bridge/);
+  for (const off of [false, null, "true", 1]) {
+    assert.match(evaluateWindow({ ...GOOD_WINDOW, roleWorkflowEnabled: off }, SMOKE_ORIGIN).join(), /dossier switched off/);
+  }
+  assert.equal(evaluateWindow(/** @type {any} */ (null), SMOKE_ORIGIN).length, 1);
+});
+
+test("W3-S2: the window probe reads exactly the six fields RESULT and READY carry (PLAN 4.4)", () => {
+  const page = {
+    location: { origin: SMOKE_ORIGIN },
+    document: { title: "JobBored", body: { getAttribute: (/** @type {string} */ a) => (a === "data-jb-view" ? "today" : null) } },
+    window: { jobboredDesktop: {}, COMMAND_CENTER_CONFIG: { roleWorkflowEnabled: true } },
+  };
+  const read = new Function("location", "document", "window", `return ${WINDOW_PROBE};`)(page.location, page.document, page.window);
+  assert.deepEqual({ loaded: true, ...read }, GOOD_WINDOW);
 });

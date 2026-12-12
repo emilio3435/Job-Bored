@@ -111,8 +111,8 @@ describe("v2 pipeline column collapse and scrolling", () => {
         pipelineCss.includes("overscroll-behavior-inline: contain;") &&
         pipelineCss.includes("scroll-snap-type: x proximity;") &&
         // UX01 C19: the six active stages share the width at desktop, and a
-        // track never drops below 164 px; past that the shell scrolls.
-        pipelineCss.includes("--pipe-col-open: minmax(164px, 1fr);"),
+        // track never drops below 220 px; past that the shell scrolls.
+        pipelineCss.includes("--pipe-col-open: minmax(220px, 1fr);"),
       "the kanban should scroll horizontally in its shell instead of compressing below a readable column",
     );
   });

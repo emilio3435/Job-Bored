@@ -16,7 +16,8 @@ concurrency:
 # failure blocks the merge: contract-tests, test (aggregate of test-shard),
 # scan (gitleaks.yml), coverage, lint, audit-prod, pr-lint (pr-lint.yml).
 # Renaming any of these jobs breaks the merge gate.
-# Advisory only (never blocks a merge): e2e-smoke, e2e-journey, e2e-visual, audit-dev.
+# Advisory only (never blocks a merge): e2e-smoke, e2e-journey, e2e-visual, audit-dev,
+# release-check-source.
 # F4-D hermetic harness is in place (tests/e2e-fixtures/hermetic-harness.mjs).
 # Do NOT drop continue-on-error on the browser jobs until repair Gates A–D
 # exist. Switch steps: docs/HERMETIC-BROWSER-GATE.md.
@@ -166,6 +167,60 @@ jobs:
           if-no-files-found: ignore
           name: e2e-smoke-traces
           path: tests/e2e-smoke/test-results/
+          retention-days: 7
+
+  # The desktop release check in source mode (W4-S4): the checkout's three
+  # servers under the app's own supervisor, driven through the morning page
+  # and a role's dossier, then the canary proves each deliberate break is
+  # caught. Advisory (defect W4-5): it cannot see a file missing from the
+  # packaged bundle; the packaged check in the Desktop (macOS) workflow is the
+  # release gate.
+  release-check-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Read installed Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Release check (source mode)
+        run: npm run release-check
+      # Runs even when the check itself failed: a canary that passes while the
+      # main pass is red still says the check can see a break.
+      - name: Release check canary
+        if: ${{ !cancelled() }}
+        run: npm run release-check:canary
+      - name: Publish the release-check summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f desktop/dist/release-check/release-check.md ]; then
+            cat desktop/dist/release-check/release-check.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          if-no-files-found: warn
+          name: release-check-source
+          path: |
+            desktop/dist/release-check/**
+            desktop/dist/release-check-canary/**/report.json
+            desktop/dist/release-check-canary/**/release-check.md
           retention-days: 7
 
   # Structural visual gate for S0 and the one shell (tests/e2e-visual). Non-blocking until

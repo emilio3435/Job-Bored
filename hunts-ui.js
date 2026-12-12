@@ -531,6 +531,25 @@
     return "";
   }
 
+  /** PAINT: an empty or loading list row as a .jb-empty state with the bean. */
+  function emptyStateHtml(loading, loadingText, title, body) {
+    if (loading) {
+      return (
+        '<li class="hunts-empty jb-empty" aria-busy="true">' +
+        '<jb-bean class="jb-empty__bean" mood="sleepy" size="sm" decorative></jb-bean>' +
+        '<p class="jb-empty__body">' + loadingText + "</p>" +
+        "</li>"
+      );
+    }
+    return (
+      '<li class="hunts-empty jb-empty">' +
+      '<jb-bean class="jb-empty__bean" mood="curious" size="md" decorative></jb-bean>' +
+      '<p class="jb-empty__title">' + title + "</p>" +
+      '<p class="jb-empty__body">' + body + "</p>" +
+      "</li>"
+    );
+  }
+
   function renderPanelParts(snapshot, ctx) {
     var s = asObject(snapshot);
     var c = Object.assign({ now: Date.now(), editing: "", busy: {} }, ctx || {});
@@ -550,11 +569,12 @@
         ? repeating.map(function (cluster, i) {
             return renderClusterHtml(cluster, "r" + i, c);
           }).join("")
-        : '<li class="hunts-empty">' +
-          (loading
-            ? "Loading your past searches…"
-            : "No search has repeated yet. Searches you run more than once show up here, best first.") +
-          "</li>",
+        : emptyStateHtml(
+            loading,
+            "Loading your past searches…",
+            "No search has repeated yet.",
+            "Searches you run more than once show up here, best first."
+          ),
       oneOffs: oneOffs
         .map(function (cluster, i) {
           return renderClusterHtml(cluster, "o" + i, c);
@@ -565,11 +585,12 @@
         ? hunts.map(function (hunt, i) {
             return renderHuntHtml(hunt, i, c);
           }).join("")
-        : '<li class="hunts-empty">' +
-          (loading
-            ? "Loading saved hunts…"
-            : "No saved hunts. Turn on “Save as hunt” for a search to run it on a schedule.") +
-          "</li>",
+        : emptyStateHtml(
+            loading,
+            "Loading saved hunts…",
+            "No saved hunts.",
+            "Turn on “Save as hunt” for a search to run it on a schedule."
+          ),
     };
   }
 

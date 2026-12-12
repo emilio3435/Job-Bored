@@ -1,0 +1,11 @@
+verdict: BLOCK blocking=1 ship-later=1 nit=0
+
+- **PAINT-B1 — fixed.** The widgets require a live token and the authenticated dashboard state. Local tests and the host’s browser probe confirm that sign-out clears the widget hosts and live announcement and restores the plain favicon, even when the demo board stays visible. [tests/paint-V.test.mjs:159](/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-integration/tests/paint-V.test.mjs:159) · [Lane V browser evidence](/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-integration/docs/programs/paint-20261211/reports/LANE-REPORT-V.md)
+- **PAINT-B2 — fixed.** The later-interview fixture shows “Interview booked.” Undo and same-stage events neither show a card nor consume the milestone. [tests/paint-V.test.mjs:244](/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-integration/tests/paint-V.test.mjs:244)
+- **PAINT-B3 — open · `new-from-fix`.** The shared move log is gone, but the new boundary filter drops date-only Sheet entries on the first printed day in US time zones. At frozen head `6ea72e6a`, a Central Time probe with entries dated Dec 5 and Dec 11 printed “Dec 5 to Dec 11” and produced **1 found, 1 applied** in both the card and PNG source, instead of **2 found, 2 applied**. The timezone shift moves Dec 5 into the excluded day. [jb-recap.js:75](/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-integration/jb-recap.js:75)
+
+**`new-from-fix` · ship-later.** The milestone now counts any nonblank Applied Date. A probe with one valid date and one `TBD` cell reported two applications. [jb-milestones.js:107](/Users/emilionunezgarcia/Job-Bored/.claude/worktrees/paint-integration/jb-milestones.js:107)
+
+Local verification returned `75 pass, 0 fail`. Lint, syntax, and diff checks exited `0`. The host M1 floor passed on equivalent application code. The strict snapshot floor on the frozen head remains unverified.
+
+**Release decision:** Cut the recap from this release, defer it to a later release, or hold the release.

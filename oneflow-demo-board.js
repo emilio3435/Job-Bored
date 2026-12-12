@@ -270,6 +270,13 @@
   function buildMark(className) {
     const glyph = createEl("span", `oneflow-demo__mark ${className || ""}`.trim());
     glyph.setAttribute("aria-hidden", "true");
+    // PAINT O: the mark is the one bean (jb-bean.js), drawn with the same
+    // pen as everything else; the span and its class stay as the hook.
+    const bean = document.createElement("jb-bean");
+    bean.setAttribute("mood", "curious");
+    bean.setAttribute("size", "22");
+    bean.setAttribute("decorative", "");
+    glyph.appendChild(bean);
     return glyph;
   }
 
@@ -490,8 +497,35 @@
       "div",
       "oneflow-demo__frame oneflow-demo__frame--bare",
     );
+    frame.appendChild(buildEmptyState());
     frame.appendChild(createEl("div", "oneflow-demo__ask"));
     return frame;
+  }
+
+  /**
+   * PAINT O: the error state when the sample could not load (file:// open,
+   * a 404). The kit's .jb-empty with the sleepy bean; the one next step is
+   * the ask right under it.
+   */
+  function buildEmptyState() {
+    const empty = createEl("div", "jb-empty oneflow-demo__empty");
+    const bean = document.createElement("jb-bean");
+    bean.className = "jb-empty__bean";
+    bean.setAttribute("mood", "sleepy");
+    bean.setAttribute("size", "lg");
+    bean.setAttribute("decorative", "");
+    empty.appendChild(bean);
+    empty.appendChild(
+      createEl("h3", "jb-empty__title", "The sample board didn't load."),
+    );
+    empty.appendChild(
+      createEl(
+        "p",
+        "jb-empty__body",
+        "Set up your own board below. It doesn't need the sample.",
+      ),
+    );
+    return empty;
   }
 
   /** Re-render the ask half only — the board underneath never reflows. */
