@@ -9,9 +9,11 @@
  * Decision D-5 (confirmed): the app may close another running copy of
  * JobBored when the owner clicks. For another JobBored the dialog asks
  * "Another JobBored is open. Close it and use this one?" with a button that
- * runs supervisor.stopForeign, which stops only a JobBored server it has
- * just identified again by its fingerprint. Another app is never offered a
- * stop, and nothing is stopped without the click.
+ * runs supervisor.stopForeign, which stops only the one process the dialog
+ * named, after identifying it again by its fingerprint and its listening
+ * socket. A copy that cannot be identified that way (no build fingerprint,
+ * or more than one process on the address) is never offered a stop (Sol
+ * B2); nor is another app, and nothing is stopped without the click.
  */
 
 export const TRY_AGAIN = 0;
@@ -75,9 +77,19 @@ export function conflictDialog(problem, { home = "" } = {}) {
     cancelId: QUIT,
   };
   const { snap } = problem;
-  const owner = snap.conflict?.owners?.[0];
+  const owner = snap.conflict?.responder || snap.conflict?.owners?.[0];
   if (problem.kind === "other-jobbored") {
     const where = owner ? (owner.cwd ? tildify(owner.cwd, home) : owner.command) : "somewhere else on this Mac";
+    if (snap.conflict?.stoppable !== true) {
+      return {
+        ...base,
+        message: "Another JobBored is open",
+        detail:
+          `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
+          "JobBored can't close it for you because it can't confirm exactly which program that is. " +
+          "Quit that copy yourself, then choose Try again.",
+      };
+    }
     return {
       ...base,
       buttons: [...STOP_BUTTONS],
@@ -144,7 +156,7 @@ export function stopResultDialog(result) {
  * "Close the other copy" on a dialog about another JobBored; any other
  * answer, Escape or closing the dialog never stops anything.
  * @param {object} deps
- * @param {() => { snapshot(): any, restart(): Promise<unknown>, stopForeign(name: string): Promise<{ ok: boolean, reason?: string }> } | null} deps.getSupervisor
+ * @param {() => { snapshot(): any, restart(): Promise<unknown>, stopForeign(name: string, expected?: any): Promise<{ ok: boolean, reason?: string }> } | null} deps.getSupervisor
  * @param {(options: any) => Promise<{ response: number }>} deps.showMessageBox
  * @param {() => Promise<boolean>} [deps.offerLaunchAgentMigration] true when an old install's helpers were turned off
  * @param {() => boolean} [deps.isQuitting]
@@ -188,9 +200,9 @@ export async function resolveConflicts({
       return false;
     }
     if (action === "stop" && problem.kind === "other-jobbored") {
-      // Only on this click, and only what the supervisor identifies again now.
+      // Only on this click, and only the process the dialog named, identified again now.
       log("owner chose to close the other copy");
-      const result = await supervisor.stopForeign(problem.service);
+      const result = await supervisor.stopForeign(problem.service, problem.snap.conflict?.responder ?? null);
       const followUp = stopResultDialog(result);
       if (followUp) {
         const { response: next } = await showMessageBox(followUp);

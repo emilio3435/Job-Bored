@@ -31,8 +31,20 @@ export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker:
 
 /** @typedef {"dashboard" | "api" | "worker"} ServiceName */
 /** @typedef {"idle" | "starting" | "running" | "attached" | "conflict" | "restarting" | "failed" | "stopped"} ServiceState */
-/** @typedef {{ pid: number, command: string, cwd?: string }} PortOwner */
-/** @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string }} ServiceConflict */
+/**
+ * `addresses` are the listening addresses lsof reports for that process on
+ * the port ("127.0.0.1:8080", "*:8080", "[::1]:8080"); `started` is its
+ * start time, so a reused pid is not mistaken for the process shown.
+ * @typedef {{ pid: number, command: string, cwd?: string, addresses?: string[], started?: string }} PortOwner
+ */
+/**
+ * `responder` is the one process whose socket answered the probe on
+ * 127.0.0.1 (null when that cannot be told apart); `stoppable` is true only
+ * when that process is known and answered with a JobBored build fingerprint
+ * (Sol B2): only then may the dialog offer to close it.
+ * @typedef {{ pid: number, command: string, cwd?: string, address: string, started?: string }} Responder
+ * @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string, responder?: Responder | null, stoppable?: boolean }} ServiceConflict
+ */
 /**
  * `own` is true only for this build's server: our running child, or an
  * attached server that echoed this build's fingerprint. Callers that act on
@@ -79,29 +91,60 @@ export function decideSupervisorExit({ initiatedByUs, replacementHealthy, foreig
 }
 
 /**
- * Parses `lsof -F` output into one record per process.
+ * Parses `lsof -F` output into one record per process. `name` is the first
+ * name field; `names` every one (a process can listen on several addresses).
  * @param {string} text
- * @returns {Array<{ pid: number, command?: string, name?: string }>}
+ * @returns {Array<{ pid: number, command?: string, name?: string, names: string[] }>}
  */
 export function parseLsofFields(text) {
-  /** @type {Array<{ pid: number, command?: string, name?: string }>} */
+  /** @type {Array<{ pid: number, command?: string, name?: string, names: string[] }>} */
   const out = [];
-  /** @type {{ pid: number, command?: string, name?: string } | null} */
+  /** @type {{ pid: number, command?: string, name?: string, names: string[] } | null} */
   let current = null;
   for (const line of String(text).split("\n")) {
     const tag = line[0];
     const value = line.slice(1);
     if (tag === "p") {
       const pid = Number(value);
-      current = Number.isInteger(pid) && pid > 0 ? { pid } : null;
+      current = Number.isInteger(pid) && pid > 0 ? { pid, names: [] } : null;
       if (current) out.push(current);
     } else if (current && tag === "c") {
       current.command = value;
-    } else if (current && tag === "n" && current.name === undefined) {
-      current.name = value;
+    } else if (current && tag === "n") {
+      if (current.name === undefined) current.name = value;
+      current.names.push(value);
     }
   }
   return out;
+}
+
+/**
+ * The one process whose listening socket a connection to 127.0.0.1:port
+ * reaches: a socket bound to 127.0.0.1 itself wins over a wildcard one, as
+ * the kernel picks. Null when no process, or more than one, fits: then
+ * nobody can say which process answered the probe (Sol B2).
+ * @param {PortOwner[]} owners
+ * @param {number} port
+ * @returns {Responder | null}
+ */
+export function responderOf(owners, port) {
+  const on = (/** @type {string} */ address) => owners.filter((o) => Array.isArray(o.addresses) && o.addresses.includes(address));
+  const exact = on(`127.0.0.1:${port}`);
+  const pick = exact.length ? exact : on(`*:${port}`);
+  if (new Set(pick.map((o) => o.pid)).size !== 1) return null;
+  const [o] = pick;
+  return {
+    pid: o.pid,
+    command: o.command,
+    ...(o.cwd ? { cwd: o.cwd } : {}),
+    address: exact.length ? `127.0.0.1:${port}` : `*:${port}`,
+    ...(o.started ? { started: o.started } : {}),
+  };
+}
+
+/** A JobBored that names its build (identity.mjs) can be told apart from any other program. @param {any} body */
+function hasBuildFingerprint(body) {
+  return Boolean(body && typeof body === "object" && typeof body.desktopBuild === "string" && body.desktopBuild.trim());
 }
 
 /**
@@ -111,13 +154,14 @@ export function parseLsofFields(text) {
  */
 export async function systemLsof(port) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return [];
-  const listing = await runFile("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpc"]);
+  const listing = await runFile("/usr/sbin/lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-Fpcn"]);
   /** @type {PortOwner[]} */
   const owners = [];
-  for (const { pid, command } of parseLsofFields(listing.stdout)) {
+  for (const { pid, command, names } of parseLsofFields(listing.stdout)) {
     const cwdListing = await runFile("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"]);
     const cwd = parseLsofFields(cwdListing.stdout)[0]?.name;
-    owners.push({ pid, command: command || "unknown", ...(cwd ? { cwd } : {}) });
+    const started = (await runFile("/bin/ps", ["-o", "lstart=", "-p", String(pid)])).stdout.trim();
+    owners.push({ pid, command: command || "unknown", ...(cwd ? { cwd } : {}), addresses: names, ...(started ? { started } : {}) });
   }
   return owners;
 }
@@ -278,7 +322,13 @@ export function createSupervisor({
             restarts: s.restarts,
             own: s.own && (s.state === "running" || s.state === "attached"),
           };
-          if (s.state === "conflict" && s.conflict) snap.conflict = { ...s.conflict, owners: s.conflict.owners.map((o) => ({ ...o })) };
+          if (s.state === "conflict" && s.conflict) {
+            snap.conflict = {
+              ...s.conflict,
+              owners: s.conflict.owners.map((o) => ({ ...o })),
+              ...(s.conflict.responder ? { responder: { ...s.conflict.responder } } : {}),
+            };
+          }
           return [name, snap];
         }),
       )
@@ -353,13 +403,16 @@ export function createSupervisor({
   function conflict(s, found, kind, body) {
     s.attachedPid = null;
     /** @type {ServiceConflict} */
-    const info = { kind, owners: found.map((o) => ({ ...o })) };
+    const info = { kind, owners: found.map((o) => ({ pid: o.pid, command: o.command, ...(o.cwd ? { cwd: o.cwd } : {}) })) };
     let detail;
     if (kind === "other-jobbored") {
       const version = reportedVersion(body);
       if (version) info.version = version;
       if (body && typeof body.runtime === "string") info.runtime = body.runtime;
-      const first = found[0];
+      const responder = responderOf(found, s.port);
+      info.responder = responder;
+      info.stoppable = Boolean(responder && hasBuildFingerprint(body));
+      const first = responder || found[0];
       const where = first ? tildify(first.cwd) || first.command : "";
       detail = `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
     } else {
@@ -614,45 +667,63 @@ export function createSupervisor({
 
   /**
    * Stops another copy of JobBored holding one of our ports, after the
-   * owner clicked "Stop the other copy" (spec 3.4.3 step 4, decision D-5).
+   * owner clicked "Close the other copy" (spec 3.4.3 step 4, decision D-5).
    *
-   * It signals only what it has just identified: the port is probed again
-   * and must still answer as a JobBored with another build's fingerprint
-   * ("other-jobbored"), and only the pids lsof lists as listening on that
-   * port right then are signalled, with one SIGTERM each. Never a process
-   * group, never SIGKILL, never another app, never our own children.
+   * It signals one process, and only the one it can prove answered (Sol
+   * B2): the port is probed again on 127.0.0.1 and must still answer as a
+   * JobBored that names another build's fingerprint; exactly one process
+   * must listen on the address that probe reached (responderOf); and that
+   * process must be the one the dialog showed (`expected`: same pid,
+   * command, folder and start time). Anything else, a legacy copy without
+   * a fingerprint, two listeners, a different process at the click, is
+   * refused without a signal. One SIGTERM: never a process group, never
+   * SIGKILL, never another app, never our own children.
    *
    * @param {ServiceName} name
-   * @returns {Promise<{ ok: true, stopped: PortOwner[] } | { ok: false, reason: "not-jobbored" | "nothing-listening" | "still-held" | "came-back", stopped: PortOwner[] }>}
+   * @param {Partial<Responder> | null} [expected] the responder the dialog named
+   * @returns {Promise<{ ok: true, stopped: PortOwner[] } | { ok: false, reason: "not-jobbored" | "unverified" | "ambiguous" | "changed" | "still-held" | "came-back", stopped: PortOwner[] }>}
    */
-  async function stopForeign(name) {
+  async function stopForeign(name, expected = null) {
     const s = services[name];
     if (!s) throw new TypeError(`supervisor: unknown service ${name}`);
+    /** @param {"not-jobbored" | "unverified" | "ambiguous" | "changed"} reason @param {string} why */
+    const refuse = async (reason, why) => {
+      log(`${name}: not stopping anything, ${why}`);
+      // Show the owner what is there now, not what the dialog saw.
+      await run(s, () => ensure(s));
+      /** @type {{ ok: false, reason: typeof reason, stopped: PortOwner[] }} */
+      const refused = { ok: false, reason, stopped: [] };
+      return refused;
+    };
     const fresh = await probe(s);
-    if (fresh.kind !== "other-jobbored") {
-      log(`${name}: not stopping anything, the port no longer holds another JobBored (${fresh.kind})`);
-      return { ok: false, reason: "not-jobbored", stopped: [] };
+    if (fresh.kind !== "other-jobbored") return refuse("not-jobbored", `the port no longer holds another JobBored (${fresh.kind})`);
+    if (!hasBuildFingerprint(fresh.body)) return refuse("unverified", "the copy on the port does not name its build");
+    const responder = responderOf(await owners(s), s.port);
+    if (!responder) return refuse("ambiguous", "which process answered on the port cannot be told apart");
+    if (responder.pid <= 1 || responder.pid === process.pid || ownedPids().includes(responder.pid)) {
+      return refuse("not-jobbored", "the process on the port is this app's own");
     }
-    const ours = new Set(ownedPids());
-    const targets = (await owners(s)).filter(
-      (o) => Number.isInteger(o.pid) && o.pid > 1 && o.pid !== process.pid && !ours.has(o.pid),
-    );
-    if (!targets.length) return { ok: false, reason: "nothing-listening", stopped: [] };
+    const same =
+      expected &&
+      expected.pid === responder.pid &&
+      expected.command === responder.command &&
+      (expected.cwd || "") === (responder.cwd || "") &&
+      (!expected.started || !responder.started || expected.started === responder.started);
+    if (!same) return refuse("changed", `the process on the port is not the one shown (now pid ${responder.pid})`);
     /** @type {PortOwner[]} */
     const stopped = [];
-    for (const o of targets) {
-      try {
-        signalProcess(o.pid, "SIGTERM");
-        stopped.push(o);
-        log(`${name}: asked the other JobBored to stop: pid ${o.pid}, ${o.command}${o.cwd ? `, in ${tildify(o.cwd)}` : ""}`);
-      } catch (err) {
-        log(`${name}: could not signal pid ${o.pid} (${/** @type {NodeJS.ErrnoException} */ (err).code || "error"})`);
-      }
+    try {
+      signalProcess(responder.pid, "SIGTERM");
+      stopped.push({ pid: responder.pid, command: responder.command, ...(responder.cwd ? { cwd: responder.cwd } : {}) });
+      log(`${name}: asked the other JobBored to stop: pid ${responder.pid}, ${responder.command}${responder.cwd ? `, in ${tildify(responder.cwd)}` : ""}`);
+    } catch (err) {
+      log(`${name}: could not signal pid ${responder.pid} (${/** @type {NodeJS.ErrnoException} */ (err).code || "error"})`);
     }
     const deadline = Date.now() + timing.foreignStopWaitMs;
     let free = false;
     while (Date.now() <= deadline) {
-      if (!(await owners(s)).length && (await probe(s)).kind === "none") {
+      const still = (await owners(s)).some((o) => o.pid === responder.pid);
+      if (!still && (await probe(s)).kind === "none") {
         free = true;
         break;
       }

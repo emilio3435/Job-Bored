@@ -64,9 +64,13 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     return new Response(JSON.stringify(body), { status: 200 });
   };
 
+  /** Other processes listening on the same port number on another address (Sol B2). @type {Map<number, Array<{ pid: number, command: string, cwd?: string, address: string }>>} */
+  const extra = new Map();
   const lsof = async (/** @type {number} */ port) => {
     const l = ports.get(port);
-    return l ? [{ pid: l.pid, command: l.command, cwd: l.cwd }] : [];
+    const main = l ? [{ pid: l.pid, command: l.command, cwd: l.cwd, addresses: [/** @type {any} */ (l).address || `127.0.0.1:${port}`] }] : [];
+    const more = (extra.get(port) || []).map((o) => ({ pid: o.pid, command: o.command, cwd: o.cwd, addresses: [o.address] }));
+    return [...main, ...more];
   };
 
   const spawnImpl = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ opts) => {
@@ -114,7 +118,7 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     return child;
   };
 
-  return { ports, spawned, kills, fetchImpl, lsof, spawnImpl, portOf };
+  return { ports, extra, spawned, kills, fetchImpl, lsof, spawnImpl, portOf };
 }
 
 function supervisorFor(/** @type {ReturnType<typeof world>} */ w, overrides = {}) {
@@ -208,7 +212,11 @@ test("W3-S1: a healthy JobBored with a different or missing fingerprint is a con
     owners: [{ pid: 111, command: "node", cwd: `${HOME}/Job-Bored` }],
     version: "0.1.0",
     runtime: "desktop",
+    responder: { pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, address: `127.0.0.1:${PORTS.dashboard}` },
+    // No build fingerprint: identified only as "a JobBored", so never offered a stop (Sol B2).
+    stoppable: false,
   });
+  assert.equal(snap.api.conflict?.stoppable, true, "an older app that names its build can be offered a stop");
   assert.equal(snap.api.state, "conflict");
   assert.equal(snap.api.conflict?.kind, "other-jobbored");
   assert.equal(snap.api.own, false);
@@ -441,12 +449,15 @@ test("decideSupervisorExit: ours → stop; healthy replacement → attach; else 
   assert.equal(decideSupervisorExit({ initiatedByUs: false, replacementHealthy: false, budgetLeft: false }), "give_up");
 });
 
-test("parseLsofFields reads -F pc / -F n output", () => {
+test("parseLsofFields reads -F pc / -F n / -F pcn output, every listening address per process", () => {
   assert.deepEqual(parseLsofFields("p222\nchermes\np333\ncpython3.12\n"), [
-    { pid: 222, command: "hermes" },
-    { pid: 333, command: "python3.12" },
+    { pid: 222, command: "hermes", names: [] },
+    { pid: 333, command: "python3.12", names: [] },
   ]);
-  assert.deepEqual(parseLsofFields("p222\nfcwd\nn/Users/x/Job Bored\n"), [{ pid: 222, name: "/Users/x/Job Bored" }]);
+  assert.deepEqual(parseLsofFields("p222\nfcwd\nn/Users/x/Job Bored\n"), [{ pid: 222, name: "/Users/x/Job Bored", names: ["/Users/x/Job Bored"] }]);
+  assert.deepEqual(parseLsofFields("p222\ncnode\nf20\nn127.0.0.1:8080\nf21\nn[::1]:8080\n"), [
+    { pid: 222, command: "node", name: "127.0.0.1:8080", names: ["127.0.0.1:8080", "[::1]:8080"] },
+  ]);
   assert.deepEqual(parseLsofFields(""), []);
   assert.deepEqual(parseLsofFields("pNaN\ncx\n"), []);
 });
@@ -528,20 +539,83 @@ function signaller(/** @type {ReturnType<typeof world>} */ w, { frees = true, co
 
 test("D-5 stopForeign: another JobBored, identified again by its fingerprint, gets one SIGTERM, then the app starts its own", async () => {
   const w = world();
-  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, build: OLDER, version: "0.1.0" });
   const sig = signaller(w);
   const lines = /** @type {string[]} */ ([]);
   const sup = supervisorFor(w, { signalProcess: sig.signalProcess, log: (/** @type {string} */ l) => lines.push(l) });
   await sup.start();
   assert.equal(sup.snapshot().dashboard.conflict?.kind, "other-jobbored");
   assert.deepEqual(sig.sent, [], "nothing is signalled before the click");
-  const result = await sup.stopForeign("dashboard");
+  const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
   assert.equal(result.ok, true);
   assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "one SIGTERM to the pid on the port; never a group, never SIGKILL");
   assert.equal(sup.snapshot().dashboard.state, "running");
   assert.equal(sup.snapshot().dashboard.own, true);
   assert.ok(lines.some((l) => l.includes("pid 111") && l.includes("~/Job-Bored")), "pid, command and cwd are logged");
   await sup.stop();
+});
+
+test("Sol B2: only the one process that answered on 127.0.0.1 is signalled; an unrelated listener on another address of the port never is", async () => {
+  const w = world();
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, build: OLDER, version: "0.1.0" });
+  // Another app on the IPv6 loopback of the same port: present throughout, never probed.
+  w.extra.set(PORTS.dashboard, [{ pid: 4444, command: "unrelated", address: `[::1]:${PORTS.dashboard}` }]);
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+  await sup.start();
+  const shown = sup.snapshot().dashboard.conflict;
+  await sup.stopForeign("dashboard", shown?.responder);
+  assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "the IPv6 listener (pid 4444) is never signalled");
+  assert.equal(shown?.responder?.pid, 111, "the dialog names the process that answered");
+  await sup.stop();
+});
+
+test("Sol B2: a responder without this product's fingerprint is never signalled, and the dialog offers no stop", async () => {
+  const w = world();
+  // A source checkout or an older JobBored: healthy, but no desktopBuild fingerprint.
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+  await sup.start();
+  const conflict = sup.snapshot().dashboard.conflict;
+  const result = await sup.stopForeign("dashboard", { pid: 111, command: "node", cwd: `${HOME}/Job-Bored` });
+  assert.deepEqual(sig.sent, [], "a responder with no build fingerprint is never signalled");
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "unverified");
+  assert.equal(conflict?.kind, "other-jobbored");
+  assert.equal(conflict?.stoppable, false, "not identified by fingerprint: the stop action is withheld");
+  await sup.stop();
+});
+
+test("Sol B2: two processes on the answering address, or a different process at the click, get no signal", async () => {
+  {
+    const w = world();
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+    w.extra.set(PORTS.api, [{ pid: 5555, command: "sharer", address: `127.0.0.1:${PORTS.api}` }]);
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    const stoppable = sup.snapshot().api.conflict?.stoppable;
+    const result = await sup.stopForeign("api", { pid: 112, command: "JobBored" });
+    assert.deepEqual(sig.sent, [], "two listeners on the answering address: neither is signalled");
+    assert.equal(result.reason, "ambiguous");
+    assert.equal(stoppable, false, "ambiguous: who answered cannot be told apart");
+    await sup.stop();
+  }
+  {
+    const w = world();
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    const shown = sup.snapshot().api.conflict?.responder;
+    // Between the dialog and the click, another copy took the port.
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 777, command: "JobBored", build: OLDER, workflow: true });
+    const result = await sup.stopForeign("api", shown);
+    assert.equal(result.reason, "changed");
+    assert.deepEqual(sig.sent, [], "the process the owner was shown is not the one there now");
+    await sup.stop();
+  }
 });
 
 test("D-5 stopForeign: another app, a port that changed hands, or our own server is never signalled", async () => {
@@ -582,11 +656,11 @@ test("D-5 stopForeign: another app, a port that changed hands, or our own server
 test("D-5 stopForeign: a copy that does not stop, or starts again by itself, is reported", async () => {
   {
     const w = world();
-    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", build: OLDER, version: "0.1.0" });
     const sig = signaller(w, { frees: false });
     const sup = supervisorFor(w, { signalProcess: sig.signalProcess, timing: { pollMs: 2, healthTimeoutMs: 500, attachRetryMs: 5, replacementGraceMs: 30, backoffBaseMs: 2, backoffMaxMs: 10, stopTimeoutMs: 50, monitorIntervalMs: 0, foreignStopWaitMs: 40 } });
     await sup.start();
-    const result = await sup.stopForeign("dashboard");
+    const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
     assert.equal(result.reason, "still-held");
     assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "asked once, never escalated");
     await sup.stop();
@@ -594,13 +668,24 @@ test("D-5 stopForeign: a copy that does not stop, or starts again by itself, is 
   {
     // Our child cannot bind the port the copy took back, and exits.
     const w = world({ crashOnSpawn: (service) => service === "dashboard" });
-    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", build: OLDER, version: "0.1.0" });
     const sig = signaller(w, { comesBack: true });
     const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
     await sup.start();
-    const result = await sup.stopForeign("dashboard");
+    const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
     assert.equal(result.reason, "came-back");
     assert.equal(sig.sent.length, 1, "the copy that came back is not signalled again without a new click");
     await sup.stop();
   }
+});
+
+test("Sol B2: responderOf picks the socket a 127.0.0.1 connection reaches, and nothing when two processes share it", async () => {
+  const { responderOf } = await import("../supervisor.mjs");
+  const own = (pid, ...addresses) => ({ pid, command: `p${pid}`, addresses });
+  assert.equal(responderOf([own(1, "[::1]:8080"), own(2, "127.0.0.1:8080")], 8080)?.pid, 2);
+  assert.equal(responderOf([own(1, "*:8080"), own(2, "127.0.0.1:8080")], 8080)?.pid, 2, "the specific address wins over a wildcard");
+  assert.equal(responderOf([own(1, "*:8080"), own(3, "[::1]:8080")], 8080)?.address, "*:8080");
+  assert.equal(responderOf([own(1, "127.0.0.1:8080"), own(2, "127.0.0.1:8080")], 8080), null);
+  assert.equal(responderOf([own(1, "[::1]:8080")], 8080), null, "an IPv6-only listener never answered the IPv4 probe");
+  assert.equal(responderOf([{ pid: 5, command: "x" }], 8080), null, "no addresses, no identity");
 });
