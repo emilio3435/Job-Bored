@@ -58,6 +58,9 @@
     "jobBored:inbox:skip:v1:",
     "jb-toy-momentum:",
     "jb-toy-milestones:",
+    // STEP's per-Sheet stage history (jb-history.js): hashed role keys,
+    // stage keys and times, no role text; the dossier's record reads it.
+    "jb-history:",
   ]);
 
   const SKIP = Object.freeze([

@@ -47,6 +47,7 @@ const DYNAMIC_SITES = {
   "inbox-data.js": { skipKey: { keys: ["jobBored:inbox:skip:v1:"] } },
   "jb-milestones.js": { key: { keys: ["jb-toy-milestones:", "jb-toy-milestones", "jb-toy-moves"] } },
   "jb-momentum.js": { key: { keys: ["jb-toy-momentum:", "jb-toy-momentum"] } },
+  "jb-history.js": { storeKey: { keys: ["jb-history:"] } },
   "oneflow-beat-fit.js": { key: { keys: ["jobbored.oneflow.commitId:"] } },
   "pipeline.js": { key: { wrappers: ["readStorage", "writeStorage"] } },
   "role-workflow-fixture.js": { key: { keys: ["jobBored:fixtureSheet:"] } },
