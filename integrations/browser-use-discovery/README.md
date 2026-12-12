@@ -109,7 +109,8 @@ the same Sheet and night returns the first run with `reused: true`. The run
 uses this worker's saved settings for the Sheet, runs in the background, shows
 as "Scheduled (local)" in DiscoveryRuns, and is polled with `GET /runs/:runId`
 (`state`, `found`, `written`, `finishedAt`, `kind: "nightly"`, `night`, and on
-a finished run `writtenRows`, up to 200 rows it appended). Full
+a finished run, done or failed, `writtenRows`: up to 200 rows Google accepted,
+`[]` when none landed). Full
 rules: AGENT_CONTRACT.md, "Run status and cancel".
 
 ### POST /cleanup-expired (dashboard helper)

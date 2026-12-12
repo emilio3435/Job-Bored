@@ -1235,7 +1235,19 @@ export function createPipelineWriter(
         : error instanceof SheetWriteError ? error.httpStatus : undefined;
       if (options.requestScopedGoogleAccessToken && runtimeConfig.googleAccessToken &&
           (status === 401 || status === 403)) {
-        throw new Error("The Google sign-in from the dashboard expired during the run; reopen the dashboard and press Retry write.");
+        const message = "The Google sign-in from the dashboard expired during the run; reopen the dashboard and press Retry write.";
+        // Nightly search r4.1: keep the rows Google already accepted.
+        if (error instanceof SheetWriteError && error.partialResult?.appendedRows?.length) {
+          throw new SheetWriteError({
+            phase: error.phase,
+            message,
+            sheetId,
+            httpStatus: status,
+            partialResult: error.partialResult,
+            cause: error,
+          });
+        }
+        throw new Error(message);
       }
       throw error;
     }

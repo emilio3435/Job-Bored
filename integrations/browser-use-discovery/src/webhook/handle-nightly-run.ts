@@ -281,9 +281,10 @@ export function runStatusContractFields(status: DiscoveryRunStatusPayload): Reco
     fields.kind = "nightly";
     fields.night = night;
     if (isGoogleAccessRejected(status)) fields.message = GOOGLE_SIGN_IN_EXPIRED_MESSAGE;
-    // r4: a finished nightly run reports the rows its write appended, as
-    // sent to the Sheet and in append order. A failed run reports none.
-    if (fields.state === "done") {
+    // r4/r4.1: a finished nightly run, done or failed, reports the rows
+    // Google accepted for its append, as sent and in append order ([] when
+    // none landed).
+    if (fields.state === "done" || fields.state === "failed") {
       fields.writtenRows = (status.appendedRows || [])
         .slice(0, PIPELINE_APPENDED_ROWS_CAP)
         .map((row) => ({

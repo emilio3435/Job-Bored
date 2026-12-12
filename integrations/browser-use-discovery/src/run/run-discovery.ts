@@ -2036,6 +2036,10 @@ export async function runDiscovery(
                 skippedLinks: partialResult.skippedLinks || [],
               }
             : {}),
+          // Nightly search r4.1: rows Google accepted before the failure.
+          ...(partialResult?.appendedRows?.length
+            ? { appendedRows: partialResult.appendedRows }
+            : {}),
           warnings: [
             ...(partialResult?.warnings ?? []).map((warning) => warning.slice(0, 2048)),
             `Sheet write failed during ${error.phase} phase: ${message}`.slice(0, 2048),

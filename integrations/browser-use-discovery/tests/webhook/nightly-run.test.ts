@@ -22,7 +22,8 @@ import type {
 import { createPipelineWriter } from "../../src/sheets/pipeline-writer.ts";
 import { PIPELINE_COL } from "../../src/sheets/sheets-client.ts";
 import { HEADER, createFakeSheets, lead as fakeLead, pipelineRow } from "../sheets/fake-sheets.ts";
-import { createDiscoveryRunStatusStore } from "../../src/state/run-status-store.ts";
+import { runDiscovery } from "../../src/run/run-discovery.ts";
+import { buildCompletedRunStatus, createDiscoveryRunStatusStore } from "../../src/state/run-status-store.ts";
 import {
   createDiscoveryRunAdmission,
   deriveIdempotentRunId,
@@ -854,9 +855,9 @@ test("r4: a nightly run that appended N rows returns exactly those N rows, in ap
   }
 });
 
-test("r4: a failed nightly run returns no writtenRows", async () => {
+test("r4.1: a failed nightly run where some rows landed returns exactly those rows", async () => {
   const rig = await boot({
-    // Rows landed, then the write failed: the run is failed, so none are reported.
+    // Two rows landed, then the write failed: the run is failed and reports them.
     script: async (ctx) => successResult(ctx, {
       appended: 2,
       appendedRows: [toRow(1), toRow(2)],
@@ -869,20 +870,96 @@ test("r4: a failed nightly run returns no writtenRows", async () => {
     await rig.waitForTerminal(runId);
     const got = await rig.send(`/runs/${runId}`);
     assert.equal(got.body.state, "failed");
-    assert.equal(got.body.writtenRows, undefined);
+    assert.deepEqual(got.body.writtenRows, [toRow(1), toRow(2)]);
   } finally {
     await rig.close();
   }
+});
+
+test("r4.1: a failed nightly run where no rows landed returns []", async () => {
   const thrown = await boot({ script: async () => { throw new Error("search failed"); } });
   try {
     const started = await thrown.post(nightlyBody());
     await thrown.waitForTerminal(String(started.body.runId));
     const got = await thrown.send(`/runs/${started.body.runId}`);
     assert.equal(got.body.state, "failed");
-    assert.equal(got.body.writtenRows, undefined);
+    assert.deepEqual(got.body.writtenRows, []);
   } finally {
     await thrown.close();
   }
+  const rejected = await boot({
+    script: async (ctx) => successResult(ctx, {
+      appended: 0,
+      writeError: { phase: "append", message: "Sheet write failed during append phase: HTTP 401", httpStatus: 401 },
+    } as never),
+  });
+  try {
+    const started = await rejected.post(nightlyBody());
+    await rejected.waitForTerminal(String(started.body.runId));
+    const got = await rejected.send(`/runs/${started.body.runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.equal(got.body.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+    assert.deepEqual(got.body.writtenRows, []);
+  } finally {
+    await rejected.close();
+  }
+  const refused = await boot({ stored: { targetRoles: [], includeKeywords: [], atsCompanies: [] } });
+  try {
+    const answer = await refused.post(nightlyBody());
+    const got = await refused.send(`/runs/${answer.body.runId}`);
+    assert.equal(got.body.state, "failed");
+    assert.deepEqual(got.body.writtenRows, [], "a night that never started reports an empty list");
+  } finally {
+    await refused.close();
+  }
+});
+
+test("r4.1: Google rejects the update after the append landed: the real writer and runDiscovery keep the accepted rows", async () => {
+  // Lead 2 is already in the Sheet, so the writer updates it (rejected, 401)
+  // and appends leads 1 and 3 (accepted) before it reports the failure.
+  const existing = pipelineRow({ title: "Engineer 2", company: "Co 2", link: "https://boards.greenhouse.io/co2/jobs/2" });
+  const sheet = createFakeSheets({ Pipeline: [HEADER, existing] });
+  sheet.hooks.failNext.push({ kind: "values.batchUpdate", status: 401, body: "UNAUTHENTICATED" });
+  const writer = createPipelineWriter({ googleAccessToken: GOOGLE_TOKEN } as never, {
+    fetchImpl: sheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+    now: () => new Date("2026-12-14T07:30:00.000Z"),
+  });
+  const leads = [sheetLead(1), sheetLead(2, { title: "Engineer 2 (renamed)" }), sheetLead(3)];
+  const thrown = await writer.write(SHEET, leads).then(() => null, (error: unknown) => error);
+  assert.ok(thrown instanceof Error);
+  assert.match((thrown as Error).message, /sign-in/);
+  const appendedSheetRows = sheet.tabs.get("Pipeline")!.slice(2);
+  assert.deepEqual(appendedSheetRows.map((row) => row[PIPELINE_COL.title]), ["Engineer 1", "Engineer 3"]);
+
+  // The same failure through runDiscovery's write-error handling.
+  const rerunSheet = createFakeSheets({ Pipeline: [HEADER, existing] });
+  rerunSheet.hooks.failNext.push({ kind: "values.batchUpdate", status: 401, body: "UNAUTHENTICATED" });
+  const rerunWriter = createPipelineWriter({ googleAccessToken: GOOGLE_TOKEN } as never, {
+    fetchImpl: rerunSheet.fetchImpl, requestScopedGoogleAccessToken: true, retries: 0, retryBaseMs: 1,
+  });
+  const result = await runDiscoveryWithWriter({
+    write: (sheetId) => rerunWriter.write(sheetId, leads),
+  });
+  assert.ok(result.writeResult.writeError, "the write failed");
+  assert.equal(result.writeResult.writeError?.httpStatus, 401);
+  const status = buildCompletedRunStatus(result, { acceptedAt: "a", startedAt: "s" });
+  assert.equal(status.status, "write_failed");
+  assert.equal((status.writeResult as Record<string, unknown>).appendedRows, undefined, "kept privately");
+  const nightly = {
+    ...status,
+    trigger: "scheduled" as const,
+    request: { ...status.request, variationKey: `autopilot-nightly-${NIGHT}` },
+  };
+  const fields = runStatusContractFields(nightly);
+  assert.equal(fields.state, "failed");
+  assert.equal(fields.message, GOOGLE_SIGN_IN_EXPIRED_MESSAGE);
+  const rerunRows = rerunSheet.tabs.get("Pipeline")!.slice(2);
+  assert.deepEqual(
+    (fields.writtenRows as Array<Record<string, unknown>>).map((row) => [row.title, row.link]),
+    rerunRows.map((row) => [row[PIPELINE_COL.title], row[PIPELINE_COL.link]]),
+  );
+  assert.equal((fields.writtenRows as unknown[]).length, 2);
+  assert.equal(JSON.stringify(fields).includes(GOOGLE_TOKEN), false);
 });
 
 test("r4: writtenRows holds at most 200 rows, the first 200 appended", async () => {
@@ -968,3 +1045,152 @@ test("r4: a manual run's completed_sync outcome and its replay omit the private 
     await rig.close();
   }
 });
+
+/**
+ * The real runDiscovery over the fake sources of run-discovery.test.ts
+ * ("captures write error with update phase"), with the given Pipeline writer.
+ */
+async function runDiscoveryWithWriter(writer: { write(sheetId: string, leads: NormalizedLead[]): Promise<PipelineWriteResult> }) {
+  let selectedSnapshot: { sheetId: string; leads: any[] } | null = null;
+  let writeLog: Record<string, unknown> | null = null;
+  const dependencies = {
+    runtimeConfig: {
+      stateDatabasePath: "",
+      workerConfigPath: "",
+      browserUseCommand: "browser-use",
+      geminiApiKey: "test-key",
+      geminiModel: "gemini-2.5-flash",
+      groundedSearchMaxResultsPerCompany: 5,
+      groundedSearchMaxPagesPerCompany: 2,
+      googleServiceAccountJson: "",
+      googleServiceAccountFile: "",
+      googleAccessToken: "",
+      googleOAuthTokenJson: "",
+      googleOAuthTokenFile: "",
+      webhookSecret: "",
+      allowedOrigins: ["http://localhost:8080"],
+      port: 0,
+      host: "127.0.0.1",
+      runMode: "hosted",
+      asyncAckByDefault: false,
+      useStructuredExtraction: false,
+    },
+    sourceAdapterRegistry: {
+      adapters: [],
+      detectBoards: async () => [],
+      collectListings: async () => [],
+    },
+    browserSessionManager: {
+      run: async ({ url }) => ({
+        url,
+        text: JSON.stringify({
+          pageType: "listings",
+          jobs: [
+            {
+              title: "Senior Backend Engineer",
+              company: "Acme Corp",
+              location: "Remote - US",
+              url: "https://acme.com/careers/backend-engineer",
+              descriptionText: "We are looking for a senior backend engineer",
+              compensationText: "$150k - $200k",
+              tags: ["backend"],
+            },
+          ],
+        }),
+        metadata: { mode: "browser_use_command" },
+      }),
+    },
+    groundedSearchClient: {
+      search: async () => ({
+        searchQueries: ["Backend Engineer at Acme Corp"],
+        candidates: [
+          {
+            url: "https://acme.com/careers",
+            title: "Acme Corp careers",
+            pageType: "careers",
+            reason: "Direct careers page",
+            sourceDomain: "acme.com",
+          },
+        ],
+        warnings: [],
+      }),
+    },
+    matchClient: undefined,
+    pipelineWriter: writer,
+    loadStoredWorkerConfig: async () => ({
+      sheetId: "stored_sheet",
+      mode: "hosted" as const,
+      timezone: "UTC",
+      companies: [],
+      includeKeywords: [],
+      excludeKeywords: [],
+      targetRoles: [],
+      locations: [],
+      enabledSources: [],
+      maxLeadsPerRun: 0,
+      schedule: { enabled: false, cron: "" },
+    }),
+    mergeDiscoveryConfig: (stored: any, request: any) => ({
+      ...stored,
+      variationKey: request.variationKey,
+      requestedAt: request.requestedAt,
+      sourcePreset: "browser_only",
+      effectiveSources: ["grounded_web"],
+      companies: request.companies || [],
+    }),
+    log: (event: string, details: Record<string, unknown>) => {
+      // Capture log for verification
+      if (event === "discovery.run.write_failed") {
+        writeLog = details;
+      }
+    },
+    runId: "test_run_write_error",
+    checkpointSelectedLeads: (sheetId: string, leads: any[]) => {
+      selectedSnapshot = { sheetId, leads: structuredClone(leads) };
+    },
+    now: (() => {
+      let index = 0;
+      const dates = [
+        new Date("2026-04-09T12:00:00.000Z"),
+        new Date("2026-04-09T12:00:01.000Z"),
+      ];
+      return () => dates[Math.min(index++, dates.length - 1)];
+    })(),
+    randomId: (prefix: string) => `${prefix}_write_error`,
+  };
+
+  const makeRequest = () => ({
+    variationKey: "write_error_test",
+    requestedAt: new Date("2026-04-09T12:00:00.000Z").toISOString(),
+    sheetId: "test_sheet_write_error",
+    companies: [{ name: "Acme Corp" }],
+    enabledSources: ["grounded_web"],
+    discoveryProfile: {
+      sourcePreset: "browser_only",
+      mode: "hosted",
+      timezone: "UTC",
+      companies: [{ name: "Acme Corp" }],
+      includeKeywords: ["engineer"],
+      excludeKeywords: [],
+      targetRoles: ["Backend Engineer"],
+      locations: ["Remote"],
+      remotePolicy: "remote",
+      seniority: "",
+      maxLeadsPerRun: 5,
+      schedule: { enabled: false, cron: "" },
+    },
+  });
+  void writeLog;
+  void selectedSnapshot;
+  // As in run-discovery.test.ts: every posting URL preflights as a live job page.
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(
+    `<html><head><title>Backend Engineer</title></head><body><h1>Backend Engineer</h1><button>Apply now</button><p>${"Job description, responsibilities, and qualifications for the role. ".repeat(10)}</p></body></html>`,
+    { status: 200, headers: { "content-type": "text/html" } },
+  )) as typeof fetch;
+  try {
+    return await runDiscovery(makeRequest() as never, "scheduled", dependencies as never);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
