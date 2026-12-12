@@ -628,10 +628,10 @@
     return pin;
   }
 
-  function moveContract(pin, from, to) {
+  function moveContract(pin, from, to, undoOf) {
     var h = window.JobBoredHistory;
     if (!h || typeof h.moveFields !== "function") return {};
-    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to }) || {}; } catch (_) { return {}; }
+    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to, undoOf: undoOf }) || {}; } catch (_) { return {}; }
   }
 
   /**
@@ -710,16 +710,17 @@
       var synced = liveKeyOf(jobKey, detail.jobRef);
       if (synced != null) syncStageToApp(synced, label);
       /* STEP A: the history fields come from the pin taken before the
-         write (moveContract); withMoveHistory adds them only when the pin
-         gave none, so one move carries one moveId. */
-      emitResult("succeeded", tagged(withMoveHistory(Object.assign({
+         write (moveContract), under the detail's own fields, which win as
+         in withMoveHistory. withMoveHistory then adds nothing (the detail
+         has its moveId), so one move carries one moveId. */
+      var contract = moveContract(pin, detail.fromStage != null ? detail.fromStage : (priorStage || pin.status), detail.toStage);
+      emitResult("succeeded", tagged(withMoveHistory(Object.assign({}, contract, {
         jobKey: synced == null ? key : synced,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      }, moveContract(pin, detail.fromStage != null ? detail.fromStage : pin.status, detail.toStage)),
-        { jobKey: key, jobRef: detail.jobRef, sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: priorStage, toStage: detail.toStage }), jobKey, detail));
+      }), { jobKey: key, jobRef: detail.jobRef, sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: priorStage, toStage: detail.toStage }), jobKey, detail));
     } catch (err) {
       var msg = (err && err.message) || String(err);
       emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", error: msg }, jobKey, detail));
