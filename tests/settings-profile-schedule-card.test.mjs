@@ -677,6 +677,64 @@ describe("Profile tab — resume restore source selection", () => {
       "http://127.0.0.1:8644/discovery-profile",
     ]);
   });
+
+  it("never asks to start the worker from a page that is leaving, and does again once it is back", async () => {
+    // A reload cancels the page's health check, which then reads as a stopped
+    // worker; pagehide has fired by then (Chromium). The leaving page sent
+    // POST /__proxy/start-discovery-worker past every browser fence (CI run
+    // 49003265803: e2e-visual scribe-v2 and the release check's RC-7/RC-8).
+    const calls = [];
+    const listeners = {};
+    const { module } = await loadScheduleModule({
+      location: {
+        hostname: "localhost",
+        port: "8080",
+        origin: "http://localhost:8080",
+      },
+      window: {
+        addEventListener(type, fn) {
+          (listeners[type] = listeners[type] || []).push(fn);
+        },
+        COMMAND_CENTER_CONFIG: {
+          discoveryWebhookUrl:
+            "https://jobbored-discovery-relay.example.workers.dev/discovery-profile",
+          discoveryWebhookSecret: "secret-xyz",
+          sheetId: "sheet_abc123",
+        },
+      },
+      fetch: async (url) => {
+        calls.push(String(url));
+        if (String(url) === "http://127.0.0.1:8644/health") {
+          throw new TypeError("Failed to fetch");
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({ ok: true, started: true }),
+        };
+      },
+    });
+    const fire = (type) => (listeners[type] || []).forEach((fn) => fn({ type }));
+
+    fire("pagehide");
+    const leaving = await module.__test.ensureLocalProfileEndpointReady(
+      "http://127.0.0.1:8644/discovery-profile",
+    );
+    assert.equal(leaving.ok, false);
+    assert.equal(leaving.startResult.leaving, true);
+    assert.deepEqual(calls, ["http://127.0.0.1:8644/health"]);
+
+    fire("pageshow");
+    await module.__test.ensureLocalProfileEndpointReady(
+      "http://127.0.0.1:8644/discovery-profile",
+    );
+    assert.deepEqual(calls, [
+      "http://127.0.0.1:8644/health",
+      "http://127.0.0.1:8644/health",
+      "http://localhost:8080/__proxy/start-discovery-worker?port=8644",
+      "http://127.0.0.1:8644/health",
+    ]);
+  });
 });
 
 describe("Profile tab — canonical search profile form", () => {

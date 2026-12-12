@@ -700,7 +700,31 @@
     }
   }
 
+  // A page that is going away (a reload, a navigation) cancels its own
+  // fetches, so a worker health check cut short by leaving reads as "not
+  // running", and the page would ask this computer to start a worker on its
+  // way out. Measured in Chromium: pagehide has already fired when the
+  // cancelled fetch rejects, and the request a leaving page sends still
+  // reaches the dashboard. pageshow clears the mark when the page comes back
+  // from the back/forward cache.
+  var pageLeaving = false;
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", function () {
+      pageLeaving = true;
+    });
+    window.addEventListener("pageshow", function () {
+      pageLeaving = false;
+    });
+  }
+
   async function requestLocalWorkerStart(profileEndpoint) {
+    if (pageLeaving) {
+      return {
+        ok: false,
+        leaving: true,
+        message: "The page is closing, so the discovery worker was not started.",
+      };
+    }
     var origin =
       window && window.location && window.location.origin
         ? window.location.origin
