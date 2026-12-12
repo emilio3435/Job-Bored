@@ -122,6 +122,8 @@ test("W3-S4: the setup-copy page, its scripts and the pending route ship in the 
   for (const rel of ["desktop-handoff.html", "desktop-handoff.js", "desktop-handoff-keys.js", "desktop-handoff.css", "scripts/lib/desktop-handoff-pending.mjs", "user-content-store.js", "tokens-v2.css", "jb-ui.css"]) {
     assert.equal(isRuntimeSource(rel), true, rel);
   }
+  // C6: every page script asks page-leaving.js before acting on a failed request.
+  assert.equal(isRuntimeSource("page-leaving.js"), true, "page-leaving.js ships with the page scripts");
   const { readFileSync } = await import("node:fs");
   const yml = readFileSync(join(REPO, "desktop", "electron-builder.yml"), "utf8");
   assert.match(yml, /^\s*- "\*\.mjs"\s*$/m, "desktop/handoff.mjs is packed with the other main-process modules");
