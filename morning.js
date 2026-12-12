@@ -422,6 +422,31 @@
     return null;
   }
 
+  /* The Sheet's sync bar ("Synced … / Blocked / Refresh", sheets-read-load.js)
+     inserts itself before the Today region, which put it between Ready and
+     Needs. Its place is the head of the home page, above the date: moved
+     once, outside this region, so a re-render never rebuilds it and its
+     visibility in the other views is what it always was. */
+  function previousElementOf(node) {
+    var parent = node && node.parentNode;
+    if (!parent || !parent.childNodes) return null;
+    var kids = parent.childNodes;
+    var i = Array.prototype.indexOf.call(kids, node);
+    for (i -= 1; i >= 0; i--) if (kids[i] && kids[i].nodeType === 1) return kids[i];
+    return null;
+  }
+
+  function placeSyncBar(region) {
+    var bar = document.getElementById("jbSyncBar");
+    if (!bar || !region || !region.parentNode || bar === region) return;
+    if (previousElementOf(region) === bar) return;
+    /* Moving a node drops focus from inside it; leave a focused bar until
+       the next render rather than steal the owner's place. */
+    var ae = document.activeElement;
+    if (ae && bar.contains && bar.contains(ae)) return;
+    region.parentNode.insertBefore(bar, region);
+  }
+
   function render() {
     var region = getRegion();
     if (!region) return;
@@ -432,6 +457,7 @@
       return;
     }
     if (!data()) return;
+    placeSyncBar(region);
     var focusSel = captureFocus(region);
     var model = buildModel();
     lastModel = model;

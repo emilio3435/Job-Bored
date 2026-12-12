@@ -208,6 +208,27 @@ body.jb-v2 [data-region="morning"] .morning-more {
   margin-block-start: var(--jb-space-3);
 }
 
+/* ---- Page states, the sync bar, narrow screens (W2-S6) ---- */
+
+/* The sync bar now heads the page, above the date (morning.js moves it
+   there). The region's top padding gives way so the date stays close to it. */
+body.jb-v2 #jbSyncBar:not([hidden]) + [data-region="morning"] {
+  padding-block-start: var(--jb-space-4);
+}
+
+/* First-run keeps the Brief's fresh and week roots in the page, hidden;
+   the dawn sheet's display rules must not bring them back. */
+body.jb-v2 [data-region="dawn"] [data-morning-section][hidden] {
+  display: none !important;
+}
+
+/* With every Brief section hidden (first-run, or before its first draw)
+   the region is an empty band; it takes no room. Outranks the signed-in
+   reveal in jb-v2-legacy-hide.css by specificity, not by order. */
+body.jb-v2.jb-authed [data-region="dawn"]:not(:has([data-morning-section]:not([hidden]))) {
+  display: none !important;
+}
+
 @media (max-width: 600px) {
   /* Summary jumps on their own lines; card actions wrap under the text;
      every control an easy tap. */
@@ -220,5 +241,21 @@ body.jb-v2 [data-region="morning"] .morning-more {
   }
   body.jb-v2 [data-region="morning"] button {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Every control on the home page is an easy tap on a phone (W2 3.11):
+     Today's row actions, the Brief's lead, goal and let-go buttons, and the
+     carousel's steppers. Layout only; their look stays the repaint's. */
+  body.jb-v2 [data-region="today"] button,
+  body.jb-v2 [data-region="dawn"] button,
+  body.jb-v2 [data-region="dawn"] button.brief-btn {
+    min-height: 44px;
+  }
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn,
+  body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired,
+  body.jb-v2 [data-region="dawn"] .brief-leads-nav__btn {
+    min-width: 44px;
   }
 }

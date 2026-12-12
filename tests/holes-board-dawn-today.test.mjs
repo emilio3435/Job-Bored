@@ -123,12 +123,25 @@ describe("B2 · the Daily Brief reads SHEETS' jb:data:* events", () => {
   });
 
   it("should ignore a loaded event from a generation older than the newest loading", () => {
-    const d = mountDawn({ jobs: [] });
+    /* One held row with no fresh role: after the read the fresh section says
+       it is empty. (A pipeline of zero rows is first-run, where the Brief
+       draws no section of its own: W2-S6.) */
+    const d = mountDawn({ jobs: [{ status: "Applied" }] });
     emit(d, "jb:data:loading", { generation: 3 });
-    emit(d, "jb:data:loaded", { generation: 2, rowCount: 0 });
+    emit(d, "jb:data:loaded", { generation: 2, rowCount: 1 });
     assert.match(d.region.textContent, /Loading your pipeline/);
-    emit(d, "jb:data:loaded", { generation: 3, rowCount: 0 });
+    emit(d, "jb:data:loaded", { generation: 3, rowCount: 1 });
     assert.match(d.region.textContent, /No untouched roles waiting/);
+  });
+
+  it("should draw no section of its own over a loaded, empty pipeline (W2-S6 first-run)", () => {
+    const d = mountDawn({ jobs: [] });
+    emit(d, "jb:data:loaded", { generation: 1, rowCount: 0 });
+    assert.equal(d.region.querySelectorAll("button").length, 0, "the needs section's three ways in are the only call to action");
+    for (const id of ["fresh", "week"]) {
+      assert.equal(d.region.querySelector(`[data-morning-section="${id}"]`).hasAttribute("hidden"), true, id);
+    }
+    assert.doesNotMatch(d.region.textContent, /No untouched roles waiting/);
   });
 });
 
@@ -436,7 +449,7 @@ describe("BRIEF-MOVES · Let these go writes to the job it rendered, settled by 
   });
 
   it("should say nothing is cold when the list is empty", () => {
-    const d = mountDawn({ letGo: { items: [], total: 0, thresholdDays: 30 } });
+    const d = mountDawn({ jobs: [{ status: "Applied" }], letGo: { items: [], total: 0, thresholdDays: 30 } });
     assert.match(d.region.textContent, /Nothing to let go/);
   });
 
@@ -578,7 +591,7 @@ describe("W2-S2 · the Brief's sections name themselves and count what they own"
   });
 
   it("should tag the let-go card, its rows and the week card", () => {
-    const d = mountDawn({ letGo: { items: [{ key: "4", index: 4, title: "Ops", company: "Acme", days: 41, detail: "Applied 41 days ago · no reply" }], total: 3, thresholdDays: 30 } });
+    const d = mountDawn({ jobs: [{ status: "Applied" }], letGo: { items: [{ key: "4", index: 4, title: "Ops", company: "Acme", days: 41, detail: "Applied 41 days ago · no reply" }], total: 3, thresholdDays: 30 } });
     d.window.JobBoredDawn.data.getDawnViewModel = () => ({
       leads: [],
       letGo: { items: [{ key: "4", index: 4, title: "Ops", company: "Acme", days: 41, detail: "x" }], total: 3, thresholdDays: 30 },

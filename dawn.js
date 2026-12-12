@@ -128,7 +128,9 @@
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
       freshChipHtml(lead.freshness),
       '  </div>',
-      '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
+      /* h3: the section's own title is the h2 above it (W2 3.12, no level
+         skipped and no role headline posing as a section). */
+      '  <h3 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h3>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
       '  <div class="brief-lead__actions">', leadCardActionsHtml(lead), '</div>',
       err ? '  <p class="brief-lead__status">' + escapeHtml(err) + '</p>' : '',
@@ -199,6 +201,7 @@
   }
 
   var FRESH_TITLE = 'Apply while it\u2019s fresh';
+  var WEEK_TITLE = 'Your goals this week';
 
   /* Pass and Start researching, keyed by lead key: { action, status } while
      the stage move is in flight; the card is busy and offers nothing else. */
@@ -401,7 +404,9 @@
 
   function momentumHtml(m) {
     if (!m) return "";
-    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>Your week</h2>';
+    /* The repaint's recap card below the Brief is titled "Your week"; this
+       card holds the owner's weekly goals, so its name says so. */
+    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>' + WEEK_TITLE + '</h2>';
     /* No measured zeroes before the pipeline has loaded. */
     if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
       return [
@@ -833,6 +838,7 @@
    *  here repeats either. */
   function buildHtml(vm) {
     var leads = Array.isArray(vm.leads) ? vm.leads : [];
+    if (isFirstRun()) return firstRunHtml();
     return [
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
@@ -841,6 +847,38 @@
       '  <aside class="brief-main__right">',
       momentumHtml(vm.momentum),
       (vm.pipelineEmpty != null ? vm.pipelineEmpty : vm.isEmpty) ? '' : letGoHtml(vm.letGo),
+      '  </aside>',
+      '</div>',
+    ].join("");
+  }
+
+  /* W2 3.9 first-run: a loaded, empty pipeline. The needs section's three
+     ways in are the page's one call to action, so the Brief draws no
+     buttons of its own; fresh and week keep their roots (hidden) so the
+     section contract and the jump targets stay whole. Let-go has nothing
+     to hold and is not drawn, as before. */
+  function isFirstRun() {
+    var size = pipelineSize();
+    if (size !== 0) return false;
+    var md = root.JobBoredMorning && root.JobBoredMorning.data;
+    if (md && typeof md.pageStateOf === "function") {
+      return md.pageStateOf({ dataState: dataState, size: size }) === "first-run";
+    }
+    return dataState !== "loading" && dataState !== "failed";
+  }
+
+  function firstRunHtml() {
+    return [
+      '<div class="brief-main">',
+      '  <div class="brief-main__left">',
+      '    <section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), ' hidden>',
+      '      <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
+      '    </section>',
+      '  </div>',
+      '  <aside class="brief-main__right">',
+      '    <div class="brief-card brief-momentum-card"', sectionAttrs("week", "empty"), ' hidden>',
+      '      <h2', sectionTitleAttrs("week", "brief-stats-card__eyebrow"), '>', WEEK_TITLE, '</h2>',
+      '    </div>',
       '  </aside>',
       '</div>',
     ].join("");

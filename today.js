@@ -226,7 +226,9 @@
   function firstRunCard() {
     function way(id, title, body, label, tone) {
       return el("div", { class: "today-way" }, [
-        el("h4", { class: "today-way__title", text: title }),
+        /* h3: these sit straight under the section's h2 (no band between),
+           and the outline must not skip a level (W2 3.12). */
+        el("h3", { class: "today-way__title", text: title }),
         el("p", { class: "today-way__body", text: body }),
         el("button", {
           type: "button",
