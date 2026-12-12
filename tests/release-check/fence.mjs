@@ -37,6 +37,8 @@ import { DISPOSABLE_AUTH, PIPELINE_HEADERS, SHEET_TABS, sampleRows } from "./fix
 
 /** Canary breaks (canary.mjs). Read only here and by the source-mode driver. */
 export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress"]);
+/** The one packaged-mode break: RC-9's window is pointed where the bridge is withheld (canary.mjs). */
+export const PACKAGED_BREAKS = Object.freeze(["window-bridge-missing"]);
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
 
 export const LIVE_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker: 8644 });

@@ -89,10 +89,12 @@ function fakeApp(dir) {
   writeFileSync(
     exe,
     `#!/bin/bash
-ready='{"ok":true,"version":"0.0.0-fake","packaged":true,"home":"${dir}/home","ports":{"dashboard":'$JOBBORED_SMOKE_DASHBOARD_PORT',"api":'$JOBBORED_SMOKE_API_PORT',"worker":'$JOBBORED_SMOKE_WORKER_PORT'},"pids":['$$'],"holdSeconds":30}'
+# The window fields W4-S5 added to READY and RESULT (desktop/main.mjs smokeWindowCheck).
+window='{"loaded":true,"origin":"http://localhost:'$JOBBORED_SMOKE_DASHBOARD_PORT'","bridge":"object"}'
+ready='{"ok":true,"version":"0.0.0-fake","packaged":true,"home":"${dir}/home","ports":{"dashboard":'$JOBBORED_SMOKE_DASHBOARD_PORT',"api":'$JOBBORED_SMOKE_API_PORT',"worker":'$JOBBORED_SMOKE_WORKER_PORT'},"pids":['$$'],"holdSeconds":30,"window":'$window'}'
 echo "JOBBORED_DESKTOP_SMOKE_READY $ready"
 cat >/dev/null
-( sleep 0.6; echo 'JOBBORED_DESKTOP_SMOKE_RESULT {"ok":true,"held":true,"holdEndedBy":"stdin","failures":[]}' ) &
+( sleep 0.6; echo 'JOBBORED_DESKTOP_SMOKE_RESULT {"ok":true,"held":true,"holdEndedBy":"stdin","failures":[],"window":'"$window"'}' ) &
 exit 0
 `,
   );
@@ -230,7 +232,7 @@ function runDraftStep(state) {
   for (const f of ["JobBored-1.2.3-universal.dmg", "JobBored-1.2.3-universal-mac.zip", "JobBored-1.2.3-universal-mac.zip.blockmap", "latest-mac.yml"]) {
     writeFileSync(join(dir, "release", f), "x");
   }
-  for (let i = 1; i <= 6; i++) writeFileSync(join(dir, "release", "release-check", `release-check-0${i}-x.png`), "x");
+  for (let i = 1; i <= 7; i++) writeFileSync(join(dir, "release", "release-check", `release-check-0${i}-x.png`), "x");
   writeFileSync(join(dir, "release", "release-check", "release-check.md"), "x");
   const log = join(dir, "gh.log");
   const stateFile = join(dir, "state");
@@ -277,7 +279,7 @@ test("W4-S5: a new draft is created once, with notes naming this build's commit"
   assert.equal(create.length, 1);
   assert.match(create[0], /^release create desktop-v1\.2\.3 .* --draft --title JobBored 1\.2\.3 --notes /);
   assert.match(create[0], /Build commit: abc1234def/);
-  assert.match(create[0], /release-check-06-x\.png/);
+  assert.match(create[0], /release-check-07-x\.png/);
   assert.doesNotMatch(out, /fake-token-for-test/, "the token is never printed");
 });
 

@@ -57,7 +57,7 @@ import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
 import { createLogSink } from "./log-file.mjs";
 import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
-import { createHoldGate, holdFailures, resolveSmokeHold, smokeReadyLine } from "./smoke-hold.mjs";
+import { createHoldGate, holdFailures, resolveSmokeHold, smokeCdpSwitches, smokeReadyLine } from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -77,6 +77,11 @@ let appOrigin = new URL(DASHBOARD_URL).origin;
    (userData) can live inside it and goes away with it. */
 const smokeHome = smoke ? mkdtempSync(join(tmpdir(), "jobbored-desktop-smoke-")) : null;
 if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
+
+/* W4-S5: the release check drives the hidden smoke window over Chromium's
+   debugging port. Only hold mode with JOBBORED_SMOKE_CDP_PORT gets one
+   (smokeCdpSwitches); it must be on before 'ready'. */
+for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
