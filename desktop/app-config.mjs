@@ -103,3 +103,38 @@ export function evaluateSmoke(snapshot, ping, appVersion, desktopBuild) {
   }
   return { ok: failures.length === 0, failures };
 }
+
+/**
+ * What the smoke run read from the real app window (W3-S2, PLAN 4.4).
+ * @typedef {{ loaded: boolean, origin: string | null, title: string | null, view: string | null, bridge: string, roleWorkflowEnabled: unknown }} WindowCheck
+ */
+
+/** Read inside the page by executeJavaScript; it must stay one expression. */
+export const WINDOW_PROBE = `(() => ({
+  origin: String(location.origin),
+  title: String(document.title || ""),
+  view: document.body ? document.body.getAttribute("data-jb-view") : null,
+  bridge: typeof window.jobboredDesktop,
+  roleWorkflowEnabled: window.COMMAND_CENTER_CONFIG ? (window.COMMAND_CENTER_CONFIG.roleWorkflowEnabled ?? null) : null,
+}))()`;
+
+/**
+ * The window part of the smoke verdict: the dashboard loaded in the app
+ * window, on the run's own origin, with the bridge and the tabbed dossier.
+ * `view` is reported, not required: a signed-out page has no morning view.
+ * @param {WindowCheck} check
+ * @param {string} expectedOrigin
+ * @returns {string[]} failures
+ */
+export function evaluateWindow(check, expectedOrigin) {
+  /** @type {string[]} */
+  const failures = [];
+  if (!check || check.loaded !== true) {
+    failures.push("the app window did not load the dashboard");
+    return failures;
+  }
+  if (check.origin !== expectedOrigin) failures.push(`the app window shows ${check.origin}, not ${expectedOrigin}`);
+  if (check.bridge !== "object") failures.push("the app window has no jobboredDesktop bridge");
+  if (check.roleWorkflowEnabled !== true) failures.push("the app window's dashboard has the tabbed dossier switched off");
+  return failures;
+}

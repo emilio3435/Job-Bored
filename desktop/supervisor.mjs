@@ -144,6 +144,11 @@ function defaultKillChild(child, signal) {
  *   (identity.mjs). Omitted: read from appRoot, so every constructor (the
  *   app, the smoke run, a source-mode driver) gets one and none can attach
  *   to a stranger by leaving it out.
+ * @param {boolean} [options.desktopWindow] The app shows the dashboard in
+ *   its own window; the ping answers `desktopWindow: true`, so the hosted
+ *   doorway stops handing the browser tab to localhost.
+ * @param {string} [options.autopilotToken] Secret the API child requires
+ *   on the app timer's nightly claim (X-JobBored-Autopilot-Token).
  * @param {{ dashboard: number, api: number, worker: number }} [options.ports]
  * @param {Record<string, (opts: object) => { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} options.runtimeEnv
  *   scripts/lib/runtime-env.mjs (the frozen contract), loaded from the bundle.
@@ -164,6 +169,8 @@ export function createSupervisor({
   execPath,
   desktopVersion,
   desktopBuild,
+  desktopWindow,
+  autopilotToken,
   ports = DEFAULT_PORTS,
   runtimeEnv,
   baseEnv,
@@ -182,7 +189,18 @@ export function createSupervisor({
   }
   const timing = { ...DEFAULT_TIMING, ...timingOverrides };
   const ourBuild = typeof desktopBuild === "string" && desktopBuild ? desktopBuild : readBuildFingerprint(appRoot, desktopVersion);
-  const resolverOptions = { appRoot, home, execPath, desktop: true, desktopVersion, desktopBuild: ourBuild, ports, baseEnv };
+  const resolverOptions = {
+    appRoot,
+    home,
+    execPath,
+    desktop: true,
+    desktopVersion,
+    desktopBuild: ourBuild,
+    ...(desktopWindow === true ? { desktopWindow: true } : {}),
+    ...(autopilotToken ? { autopilotToken } : {}),
+    ports,
+    baseEnv,
+  };
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
   /** @type {Record<ServiceName, { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} */
