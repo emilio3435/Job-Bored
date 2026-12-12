@@ -1,7 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createAutopilot } from "./autopilot.mjs";
 import {
-  AUTOPILOT_CONTRACT, DEFAULT_SETTINGS, INBOX_CONTRACT, SETTING_BOUNDS, normalizeCandidates, normalizeSettings, validRoleId,
+  AUTOPILOT_CONTRACT, DEFAULT_SETTINGS, INBOX_CONTRACT, SETTING_BOUNDS, normalizeCandidates, normalizeSettings, normalizeWrittenRows, validRoleId,
 } from "./autopilot-plan.mjs";
 import { createAutopilotStore } from "./autopilot-store.mjs";
 import { buildInboxItems } from "./inbox-model.mjs";
@@ -144,6 +144,19 @@ export function registerAutopilotApi(app, {
     const receivedAt = clock().toISOString();
     store.replaceCandidates(sheetId, rows, receivedAt);
     res.json({ stored: rows.length, receivedAt });
+  }));
+
+  /* The nightly search hands over the rows it just wrote, so the same night's prepare run can choose them
+     (W1 B7): only the Mac app's timer, never a page, and only with its token. */
+  app.post(`${AUTOPILOT_PATH}/candidates/append`, route((req, res) => {
+    if (req.get("origin") || !hasTimerToken(req)) {
+      throw workflowError("autopilot_append_refused", "Only the JobBored app adds the rows its nightly search wrote.", 403);
+    }
+    /** @type {Record<string, any>} */
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const { sheetId } = normalizeWorkflowScope(body.sheetId);
+    const rows = normalizeWrittenRows(body.rows);
+    res.json(store.appendCandidates(sheetId, rows, clock().toISOString()));
   }));
 
   app.post(`${AUTOPILOT_PATH}/runs`, route(async (req, res) => {

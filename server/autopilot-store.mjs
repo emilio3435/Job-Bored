@@ -114,6 +114,21 @@ export function createAutopilotStore(directory) {
         putMeta.run("latest_sheet_id", sheetId);
       });
     },
+    /**
+     * Add rows to one Sheet's stored list. A role already there is kept as it is (the page's copy knows its
+     * stage and dismissals); the list's age is not changed, so an old list stays old.
+     * @param {string} sheetId @param {Candidate[]} rows @param {string} receivedAt used only when the Sheet has no list yet
+     * @returns {{ appended: number, kept: number }}
+     */
+    appendCandidates(sheetId, rows, receivedAt) {
+      return transaction(() => {
+        const insert = db.prepare("INSERT INTO candidates (sheet_id, role_id, row) VALUES (?, ?, ?) ON CONFLICT (sheet_id, role_id) DO NOTHING");
+        let appended = 0;
+        for (const row of rows) appended += Number(insert.run(sheetId, row.roleId, JSON.stringify(row)).changes);
+        if (!meta(`candidates_at:${sheetId}`)) putMeta.run(`candidates_at:${sheetId}`, receivedAt);
+        return { appended, kept: rows.length - appended };
+      });
+    },
     /** @param {string} sheetId @returns {Candidate[]} */
     candidates(sheetId) {
       return db.prepare("SELECT row FROM candidates WHERE sheet_id = ? ORDER BY role_id").all(sheetId).map((row) => json(row.row));

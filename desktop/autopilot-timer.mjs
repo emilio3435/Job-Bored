@@ -43,6 +43,12 @@ export const SEARCH_MAX_WAIT_MS = 40 * 60_000;
 export const NIGHTLY_MAX_LEADS = 30;
 /** The contract's ceiling on a raw Google access token. */
 const MAX_GOOGLE_TOKEN_LENGTH = 4096;
+/** The most rows a finished search lists in `writtenRows` (NIGHTLY-SEARCH-CONTRACT r4). */
+const MAX_WRITTEN_ROWS = 200;
+/** What the run log says when the search's new rows could not be handed to this night's prepare run. */
+export const PREPARED_LATER = "The new roles will be prepared the next night, or after you open JobBored.";
+/** A worker built before the nightly route (WAVE5 B6): it answers POST /runs with 404 or 405. */
+export const NO_NIGHTLY_ROUTE = "Nightly search did not run: this build's search helper cannot run a nightly search yet. JobBored prepared the roles already in your Sheet.";
 
 /* Answers after which this night is settled and the timer stops asking.
    `off` is the one exception (asked again after OFF_RETRY_MS);
@@ -281,26 +287,51 @@ export function createAutopilotTimer({
       if (night === settledNight) return;
       if (offUntil && offUntil.night === night && at.getTime() < offUntil.until) return;
       if (searchedNight !== night) {
-        searchLine = await searchFirst(api, night, settings.sheetId);
+        const search = await searchFirst(api, night, settings.sheetId);
+        if (halted) return;
+        searchLine = search.rows.length ? await handOver(api, settings.sheetId, search) : search.line;
         if (halted) return;
         searchedNight = night;
         if (searchLine) log(`autopilot timer: ${night} ${searchLine}`);
       }
-      await claim(api, night, why);
+      await claim(api, night, why, settings.sheetId);
     } finally {
       checking = false;
     }
   }
 
-  /** @param {ApiSnapshot} api @param {string} night @param {string} why */
-  async function claim(api, night, why) {
+  /**
+   * The rows the search just wrote go to this app's API before the prepare run is asked for, so the same
+   * night's run can choose them (W1 B7): the API knows only the rows the page last sent, and the page
+   * does not refresh them while it is closed or hidden. Never throws; returns the search's log sentence.
+   * @param {ApiSnapshot} api @param {string} sheetId @param {{ line: string, rows: unknown[] }} search
+   */
+  async function handOver(api, sheetId, search) {
+    try {
+      const res = await request(`${baseUrl(api)}/candidates/append`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ sheetId, rows: search.rows }),
+      });
+      if (res.ok) return search.line;
+      log(`autopilot timer: the API did not take the search's new rows (${res.status})`);
+    } catch (err) {
+      log(`autopilot timer: the search's new rows could not be handed over (${/** @type {Error} */ (err).message})`);
+    }
+    return `${search.line} ${PREPARED_LATER}`;
+  }
+
+  /** @param {ApiSnapshot} api @param {string} night @param {string} why @param {string} [sheetId] */
+  async function claim(api, night, why, sheetId = "") {
     let res;
     let body;
     try {
       res = await request(`${baseUrl(api)}/runs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ trigger: "nightly", slotKey: night, ...(searchLine ? { search: searchLine } : {}) }),
+        body: JSON.stringify({
+          trigger: "nightly", slotKey: night, ...(searchLine ? { search: searchLine } : {}), ...(sheetId ? { sheetId } : {}),
+        }),
       });
       body = /** @type {any} */ (await res.json().catch(() => null));
     } catch (err) {
@@ -355,10 +386,21 @@ export function createAutopilotTimer({
    * The night's first step: ask this app's own worker to search, wait for it,
    * and return one plain sentence for the run log ("" when there is nothing
    * to say, as after a relaunch on a night already prepared). Never throws;
-   * whatever happens, the prepare run is asked for next.
+   * whatever happens, the prepare run is asked for next. `rows` are the rows a finished search wrote
+   * (NIGHTLY-SEARCH-CONTRACT r4), empty when it listed none.
    * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
+   * @returns {Promise<{ line: string, rows: unknown[] }>}
    */
   async function searchFirst(api, night, sheetId) {
+    const line = await searchStep(api, night, sheetId);
+    return typeof line === "string" ? { line, rows: [] } : line;
+  }
+
+  /**
+   * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
+   * @returns {Promise<string | { line: string, rows: unknown[] }>}
+   */
+  async function searchStep(api, night, sheetId) {
     if (!isWeekdayNight(night)) return "No nightly search on Saturday or Sunday mornings.";
     const worker = ownWorker();
     if (!worker) return "Nightly search did not run: the search helper on this Mac is not this app's own.";
@@ -397,6 +439,7 @@ export function createAutopilotTimer({
    * same 40 minutes; the token minted once is the one sent each time, and
    * only a request the worker accepts uses it.
    * @param {NonNullable<ApiSnapshot>} worker @param {string} night @param {string} sheetId @param {string} googleAccessToken
+   * @returns {Promise<string | { line: string, rows: unknown[] }>}
    */
   async function runSearch(worker, night, sheetId, googleAccessToken) {
     const base = `http://127.0.0.1:${Number.isInteger(worker.port) ? worker.port : workerPort}`;
@@ -421,6 +464,7 @@ export function createAutopilotTimer({
         break;
       }
       const code = body && typeof body.code === "string" ? body.code : "";
+      if (res.status === 404 || res.status === 405) return NO_NIGHTLY_ROUTE;
       if (res.status === 409 && code === "busy") {
         if (now().getTime() + SEARCH_POLL_MS > deadline) return "Nightly search did not run: another search was still running.";
         await pause(SEARCH_POLL_MS);
@@ -439,7 +483,13 @@ export function createAutopilotTimer({
       } catch {
         // The worker may be busy; the next read tries again.
       }
-      if (run && (run.state === "done" || run.state === "failed")) return searchSentence(run, failedAtStart);
+      if (run && (run.state === "done" || run.state === "failed")) {
+        const line = searchSentence(run, failedAtStart);
+        const rows = run.state === "done" && Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
+        if (rows.length) return { line, rows };
+        /* An older worker lists no rows: whatever it added waits for the next night or the page's next send. */
+        return Number.isInteger(run.written) && run.written > 0 ? `${line} ${PREPARED_LATER}` : line;
+      }
       if (now().getTime() + SEARCH_POLL_MS > deadline) {
         return "Nightly search was still running after 40 minutes, so JobBored prepared the roles already in your Sheet.";
       }

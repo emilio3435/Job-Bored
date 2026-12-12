@@ -147,6 +147,56 @@ export function normalizeCandidates(rows) {
   return [...byId.values()];
 }
 
+/** The most rows one nightly search may hand the API (NIGHTLY-SEARCH-CONTRACT r4). */
+export const MAX_APPENDED_ROWS = 200;
+/* Tracking parameters the page drops from a Link (sheets-writeback.js normalizeLeadUrlClient). */
+const STRIP_PARAMS = /^(utm_.+|ref|source|src|gh_src|lever-source|fbclid|gclid|trk)$/i;
+
+/**
+ * The page's role id for a posting link: "posting:" + the link as the page normalizes it
+ * (role-workflow.js roleIdFor), or "" when the link is not a plain http(s) address. Kept in step with
+ * normalizeLeadUrlClient, so a row the search wrote and the same row the page later sends are one role.
+ * @param {unknown} link
+ */
+export function postingRoleId(link) {
+  const trimmed = typeof link === "string" ? link.trim() : "";
+  if (!trimmed) return "";
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "";
+  }
+  if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return "";
+  url.hash = "";
+  if ((url.protocol === "http:" && url.port === "80") || (url.protocol === "https:" && url.port === "443")) url.port = "";
+  const params = new URLSearchParams();
+  for (const [key, value] of url.searchParams) if (!STRIP_PARAMS.test(key)) params.append(key, value);
+  url.search = params.toString() ? `?${params.toString()}` : "";
+  if (url.pathname && url.pathname !== "/") url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const roleId = `posting:${url.toString()}`;
+  return validRoleId(roleId) ? roleId : "";
+}
+
+/**
+ * Rows the nightly search wrote to the Sheet, as candidates. A row without a usable link is dropped: the
+ * page could not name it either, and the run prepares only roles with a posting to read.
+ * @param {unknown} rows @returns {Candidate[]}
+ */
+export function normalizeWrittenRows(rows) {
+  if (!Array.isArray(rows)) throw workflowError("autopilot_bad_rows", "Send the rows the search wrote as a list.", 400);
+  if (rows.length > MAX_APPENDED_ROWS) throw workflowError("autopilot_too_many_rows", `Send at most ${MAX_APPENDED_ROWS} rows.`, 400);
+  return normalizeCandidates(rows.flatMap((raw) => {
+    if (!isRecord(raw)) return [];
+    const roleId = postingRoleId(raw.link);
+    if (!roleId) return [];
+    return [{
+      roleId, title: raw.title, company: raw.company, url: roleId.slice("posting:".length), stage: raw.status || "New",
+      fitScore: raw.fitScore, favorite: false, dateFound: raw.dateFound, dismissed: false, location: raw.location, source: raw.source,
+    }];
+  }));
+}
+
 /** First 16 hex characters of sha256(sheetId + NUL + roleId): short, fixed per role, and safe in an action id. @param {string} sheetId @param {string} roleId */
 export function roleKey(sheetId, roleId) {
   return createHash("sha256").update(`${sheetId}\0${roleId}`).digest("hex").slice(0, 16);

@@ -296,7 +296,7 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
    * Start a run, or answer with the run that already covers this request. Whether the run may write
    * documents is decided first (it reads the evidence and launches the PDF browser once), then every
    * check is made again with no wait before the run is claimed, so two requests cannot both claim it.
-   * @param {unknown} body `{ trigger: "nightly", slotKey, search? }` or `{ trigger: "manual", sheetId }`; `search` is
+   * @param {unknown} body `{ trigger: "nightly", slotKey, search?, sheetId? }` or `{ trigger: "manual", sheetId }`; `search` is
    *   the timer's one plain sentence about the night's search, written first in the run's log
    * @returns {Promise<StartAnswer>}
    */
@@ -331,7 +331,10 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
       if (!settings.nightly) return skip("off", "Nightly work is off.");
       const latest = store.latestSlotKey();
       if (latest && slotKey < latest) return skip("older_night", `A later night (${latest}) already ran.`);
-      sheetId = store.latestSheetId() ?? "";
+      /* The timer names the Sheet it searched and appended to, so a page that sends another Sheet's rows in
+         between does not move the night onto that Sheet (W1 B7). */
+      sheetId = typeof request.sheetId === "string" && request.sheetId.trim()
+        ? normalizeWorkflowScope(request.sheetId.trim()).sheetId : store.latestSheetId() ?? "";
       if (!sheetId) return skip("no_rows", "The page has not sent its rows yet. Open JobBored once so it can.");
     } else {
       sheetId = normalizeWorkflowScope(request.sheetId).sheetId;
