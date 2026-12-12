@@ -124,7 +124,7 @@ test("HUNT-FE-RUNS-1: each Runs row with a run id carries the Save-as-hunt switc
   const tbody = { innerHTML: "" };
   mod.__test.renderRunsTable(tbody, [RUN, { ...RUN, runId: "", trigger: "manual" }]);
   assert.deepEqual(seen, ["run_7f3a", ""]);
-  assert.match(tbody.innerHTML, /<td class="runs-why-cell">[\s\S]*data-runs-save-hunt="run_7f3a"[\s\S]*?<\/td>/);
+  assert.match(tbody.innerHTML, /<td class="runs-why-cell"[^>]*>[\s\S]*data-runs-save-hunt="run_7f3a"[\s\S]*?<\/td>/);
   assert.equal((tbody.innerHTML.match(/data-runs-save-hunt=/g) || []).length, 1);
 
   const without = loadRunsTab(null);
