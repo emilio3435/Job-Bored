@@ -396,9 +396,17 @@ function incidentStorage() {
   return typeof localStorage !== "undefined" ? localStorage : window.localStorage;
 }
 
+/* The incidents belong to the Google account whose save it was (owner-records.js): kept across a
+   reload, shown only while that account is signed in (WAVE8 section 2). */
+function incidentOwner() {
+  return (typeof window !== "undefined" && window.JobBoredOwner) || null;
+}
+
 function readWriteIncidents() {
   try {
-    const list = JSON.parse(incidentStorage().getItem(WRITE_INCIDENT_KEY) || "[]");
+    const records = incidentOwner();
+    const kept = records ? records.read(WRITE_INCIDENT_KEY, incidentStorage()) : null;
+    const list = kept && kept.incidents;
     return Array.isArray(list) ? list : [];
   } catch (_) {
     return [];
@@ -407,7 +415,8 @@ function readWriteIncidents() {
 
 function saveWriteIncidents(list) {
   try {
-    incidentStorage().setItem(WRITE_INCIDENT_KEY, JSON.stringify(list.slice(-WRITE_INCIDENT_LIMIT)));
+    const records = incidentOwner();
+    if (records) records.write(WRITE_INCIDENT_KEY, { incidents: list.slice(-WRITE_INCIDENT_LIMIT) }, incidentStorage());
   } catch (_) {
     // The toast and the event still name the row; only the lasting copy is lost.
   }

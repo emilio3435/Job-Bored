@@ -130,22 +130,32 @@
      answer as a duplicate instead of a second approval. */
   const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 
+  /* A queued action belongs to the Google account that queued it (owner-records.js): it is kept across
+     a reload, and read, drawn and posted only while that account is signed in (WAVE8 section 2). */
+  function owner() {
+    return root.JobBoredOwner || null;
+  }
+
   function write(entry) {
-    root.localStorage.setItem(OUTBOX + entry.action.actionId, JSON.stringify(entry));
+    const records = owner();
+    if (!records || !records.write(OUTBOX + entry.action.actionId, entry)) throw new Error("Nobody is signed in.");
   }
 
   function readEntries(sid) {
     const entries = [];
+    const records = owner();
+    if (!records || !records.current()) return entries;
     try {
       const storage = root.localStorage;
+      const keys = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (!key || !key.startsWith(OUTBOX)) continue;
-        try {
-          const entry = JSON.parse(storage.getItem(key));
-          if (entry && entry.action && entry.action.sheetId === sid &&
-              key === OUTBOX + entry.action.actionId) entries.push(entry);
-        } catch (_) {}
+        if (key && key.startsWith(OUTBOX)) keys.push(key);
+      }
+      for (const key of keys) {
+        const entry = records.read(key);
+        if (entry && entry.action && entry.action.sheetId === sid &&
+            key === OUTBOX + entry.action.actionId) entries.push(entry);
       }
     } catch (_) {}
     return entries.sort((a, b) => a.createdAt - b.createdAt || a.action.actionId.localeCompare(b.action.actionId));
@@ -156,7 +166,8 @@
   }
 
   function stillQueued(actionId) {
-    try { return root.localStorage.getItem(OUTBOX + actionId) !== null; } catch (_) { return false; }
+    const records = owner();
+    return !!(records && records.read(OUTBOX + actionId));
   }
 
   /* Drops every queued action whose id starts with the prefix, on every Sheet, and says how many.
@@ -537,6 +548,8 @@
       if (event.key && event.key.startsWith(OUTBOX)) tick();
     });
     root.document.addEventListener("jb:data:loaded", tick);
+    // The signed-in account was learned: its own queued actions, kept across a reload, are posted now.
+    root.document.addEventListener("jb:owner:changed", tick);
     root.document.addEventListener("visibilitychange", () => {
       if (!root.document.hidden) tick();
     });

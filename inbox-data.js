@@ -296,11 +296,14 @@
     return SKIP_PREFIX + sid;
   }
 
+  /* A skip names its role, so it belongs to the Google account that made it
+     (owner-records.js): read only while that account is signed in (WAVE8 section 2). */
   function readSkips(sid) {
     try {
-      var raw = root.localStorage.getItem(skipKey(sid));
-      var parsed = raw ? JSON.parse(raw) : {};
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      var records = root.JobBoredOwner;
+      var kept = records ? records.read(skipKey(sid)) : null;
+      var days = kept && kept.days;
+      return days && typeof days === "object" && !Array.isArray(days) ? days : {};
     } catch (_) {
       return {};
     }
@@ -311,9 +314,12 @@
     var kept = {};
     Object.keys(skips).forEach(function (id) { if (skips[id] === today) kept[id] = today; });
     try {
-      if (Object.keys(kept).length) root.localStorage.setItem(skipKey(sid), JSON.stringify(kept));
-      else root.localStorage.removeItem(skipKey(sid));
-      return true;
+      if (!Object.keys(kept).length) {
+        root.localStorage.removeItem(skipKey(sid));
+        return true;
+      }
+      var records = root.JobBoredOwner;
+      return !!(records && records.write(skipKey(sid), { days: kept }));
     } catch (_) {
       return false;
     }
@@ -1310,6 +1316,8 @@
        let-go; rebuilding from the held answer costs no request. */
     doc.addEventListener("jb:write:succeeded", function () { build(); });
     doc.addEventListener("jb:workflow:changed", function () { void refresh(); });
+    /* Today's skips became readable (the account was learned) or were deleted. */
+    doc.addEventListener("jb:owner:changed", function () { build(); });
   }
 
   root.JobBoredInbox = {

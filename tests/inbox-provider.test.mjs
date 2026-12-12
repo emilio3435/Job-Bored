@@ -26,7 +26,7 @@ import vm from "node:vm";
 import { INBOX_CHANGED_EVENT, assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
 
 const scripts = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
   "sheets-writeback.js", "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "inbox-data.js",
 ].map((name) => [name, readFileSync(new URL("../" + name, import.meta.url), "utf8")]);
 
@@ -528,7 +528,8 @@ describe("W1-PROV · follow-ups and let-go through the verified save", () => {
     assert.deepEqual([...h.item("follow-up:").verbs], ["restore"]);
     assert.equal(h.net.sheetWrites.length, 0);
     const stored = JSON.parse(h.storage.getItem("jobBored:inbox:skip:v1:" + h.fixture.sheetId));
-    assert.equal(stored[item.id], localDay(Date.now()));
+    assert.equal(stored.days[item.id], localDay(Date.now()));
+    assert.equal(stored.owner, h.window.JobBoredOwner.current(), "kept for whoever skipped it (WAVE8)");
     await h.inbox().act(item.id, "restore");
     assert.equal(h.item("follow-up:").state, "ready");
   });
@@ -1035,7 +1036,7 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     const [queued] = h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-"));
     // An earlier action for another role sits ahead of it, and its POST is slow.
     const ahead = { ...queued.action, actionId: "outbox-ahead-1", type: "decision", roleId: "posting:https://example.invalid/other", input: { decision: "hold" } };
-    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0 }));
+    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0, owner: h.window.JobBoredOwner.current() }));
     let release;
     const gate = new Promise((resolve) => { release = resolve; });
     h.net.actionReply = async (body) => { if (body.actionId === ahead.actionId) await gate; return null; };

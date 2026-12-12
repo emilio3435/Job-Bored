@@ -25,7 +25,7 @@
    announcements, every event detail it dispatches, the inbox state and the
    run-controls markup inbox-controls.js writes.
    ============================================================ */
-import { randomUUID } from "node:crypto";
+import { randomUUID, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -48,7 +48,7 @@ export const ROLE_TEXT = [
 ];
 
 const PAGE_SCRIPTS = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
   "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "flowing-store.js", "inbox-data.js", "auth-session.js",
 ];
 
@@ -139,10 +139,16 @@ function controlsSlot() {
   };
 }
 
-export function signOutWall({ controls = true } = {}) {
-  const google = makeGoogleSheets();
-  const localStorage = memoryStorage();
-  const sessionStorage = memoryStorage();
+/**
+ * One page. `from` is an earlier page of the same browser: the new page is
+ * new module instances over the same localStorage, Google and helper, as a
+ * new tab or an app relaunch (fresh sessionStorage), or a reload of the
+ * same tab (`reload: true`, which keeps sessionStorage and its token).
+ */
+export function signOutWall({ controls = true, from = null, reload = false } = {}) {
+  const google = from ? from.google : makeGoogleSheets();
+  const localStorage = from ? from.localStorage : memoryStorage();
+  const sessionStorage = from && reload ? from.sessionStorage : memoryStorage();
   const shown = [];   // toasts and announcements: what the owner reads
   const events = [];  // every event the page dispatches, with its detail
   const timers = [];
@@ -163,8 +169,13 @@ export function signOutWall({ controls = true } = {}) {
   document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return dispatch(event); };
 
   /* ---------------- the network ---------------- */
-  const tokens = { "tok-a": "owner-a@example.com", "tok-b": "other-b@example.com" };
-  const net = {
+  /* Google's userinfo per token: a stable account id (sub) and the address. */
+  const tokens = {
+    "tok-a": { sub: "104200000000000000001", email: "owner-a@example.com" },
+    "tok-a2": { sub: "104200000000000000001", email: "owner-a@example.com" },
+    "tok-b": { sub: "104200000000000000002", email: "other-b@example.com" },
+  };
+  const net = from ? from.net : {
     helper: "up",
     roleReads: 0, inboxGets: 0, runReads: 0,
     posted: [], decisions: [], candidates: [], sheetWrites: [], sheetReads: 0,
@@ -179,6 +190,10 @@ export function signOutWall({ controls = true } = {}) {
     holdSheetWrites: null,
     /** Tokens Google no longer takes: the Sheets API answers 401 (the session ended at Google). */
     expired: new Set(),
+    /** userinfo: "up", "down" (network error), "no-sub" (only the address), or a gate its answer waits on. */
+    userinfo: "up",
+    holdUserinfo: null,
+    userinfoReads: 0,
   };
   const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -242,7 +257,14 @@ export function signOutWall({ controls = true } = {}) {
     if (url.origin === "https://sheets.googleapis.com") return sheets(url, options);
     if (url.hostname === "www.googleapis.com" && /userinfo/.test(url.pathname)) {
       const token = String(options.headers?.Authorization || "").replace(/^Bearer /, "");
-      return json(200, { email: tokens[token] || "", given_name: "Pat" });
+      net.userinfoReads += 1;
+      const held = net.holdUserinfo;
+      if (held) await held;
+      if (net.userinfo === "down") throw new TypeError("Failed to fetch");
+      const who = tokens[token] || { sub: "", email: "" };
+      return json(200, net.userinfo === "no-sub"
+        ? { email: who.email, given_name: "Pat" }
+        : { sub: who.sub, email: who.email, given_name: "Pat" });
     }
     throw new Error("unexpected request " + url.href);
   }
@@ -269,7 +291,8 @@ export function signOutWall({ controls = true } = {}) {
     document, CustomEvent, Event, EventTarget, URL, URLSearchParams, JSON, Promise, Map, Set, WeakMap,
     localStorage, sessionStorage,
     location: { hostname: "127.0.0.1", origin: "http://127.0.0.1:8080", protocol: "http:", href: "http://127.0.0.1:8080/" },
-    crypto: { randomUUID },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
+    TextEncoder, Uint8Array,
     google: googleGlobal,
     fetch,
     BroadcastChannel: undefined,
@@ -382,6 +405,16 @@ export function signOutWall({ controls = true } = {}) {
       await settle();
       await attempt;
       await settle();
+    },
+    /** Google answers the request it holds (a silent restore at boot) with `token`. */
+    async answerGoogle(token = "tok-a") {
+      gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
+      await settle();
+      await settle();
+    },
+    /** What the page draws for wrong-row saves: the incident list and the run-controls markup. */
+    incidents() {
+      return ctx.JobBoredApp.sheetsWrite.listWriteIncidents();
     },
     /** The token runs out and Google's silent refreshes go unanswered: auth-session's own refresh,
      *  retry and expiry timers run, as they would over an hour, until the session ends. */

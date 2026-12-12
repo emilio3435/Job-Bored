@@ -106,6 +106,11 @@ function mountPage({ rows, inbox = null, writer = false, flowing = false, auth =
   w.JobBoredApp = {};
   if (writer) w.JobBoredApp.sheetsWrite = fakeWriter(() => box.rows);
   const opened = [];
+  if (flowing || auth) {
+    // WAVE8: the page is signed in, and its recents belong to that account (owner-records.js).
+    vm.runInNewContext(read("owner-records.js"), w, { filename: "owner-records.js" });
+    w.JobBoredOwner.begin("a:w2-sol-round1-owner");
+  }
   if (flowing) {
     w.history = { state: null, pushState() {}, replaceState() {}, back() {} };
     vm.runInNewContext(read("flowing-store.js"), w, { filename: "flowing-store.js" });
