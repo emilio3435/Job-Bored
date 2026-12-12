@@ -18,10 +18,9 @@
    ============================================================ */
 
 :root {
-  /* Scrim behind a modal surface. Expressed as an alpha of the brand navy
-     (--jb-navy: rgb(14 58 78)); tokens-v2.css uses the same rgba() style for
-     its own overlay-ish tokens. */
-  --jb-a11y-scrim: rgba(14, 58, 78, 0.42);
+  /* Scrim behind a modal surface: an alpha of the shadow ink
+     (--jb-shade), so it deepens in Night shift. */
+  --jb-a11y-scrim: rgba(var(--jb-shade), 0.42);
   /* Fallback stage colour for menu items; overridden inline per item. */
   --jb-a11y-stage-color: var(--jb-ink-3);
   /* The 44px touch floor as a token so the phone breakpoints below and any
@@ -102,9 +101,9 @@
   padding: 1.5rem;
   background: var(--jb-paper);
   color: var(--jb-ink);
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  box-shadow: var(--jb-shadow-card);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  box-shadow: var(--jb-shadow-float);
 }
 
 .jb-a11y-dialog__title {
@@ -130,7 +129,7 @@
   padding: 0 1rem;
   font: inherit;
   border-radius: var(--jb-radius-sm);
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-surface-raised);
   color: var(--jb-ink);
   cursor: pointer;
@@ -227,9 +226,10 @@
   padding: 0.5rem 0.625rem;
   font: inherit;
   color: var(--jb-ink);
-  background: var(--jb-paper);
-  border: 1px solid var(--jb-line);
+  background: var(--jb-paper-2);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-inset);
 }
 
 .jb-a11y-field__control--multiline {
@@ -281,9 +281,9 @@
   margin-top: 0.25rem;
   padding: 0.25rem;
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  box-shadow: var(--jb-shadow-card);
+  box-shadow: var(--jb-shadow-float);
 }
 
 /* TR-07 / AX-02: shown as a popover, the list lives in the top layer and is

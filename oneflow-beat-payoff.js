@@ -431,13 +431,20 @@
       list.appendChild(li);
     }
     if (!list.children.length) {
-      card.appendChild(
-        el(
-          "p",
-          "oneflow-payoff__empty",
-          "Your saved profile isn't reachable right now — open Settings → Profile to review it.",
-        ),
+      const empty = el(
+        "p",
+        "oneflow-payoff__empty jb-empty",
+        "Your saved profile isn't reachable right now — open Settings → Profile to review it.",
       );
+      if (typeof empty.prepend === "function") {
+        const bean = document.createElement("jb-bean");
+        bean.className = "jb-empty__bean";
+        bean.setAttribute("mood", "curious");
+        bean.setAttribute("size", "md");
+        bean.setAttribute("decorative", "");
+        empty.prepend(bean);
+      }
+      card.appendChild(empty);
     } else {
       card.appendChild(list);
     }

@@ -1,0 +1,435 @@
+{
+  "head": "6ea46965f10fa79541a89ee5da1e291ffe405ebf",
+  "timestamp": "2026-12-12T00:38:06.143Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 153.0.8010.12",
+  "theme": null,
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [],
+  "shots": [
+    {
+      "id": "login-gate",
+      "width": 1440,
+      "file": "login-gate-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "demo-board",
+      "width": 1440,
+      "file": "demo-board-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-google",
+      "width": 1440,
+      "file": "onboarding-google-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-ai",
+      "width": 1440,
+      "file": "onboarding-ai-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-resume",
+      "width": 1440,
+      "file": "onboarding-resume-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-details",
+      "width": 1440,
+      "file": "onboarding-details-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-voice",
+      "width": 1440,
+      "file": "onboarding-voice-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-fit",
+      "width": 1440,
+      "file": "onboarding-fit-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-discovery",
+      "width": 1440,
+      "file": "onboarding-discovery-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-payoff",
+      "width": 1440,
+      "file": "onboarding-payoff-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "today",
+      "width": 1440,
+      "file": "today-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dawn",
+      "width": 1440,
+      "file": "dawn-1440.png",
+      "ok": true,
+      "note": "element shot of the Daily Brief region"
+    },
+    {
+      "id": "pipeline",
+      "width": 1440,
+      "file": "pipeline-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dossier",
+      "width": 1440,
+      "file": "dossier-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "leads",
+      "width": 1440,
+      "file": "leads-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "scribe",
+      "width": 1440,
+      "file": "scribe-1440.png",
+      "ok": true,
+      "note": "viewport shot: Scribe is a fixed full-height sheet"
+    },
+    {
+      "id": "materials-queue",
+      "width": 1440,
+      "file": "materials-queue-1440.png",
+      "ok": true,
+      "note": "element shot of the queue strip (2 fixture requests)"
+    },
+    {
+      "id": "settings-google",
+      "width": 1440,
+      "file": "settings-google-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-ai",
+      "width": 1440,
+      "file": "settings-ai-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-fit-profile",
+      "width": 1440,
+      "file": "settings-fit-profile-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-scraping",
+      "width": 1440,
+      "file": "settings-scraping-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-ats-scoring",
+      "width": 1440,
+      "file": "settings-ats-scoring-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-upgrades",
+      "width": 1440,
+      "file": "settings-upgrades-1440.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "discovery-drawer",
+      "width": 1440,
+      "file": "discovery-drawer-1440.png",
+      "ok": true,
+      "note": "viewport shot: the drawer is a fixed overlay"
+    },
+    {
+      "id": "hunts",
+      "width": 1440,
+      "file": "hunts-1440.png",
+      "ok": true,
+      "note": "viewport shot: Hunts sub-tab of the drawer"
+    },
+    {
+      "id": "runs-log",
+      "width": 1440,
+      "file": "runs-log-1440.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal"
+    },
+    {
+      "id": "fit-profile",
+      "width": 1440,
+      "file": "fit-profile-1440.png",
+      "ok": true,
+      "note": "viewport shot: fit profile wizard dialog"
+    },
+    {
+      "id": "legal-privacy",
+      "width": 1440,
+      "file": "legal-privacy-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "legal-terms",
+      "width": 1440,
+      "file": "legal-terms-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "kit",
+      "width": 1440,
+      "file": "kit-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "login-gate",
+      "width": 390,
+      "file": "login-gate-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "demo-board",
+      "width": 390,
+      "file": "demo-board-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-google",
+      "width": 390,
+      "file": "onboarding-google-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-ai",
+      "width": 390,
+      "file": "onboarding-ai-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-resume",
+      "width": 390,
+      "file": "onboarding-resume-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-details",
+      "width": 390,
+      "file": "onboarding-details-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-voice",
+      "width": 390,
+      "file": "onboarding-voice-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-fit",
+      "width": 390,
+      "file": "onboarding-fit-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-discovery",
+      "width": 390,
+      "file": "onboarding-discovery-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "onboarding-payoff",
+      "width": 390,
+      "file": "onboarding-payoff-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "today",
+      "width": 390,
+      "file": "today-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dawn",
+      "width": 390,
+      "file": "dawn-390.png",
+      "ok": true,
+      "note": "element shot of the Daily Brief region"
+    },
+    {
+      "id": "pipeline",
+      "width": 390,
+      "file": "pipeline-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "dossier",
+      "width": 390,
+      "file": "dossier-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "leads",
+      "width": 390,
+      "file": "leads-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "scribe",
+      "width": 390,
+      "file": "scribe-390.png",
+      "ok": true,
+      "note": "viewport shot: Scribe is a fixed full-height sheet"
+    },
+    {
+      "id": "materials-queue",
+      "width": 390,
+      "file": "materials-queue-390.png",
+      "ok": true,
+      "note": "element shot of the queue strip (2 fixture requests)"
+    },
+    {
+      "id": "settings-google",
+      "width": 390,
+      "file": "settings-google-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-ai",
+      "width": 390,
+      "file": "settings-ai-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-fit-profile",
+      "width": 390,
+      "file": "settings-fit-profile-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-scraping",
+      "width": 390,
+      "file": "settings-scraping-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-ats-scoring",
+      "width": 390,
+      "file": "settings-ats-scoring-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "settings-upgrades",
+      "width": 390,
+      "file": "settings-upgrades-390.png",
+      "ok": true,
+      "note": "viewport shot: settings is a fixed modal"
+    },
+    {
+      "id": "discovery-drawer",
+      "width": 390,
+      "file": "discovery-drawer-390.png",
+      "ok": true,
+      "note": "viewport shot: the drawer is a fixed overlay"
+    },
+    {
+      "id": "hunts",
+      "width": 390,
+      "file": "hunts-390.png",
+      "ok": true,
+      "note": "viewport shot: Hunts sub-tab of the drawer"
+    },
+    {
+      "id": "runs-log",
+      "width": 390,
+      "file": "runs-log-390.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal"
+    },
+    {
+      "id": "fit-profile",
+      "width": 390,
+      "file": "fit-profile-390.png",
+      "ok": true,
+      "note": "viewport shot: fit profile wizard dialog"
+    },
+    {
+      "id": "legal-privacy",
+      "width": 390,
+      "file": "legal-privacy-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "legal-terms",
+      "width": 390,
+      "file": "legal-terms-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "kit",
+      "width": 390,
+      "file": "kit-390.png",
+      "ok": true,
+      "note": ""
+    }
+  ]
+}

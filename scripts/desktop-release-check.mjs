@@ -6,11 +6,16 @@
  * release-check.md and six screenshots.
  *
  *   node scripts/desktop-release-check.mjs --source [--out <dir>]
- *   node scripts/desktop-release-check.mjs --app <JobBored.app|auto>   (slice W4-S3)
+ *   node scripts/desktop-release-check.mjs --app <JobBored.app|auto> [--out <dir>]
  *
  * Source mode runs the checkout's servers through the desktop app's own
  * supervisor and runtime-env, with this Node standing in for Electron. It is
  * fast, but it is not the packaged app, and every summary says so.
+ *
+ * Packaged mode (W4-S3) launches the built app itself in hold mode
+ * (desktop/smoke-hold.mjs): the app runs its own smoke verdict, prints READY,
+ * and keeps its servers up until this driver closes the app's stdin. That
+ * pipe is the dead-man's switch: if the driver dies, the app cleans up.
  *
  * Safety: the check ports are set here, explicitly (defect W4-4), and a busy
  * port stops the run. It kills nothing it did not start. The children get a
@@ -69,6 +74,20 @@ export const DIFFERENCES = Object.freeze([
   "One origin allowance (COMMAND_CENTER_ALLOWED_ORIGINS) was added to the API for the check dashboard.",
   "The data was five fictional sample rows; Google and the Sheet were stubbed in the browser.",
 ]);
+
+/** Said only for packaged runs: the app hands its servers a stripped env, so the driver cannot fence them. */
+export const PACKAGED_DIFFERENCE =
+  "Server-side outbound traffic was not fenced: the packaged app passes its servers only locale settings, so the browser fence alone guarded the network.";
+
+/** The app's two protocol lines (desktop/main.mjs runSmoke, desktop/smoke-hold.mjs). */
+export const READY_PREFIX = "JOBBORED_DESKTOP_SMOKE_READY";
+export const RESULT_PREFIX = "JOBBORED_DESKTOP_SMOKE_RESULT";
+/** Longest wait for READY: a cold packaged start on a CI runner, plus the 90 s health budget. */
+export const READY_TIMEOUT_MS = 150_000;
+/** Long enough for seven checks with a CI retry each; the app's own ceiling is 900. */
+export const PACKAGED_HOLD_SECONDS = 900;
+const RELEASE_WAIT_MS = 30_000;
+const TERM_WAIT_MS = 10_000;
 
 const SERVER_FENCE = join(REPO_ROOT, "tests", "release-check", "server-fence.mjs");
 const PLAYWRIGHT_CONFIG = join(REPO_ROOT, "tests", "release-check", "playwright.config.mjs");
@@ -162,6 +181,123 @@ export function checkOriginAllowance(ports) {
   return {
     COMMAND_CENTER_ALLOWED_ORIGINS: `http://localhost:${ports.dashboard},http://127.0.0.1:${ports.dashboard}`,
   };
+}
+
+/**
+ * One line of the app's stdout, if it is READY or RESULT. Anything else
+ * (log noise, a half-written line) is null, never an error.
+ * @param {string} line
+ * @returns {{ kind: "ready" | "result", payload: any } | null}
+ */
+export function parseSmokeLine(line) {
+  const text = String(line || "").trim();
+  for (const [kind, prefix] of /** @type {const} */ ([["ready", READY_PREFIX], ["result", RESULT_PREFIX]])) {
+    if (!text.startsWith(`${prefix} `)) continue;
+    try {
+      const payload = JSON.parse(text.slice(prefix.length + 1));
+      return payload && typeof payload === "object" ? { kind, payload } : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * What READY must say before the driver trusts it: the app is up on exactly
+ * the ports it was given, and it named the server pids it owns.
+ * @param {any} ready
+ * @param {{ dashboard: number, api: number, worker: number }} ports
+ * @returns {string[]} problems; empty when READY is usable
+ */
+export function readyProblems(ready, ports) {
+  const problems = [];
+  if (!ready || ready.ok !== true) problems.push("READY did not say ok");
+  if (typeof ready?.version !== "string" || !ready.version) problems.push("READY carries no version");
+  for (const key of /** @type {const} */ (["dashboard", "api", "worker"])) {
+    if (ready?.ports?.[key] !== ports[key]) problems.push(`READY ${key} port ${ready?.ports?.[key]} != ${ports[key]}`);
+  }
+  if (!Array.isArray(ready?.pids) || !ready.pids.every((p) => Number.isInteger(p) && p > 1)) problems.push("READY pids are not a list of process ids");
+  if (typeof ready?.home !== "string" || !ready.home) problems.push("READY carries no home");
+  return problems;
+}
+
+/**
+ * The app bundle to drive. "auto" is the first desktop/dist/<target>/JobBored.app,
+ * universal first, as `npm run dist:unsigned --prefix desktop` writes it.
+ * @param {string} app
+ * @param {{ distDir?: string, exists?: (p: string) => boolean, list?: (p: string) => string[] }} [io]
+ */
+export function resolveAppBundle(app, io = {}) {
+  const distDir = io.distDir ?? join(REPO_ROOT, "desktop", "dist");
+  const exists = io.exists ?? existsSync;
+  const list = io.list ?? ((/** @type {string} */ p) => (existsSync(p) ? readdirSync(p) : []));
+  let bundle = app;
+  if (app === "auto") {
+    const targets = list(distDir)
+      .filter((name) => exists(join(distDir, name, "JobBored.app")))
+      .sort((a, b) => Number(b === "mac-universal") - Number(a === "mac-universal") || a.localeCompare(b));
+    if (!targets.length) {
+      throw new Error(`no JobBored.app under ${distDir}; build one with \`npm run dist:unsigned --prefix desktop\``);
+    }
+    bundle = join(distDir, targets[0], "JobBored.app");
+  }
+  bundle = resolve(bundle);
+  const executable = join(bundle, "Contents", "MacOS", "JobBored");
+  if (!exists(executable)) throw new Error(`${bundle} is not a JobBored.app (no Contents/MacOS/JobBored)`);
+  return { bundle, executable };
+}
+
+/**
+ * CFBundleShortVersionString from the bundle's Info.plist (XML, as
+ * electron-builder writes it), so the report names the build that was
+ * actually launched and READY can be held to it.
+ * @param {string} plistText
+ */
+export function bundleVersionFromPlist(plistText) {
+  const m = String(plistText || "").match(/<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/);
+  return m ? m[1].trim() : "";
+}
+
+/**
+ * The packaged app's whole environment: smoke and hold switches, the check
+ * ports, and PATH, HOME, TMPDIR, LANG. Nothing else from this shell reaches
+ * it (no NODE_OPTIONS, no keys, no canary break).
+ * @param {{ ports: { dashboard: number, api: number, worker: number }, home: string, tmp: string, env?: Record<string, string | undefined> }} input
+ */
+export function packagedAppEnv({ ports, home, tmp, env = process.env }) {
+  /** @type {Record<string, string>} */
+  const out = {
+    PATH: env.PATH || "/usr/bin:/bin:/usr/sbin:/sbin",
+    HOME: home,
+    TMPDIR: tmp,
+    JOBBORED_DESKTOP_SMOKE: "1",
+    JOBBORED_SMOKE_HOLD: "1",
+    JOBBORED_SMOKE_HOLD_SECONDS: String(PACKAGED_HOLD_SECONDS),
+    JOBBORED_SMOKE_DASHBOARD_PORT: String(ports.dashboard),
+    JOBBORED_SMOKE_API_PORT: String(ports.api),
+    JOBBORED_SMOKE_WORKER_PORT: String(ports.worker),
+  };
+  if (env.LANG) out.LANG = env.LANG;
+  return out;
+}
+
+/**
+ * Which pids the driver may force-stop: the app it spawned and the server
+ * pids that app reported in READY. Nothing else, ever (rule 6 of 3.7).
+ * @param {number | undefined} appPid
+ * @param {any} ready
+ */
+export function ownedStopList(appPid, ready) {
+  const pids = new Set();
+  if (Number.isInteger(appPid) && /** @type {number} */ (appPid) > 1) pids.add(appPid);
+  for (const p of Array.isArray(ready?.pids) ? ready.pids : []) if (Number.isInteger(p) && p > 1 && p !== process.pid) pids.add(p);
+  return [.../** @type {Set<number>} */ (pids)];
+}
+
+/** @param {string} mode */
+export function differencesFor(mode) {
+  return mode === "packaged" ? [...DIFFERENCES, PACKAGED_DIFFERENCE] : [...DIFFERENCES];
 }
 
 /** @param {number} port @param {string} host */
@@ -312,7 +448,7 @@ export function assembleReport(input) {
     network: input.network,
     smoke: input.smoke ?? null,
     failures,
-    differences: [...DIFFERENCES],
+    differences: differencesFor(input.mode),
     notChecked: [...NOT_CHECKED],
   };
 }
@@ -464,24 +600,153 @@ function runPlaywright(env, logFile) {
   });
 }
 
+/** @param {number} pid */
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return /** @type {NodeJS.ErrnoException} */ (err).code === "EPERM";
+  }
+}
+
+/** @param {number} ms */
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/**
+ * Packaged mode, driver step 2: launch the built app in hold mode and wait
+ * for READY. A RESULT line or an exit before READY is a failure whose JSON
+ * goes into the report. The app gets a throwaway HOME made here, on top of
+ * the throwaway HOME its smoke run makes for its servers.
+ * @param {{ executable: string, ports: any, logsDir: string }} options
+ */
+async function startPackagedStack({ executable, ports, logsDir }) {
+  const home = mkdtempSync(join(tmpdir(), "jobbored-release-check-app-"));
+  const tmp = join(home, "tmp");
+  mkdirSync(tmp);
+  mkdirSync(logsDir, { recursive: true });
+  const appLog = join(logsDir, "app.log");
+  const child = spawn(executable, [], {
+    env: packagedAppEnv({ ports, home, tmp }),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  /** @type {any} */
+  let ready = null;
+  /** @type {any} */
+  let result = null;
+  let exited = /** @type {{ code: number | null, signal: string | null } | null} */ (null);
+  /** @type {Array<() => void>} */
+  const waiters = [];
+  const wake = () => waiters.splice(0).forEach((fn) => fn());
+  let pending = "";
+  child.stdout.on("data", (/** @type {Buffer} */ chunk) => {
+    appendFileSync(appLog, chunk);
+    pending += chunk.toString("utf8");
+    let nl;
+    while ((nl = pending.indexOf("\n")) >= 0) {
+      const parsed = parseSmokeLine(pending.slice(0, nl));
+      pending = pending.slice(nl + 1);
+      if (parsed?.kind === "ready" && !ready) ready = parsed.payload;
+      if (parsed?.kind === "result") result = parsed.payload;
+      if (parsed) wake();
+    }
+  });
+  child.stderr.on("data", (/** @type {Buffer} */ chunk) => appendFileSync(appLog, chunk));
+  // A closed stdin pipe on an app that already exited must not crash the driver.
+  child.stdin.on("error", () => {});
+  const spawnError = new Promise((done) => child.once("error", (err) => done(err)));
+  child.once("exit", (code, signal) => {
+    exited = { code, signal };
+    wake();
+  });
+  /** @param {() => boolean} predicate @param {number} ms */
+  const until = async (predicate, ms) => {
+    const deadline = Date.now() + ms;
+    while (!predicate() && Date.now() < deadline) {
+      await Promise.race([new Promise((done) => waiters.push(/** @type {() => void} */ (done))), sleep(Math.min(1_000, Math.max(1, deadline - Date.now())))]);
+    }
+    return predicate();
+  };
+
+  const started = await Promise.race([until(() => Boolean(ready || result || exited), READY_TIMEOUT_MS), spawnError.then(() => false)]);
+  /** @type {{ ok: boolean, detail: string }} */
+  let step;
+  if (ready) {
+    const problems = readyProblems(ready, ports);
+    step = problems.length
+      ? { ok: false, detail: problems.join("; ") }
+      : { ok: true, detail: `${ready.packaged ? "packaged" : "unpackaged"} app ${ready.version} held its servers (pids ${ready.pids.join(", ")})` };
+  } else if (result) {
+    step = { ok: false, detail: `the app's own smoke check failed before READY: ${(result.failures || []).join("; ") || result.error || "no detail"}` };
+  } else if (exited) {
+    step = { ok: false, detail: `the app exited (${exited.code ?? exited.signal}) before READY` };
+  } else {
+    step = { ok: false, detail: started === false && !child.pid ? "the app could not be launched" : `no READY line within ${READY_TIMEOUT_MS / 1000} s` };
+  }
+
+  return {
+    home,
+    step,
+    version: ready?.version || "",
+    get smoke() {
+      return result;
+    },
+    ownedPids: () => ownedStopList(child.pid, ready),
+    /** Copies the servers' logs out of the app's HOME, which the app deletes on exit. */
+    copyLogs() {
+      const src = ready?.home ? join(ready.home, ".jobbored", "logs") : "";
+      if (src && existsSync(src)) cpSync(src, join(logsDir, "home"), { recursive: true });
+    },
+    /**
+     * Driver step 6: let go (close stdin), wait for RESULT; then SIGTERM;
+     * then SIGKILL the app and the pids it reported, only those.
+     * @returns {Promise<{ ok: boolean, detail: string }>}
+     */
+    async stop() {
+      const stopList = ownedStopList(child.pid, ready);
+      child.stdin.end();
+      let how = "released by closing stdin";
+      if (!(await until(() => Boolean(exited), RELEASE_WAIT_MS))) {
+        how = "did not exit after stdin closed; sent SIGTERM";
+        child.kill("SIGTERM");
+        if (!(await until(() => Boolean(exited), TERM_WAIT_MS))) {
+          how = "did not exit after SIGTERM; sent SIGKILL to the app and its reported pids";
+          for (const pid of stopList) if (alive(pid)) process.kill(pid, "SIGKILL");
+          await until(() => Boolean(exited), 5_000);
+        }
+      }
+      rmSync(home, { recursive: true, force: true });
+      const problems = [];
+      if (how !== "released by closing stdin") problems.push(how);
+      if (!result) problems.push("the app printed no RESULT line");
+      else {
+        if (result.ok !== true) problems.push(`RESULT not ok: ${(result.failures || []).join("; ") || result.error || "no detail"}`);
+        if (ready && result.holdEndedBy !== "stdin") problems.push(`hold ended by ${result.holdEndedBy}, not stdin`);
+        if (ready && result.held !== true) problems.push("RESULT says the servers were not held");
+      }
+      return { ok: problems.length === 0, detail: problems.join("; ") || `RESULT ok, hold ended by stdin (${how})` };
+    },
+  };
+}
+
 /** @param {string[]} argv */
 export async function main(argv = process.argv.slice(2)) {
   const started = Date.now();
   await loadAppConfig();
   let opts;
+  /** @type {{ bundle: string, executable: string } | null} */
+  let bundle = null;
   try {
     opts = parseArgs(argv);
+    if (opts.mode === "packaged") {
+      if (process.platform !== "darwin") throw new Error("packaged mode drives a macOS app; run it on a Mac");
+      bundle = resolveAppBundle(opts.app);
+    }
   } catch (err) {
     process.stderr.write(`release check: ${/** @type {Error} */ (err).message}\n`);
     return 2;
   }
-  if (opts.mode === "packaged") {
-    process.stderr.write(
-      "release check: packaged mode (--app) arrives in slice W4-S3, with hold mode in the app. Run `npm run release-check` for the checkout today.\n",
-    );
-    return 2;
-  }
-  const { ports, out, breakName } = opts;
+  const { mode, ports, out, breakName } = opts;
 
   for (const port of Object.values(ports)) {
     if (await portInUse(port)) {
@@ -496,23 +761,38 @@ export async function main(argv = process.argv.slice(2)) {
   const logsDir = join(out, "logs");
   const egressLog = join(out, "server-egress.jsonl");
   writeFileSync(egressLog, "");
-  const { startEgressProxy } = await import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href);
-  const proxy = await startEgressProxy((/** @type {any} */ entry) =>
-    appendFileSync(egressLog, `${JSON.stringify({ at: new Date().toISOString(), who: "subprocess", ...entry })}\n`),
-  );
 
   /** @type {Record<string, { ok: boolean, detail?: string }>} */
   const steps = {};
   /** @type {any[]} */
   let checks = CHECKS.map(({ id, title }) => ({ id, title, ok: false, status: "not run", retried: false, detail: "The stack did not start." }));
-  let stack = /** @type {any} */ (null);
-  const stopStack = async () => {
-    if (!stack) return;
-    const current = stack;
-    stack = null;
-    await current.supervisor.stop();
-    if (existsSync(join(current.home, ".jobbored", "logs"))) cpSync(join(current.home, ".jobbored", "logs"), join(logsDir, "home"), { recursive: true });
-    rmSync(current.home, { recursive: true, force: true });
+  /** @type {{ path: string, version: string, packaged: boolean }} */
+  const appInfo = bundle
+    ? { path: bundle.bundle, version: "", packaged: true }
+    : { path: REPO_ROOT, version: SOURCE_VERSION, packaged: false };
+  let version = mode === "source" ? SOURCE_VERSION : "";
+  /** @type {any} */
+  let smoke = null;
+
+  // Source mode fences its servers' outbound traffic through a refusing
+  // proxy; the packaged app strips proxy variables from its children, so
+  // there it would only look like a fence (PACKAGED_DIFFERENCE says so).
+  let proxy = /** @type {{ url: string, close: () => Promise<void> } | null} */ (null);
+  if (mode === "source") {
+    const { startEgressProxy } = await import(pathToFileURL(join(REPO_ROOT, "tests", "release-check", "egress-proxy.mjs")).href);
+    proxy = await startEgressProxy((/** @type {any} */ entry) =>
+      appendFileSync(egressLog, `${JSON.stringify({ at: new Date().toISOString(), who: "subprocess", ...entry })}\n`),
+    );
+  }
+
+  /** @type {null | { ownedPids: () => number[], stop: () => Promise<{ ok: boolean, detail: string }> }} */
+  let stack = null;
+  /** @type {Promise<{ ok: boolean, detail: string }> | null} */
+  let stopping = null;
+  const stopStack = () => {
+    if (!stack) return Promise.resolve({ ok: true, detail: "nothing was started" });
+    stopping ??= stack.stop();
+    return stopping;
   };
   const onSignal = (/** @type {NodeJS.Signals} */ signal) => {
     process.stderr.write(`release check: ${signal}; stopping the servers it started\n`);
@@ -521,32 +801,65 @@ export async function main(argv = process.argv.slice(2)) {
   process.once("SIGINT", onSignal);
   process.once("SIGTERM", onSignal);
 
+  let owned = /** @type {number[]} */ ([]);
   try {
-    stack = await startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl: proxy.url });
-    await stack.supervisor.start();
-    const { evaluateSmoke } = await loadAppConfig();
-    const snap = stack.supervisor.snapshot();
-    const ping = (await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` })).body;
-    const verdict = evaluateSmoke(snap, ping, SOURCE_VERSION);
-    steps.stack = {
-      ok: verdict.ok,
-      detail: verdict.ok
-        ? `dashboard, API and worker running (pids ${stack.supervisor.ownedPids().join(", ")})`
-        : verdict.failures.join("; "),
-    };
-    if (verdict.ok) {
-      const pre = await preflight(ports, SOURCE_VERSION);
+    if (mode === "packaged" && bundle) {
+      const plist = join(bundle.bundle, "Contents", "Info.plist");
+      const bundleVersion = existsSync(plist) ? bundleVersionFromPlist(readFileSync(plist, "utf8")) : "";
+      const app = await startPackagedStack({ executable: bundle.executable, ports, logsDir });
+      stack = {
+        ownedPids: app.ownedPids,
+        stop: async () => {
+          app.copyLogs();
+          const res = await app.stop();
+          smoke = app.smoke;
+          return res;
+        },
+      };
+      smoke = app.smoke;
+      version = app.version;
+      appInfo.version = app.version || bundleVersion;
+      steps.stack = app.step;
+      if (app.step.ok && bundleVersion && app.version !== bundleVersion) {
+        steps.stack = { ok: false, detail: `the app reported ${app.version}, but the bundle's Info.plist says ${bundleVersion}` };
+      }
+    } else {
+      const src = await startSourceStack({ ports, breakName, logsDir, egressLog, proxyUrl: /** @type {any} */ (proxy).url });
+      stack = {
+        ownedPids: () => src.supervisor.ownedPids(),
+        stop: async () => {
+          await src.supervisor.stop();
+          if (existsSync(join(src.home, ".jobbored", "logs"))) cpSync(join(src.home, ".jobbored", "logs"), join(logsDir, "home"), { recursive: true });
+          rmSync(src.home, { recursive: true, force: true });
+          return { ok: true, detail: "supervisor stopped" };
+        },
+      };
+      await src.supervisor.start();
+      const { evaluateSmoke } = await loadAppConfig();
+      const snap = src.supervisor.snapshot();
+      const ping = (await getJson(`http://127.0.0.1:${ports.dashboard}/__proxy/ping`, { origin: `http://localhost:${ports.dashboard}` })).body;
+      const verdict = evaluateSmoke(snap, ping, SOURCE_VERSION);
+      steps.stack = {
+        ok: verdict.ok,
+        detail: verdict.ok
+          ? `dashboard, API and worker running (pids ${src.supervisor.ownedPids().join(", ")})`
+          : verdict.failures.join("; "),
+      };
+    }
+    owned = stack.ownedPids();
+    if (steps.stack.ok) {
+      const pre = await preflight(ports, version);
       steps.ping = pre.ping;
       steps.workflowHealth = pre.workflowHealth;
       // The journey runs even when a preflight failed, so every check reports
       // for itself (finding F7): the API-unmounted canary needs RC-6 to run.
       const run = await runPlaywright(
         {
-          JOBBORED_RELEASE_CHECK_MODE: "source",
+          JOBBORED_RELEASE_CHECK_MODE: mode,
           JOBBORED_RELEASE_CHECK_DASHBOARD_PORT: String(ports.dashboard),
           JOBBORED_RELEASE_CHECK_API_PORT: String(ports.api),
           JOBBORED_RELEASE_CHECK_WORKER_PORT: String(ports.worker),
-          JOBBORED_RELEASE_CHECK_VERSION: SOURCE_VERSION,
+          JOBBORED_RELEASE_CHECK_VERSION: version,
           JOBBORED_RELEASE_CHECK_OUT: out,
           JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
           [BREAK_ENV]: breakName,
@@ -562,32 +875,33 @@ export async function main(argv = process.argv.slice(2)) {
     steps.stack = { ok: false, detail: /** @type {Error} */ (err).message };
   }
 
-  const owned = stack ? stack.supervisor.ownedPids() : [];
   try {
-    await stopStack();
+    const stopped = await stopStack();
     const busy = [];
     for (const port of Object.values(ports)) if (await portInUse(port)) busy.push(port);
-    steps.release = busy.length
-      ? { ok: false, detail: `ports still in use after stopping: ${busy.join(", ")}` }
-      : { ok: true, detail: `stopped pids ${owned.join(", ") || "none"}; ports free` };
+    const problems = [...(stopped.ok ? [] : [stopped.detail]), ...(busy.length ? [`ports still in use after stopping: ${busy.join(", ")}`] : [])];
+    steps.release = problems.length
+      ? { ok: false, detail: problems.join("; ") }
+      : { ok: true, detail: `${stopped.detail}; stopped pids ${owned.join(", ") || "none"}; ports free` };
   } catch (err) {
     steps.release = { ok: false, detail: /** @type {Error} */ (err).message };
   }
-  await proxy.close();
+  await proxy?.close();
   process.off("SIGINT", onSignal);
   process.off("SIGTERM", onSignal);
 
   const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog) };
   const report = assembleReport({
-    mode: "source",
+    mode,
     breakName,
-    app: { path: REPO_ROOT, version: SOURCE_VERSION, packaged: false },
+    app: appInfo,
     ports,
     seconds: Math.round((Date.now() - started) / 100) / 10,
     steps,
     checks,
     screenshots: readScreenshots(out),
     network,
+    smoke,
   });
   writeFileSync(join(out, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   writeFileSync(join(out, "release-check.md"), renderSummary(report));

@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>JobBored repaint direction board</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Geist:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600&family=Lora:ital,wght@0,400;0,500;1,400&display=swap">
+<style>
+body{margin:0}
+.root{font-family:Geist,system-ui,sans-serif;background:var(--paper2);color:var(--ink);font-size:15px;line-height:1.5}
+.root *{box-sizing:border-box}
+.t-paper{--paper:#FFFDF6;--paper2:#F8F3E6;--paper3:#EFE8D6;--line:#D6CDB8;--ink:#10242E;--ink2:#3A5566;--ink3:#587080;--navy:#003851;--action:#003851;--on-action:#FFFDF6;--mint:#59CB89;--mint-ink:#1B6E48;--mint-soft:#DDF4E6;--amber:#EF8F26;--amber-ink:#8F4F05;--amber-soft:#FCE7C8;--violet:#6D3BE0;--violet-soft:#EAE2FB;--edge:#003851;--bl:#003851;--gloss:rgba(255,255,255,.9);--shade:0,56,81}
+.t-night{--paper:#0E2A38;--paper2:#0A212D;--paper3:#163A4B;--line:#2C5568;--ink:#F6F1E2;--ink2:#BCCDD4;--ink3:#93AAB4;--navy:#F6F1E2;--action:#59CB89;--on-action:#06283A;--mint:#59CB89;--mint-ink:#86E3AD;--mint-soft:#14493F;--amber:#F5A545;--amber-ink:#F8C98A;--amber-soft:#4A3A1E;--violet:#A98BFF;--violet-soft:#2C2A5C;--edge:#03131B;--bl:#04202D;--gloss:rgba(255,255,255,.12);--shade:2,12,18}
+.d-ink{--ew:1.5px;--r1:8px;--r2:12px;--r3:18px;--sh:3px 3px 0 rgba(var(--shade),.18);--sh-pop:3px 3px 0 rgba(var(--shade),.95);--sh-up:5px 5px 0 rgba(var(--shade),.95)}
+.d-sticker{--ew:2.5px;--r1:12px;--r2:18px;--r3:28px;--sh:4px 4px 0 rgba(var(--shade),.95);--sh-pop:5px 5px 0 rgba(var(--shade),.95);--sh-up:8px 8px 0 rgba(var(--shade),.95)}
+.d-gloss{--edge:var(--line);--ew:1px;--r1:10px;--r2:16px;--r3:24px;--sh:0 1px 2px rgba(var(--shade),.08),0 10px 28px rgba(var(--shade),.12);--sh-pop:0 2px 4px rgba(var(--shade),.2),0 10px 22px rgba(var(--shade),.22);--sh-up:0 4px 8px rgba(var(--shade),.2),0 18px 34px rgba(var(--shade),.26)}
+.card{background:var(--paper);border:var(--ew) solid var(--edge);border-radius:var(--r2);box-shadow:var(--sh),inset 0 1px 0 var(--gloss)}
+.btn{font:600 14px/1 Geist,system-ui,sans-serif;min-height:44px;padding:0 16px;border:var(--ew) solid var(--edge);border-radius:var(--r1);background:var(--paper);color:var(--ink);box-shadow:var(--sh-pop),inset 0 1px 0 var(--gloss);display:inline-flex;align-items:center;gap:8px}
+.press{cursor:pointer;transition:transform .12s cubic-bezier(.16,1,.3,1),box-shadow .12s cubic-bezier(.16,1,.3,1)}
+.press:hover{transform:translate(-2px,-2px);box-shadow:var(--sh-up),inset 0 1px 0 var(--gloss)}
+.press:active{transform:translate(2px,2px);box-shadow:0 0 0 rgba(0,0,0,0),inset 0 1px 0 var(--gloss)}
+.root :focus-visible{outline:2px solid var(--navy);outline-offset:3px}
+.seg{font:600 13px/1 Geist,system-ui,sans-serif;min-height:44px;padding:0 14px;border:0;background:transparent;color:var(--ink2);border-radius:999px;cursor:pointer}
+.seg.on{background:var(--action);color:var(--on-action)}
+.lab{font:600 11px/1.3 "JetBrains Mono",ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
+.hand{font-family:Caveat,cursive;font-weight:700;line-height:1}
+.chip{font:600 12px/1 Geist,system-ui,sans-serif;padding:6px 10px;border-radius:999px;border:var(--ew) solid var(--edge);display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.wrap{max-width:1200px;margin:0 auto;padding:0 40px}
+.row{display:flex;flex-wrap:wrap;gap:20px}
+@media (prefers-reduced-motion:reduce){.press{transition:none}}
+</style>
+</helmet>
+<div class="{{rootClass}}" style="padding-bottom: 80px">
+
+<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+<symbol id="bean" viewBox="0 0 120 120">
+<path d="M64 17c0-10 9-15 16-9" fill="none" stroke="var(--mint-ink)" stroke-width="4" stroke-linecap="round"></path>
+<path d="M60 17c24 0 39 21 39 48s-16 41-39 41-39-15-39-41 15-48 39-48z" fill="var(--mint)" stroke="var(--bl)" stroke-width="4" stroke-linejoin="round"></path>
+<path d="M33 48c3-11 11-18 21-20" fill="none" stroke="#fff" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"></path>
+</symbol>
+<symbol id="f-curious" viewBox="0 0 120 120">
+<ellipse cx="47" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="var(--bl)" stroke-width="3"></ellipse>
+<ellipse cx="74" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="var(--bl)" stroke-width="3"></ellipse>
+<circle cx="51" cy="60" r="5.5" fill="var(--bl)"></circle><circle cx="78" cy="60" r="5.5" fill="var(--bl)"></circle>
+<circle cx="53" cy="58" r="1.6" fill="#fff"></circle><circle cx="80" cy="58" r="1.6" fill="#fff"></circle>
+<path d="M53 81q8 6 16 0" fill="none" stroke="var(--bl)" stroke-width="3" stroke-linecap="round"></path>
+</symbol>
+<symbol id="f-stoked" viewBox="0 0 120 120">
+<ellipse cx="47" cy="55" rx="11" ry="13" fill="#FFFDF6" stroke="var(--bl)" stroke-width="3"></ellipse>
+<ellipse cx="74" cy="55" rx="11" ry="13" fill="#FFFDF6" stroke="var(--bl)" stroke-width="3"></ellipse>
+<circle cx="47" cy="52" r="5.5" fill="var(--bl)"></circle><circle cx="74" cy="52" r="5.5" fill="var(--bl)"></circle>
+<circle cx="49" cy="50" r="1.6" fill="#fff"></circle><circle cx="76" cy="50" r="1.6" fill="#fff"></circle>
+<path d="M50 77h22c0 9-5 14-11 14s-11-5-11-14z" fill="var(--bl)"></path>
+<circle cx="34" cy="74" r="5" fill="#EF8F26" fill-opacity=".45"></circle><circle cx="87" cy="74" r="5" fill="#EF8F26" fill-opacity=".45"></circle>
+</symbol>
+<symbol id="f-sleepy" viewBox="0 0 120 120">
+<path d="M37 58q10 8 20 0M64 58q10 8 20 0" fill="none" stroke="var(--bl)" stroke-width="3.5" stroke-linecap="round"></path>
+<ellipse cx="61" cy="81" rx="4" ry="5" fill="var(--bl)"></ellipse>
+</symbol>
+<symbol id="f-proud" viewBox="0 0 120 120">
+<path d="M37 61q10-11 20 0M64 61q10-11 20 0" fill="none" stroke="var(--bl)" stroke-width="3.5" stroke-linecap="round"></path>
+<path d="M47 76q14 13 28 0" fill="none" stroke="var(--bl)" stroke-width="3.5" stroke-linecap="round"></path>
+<circle cx="34" cy="74" r="5" fill="#EF8F26" fill-opacity=".45"></circle><circle cx="87" cy="74" r="5" fill="#EF8F26" fill-opacity=".45"></circle>
+</symbol>
+<symbol id="fav" viewBox="0 0 32 32">
+<rect x="2" y="2" width="28" height="28" rx="9" fill="#59CB89" stroke="#003851" stroke-width="2.5"></rect>
+<circle cx="11.5" cy="15" r="3.4" fill="#FFFDF6"></circle><circle cx="20.5" cy="15" r="3.4" fill="#FFFDF6"></circle>
+<circle cx="12.5" cy="15.6" r="1.8" fill="#003851"></circle><circle cx="21.5" cy="15.6" r="1.8" fill="#003851"></circle>
+<path d="M12.5 22.5q3.5 2.5 7 0" fill="none" stroke="#003851" stroke-width="2" stroke-linecap="round"></path>
+</symbol>
+<symbol id="fav16" viewBox="0 0 16 16">
+<rect x="1" y="1" width="14" height="14" rx="5" fill="#59CB89"></rect>
+<circle cx="5.6" cy="8" r="1.7" fill="#003851"></circle><circle cx="10.4" cy="8" r="1.7" fill="#003851"></circle>
+</symbol>
+</svg>
+
+<div style="position: sticky; top: 0; z-index: 5; background: var(--paper); border-bottom: var(--ew) solid var(--edge)">
+<div class="wrap" style="display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding-top: 10px; padding-bottom: 10px">
+<div style="display: flex; align-items: center; gap: 8px; margin-right: auto">
+<svg width="40" height="40" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-curious"></use></svg>
+<div style="font-size: 22px; font-weight: 800; letter-spacing: -0.03em; color: var(--navy)">Job<span class="hand" style="font-size: 27px; color: var(--mint-ink); letter-spacing: 0">Bored</span></div>
+</div>
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="font-size: 13px; color: var(--ink3)">Edges</span>
+<div style="display: flex; border: var(--ew) solid var(--edge); border-radius: 999px; padding: 2px; background: var(--paper2)">
+<sc-for list="{{dirs}}" as="item" hint-placeholder-count="3"><button class="{{item.cls}}" onClick="{{item.pick}}">{{item.label}}</button></sc-for>
+</div>
+</div>
+<div style="display: flex; align-items: center; gap: 8px">
+<span style="font-size: 13px; color: var(--ink3)">Theme</span>
+<div style="display: flex; border: var(--ew) solid var(--edge); border-radius: 999px; padding: 2px; background: var(--paper2)">
+<sc-for list="{{themes}}" as="item" hint-placeholder-count="2"><button class="{{item.cls}}" onClick="{{item.pick}}">{{item.label}}</button></sc-for>
+</div>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 56px; display: flex; flex-wrap: wrap; align-items: center; gap: 40px">
+<div style="flex: 999 1 520px; min-width: 0">
+<h1 class="hand" style="margin: 0; font-size: 84px; color: var(--navy)">Same bean, fresh ink.</h1>
+<p style="margin: 20px 0 0; font-size: 19px; line-height: 1.55; color: var(--ink2); max-width: 34em">The repaint keeps the warm paper, the navy pen and the mint bean. What changes is that the logo and every card are now drawn with one ink line, the edges press like real stickers, there is a night theme, and the bean starts showing up where it can help.</p>
+<p style="margin: 16px 0 0; color: var(--ink3); max-width: 38em">Use the two switches in the bar above to try each edge style in both themes. Everything on this board follows them. Showing now: <strong style="color: var(--ink)">{{dirName}}</strong>. {{dirNote}}</p>
+</div>
+<div style="flex: 1 1 300px; display: flex; justify-content: center">
+<svg width="300" height="300" viewBox="0 0 120 120" role="img" aria-label="The JobBored bean, redrawn as a vector"><use href="#bean"></use><use href="#f-curious"></use></svg>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 72px">
+<h2 style="margin: 0; font-size: 28px; letter-spacing: -0.02em">The mark</h2>
+<p style="margin: 6px 0 24px; color: var(--ink2); max-width: 46em">Today the bean is a set of generated raster images and the browser tab uses a separate hand-coded square. The repaint redraws it once as a vector, so every size and mood comes from the same drawing.</p>
+<div class="row">
+<div class="card" style="flex: 1 1 320px; padding: 24px; display: flex; flex-direction: column; gap: 18px">
+<div class="lab">Sizes</div>
+<div style="display: flex; align-items: flex-end; gap: 24px">
+<svg width="96" height="96" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-curious"></use></svg>
+<svg width="48" height="48" viewBox="0 0 32 32" aria-hidden="true"><use href="#fav"></use></svg>
+<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><use href="#fav"></use></svg>
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><use href="#fav16"></use></svg>
+</div>
+<p style="margin: 0; font-size: 13px; color: var(--ink3)">Full bean for the app, a face tile for the tab and home screen, and a two-dot version that still reads at 16 pixels.</p>
+</div>
+<div class="card" style="flex: 1 1 320px; padding: 24px; display: flex; flex-direction: column; gap: 14px">
+<div class="lab">Wordmark</div>
+<div style="background: #FFFDF6; border-radius: var(--r1); padding: 18px 20px; border: 1px solid var(--line)"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em; color: #003851">Job</span><span class="hand" style="font-size: 42px; color: #1B6E48">Bored</span></div>
+<div style="background: #003851; border-radius: var(--r1); padding: 18px 20px"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em; color: #FFFDF6">Job</span><span class="hand" style="font-size: 42px; color: #59CB89">Bored</span></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink3)">Heavy Geist for Job, handwritten Caveat for Bored. Both fonts already ship with the app, so the wordmark becomes live text.</p>
+</div>
+<div class="card" style="flex: 1 1 220px; padding: 24px; display: flex; flex-direction: column; gap: 18px">
+<div class="lab">App icon</div>
+<div style="width: 120px; height: 120px; border-radius: 28px; background: #003851; overflow: hidden; position: relative; box-shadow: inset 0 2px 0 rgba(255,255,255,.25), 0 6px 0 rgba(0,24,36,.35)">
+<svg width="120" height="120" viewBox="0 0 120 120" style="position: absolute; left: 0; top: 26px" aria-hidden="true"><use href="#bean"></use><use href="#f-curious"></use></svg>
+</div>
+<p style="margin: 0; font-size: 13px; color: var(--ink3)">Mac Dock, tray and share image use the same drawing.</p>
+</div>
+</div>
+<div class="card" style="margin-top: 20px; padding: 24px">
+<div class="lab">Four moods, one bean</div>
+<div class="row" style="margin-top: 14px">
+<div style="flex: 1 1 200px; display: flex; gap: 12px; align-items: center"><svg width="84" height="84" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-curious"></use></svg><div><div style="font-weight: 700">Curious</div><div style="font-size: 13px; color: var(--ink3)">Setup, guidance, the logo</div></div></div>
+<div style="flex: 1 1 200px; display: flex; gap: 12px; align-items: center"><svg width="84" height="84" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-stoked"></use></svg><div><div style="font-weight: 700">Stoked</div><div style="font-size: 13px; color: var(--ink3)">A reply, an interview</div></div></div>
+<div style="flex: 1 1 200px; display: flex; gap: 12px; align-items: center"><svg width="84" height="84" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-proud"></use></svg><div><div style="font-weight: 700">Proud</div><div style="font-size: 13px; color: var(--ink3)">An offer, a finished week</div></div></div>
+<div style="flex: 1 1 200px; display: flex; gap: 12px; align-items: center"><svg width="84" height="84" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-sleepy"></use></svg><div><div style="font-weight: 700">Sleepy</div><div style="font-size: 13px; color: var(--ink3)">Nothing due, quiet days</div></div></div>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 72px">
+<h2 style="margin: 0; font-size: 28px; letter-spacing: -0.02em">Colour</h2>
+<p style="margin: 6px 0 24px; color: var(--ink2); max-width: 46em">The app and the logo kit use slightly different navies and mints today. The repaint settles on the logo's own pair, keeps amber for things that are due, and keeps violet only for AI. Night shift swaps paper and navy and lets mint do the buttons.</p>
+<div class="row">
+<div class="card" style="flex: 1 1 420px; padding: 24px">
+<div class="lab">Paper theme</div>
+<div style="display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 14px">
+<div><div style="height: 64px; border-radius: 10px; background: #FFFDF6; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Paper</div><div style="font-size: 11px; color: var(--ink3)">#FFFDF6</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #F8F3E6; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Desk</div><div style="font-size: 11px; color: var(--ink3)">#F8F3E6</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #003851; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Navy</div><div style="font-size: 11px; color: var(--ink3)">#003851</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #59CB89; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Mint</div><div style="font-size: 11px; color: var(--ink3)">#59CB89</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #EF8F26; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Amber</div><div style="font-size: 11px; color: var(--ink3)">#EF8F26</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #6D3BE0; border: 1.5px solid #003851"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Violet</div><div style="font-size: 11px; color: var(--ink3)">#6D3BE0</div></div>
+</div>
+</div>
+<div class="card" style="flex: 1 1 420px; padding: 24px">
+<div class="lab">Night shift theme</div>
+<div style="display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-top: 14px">
+<div><div style="height: 64px; border-radius: 10px; background: #0E2A38; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Paper</div><div style="font-size: 11px; color: var(--ink3)">#0E2A38</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #0A212D; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Desk</div><div style="font-size: 11px; color: var(--ink3)">#0A212D</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #F6F1E2; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Ink</div><div style="font-size: 11px; color: var(--ink3)">#F6F1E2</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #59CB89; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Mint</div><div style="font-size: 11px; color: var(--ink3)">#59CB89</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #F5A545; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Amber</div><div style="font-size: 11px; color: var(--ink3)">#F5A545</div></div>
+<div><div style="height: 64px; border-radius: 10px; background: #A98BFF; border: 1.5px solid #03131B"></div><div style="font-size: 12px; margin-top: 6px; font-weight: 600">Violet</div><div style="font-size: 11px; color: var(--ink3)">#A98BFF</div></div>
+</div>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 72px">
+<h2 style="margin: 0; font-size: 28px; letter-spacing: -0.02em">Edges and parts</h2>
+<p style="margin: 6px 0 24px; color: var(--ink2); max-width: 46em">This is the new coat. A card today has a faint hairline and a soft offset. After the repaint it has the bean's own outline, a solid shadow it sits on, and a thin highlight along the top. Hover lifts it and a click presses it into its shadow. Try the card and the buttons.</p>
+<div class="row" style="align-items: stretch">
+<div style="flex: 1 1 300px; display: flex; flex-direction: column; gap: 10px">
+<div class="lab">Today</div>
+<div style="background: #FFFEF9; border-radius: 10px; box-shadow: 2px 3px 0 rgba(14,58,78,.08), 0 0 0 1px rgba(14,58,78,.10); padding: 18px; color: #1B2B33">
+<div style="font-weight: 600">Senior Product Analyst</div>
+<div style="font-size: 13px; color: #3A5566">Larkspur Health · Remote · $145k to $170k</div>
+<div style="margin-top: 12px; display: flex; gap: 8px"><span style="font-size: 12px; padding: 4px 8px; border-radius: 999px; background: #DCF1E2; color: #1F6F4A; font-weight: 600">Strong fit</span><span style="font-size: 12px; padding: 4px 8px; border-radius: 999px; background: #FAE2C2; color: #A15C07; font-weight: 600">Follow up Fri</span></div>
+</div>
+</div>
+<div style="flex: 1 1 300px; display: flex; flex-direction: column; gap: 10px">
+<div class="lab">Repaint</div>
+<button class="card press" style="padding: 18px; text-align: left; font: inherit; color: var(--ink); display: block; width: 100%">
+<span style="display: block; font-weight: 700">Senior Product Analyst</span>
+<span style="display: block; font-size: 13px; color: var(--ink2)">Larkspur Health · Remote · $145k to $170k</span>
+<span style="margin-top: 12px; display: flex; gap: 8px"><span class="chip" style="background: var(--mint-soft); color: var(--mint-ink)">Strong fit</span><span class="chip" style="background: var(--amber-soft); color: var(--amber-ink)">Follow up Fri</span></span>
+</button>
+</div>
+<div class="card" style="flex: 2 1 420px; padding: 20px; display: flex; flex-direction: column; gap: 16px">
+<div style="display: flex; flex-wrap: wrap; gap: 12px">
+<button class="btn press" style="background: var(--action); color: var(--on-action)">Find jobs</button>
+<button class="btn press" style="background: var(--mint); color: #06283A">Mark applied</button>
+<button class="btn press">Open dossier</button>
+<button class="btn press" style="background: var(--violet-soft); color: var(--ink)"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--violet)" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 3v6M12 15v6M3 12h6M15 12h6"></path></svg>Draft with AI</button>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+<span class="chip" style="background: var(--paper2); color: var(--ink2)"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--ink3)"></span>New</span>
+<span class="chip" style="background: var(--violet-soft); color: var(--ink)"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--violet)"></span>Researching</span>
+<span class="chip" style="background: var(--amber-soft); color: var(--amber-ink)"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--amber)"></span>Applied</span>
+<span class="chip" style="background: var(--mint-soft); color: var(--mint-ink)"><span style="width: 8px; height: 8px; border-radius: 50%; background: var(--mint)"></span>Interviewing</span>
+<span class="chip" style="background: var(--mint); color: #06283A">Offer</span>
+</div>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600">Paste a job link
+<input type="text" placeholder="https://jobs.fieldnote.co/growth-analyst" style="font: 400 15px/1 Geist, system-ui, sans-serif; min-height: 44px; padding: 0 12px; border: var(--ew) solid var(--edge); border-radius: var(--r1); background: var(--paper2); color: var(--ink); box-shadow: inset 2px 2px 0 rgba(var(--shade), .08)">
+</label>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 72px">
+<h2 style="margin: 0; font-size: 28px; letter-spacing: -0.02em">On the page</h2>
+<p style="margin: 6px 0 24px; color: var(--ink2); max-width: 46em">A slice of the real app with the new parts in place: the top bar, the morning numbers and part of the board. Layout and wording stay as they are now. Only the paint moves.</p>
+<div class="card" style="border-radius: var(--r3); overflow: hidden; background: var(--paper2)">
+<div style="background: var(--paper); border-bottom: var(--ew) solid var(--edge); padding: 10px 20px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px">
+<svg width="34" height="34" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-stoked"></use></svg>
+<div style="font-size: 18px; font-weight: 800; letter-spacing: -0.03em; color: var(--navy); margin-right: 8px">Job<span class="hand" style="font-size: 23px; color: var(--mint-ink)">Bored</span></div>
+<div style="display: flex; gap: 4px; margin-right: auto">
+<span style="font-size: 14px; font-weight: 600; padding: 8px 14px; border-radius: 999px; background: var(--action); color: var(--on-action)">Today</span>
+<span style="font-size: 14px; font-weight: 600; padding: 8px 14px; color: var(--ink2)">Pipeline</span>
+<span style="font-size: 14px; font-weight: 600; padding: 8px 14px; color: var(--ink2)">Leads</span>
+<span style="font-size: 14px; font-weight: 600; padding: 8px 14px; color: var(--ink2)">Dossier</span>
+</div>
+<span class="chip" style="background: var(--amber-soft); color: var(--amber-ink)">5 days in a row</span>
+<button class="btn press" style="background: var(--mint); color: #06283A">Find jobs</button>
+</div>
+<div style="padding: 28px 24px 24px">
+<div class="hand" style="font-size: 44px; color: var(--navy)">Three replies overnight. Start with Larkspur.</div>
+<div class="row" style="margin-top: 20px">
+<div class="card" style="flex: 1 1 180px; padding: 16px"><div class="lab">Found</div><div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em">27</span><span style="font-size: 13px; color: var(--mint-ink); font-weight: 600">+9 this week</span></div><svg width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,22 26,20 52,14 78,17 104,9 130,11 160,4" fill="none" stroke="var(--mint)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg></div>
+<div class="card" style="flex: 1 1 180px; padding: 16px"><div class="lab">Applied</div><div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em">14</span><span style="font-size: 13px; color: var(--mint-ink); font-weight: 600">+4 this week</span></div><svg width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,24 26,22 52,20 78,14 104,15 130,8 160,6" fill="none" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg></div>
+<div class="card" style="flex: 1 1 180px; padding: 16px"><div class="lab">In the loop</div><div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em">3</span><span style="font-size: 13px; color: var(--ink3); font-weight: 600">2 interviews booked</span></div><svg width="100%" height="28" viewBox="0 0 160 28" preserveAspectRatio="none" aria-hidden="true"><polyline points="0,24 26,24 52,18 78,18 104,12 130,12 160,6" fill="none" stroke="var(--mint)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></polyline></svg></div>
+<div class="card" style="flex: 1 1 180px; padding: 16px; background: var(--mint-soft)"><div class="lab" style="color: var(--mint-ink)">Offers</div><div style="display: flex; align-items: baseline; gap: 8px"><span style="font-size: 34px; font-weight: 800; letter-spacing: -0.03em">1</span><span style="font-size: 13px; color: var(--mint-ink); font-weight: 600">Northwind, answer by Dec 18</span></div><div style="height: 28px"></div></div>
+</div>
+<div class="row" style="margin-top: 24px; align-items: flex-start">
+<div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 50%; background: var(--violet)"></span><span style="font-weight: 700">Researching</span><span style="font-size: 13px; color: var(--ink3)">4</span></div>
+<div class="card press" style="padding: 14px"><div style="font-weight: 700">Growth Analytics Lead</div><div style="font-size: 13px; color: var(--ink2)">Tidewater · Austin or remote</div><div style="margin-top: 10px; display: flex; gap: 6px"><span class="chip" style="background: var(--mint-soft); color: var(--mint-ink)">Fit 86</span><span class="chip" style="background: var(--paper2); color: var(--ink2)">$150k to $180k</span></div></div>
+<div class="card press" style="padding: 14px"><div style="font-weight: 700">Lifecycle Marketing Manager</div><div style="font-size: 13px; color: var(--ink2)">Fieldnote · Remote</div><div style="margin-top: 10px; display: flex; gap: 6px"><span class="chip" style="background: var(--paper2); color: var(--ink2)">Fit 71</span><span class="chip" style="background: var(--paper2); color: var(--ink2)">Pay not listed</span></div></div>
+</div>
+<div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 50%; background: var(--amber)"></span><span style="font-weight: 700">Applied</span><span style="font-size: 13px; color: var(--ink3)">9</span></div>
+<div class="card press" style="padding: 14px"><div style="font-weight: 700">Senior Product Analyst</div><div style="font-size: 13px; color: var(--ink2)">Larkspur Health · Remote</div><div style="margin-top: 10px; display: flex; gap: 6px"><span class="chip" style="background: var(--mint-soft); color: var(--mint-ink)">Fit 91</span><span class="chip" style="background: var(--amber-soft); color: var(--amber-ink)">Replied 2h ago</span></div></div>
+</div>
+<div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; align-items: center; gap: 8px"><span style="width: 10px; height: 10px; border-radius: 50%; background: var(--mint)"></span><span style="font-weight: 700">Interviewing</span><span style="font-size: 13px; color: var(--ink3)">2</span></div>
+<div class="card press" style="padding: 14px"><div style="font-weight: 700">Marketing Operations Manager</div><div style="font-size: 13px; color: var(--ink2)">Copperline · Chicago, hybrid</div><div style="margin-top: 10px; display: flex; gap: 6px"><span class="chip" style="background: var(--mint-soft); color: var(--mint-ink)">Fit 88</span><span class="chip" style="background: var(--paper2); color: var(--ink2)">Panel Tue 10:00</span></div></div>
+</div>
+</div>
+</div>
+</div>
+</div>
+
+<div class="wrap" style="padding-top: 72px">
+<h2 style="margin: 0; font-size: 28px; letter-spacing: -0.02em">Toys and conveniences to pick from</h2>
+<p style="margin: 6px 0 24px; color: var(--ink2); max-width: 46em">None of these exist today. Each is small, lives in its own file, and can be left out without affecting the repaint. Tell me which ones to build.</p>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px">
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">1. Momentum strip</div>
+<div style="display: flex; align-items: center; gap: 12px"><svg width="52" height="52" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-stoked"></use></svg><div><div style="font-weight: 700">5 days in a row</div><div style="display: flex; gap: 6px; margin-top: 6px"><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--mint); border: var(--ew) solid var(--edge)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--mint); border: var(--ew) solid var(--edge)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--mint); border: var(--ew) solid var(--edge)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--mint); border: var(--ew) solid var(--edge)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--mint); border: var(--ew) solid var(--edge)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--paper2); border: var(--ew) dashed var(--line)"></span><span style="width: 18px; height: 18px; border-radius: 50%; background: var(--paper2); border: var(--ew) dashed var(--line)"></span></div></div></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">Counts days you did at least one thing on the board, with this week as seven dots. A missed day resets quietly, with no guilt copy.</p>
+</div>
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">2. Milestone moments</div>
+<div class="card" style="padding: 12px; display: flex; align-items: center; gap: 12px; background: var(--mint-soft)"><svg width="52" height="52" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-proud"></use></svg><div><div style="font-weight: 700">First interview booked</div><div style="font-size: 13px; color: var(--ink2)">That took 14 applications and 19 days.</div></div></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">A one-time card with the proud bean when a role first reaches phone screen, interview or offer. Today only finishing setup gets a celebration.</p>
+</div>
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">3. The bean in empty and waiting states</div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 12px; border: var(--ew) dashed var(--line); border-radius: var(--r2)"><svg width="52" height="52" viewBox="0 0 120 120" aria-hidden="true"><use href="#bean"></use><use href="#f-sleepy"></use></svg><div><div style="font-weight: 700">Nothing needs you today</div><div style="font-size: 13px; color: var(--ink2)">Next follow-up is Friday. Find more jobs or close the tab.</div></div></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">Every empty list, loader and error gets the right mood plus one next step, in place of bare grey text and spinners.</p>
+</div>
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">4. Theme switch</div>
+<div style="display: flex; border: var(--ew) solid var(--edge); border-radius: 999px; padding: 2px; background: var(--paper2); align-self: flex-start">
+<sc-for list="{{themes}}" as="item" hint-placeholder-count="2"><button class="{{item.cls}}" onClick="{{item.pick}}">{{item.label}}</button></sc-for>
+</div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">Paper, Night shift, or follow the computer's setting. One button in the top bar and a row in Settings. This one works here: it is the same switch as the bar at the top.</p>
+</div>
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">5. Weekly recap card</div>
+<div class="card" style="padding: 14px; background: #003851; color: #FFFDF6; border-color: var(--edge)"><div class="hand" style="font-size: 26px; color: #59CB89">Week of Dec 7</div><div style="display: flex; gap: 18px; margin-top: 8px"><div><div style="font-size: 24px; font-weight: 800">9</div><div style="font-size: 12px; opacity: .8">found</div></div><div><div style="font-size: 24px; font-weight: 800">4</div><div style="font-size: 12px; opacity: .8">applied</div></div><div><div style="font-size: 24px; font-weight: 800">3</div><div style="font-size: 12px; opacity: .8">replies</div></div><div><div style="font-size: 24px; font-weight: 800">1</div><div style="font-size: 12px; opacity: .8">offer</div></div></div></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">A Friday summary you can save as a picture, built from numbers the brief already has.</p>
+</div>
+<div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px">
+<div style="font-weight: 700; font-size: 17px">6. Tab badge and comfort settings</div>
+<div style="display: flex; align-items: center; gap: 14px"><div style="position: relative; width: 36px; height: 36px"><svg width="36" height="36" viewBox="0 0 32 32" aria-hidden="true"><use href="#fav"></use></svg><span style="position: absolute; right: -6px; top: -6px; min-width: 18px; height: 18px; border-radius: 9px; background: #EF8F26; color: #06283A; font-size: 11px; font-weight: 800; display: flex; align-items: center; justify-content: center; border: 1.5px solid #003851">3</span></div><div style="font-size: 13px; color: var(--ink2)">The browser tab shows how many things are due today.</div></div>
+<p style="margin: 0; font-size: 13px; color: var(--ink2)">Plus a board density choice (roomy or compact) and a small stamp animation when a card changes stage.</p>
+</div>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":4300}}'>
+class Component extends DCLogic {
+state = { d: 'ink', t: 'paper' };
+renderVals() {
+const d = (this.state && this.state.d) || 'ink';
+const t = (this.state && this.state.t) || 'paper';
+const dirList = [
+{ id: 'ink', label: 'Fresh ink', note: 'Recommended. Thin navy outline, a solid shadow under buttons, a quiet one under cards. Closest to the bean drawing.' },
+{ id: 'sticker', label: 'Sticker sheet', note: 'Louder. Thick outlines, bigger corners and a full solid shadow under everything.' },
+{ id: 'gloss', label: 'Soft gloss', note: 'Smoother. Hairline borders and soft blurred shadows. The most modern and the least hand-drawn.' }
+];
+const themeList = [{ id: 'paper', label: 'Paper' }, { id: 'night', label: 'Night shift' }];
+const cur = dirList.find((x) => x.id === d) || dirList[0];
+return {
+rootClass: 'root t-' + t + ' d-' + d,
+dirName: cur.label,
+dirNote: cur.note,
+dirs: dirList.map((x) => ({ ...x, cls: 'seg' + (x.id === d ? ' on' : ''), pick: () => this.setState({ d: x.id }) })),
+themes: themeList.map((x) => ({ ...x, cls: 'seg' + (x.id === t ? ' on' : ''), pick: () => this.setState({ t: x.id }) }))
+};
+}
+}
+</script>
+</body>
+</html>

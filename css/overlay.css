@@ -23,30 +23,147 @@
   padding: var(--space-4);
 }
 
-/* --- Modal buttons ---------------------------------------- */
-.btn-modal-secondary {
-  padding: var(--space-2) var(--space-4);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: transparent;
+/* --- Modal buttons ----------------------------------------
+   PAINT X: .btn-modal-primary / .btn-modal-secondary look exactly like
+   .jb-btn--primary / .jb-btn--secondary (jb-ui.css) by consuming the same
+   tokens: ink edge, lift on hover, push on press; the dark pop shadow only
+   on the primary, the light rest shadow on the secondary. Fills use
+   the action pair (navy in Paper, mint in Night). Class names stay. */
+.btn-modal-secondary,
+.btn-modal-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--jb-space-2);
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 0 14px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
-  font-size: var(--text-sm);
-  color: var(--text-muted);
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
+}
+
+/* Shadow hierarchy: only the one main action carries the dark pop
+   shadow; a secondary button sits on the light rest shadow. */
+.btn-modal-secondary {
+  background: var(--jb-paper);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .btn-modal-primary {
-  padding: var(--space-2) var(--space-4);
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--accent);
-  color: var(--jb-on-accent);
-  font-weight: 600;
-  cursor: pointer;
-  font-size: var(--text-sm);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
 }
 
-.btn-modal-primary:hover {
-  opacity: 0.92;
+.btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: var(--jb-paper-2);
+}
+
+.btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+}
+
+.btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]),
+.btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+}
+
+.btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]) {
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.btn-modal-secondary:active:not(:disabled):not([aria-disabled="true"]),
+.btn-modal-primary:active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.btn-modal-secondary:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+.btn-modal-primary:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
+}
+
+.btn-modal-secondary:disabled,
+.btn-modal-secondary[aria-disabled="true"],
+.btn-modal-primary:disabled,
+.btn-modal-primary[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: var(--jb-shadow-rest);
+}
+
+/* --- Modal head, close control, body, footer ------------------
+   One chassis for every .modal-overlay: the title row, an inked square
+   close control (ink edge only: icon buttons carry no offset
+   shadow), and a footer row on a hairline.
+   Scoped under .modal-overlay (0,2,0) so it wins over the per-modal
+   base rules that load later at 0,1,0 without !important. */
+.modal-overlay .settings-modal-head {
+  align-items: center;
+}
+
+.modal-overlay .settings-modal-head h3 {
+  color: var(--jb-ink);
+}
+
+.modal-overlay .settings-modal-close,
+.modal-overlay .profile-modal__close-x {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  color: var(--jb-ink-2);
+  box-shadow: none;
+  cursor: pointer;
+  transition: background-color var(--jb-transition-fast), color var(--jb-transition-fast);
+}
+
+.modal-overlay .settings-modal-close:hover,
+.modal-overlay .profile-modal__close-x:hover {
+  color: var(--jb-ink);
+  background: var(--jb-paper-3);
+}
+
+.modal-overlay .settings-modal-close:focus-visible,
+.modal-overlay .profile-modal__close-x:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
+.modal-overlay .modal-actions {
+  gap: var(--jb-space-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-modal-secondary:hover:not(:disabled):not([aria-disabled="true"]),
+  .btn-modal-secondary:active:not(:disabled):not([aria-disabled="true"]),
+  .btn-modal-primary:hover:not(:disabled):not([aria-disabled="true"]),
+  .btn-modal-primary:active:not(:disabled):not([aria-disabled="true"]) {
+    transform: none;
+  }
 }
 
 /* --- Detail drawer ---------------------------------------- */
@@ -79,9 +196,11 @@ body.detail-open {
   z-index: 1;
   width: min(780px, 96vw);
   height: 100%;
-  background: var(--bg);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+  border-left: var(--jb-edge-w) solid var(--jb-edge);
   overflow-y: auto;
-  box-shadow: var(--jb-shadow-drawer);
+  box-shadow: var(--jb-shadow-float);
   animation: drawerSlideIn 240ms var(--ease) both;
   display: flex;
   flex-direction: column;
