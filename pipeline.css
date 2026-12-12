@@ -1875,6 +1875,17 @@ body.jb-v2 [data-region="pipeline"] .pipe-sticker__chip-more:focus-visible {
   box-shadow: var(--jb-shadow-focus);
 }
 
+/* The "+N" takes the board's touch target on touch screens (review r1). */
+@media (pointer: coarse) {
+  body.jb-v2 [data-region="pipeline"] .pipe-sticker[data-stage="new"] .pipe-sticker__detail > .pipe-sticker__chip-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--jb-touch-min, 44px);
+    min-height: var(--jb-touch-min, 44px);
+  }
+}
+
 /* #181 follow-up 1: the "+N" opens a small floating list of what it hid. */
 body.jb-v2 [data-region="pipeline"] .pipe-sticker__chip-pop {
   position: absolute;

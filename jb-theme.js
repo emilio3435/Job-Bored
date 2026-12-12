@@ -108,9 +108,9 @@
     else if (typeof mq.addListener === "function") mq.addListener(onScheme);
   }
 
-  /* Another tab changed the theme. */
+  /* Another tab changed the theme, or cleared storage (key null): reapply. */
   root.addEventListener("storage", function (e) {
-    if (e && e.key === KEY) {
+    if (e && (e.key === KEY || e.key === null)) {
       apply(true);
       announce();
     }

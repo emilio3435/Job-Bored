@@ -10,8 +10,12 @@
 //     pipeline-transition-adapter.js settleSuccess — stage moves arrive as
 //     kind "pipeline:move"). Any successful write counts: it is the person
 //     changing something on the board.
-//   - Stored only here: localStorage["jb-toy-momentum"] =
+//   - Stored only here, per Sheet (window.JobBored.getSheetId()):
+//     localStorage["jb-toy-momentum:<sheetId>"] =
 //     { v: 1, days: ["YYYY-MM-DD", ...] } (local days, newest 70 kept).
+//     The old unscoped "jb-toy-momentum" key is removed, never migrated.
+//   - Shown only while the app is signed in (body.jb-authed, kept by
+//     app-bootstrap.js); emptied, with its timers cancelled, when that ends.
 //   - The host is rebuilt with the top bar (flowing-chrome.js
 //     buildPaintHosts); a MutationObserver refills it when it comes back.
 // Hidden until there is an active day this week or a live streak. A
@@ -47,9 +51,33 @@
   }
   function validKey(k) { return typeof k === "string" && /^\d{4}-\d{2}-\d{2}$/.test(k); }
 
-  function read() {
+  /** Signed in: the dashboard is shown (app-bootstrap.js mirrors it onto
+   *  body.jb-authed) and a live session holds a token. Both, because after a
+   *  sign-out with no OAuth client the demo board can show the dashboard
+   *  again in the same task. */
+  function authed() {
+    var b = doc && doc.body;
+    if (!(b && b.classList && typeof b.classList.contains === "function" && b.classList.contains("jb-authed"))) return false;
     try {
-      var raw = root.localStorage && root.localStorage.getItem(STORE);
+      var api = root.JobBored;
+      return !!(api && typeof api.getAccessToken === "function" && api.getAccessToken());
+    } catch (_) { return false; }
+  }
+  /** The open Sheet's id, or "" (nothing is read or stored without one). */
+  function sheetId() {
+    try {
+      var api = root.JobBored;
+      var id = api && typeof api.getSheetId === "function" ? api.getSheetId() : "";
+      return typeof id === "string" ? id.trim() : "";
+    } catch (_) { return ""; }
+  }
+  function scopedKey() { var id = sheetId(); return id ? STORE + ":" + id : null; }
+
+  function read() {
+    var key = scopedKey();
+    if (!key) return { v: 1, days: [] };
+    try {
+      var raw = root.localStorage && root.localStorage.getItem(key);
       var data = raw ? JSON.parse(raw) : null;
       var days = data && Array.isArray(data.days) ? data.days.filter(validKey) : [];
       return { v: 1, days: days };
@@ -58,7 +86,9 @@
     }
   }
   function save(state) {
-    try { root.localStorage.setItem(STORE, JSON.stringify(state)); } catch (_) { /* storage blocked */ }
+    var key = scopedKey();
+    if (!key) return;
+    try { root.localStorage.setItem(key, JSON.stringify(state)); } catch (_) { /* storage blocked */ }
   }
 
   /** Add the day of `ms` to the state (sorted, unique, newest KEEP). */
@@ -140,6 +170,7 @@
   }
 
   var render = safe(function (justKey) {
+    if (!authed()) { clear(); return; }
     var host = hostEl();
     if (!host) return;
     var markup = html(view(read(), Date.now()), justKey);
@@ -182,6 +213,7 @@
   }
 
   var onWrite = safe(function () {
+    if (!authed() || !sheetId()) return;
     var now = Date.now();
     var before = read();
     var k = dayKey(now);
@@ -190,26 +222,39 @@
     render(fresh ? k : undefined);
   });
 
-  var pending = false;
+  var pending = null;
   function schedule() {
-    if (pending) return;
-    pending = true;
-    root.setTimeout(function () {
-      pending = false;
+    if (pending || !authed()) return;
+    pending = root.setTimeout(function () {
+      pending = null;
       var host = hostEl();
       // Refill only a host the top bar rebuilt empty; our own writes leave it full.
       if (host && !host.firstChild) render();
     }, 60);
   }
 
+  /** Signed out (or session ended): empty the host and cancel queued work. */
+  var clear = safe(function () {
+    if (pending) { root.clearTimeout(pending); pending = null; }
+    if (fitTimer) { root.clearTimeout(fitTimer); fitTimer = null; }
+    var host = hostEl();
+    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; }
+  });
+
   var start = safe(function () {
+    try { root.localStorage.removeItem(STORE); } catch (_) { /* storage blocked */ }
     if (!doc || typeof doc.addEventListener !== "function") return;
     doc.addEventListener("jb:write:succeeded", onWrite);
+    // A different Sheet loaded while signed in: show that Sheet's days.
+    doc.addEventListener("jb:data:loaded", function () { render(); });
+    doc.addEventListener("jb:pipeline:rendered", function () { if (!authed()) clear(); });
     if (typeof root.addEventListener === "function") {
-      root.addEventListener("storage", safe(function (e) { if (!e || e.key === STORE) render(); }));
+      root.addEventListener("storage", safe(function (e) { if (!e || e.key === null || e.key === scopedKey()) render(); }));
     }
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(schedule).observe(doc.body, { childList: true, subtree: true });
+      new root.MutationObserver(safe(function () { if (authed()) render(); else clear(); }))
+        .observe(doc.body, { attributes: true, attributeFilter: ["class"] });
     }
     if (typeof root.addEventListener === "function") root.addEventListener("resize", scheduleFit);
     if (doc.fonts && doc.fonts.ready && typeof doc.fonts.ready.then === "function") doc.fonts.ready.then(fit);
@@ -229,9 +274,10 @@
     view: view,
     html: html,
     render: render,
+    clear: clear,
     fit: fit,
     _onWrite: onWrite,
-    storeKey: STORE,
+    storeKey: scopedKey,
   };
 
   if (doc && doc.readyState === "loading" && typeof doc.addEventListener === "function") {
