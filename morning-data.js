@@ -237,6 +237,7 @@
   /* ---------------- Ready cards (W2-S5) ---------------- */
 
   var KIND_ORDER = ["application", "follow-up", "let-go"];
+  var SECTION_NAMES = { needs: "Needs you today", fresh: "Apply while it\u2019s fresh", letgo: "Let these go" };
   var SUMMARY_MAX = 160;
 
   function textOf(v) {
@@ -449,6 +450,14 @@
          due, in the provider's words, so the page's own "Follow up today" /
          "Follow-up slipped 2 days" would draw the same headline twice. */
       if (line && it.kind === "follow-up" && (why.reason === "follow-up" || why.reason === "due")) line = "";
+      /* A skipped item whose row another section owns now (they replied)
+         is drawn there; Skipped keeps one line pointing at it, never a
+         second full card for the same role (Sol B5). */
+      var elsewhere = !owned && it.state === "skipped" && m.key != null && SECTION_NAMES[byKey[m.key]] ? byKey[m.key] : "";
+      if (elsewhere) {
+        base.skipped.push({ item: it, key: m.key, elsewhere: elsewhere, elsewhereName: SECTION_NAMES[elsewhere] });
+        return;
+      }
       var card = {
         item: it,
         key: m.key,

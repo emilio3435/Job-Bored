@@ -332,11 +332,11 @@
   /* C-4: follow-ups the inbox holds are drawn in Ready, not here. Say how
      many and point there, so "nothing is waiting" never sits above a
      follow-up that is due. A jump, never a card: the role is not repeated. */
-  function inboxFollowUps() {
+  function inboxFollowUps(opts) {
     var morning = root.JobBoredMorning;
     if (!morning || typeof morning.inboxCounts !== "function") return 0;
     try {
-      var n = morning.inboxCounts()["follow-up"];
+      var n = morning.inboxCounts(opts)["follow-up"];
       return Number.isFinite(n) && n > 0 ? n : 0;
     } catch (_) {
       return 0;
@@ -416,7 +416,9 @@
       } else if (size === 0) {
         region.appendChild(firstRunCard());
       } else {
-        region.appendChild(emptyCard(inboxFollowUpCount));
+        /* A follow-up skipped in Ready is still due: the hint must not
+           say none are (Sol B5). */
+        region.appendChild(emptyCard(inboxFollowUpCount || inboxFollowUps({ skipped: true })));
       }
     } else {
       var byBand = {};

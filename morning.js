@@ -343,6 +343,17 @@
     ]);
   }
 
+  /* A skipped item whose role another section draws now: one line and a
+     jump there, so the role is never two full cards on the page. */
+  function elsewhereLine(c) {
+    var it = c.item;
+    var who = (it.title || "This role") + (it.company ? " at " + it.company : "");
+    return el("div", { class: "morning-ready__elsewhere", role: "listitem", "data-morning-skipped-elsewhere": String(it.id || "") }, [
+      el("span", { text: who + " has news, so it is in " + c.elsewhereName + ". " }),
+      jumpButton(c.elsewhere, "Go to " + c.elsewhereName, "morning-ready__jump jb-btn jb-btn--ghost jb-btn--sm"),
+    ]);
+  }
+
   /* An Undo whose card has already left the list still needs a place. */
   function undoLine() {
     if (!lastUndo) return null;
@@ -393,7 +404,9 @@
     if (r.skipped.length) {
       kids.push(el("details", { class: "morning-ready__skipped" }, [
         el("summary", { text: "Skipped (" + r.skipped.length + ")" }),
-        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(inboxCard)),
+        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(function (c) {
+          return c.elsewhere ? elsewhereLine(c) : inboxCard(c);
+        })),
       ]));
     }
     kids.push(slot());
@@ -848,14 +861,16 @@
   root.JobBoredMorning.jumpTo = jumpTo;
   /** C-4: open cards per kind in Ready, read the same way readyKeys is, so
    *  Today and the Brief can point at them instead of claiming "nothing". */
-  root.JobBoredMorning.inboxCounts = function () {
+  root.JobBoredMorning.inboxCounts = function (opts) {
     var d = data();
     var empty = { application: 0, "follow-up": 0, "let-go": 0 };
     if (!d) return empty;
     var p = provider();
     var state = inboxState(p);
     if (!p || !state || state.status !== "ready") return empty;
-    var open = inboxMatches(state).filter(function (m) { return m.item.state !== "skipped"; })
+    /* opts.skipped: also the ones skipped for now, which Ready still holds. */
+    var withSkipped = !!(opts && opts.skipped);
+    var open = inboxMatches(state).filter(function (m) { return withSkipped || m.item.state !== "skipped"; })
       .map(function (m) { return { item: m.item }; });
     return d.kindCountsOf(open);
   };

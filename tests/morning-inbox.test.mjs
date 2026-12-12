@@ -87,9 +87,18 @@ function mountPage({ inbox = null, rows = seededRows, config = {}, jobs = null }
   return { ...env, w, q, qa, opened, announced, rows: list, ready: () => q('[data-morning-section="ready"]') };
 }
 
+/* The role key catches two cards for one row; the title catches a card
+   whose role tag is empty, which the key alone let through (Sol B5). */
 function assertNoRoleTwice(t) {
-  const roles = t.qa("[data-morning-card]").map((n) => n.getAttribute("data-morning-role")).filter(Boolean);
+  const cards = t.qa("[data-morning-card]");
+  const roles = cards.map((n) => n.getAttribute("data-morning-role")).filter(Boolean);
   assert.deepEqual(roles.filter((k, i) => roles.indexOf(k) !== i), [], "no role drawn twice");
+  const titles = cards.map((n) => {
+    const h = n.querySelector(".morning-card__title, .today-item__title, .brief-lead__headline, .brief-letgo__title");
+    return h ? h.textContent.trim() : "";
+  });
+  assert.equal(titles.every(Boolean), true, "every card names its role");
+  assert.deepEqual(titles.filter((s, i) => titles.indexOf(s) !== i), [], "no role title drawn twice");
 }
 
 function countText(t, text) {
@@ -348,11 +357,11 @@ describe("W2-S5 · Approve through act(): busy, then the provider's answer", () 
 
 describe("W2-S5 · skip, the closed Skipped list and Restore", () => {
   it("should move a skipped item into a closed Skipped (n) list whose Restore goes through act()", async () => {
-    const inbox = createInboxProvider({ items: [inboxItem(), inboxItem({ id: "two", roleId: "posting:https://x.test/ops" })] });
+    const inbox = createInboxProvider({ items: [inboxItem(), inboxItem({ id: "two", roleId: "posting:https://x.test/ops", title: "Ops Lead", company: "Fabrikam" })] });
     const t = mountPage({ inbox });
     t.q('[data-morning-action="skip"][data-morning-item="two"]').click();
     inbox.answer(0, { ok: true, message: "Skipped. Its documents are kept." });
-    inbox.setItems([inboxItem(), inboxItem({ id: "two", roleId: "posting:https://x.test/ops", state: "skipped", verbs: ["restore"] })], t.document);
+    inbox.setItems([inboxItem(), inboxItem({ id: "two", roleId: "posting:https://x.test/ops", title: "Ops Lead", company: "Fabrikam", state: "skipped", verbs: ["restore"] })], t.document);
     await settle(t);
     const details = t.q("details.morning-ready__skipped");
     assert.ok(details);

@@ -147,6 +147,10 @@ function mountPage({ rows, inbox = null, writer = false, flowing = false, auth =
   return { ...env, w, q, qa, box, storage, opened, announced, reorder, ready: () => q('[data-morning-section="ready"]') };
 }
 
+function countText(t, text) {
+  return t.document.body.textContent.split(text).length - 1;
+}
+
 /* No role drawn twice. The role key catches two cards for one row; the
    title catches a card whose role tag is empty (Sol B5: the skipped card's
    empty tag let the old key-only check miss it). */
@@ -419,5 +423,47 @@ describe("Sol autopilot-w2-train-B4 · a Fresh move that lands after a reorder f
     assert.match(aCard.textContent, /Alpha Analyst/);
     assert.match(aCard.textContent, /That did not save\. Nothing changed\./);
     assert.doesNotMatch(t.q('[data-region="dawn"] [data-lead-key="0"]').textContent, /did not save/);
+  });
+});
+
+/* ------------------------------ B5 ------------------------------ */
+
+describe("Sol autopilot-w2-train-B5 · a skipped follow-up stays in Skipped, drawn once", () => {
+  function overdue(w, over = {}) {
+    return [
+      { status: "Applied", title: "Slipped Specialist", company: "Slate", link: "https://x.test/slipped", appliedDate: dayAgo(w, 9), followUpDate: dayAgo(w, 2), ...over },
+      { status: "New", title: "Other Opening", company: "Northwind", link: "https://x.test/other", fitScore: 7, dateFoundRaw: dayAgo(w, 0) },
+    ];
+  }
+  const followUp = (over = {}) => inboxItem({ id: "fu", kind: "follow-up", roleId: "posting:https://x.test/slipped", title: "Slipped Specialist", company: "Slate", summary: "Follow up today.", approveLabel: "Done", verbs: ["approve", "skip"], editTab: undefined, ...over });
+  /* What W1's provider lists after Skip: the item, skipped until tomorrow. */
+  const skipped = () => followUp({ state: "skipped", verbs: ["restore"], detail: "Hidden until tomorrow." });
+
+  it("should keep an ordinary skipped follow-up out of Needs and draw it once, in Skipped", async () => {
+    const inbox = createInboxProvider({ items: [followUp()] });
+    const t = mountPage({ rows: overdue, inbox });
+    t.q('[data-morning-action="skip"][data-morning-item="fu"]').click();
+    inbox.answer(0, { ok: true, message: "Hidden until tomorrow." });
+    inbox.setItems([skipped()], t.document);
+    await settle(t);
+    assert.equal(t.q('[data-region="today"] [data-morning-role="0"]') === null, true, "not back in Needs you today");
+    assert.equal(t.q('[data-region="today"] [data-today-band="follow-up"]') === null, true);
+    const card = t.q('details.morning-ready__skipped [data-morning-card][data-morning-item="fu"]');
+    assert.ok(card, "drawn in Skipped");
+    assert.equal(card.getAttribute("data-morning-role"), "0", "the skipped card names its role");
+    assert.equal(countText(t, "Slipped Specialist"), 1, "the title is on the page once");
+    assert.doesNotMatch(t.q('[data-region="today"]').textContent, /no follow-ups due/, "Needs does not claim no follow-up is due");
+    assertNoRoleTwice(t);
+  });
+
+  it("should draw a skipped follow-up whose role now has a reply once, in Needs, with a line in Skipped", () => {
+    const inbox = createInboxProvider({ items: [skipped()] });
+    const t = mountPage({ rows: (w) => overdue(w, { responseFlag: "Yes", lastHeardFrom: dayAgo(w, 0) }), inbox });
+    assert.ok(t.q('[data-region="today"] [data-today-band="reply"] [data-morning-role="0"]'), "the reply is in Needs you today");
+    assert.equal(t.q('details.morning-ready__skipped [data-morning-card]') === null, true, "no second full card in Skipped");
+    const line = t.q('details.morning-ready__skipped [data-morning-skipped-elsewhere="fu"]');
+    assert.ok(line, "Skipped says where it went");
+    assert.ok(line.querySelector('[data-morning-jump="needs"]'), "and jumps there");
+    assertNoRoleTwice(t);
   });
 });
