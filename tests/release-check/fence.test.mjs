@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { sheetsAnswer } from "./fence.mjs";
 import { SAMPLE_COMPANIES, DOSSIER_COMPANY, sampleRows, PIPELINE_HEADERS, localIso } from "./fixtures.mjs";
-import { connectTarget, isLoopbackHost } from "./server-fence.mjs";
+import { connectTarget, connectionAllowed, isLoopbackHost, parseAllowedPorts } from "./server-fence.mjs";
 import { startEgressProxy, proxyEnv } from "./egress-proxy.mjs";
 
 const SHEET = "https://sheets.googleapis.com/v4/spreadsheets/hermetic-sheet-id-1234567890";
@@ -121,5 +121,73 @@ test("egress proxy: a CONNECT tunnel and a plain proxied request are recorded an
   }
   const env = proxyEnv("http://127.0.0.1:1");
   assert.equal(env.HTTPS_PROXY, "http://127.0.0.1:1");
-  assert.match(env.NO_PROXY, /127\.0\.0\.1/);
+  // Empty on purpose (Sol W4-B4): a subprocess's loopback request goes through the refusing proxy too.
+  assert.equal(env.NO_PROXY, "");
+  assert.equal(env.no_proxy, "");
+});
+
+test("server fence: on loopback only the allowed ports connect; a disposable 'live' listener gets no connection (Sol W4-B4)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "rc-fence-loopback-"));
+  const { createServer } = await import("node:net");
+  let liveHits = 0;
+  const live = createServer((sock) => {
+    liveHits += 1;
+    sock.destroy();
+  });
+  await new Promise((r) => live.listen(0, "127.0.0.1", r));
+  const livePort = live.address().port;
+  try {
+    const log = join(dir, "egress.jsonl");
+    const script = `
+      import net from "node:net";
+      import { createServer } from "node:http";
+      const server = createServer((_q, s) => s.end("ok")).listen(Number(process.env.CHECK_PORT || 0), "127.0.0.1");
+      await new Promise((r) => server.once("listening", r));
+      const local = await (await fetch("http://127.0.0.1:" + server.address().port)).text();
+      const liveFetch = await fetch("http://127.0.0.1:${livePort}/").then(() => "reached", (e) => String(e.cause && e.cause.code));
+      const liveSock = await new Promise((r) => net.connect({ host: "localhost", port: ${livePort} }).on("error", (e) => r(e.code)).on("connect", () => r("reached")));
+      server.close();
+      console.log(JSON.stringify({ local, liveFetch, liveSock }));
+    `;
+    const { createServer: makeProbe } = await import("node:net");
+    const probe = makeProbe();
+    await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+    const checkPort = probe.address().port;
+    await new Promise((r) => probe.close(r));
+    const run = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+      env: {
+        PATH: process.env.PATH,
+        CHECK_PORT: String(checkPort),
+        NODE_OPTIONS: `--import=${pathToFileURL(join(import.meta.dirname, "server-fence.mjs")).href}`,
+        JOBBORED_RELEASE_CHECK_EGRESS_LOG: log,
+        JOBBORED_RELEASE_CHECK_ALLOWED_PORTS: String(checkPort),
+      },
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(JSON.parse(run.stdout.trim().split("\n").pop()), { local: "ok", liveFetch: "ECONNREFUSED", liveSock: "ECONNREFUSED" });
+    assert.equal(liveHits, 0, "the disposable live listener was never connected to");
+    const entries = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(entries.length, 2);
+    for (const e of entries) {
+      assert.equal(e.kind, "loopback");
+      assert.equal(e.port, livePort);
+    }
+  } finally {
+    await new Promise((r) => live.close(r));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server fence: the allowed-port list parses, and without one loopback stays open", () => {
+  assert.equal(parseAllowedPorts(""), null);
+  assert.equal(parseAllowedPorts(undefined), null);
+  assert.deepEqual([...parseAllowedPorts("18580, 18581,18582,x,70000")], [18580, 18581, 18582]);
+  const allowed = parseAllowedPorts("18580");
+  assert.equal(connectionAllowed({ ipc: false, host: "127.0.0.1", port: 18580 }, allowed), true);
+  for (const port of [8080, 3847, 8644]) assert.equal(connectionAllowed({ ipc: false, host: "127.0.0.1", port }, allowed), false, String(port));
+  assert.equal(connectionAllowed({ ipc: false, host: "example.com", port: 18580 }, allowed), false);
+  assert.equal(connectionAllowed({ ipc: true }, allowed), true);
+  assert.equal(connectionAllowed({ ipc: false, host: "127.0.0.1", port: 8644 }, null), true);
 });

@@ -7,6 +7,11 @@ import { defineConfig } from "@playwright/test";
 //   npm run release-check:canary     (proves the check can fail)
 // Same shape as tests/e2e-smoke: headless, one worker, one retry on CI only.
 const out = process.env.JOBBORED_RELEASE_CHECK_OUT || join(import.meta.dirname, "..", "..", "desktop", "dist", "release-check");
+// The transport-level half of the browser fence (Sol W4-B5): Chromium's only
+// way out is the driver's allowlisting proxy, which forwards to the check
+// ports and refuses (and records) the rest, redirect destinations included.
+// <-loopback> sends loopback through that proxy too.
+const browserProxy = process.env.JOBBORED_RELEASE_CHECK_BROWSER_PROXY || "";
 
 export default defineConfig({
   testDir: ".",
@@ -22,5 +27,10 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
     screenshot: "only-on-failure",
     trace: "retain-on-failure",
+    // A service worker's requests skip the route fence (Sol W4-B5).
+    serviceWorkers: "block",
+    launchOptions: {
+      args: browserProxy ? [`--proxy-server=${browserProxy}`, "--proxy-bypass-list=<-loopback>"] : [],
+    },
   },
 });
