@@ -1,3 +1,4 @@
+/* global window -- evaluated in the browser page */
 /**
  * The browser fence in a real headless Chromium (Sol W4-B5, W4-B4), against
  * disposable listeners only: a "dashboard" that redirects to a "live" port,
