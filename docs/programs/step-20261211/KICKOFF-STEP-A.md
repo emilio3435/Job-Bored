@@ -23,12 +23,15 @@ As written in spec section A. Out of fence: everything in §0.5 and the other tw
 ## Definition of Done
 ```
 npm run lint:repo
-npm test -- $(grep -lE 'role-case|paint-V|paint-W|paint-T|jb-history' tests/*.test.mjs | head -3 | tr '\n' ' ')      # run the rest of that list in batches of three; the local hook refuses bigger runs
+npm test -- <three files at a time from this list; the local hook refuses bigger runs>
+#   tests/pipeline-transition-adapter.test.mjs tests/paint-V.test.mjs tests/paint-W.test.mjs
+#   tests/paint-T.test.mjs tests/role-case-render.test.mjs tests/role-case-a11y.test.mjs
+#   tests/role-case-interactions.test.mjs tests/paint-D.test.mjs tests/holes-board-toast.test.mjs
 npm test -- tests/step-A.test.mjs
 PAINT_PW_CONFIG=tests/e2e-smoke/playwright.config.mjs npx playwright test --config tools/paint-pw.config.mjs --ignore-snapshots case-dossier dossier-layout board-apply
+git add <your fence paths> && gitleaks protect --staged --redact && git commit ...      # commit FIRST: the M1 run checks out HEAD
 ~/.agents/m1run --name step-A-floor --timeout 5400 . HEAD -- 'bash docs/programs/paint-20261211/final-floor.sh'
-git add <your fence paths> && gitleaks protect --staged --redact
 ```
-The M1 floor runs lint, typecheck, the full unit suite, the contract tests and all four browser suites with strict screenshot comparison; read its result from the m1run log (the Rex wrapper may return early). A screenshot comparison that fails because your lane changed that view is expected: name it in report §5 and do not update baselines. Report first line `DONE` | `BLOCKED: <why>`. Commit locally, never push.
+The M1 floor runs lint, typecheck, the full unit suite, the contract tests and all four browser suites with strict screenshot comparison; read its result from the m1run log (the Rex wrapper may return early) and judge every logged `*_EXIT=` line and the final `FLOOR_FAILED=` line, not only the job's exit code. A screenshot comparison that fails because your lane changed that view is expected: name it in report §5 and do not update baselines. Report first line `DONE` | `BLOCKED: <why>`. Commit locally, never push.
 
 Deliver what was asked, at the scope intended. Fix only what the kickoff names; note adjacent issues in the report instead of fixing them. Keep replies and written files short.
