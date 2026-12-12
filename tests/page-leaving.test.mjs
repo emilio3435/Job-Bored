@@ -60,6 +60,7 @@ const HELPER_USERS = [
   "posting-enrichment.js",
   "role-workflow.js",
   "role-materials.js",
+  "sheets-writeback.js",
 ];
 
 function loadHelper() {
