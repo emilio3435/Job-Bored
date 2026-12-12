@@ -97,14 +97,39 @@
     return null;
   }
 
-  /** Real counts from the pipeline rows as they are now. */
+  /** Local calendar date "YYYY-MM-DD" of a Sheet date cell, or null when the
+   *  cell is not a date. A date-only value ("2026-12-05") is that calendar date
+   *  as written, never UTC midnight. Other shapes the app accepts (Date objects,
+   *  ISO date-times, "12/5/2026", "Dec 5, 2026") land on their local date.
+   *  Bare numbers and words ("TBD") are not dates. */
+  function localDay(value) {
+    var d = null;
+    if (Object.prototype.toString.call(value) === "[object Date]") {
+      d = value;
+    } else if (typeof value === "string") {
+      var s = value.trim();
+      var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+      if (m) {
+        d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        if (d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+      } else if (/\d/.test(s) && !/^\d+$/.test(s)) {
+        d = new Date(s);
+      }
+    }
+    if (!d || !isFinite(d.getTime())) return null;
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  /** Real counts from the pipeline rows as they are now. Only Applied Dates
+   *  that are real dates count ("TBD" does not). */
   function countsFrom(jobs, kind) {
     var list = Array.isArray(jobs) ? jobs : [];
     var applied = 0;
     var inStage = 0;
     list.forEach(function (j) {
       if (!j) return;
-      if (j.appliedDate != null && String(j.appliedDate).trim() !== "") applied += 1;
+      if (localDay(j.appliedDate) !== null) applied += 1;
       if (kindOf(j.status) === kind) inStage += 1;
     });
     return { applications: applied, inStage: inStage };
@@ -282,6 +307,7 @@
     ready: true,
     kindOf: kindOf,
     countsFrom: countsFrom,
+    localDay: localDay,
     sentence: sentence,
     decide: decide,
     html: html,

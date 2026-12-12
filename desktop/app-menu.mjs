@@ -14,6 +14,7 @@
  * @property {() => void} showLogs
  * @property {() => void} openInBrowser
  * @property {() => void} restartServices
+ * @property {() => void} [copySetupFromBrowser] W3-S4; absent, the item is not shown
  */
 
 /**
@@ -59,7 +60,15 @@ export function buildMenuTemplate({ isPackaged, openAtLogin, update, actions }) 
         { role: "quit", label: "Quit JobBored" },
       ],
     },
-    { label: "File", submenu: [{ role: "close", label: "Close Window" }] },
+    {
+      label: "File",
+      submenu: [
+        ...(actions.copySetupFromBrowser
+          ? [{ label: "Copy Setup from My Browser…", click: () => actions.copySetupFromBrowser?.() }, { type: "separator" }]
+          : []),
+        { role: "close", label: "Close Window" },
+      ],
+    },
     {
       label: "Edit",
       submenu: [

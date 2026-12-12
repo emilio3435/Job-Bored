@@ -58,6 +58,52 @@
 
   const FIX_SIGN_IN_BTN_ID = "sheetAccessGateFixSignInBtn";
   let fixSignInBtn = null;
+  // W3-S3: the app's own gate states (waiting on the browser, choosing the
+  // Google client file) relabel the main button and add one quiet action.
+  const DESKTOP_ACTION_BTN_ID = "sheetAccessGateDesktopActionBtn";
+  let desktopActionBtn = null;
+  let desktopActionHandler = null;
+  let defaultSignInLabel = null;
+
+  /** The visible words of the gate's Google button (its <span>). */
+  function signInLabelEl(btn) {
+    if (!btn) return null;
+    return Array.from(btn.children || []).find((c) => c && c.tagName === "SPAN") || null;
+  }
+
+  function renderSignInLabel(btn, label) {
+    const el = signInLabelEl(btn);
+    if (!el) return;
+    if (defaultSignInLabel == null) defaultSignInLabel = el.textContent;
+    el.textContent = label ? String(label) : defaultSignInLabel;
+  }
+
+  /** One extra text button (e.g. Cancel while sign-in waits on the browser). */
+  function renderDesktopAction(action) {
+    let btn = desktopActionBtn || document.getElementById(DESKTOP_ACTION_BTN_ID);
+    if (!action || !action.label || typeof action.onClick !== "function") {
+      if (btn) btn.hidden = true;
+      desktopActionHandler = null;
+      return;
+    }
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.type = "button";
+      btn.id = DESKTOP_ACTION_BTN_ID;
+      btn.className = "login-gate__text-btn jb-desktop-gate-action";
+      btn.addEventListener("click", () => {
+        if (typeof desktopActionHandler === "function") desktopActionHandler();
+      });
+      const row =
+        document.getElementById("sheetAccessGateSecondaryRow") ||
+        document.getElementById("sheetAccessGateScreen");
+      if (row) row.appendChild(btn);
+      desktopActionBtn = btn;
+    }
+    desktopActionHandler = action.onClick;
+    btn.textContent = String(action.label);
+    btn.hidden = false;
+  }
 
   /**
    * Repair routing for a failed sign-in: the one-flow's Google beat IS the
@@ -389,6 +435,8 @@
   function showSheetAccessGate(mode) {
     // Optional second argument { title, detail, repair } (UX01 SS-25);
     // repair: false hides "Fix sign-in" when there is nothing to fix here.
+    // In the app (W3-S3): signInLabel renames the main button, action
+    // { label, onClick } adds one text button; both reset on the next call.
     const gateOpts =
       arguments[1] && typeof arguments[1] === "object" ? arguments[1] : {};
     releaseAuthPrepaintGuard("show-gate");
@@ -542,6 +590,8 @@
         gateOpts.repair !== false,
     );
     if (signInBtn) signInBtn.hidden = !showSignIn;
+    renderSignInLabel(signInBtn, gateOpts.signInLabel);
+    renderDesktopAction(gateOpts.action);
     if (settingsBtn) settingsBtn.hidden = false;
     if (reloadBtn) {
       reloadBtn.hidden = false;

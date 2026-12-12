@@ -259,6 +259,8 @@ function kanbanCardAttrPairs(job) {
     _pair("data-fit", Number.isFinite(job.fitScore) ? String(job.fitScore) : ""),
     _pair("data-replied", repliedFlag),
     _pair("data-talking-points", job.talkingPoints || ""),
+    /* Column AD "Summary" (read by header only, sheets-read-load.js). */
+    _pair("data-summary", job.summary ? _clip(job.summary, 320) : ""),
     _pair("data-contacts", contactsJson),
     _pair("data-company-tagline", (_enr && _enr.aboutCompany) || ""),
     _pair("data-employment", (_enr && _enr.employmentType) || ""),

@@ -139,6 +139,62 @@ body.jb-v2 [data-region="morning"] .morning-card__status:empty {
   display: none;
 }
 
+/* ---- Ready for your approval: acting on a card (W2-S5) ----
+   The status line spans the card under its text and buttons. A card
+   waiting on the provider keeps its size; its buttons only look inert
+   (aria-disabled keeps focus on the one that was pressed). */
+body.jb-v2 [data-region="morning"] .morning-card__status {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+body.jb-v2 [data-region="morning"] .morning-card__action {
+  min-height: 44px;
+}
+
+body.jb-v2 [data-region="morning"] .morning-card [aria-disabled="true"] {
+  cursor: progress;
+}
+
+/* The discovery Summary is one line; a long one is cut, not wrapped. */
+body.jb-v2 [data-region="morning"] .morning-card__about {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* An Undo whose card has already left the list. */
+body.jb-v2 [data-region="morning"] .morning-ready__undo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--jb-space-2);
+}
+
+/* The closed "Skipped (n)" list. */
+body.jb-v2 [data-region="morning"] .morning-ready__skipped {
+  margin-block-start: var(--jb-space-4);
+}
+
+body.jb-v2 [data-region="morning"] .morning-ready__skipped > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+
+/* C-4: Today and the Brief point at Ready for the follow-ups and cold
+   roles it holds. */
+body.jb-v2 [data-region="today"] .today-pointer,
+body.jb-v2 [data-region="dawn"] .brief-letgo__pointer {
+  margin-block: var(--jb-space-3) 0;
+}
+
+body.jb-v2 [data-region="today"] .today-pointer__jump,
+body.jb-v2 [data-region="dawn"] .brief-letgo__jump {
+  min-height: 44px;
+}
+
 /* W1's run controls sit at the end of the Ready section. */
 body.jb-v2 [data-region="morning"] .morning-ready__controls:empty {
   display: none;
@@ -150,6 +206,27 @@ body.jb-v2 [data-region="morning"] .morning-more {
   width: 100%;
   min-height: 44px;
   margin-block-start: var(--jb-space-3);
+}
+
+/* ---- Page states, the sync bar, narrow screens (W2-S6) ---- */
+
+/* The sync bar now heads the page, above the date (morning.js moves it
+   there). The region's top padding gives way so the date stays close to it. */
+body.jb-v2 #jbSyncBar:not([hidden]) + [data-region="morning"] {
+  padding-block-start: var(--jb-space-4);
+}
+
+/* First-run keeps the Brief's fresh and week roots in the page, hidden;
+   the dawn sheet's display rules must not bring them back. */
+body.jb-v2 [data-region="dawn"] [data-morning-section][hidden] {
+  display: none !important;
+}
+
+/* With every Brief section hidden (first-run, or before its first draw)
+   the region is an empty band; it takes no room. Outranks the signed-in
+   reveal in jb-v2-legacy-hide.css by specificity, not by order. */
+body.jb-v2.jb-authed [data-region="dawn"]:not(:has([data-morning-section]:not([hidden]))) {
+  display: none !important;
 }
 
 @media (max-width: 600px) {
@@ -164,5 +241,21 @@ body.jb-v2 [data-region="morning"] .morning-more {
   }
   body.jb-v2 [data-region="morning"] button {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 600px) {
+  /* Every control on the home page is an easy tap on a phone (W2 3.11):
+     Today's row actions, the Brief's lead, goal and let-go buttons, and the
+     carousel's steppers. Layout only; their look stays the repaint's. */
+  body.jb-v2 [data-region="today"] button,
+  body.jb-v2 [data-region="dawn"] button,
+  body.jb-v2 [data-region="dawn"] button.brief-btn {
+    min-height: 44px;
+  }
+  body.jb-v2 [data-region="dawn"] .brief-goal__btn,
+  body.jb-v2 [data-region="dawn"] .brief-lead__mark-expired,
+  body.jb-v2 [data-region="dawn"] .brief-leads-nav__btn {
+    min-width: 44px;
   }
 }

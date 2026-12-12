@@ -117,3 +117,12 @@ test("W3-S1: the stage writes a build-id.json the app reads as its fingerprint, 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("W3-S4: the setup-copy page, its scripts and the pending route ship in the bundle; the receiver ships in the app", async () => {
+  for (const rel of ["desktop-handoff.html", "desktop-handoff.js", "desktop-handoff-keys.js", "desktop-handoff.css", "scripts/lib/desktop-handoff-pending.mjs", "user-content-store.js", "tokens-v2.css", "jb-ui.css"]) {
+    assert.equal(isRuntimeSource(rel), true, rel);
+  }
+  const { readFileSync } = await import("node:fs");
+  const yml = readFileSync(join(REPO, "desktop", "electron-builder.yml"), "utf8");
+  assert.match(yml, /^\s*- "\*\.mjs"\s*$/m, "desktop/handoff.mjs is packed with the other main-process modules");
+});

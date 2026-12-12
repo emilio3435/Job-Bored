@@ -6,13 +6,12 @@
 //
 // Where the data comes from (keep this working when the morning page
 // is rebuilt):
-//   - found / applied only: window.JobBoredApp.brief.getBriefStats(rows)
-//     (daily-brief.js) -> discRecent / appRecent over
-//     window.JobBored.getPipelineJobs(). The brief's own window runs from
-//     local midnight seven days ago to the end of today, eight calendar
-//     dates; rows dated on the oldest of those are dropped before its
-//     counter runs, so both figures cover exactly the seven dates the card
-//     prints. Without both figures, or when both are zero, nothing renders.
+//   - found / applied only, counted here over window.JobBored.getPipelineJobs()
+//     from each row's dateFound / appliedDate by local calendar date
+//     (localDay below: a date-only "2026-12-05" is Dec 5 in every time zone;
+//     cells that are not dates are ignored). The window is the seven local
+//     dates ending today, inclusive, exactly the range the card prints.
+//     Without a row list, or when both figures are zero, nothing renders.
 //   - No replies or offers: the toy cannot see a reliable, dated history.
 //   - Shown only while the app is signed in (body.jb-authed, kept by
 //     app-bootstrap.js); emptied the moment that ends.
@@ -52,38 +51,67 @@
   }
 
   /** Seven local calendar dates ending today: [today - 6 days 00:00, tomorrow 00:00).
-   *  `eighth` is the brief's extra oldest date, [today - 7, today - 6). */
+   *  `startKey` / `todayKey` are the first and last dates as "YYYY-MM-DD". */
   function weekWindow(nowMs) {
     var today = new Date(nowMs);
     today.setHours(0, 0, 0, 0);
     var y = today.getFullYear();
     var mo = today.getMonth();
     var d = today.getDate();
+    var start = new Date(y, mo, d - 6).getTime();
     return {
-      start: new Date(y, mo, d - 6).getTime(),
+      start: start,
       end: new Date(y, mo, d + 1).getTime(),
       today: today.getTime(),
-      eighth: new Date(y, mo, d - 7).getTime(),
+      startKey: localDate(start),
+      todayKey: localDate(today.getTime()),
     };
   }
 
-  /**
-   * found / applied over the seven printed dates, counted by the brief's own
-   * getBriefStats(rows). Rows dated on the brief's eighth (oldest) date are
-   * left out per field, parsed the way the brief parses (new Date(str)).
-   */
-  function weekStats(getStats, jobs, nowMs) {
-    if (typeof getStats !== "function" || !Array.isArray(jobs)) return null;
-    var w = weekWindow(nowMs);
-    function onEighth(v) {
-      if (!v) return false;
-      var t = new Date(v).getTime();
-      return isFinite(t) && t >= w.eighth && t < w.start;
+  /** Local calendar date "YYYY-MM-DD" of a Sheet date cell, or null when the
+   *  cell is not a date. A date-only value ("2026-12-05") is that calendar date
+   *  as written, never UTC midnight. Other shapes the app accepts (Date objects,
+   *  ISO date-times, "12/5/2026", "Dec 5, 2026") land on their local date.
+   *  Bare numbers and words ("TBD") are not dates. */
+  function localDay(value) {
+    var d = null;
+    if (Object.prototype.toString.call(value) === "[object Date]") {
+      d = value;
+    } else if (typeof value === "string") {
+      var s = value.trim();
+      var m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(s);
+      if (m) {
+        d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+        if (d.getMonth() !== Number(m[2]) - 1 || d.getDate() !== Number(m[3])) return null;
+      } else if (/\d/.test(s) && !/^\d+$/.test(s)) {
+        d = new Date(s);
+      }
     }
-    var found = getStats(jobs.filter(function (j) { return !(j && onEighth(j.dateFound)); }));
-    var applied = getStats(jobs.filter(function (j) { return !(j && onEighth(j.appliedDate)); }));
-    if (!found || !applied) return null;
-    return { discRecent: found.discRecent, appRecent: applied.appRecent };
+    if (!d || !isFinite(d.getTime())) return null;
+    var p = function (n) { return (n < 10 ? "0" : "") + n; };
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+  }
+
+  /**
+   * found / applied over the seven printed dates, counted here from the rows'
+   * own Date Found / Applied Date by local calendar date. Cells that are not
+   * dates are ignored. Null without a row list.
+   */
+  function weekStats(jobs, nowMs) {
+    if (!Array.isArray(jobs)) return null;
+    var w = weekWindow(nowMs);
+    function inWeek(v) {
+      var k = localDay(v);
+      return k !== null && k >= w.startKey && k <= w.todayKey;
+    }
+    var found = 0;
+    var applied = 0;
+    jobs.forEach(function (j) {
+      if (!j) return;
+      if (inWeek(j.dateFound)) found += 1;
+      if (inWeek(j.appliedDate)) applied += 1;
+    });
+    return { discRecent: found, appRecent: applied };
   }
 
   function fmtDay(ms) { var d = new Date(ms); return MONTHS[d.getMonth()] + " " + d.getDate(); }
@@ -233,13 +261,10 @@
   /* ---------- mount ---------- */
 
   function stats() {
-    var app = root.JobBoredApp;
-    var brief = app && app.brief;
     var api = root.JobBored;
     try {
-      if (!brief || typeof brief.getBriefStats !== "function") return null;
       var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      return weekStats(function (rows) { return brief.getBriefStats(rows); }, jobs, Date.now());
+      return weekStats(jobs, Date.now());
     } catch (_) { return null; }
   }
 
@@ -294,6 +319,7 @@
     ready: true,
     weekWindow: weekWindow,
     weekStats: weekStats,
+    localDay: localDay,
     model: model,
     html: html,
     buildSvg: buildSvg,

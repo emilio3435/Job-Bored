@@ -4,7 +4,9 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -22,7 +24,12 @@ import {
   DOSSIER_MISSING,
   buildMismatches,
   expectedBuild,
+  OUT_MARKER,
+  journeyStep,
   loadAppConfig,
+  packagedStopProblems,
+  prepareOutDir,
+  sourceStackEnv,
   ownedStopList,
   packagedAppEnv,
   parseArgs,
@@ -546,4 +553,138 @@ test("main --app: refuses an app path that is not a JobBored.app before touching
     rmSync(dir, { recursive: true, force: true });
   }
   assert.match(errors.join(""), process.platform === "darwin" ? /not a JobBored\.app/ : /run it on a Mac/);
+});
+
+test("prepareOutDir: a folder holding someone else's files is refused and left untouched (Sol W4-B2)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rc-out-sentinel-"));
+  try {
+    writeFileSync(join(dir, "sentinel.txt"), "keep me");
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "mine.log"), "keep me too");
+    const res = prepareOutDir(dir);
+    assert.equal(res.ok, false);
+    assert.match(res.reason, /nothing was removed/);
+    assert.equal(readFileSync(join(dir, "sentinel.txt"), "utf8"), "keep me");
+    assert.equal(readFileSync(join(dir, "logs", "mine.log"), "utf8"), "keep me too");
+    assert.equal(existsSync(join(dir, OUT_MARKER)), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prepareOutDir: a new or empty folder is used; the check's own earlier files go, anything else stays", () => {
+  const root = mkdtempSync(join(tmpdir(), "rc-out-own-"));
+  try {
+    const fresh = join(root, "new", "deeper");
+    assert.deepEqual(prepareOutDir(fresh), { ok: true });
+    assert.deepEqual(readdirSync(fresh), [OUT_MARKER]);
+    // A second run: stale pictures and logs from the first are cleared,
+    // a file the owner dropped in is not.
+    writeFileSync(join(fresh, EXPECTED_SCREENSHOTS[0]), "old picture");
+    mkdirSync(join(fresh, "journal"));
+    writeFileSync(join(fresh, "journal", "RC-1-try0.json"), "{}");
+    writeFileSync(join(fresh, "notes.txt"), "owner's note");
+    assert.deepEqual(prepareOutDir(fresh), { ok: true });
+    assert.deepEqual(readdirSync(fresh).sort(), [OUT_MARKER, "notes.txt"].sort());
+    // A folder from before the marker existed is recognised by its report.
+    const legacy = join(root, "legacy");
+    mkdirSync(legacy);
+    writeFileSync(join(legacy, "report.json"), JSON.stringify({ schema: "jobbored-release-check.v1" }));
+    writeFileSync(join(legacy, EXPECTED_SCREENSHOTS[1]), "old");
+    assert.deepEqual(prepareOutDir(legacy), { ok: true });
+    assert.deepEqual(readdirSync(legacy), [OUT_MARKER]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("main --source --out <folder with other files>: exits 2 before starting anything and removes nothing (Sol W4-B2)", async () => {
+  const { main } = await import("../../scripts/desktop-release-check.mjs");
+  const dir = mkdtempSync(join(tmpdir(), "rc-out-main-"));
+  // Ports that are free, so the run gets as far as the out folder.
+  const ports = [];
+  for (let i = 0; i < 3; i++) {
+    const probe = createServer();
+    await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+    ports.push(probe.address().port);
+    await new Promise((r) => probe.close(r));
+  }
+  const errors = [];
+  const write = process.stderr.write;
+  process.stderr.write = (chunk) => (errors.push(String(chunk)), true);
+  try {
+    writeFileSync(join(dir, "sentinel.txt"), "keep me");
+    const code = await main(["--source", "--out", dir, "--dashboard-port", String(ports[0]), "--api-port", String(ports[1]), "--worker-port", String(ports[2])]);
+    assert.equal(code, 2);
+    assert.match(errors.join(""), /did not write/);
+    assert.deepEqual(readdirSync(dir), ["sentinel.txt"]);
+  } finally {
+    process.stderr.write = write;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("journeyStep: a non-zero Playwright exit or a runner error fails the journey even when every check passed (Sol W4-B6)", () => {
+  const json = pwReport();
+  const checks = readPlaywrightResults(json);
+  assert.equal(checks.every((c) => c.ok), true);
+  assert.equal(journeyStep({ code: 0 }, json, checks).ok, true);
+  const exit1 = journeyStep({ code: 1 }, json, checks);
+  assert.equal(exit1.ok, false);
+  assert.match(exit1.detail, /playwright exit 1/);
+  const runnerError = journeyStep({ code: 0 }, { ...json, errors: [{ message: "Error: globalTeardown threw" }] }, checks);
+  assert.equal(runnerError.ok, false);
+  assert.match(runnerError.detail, /1 runner error\(s\): Error: globalTeardown threw/);
+  assert.equal(journeyStep({ code: null, signal: "SIGTERM" }, json, checks).ok, false);
+  assert.equal(journeyStep({ code: 0 }, null, checks).ok, false);
+  assert.equal(journeyStep({ code: 0 }, json, checks.slice(1)).ok, false);
+});
+
+test("readPlaywrightResults: an 'expected' test whose final try did not pass is not ok (Sol W4-B6)", () => {
+  const checks = readPlaywrightResults(pwReport({ "RC-3": { status: "expected", results: [{ status: "failed", error: { message: "marked to fail" } }] } }));
+  const rc3 = checks.find((c) => c.id === "RC-3");
+  assert.equal(rc3.ok, false);
+});
+
+test("packagedStopProblems: RESULT ok is not enough; the app must also exit 0 (Sol W4-B6)", () => {
+  const good = { how: "released by closing stdin", released: true, result: { ok: true, holdEndedBy: "stdin", held: true }, ready: { ok: true }, exited: { code: 0, signal: null } };
+  assert.deepEqual(packagedStopProblems(good), []);
+  assert.deepEqual(packagedStopProblems({ ...good, exited: { code: 1, signal: null } }), ["the app exited 1, not 0"]);
+  assert.deepEqual(packagedStopProblems({ ...good, exited: { code: null, signal: "SIGKILL" } }), ["the app exited SIGKILL, not 0"]);
+  assert.deepEqual(packagedStopProblems({ ...good, exited: null }), ["the app had not exited"]);
+  assert.equal(packagedStopProblems({ ...good, result: null }).includes("the app printed no RESULT line"), true);
+});
+
+test("sourceStackEnv: dotenv is pointed at an empty file, and a checkout .env cannot reach the API (Sol W4-B3)", () => {
+  const home = mkdtempSync(join(tmpdir(), "rc-dotenv-home-"));
+  const checkout = mkdtempSync(join(tmpdir(), "rc-dotenv-checkout-"));
+  try {
+    const emptyEnvFile = join(home, "empty.env");
+    writeFileSync(emptyEnvFile, "");
+    // A disposable server/.env with sentinel owner paths, as an owner's checkout might hold.
+    writeFileSync(join(checkout, ".env"), "JOBBORED_APPLICATIONS_ROOT=/sentinel/owner/applications\nJOBBORED_PROFILE_PATH=/sentinel/owner/profile.json\n");
+    const env = sourceStackEnv({
+      ports: { ...CHECK_PORTS },
+      proxy: { HTTP_PROXY: "http://127.0.0.1:1" },
+      proxyPort: 1,
+      egressLog: join(home, "egress.jsonl"),
+      emptyEnvFile,
+      inherited: { PATH: process.env.PATH, TMPDIR: home },
+    });
+    assert.equal(env.DOTENV_PATH, emptyEnvFile);
+    assert.equal(env.DOTENV_CONFIG_PATH, emptyEnvFile);
+    assert.equal(env.JOBBORED_RELEASE_CHECK_ALLOWED_PORTS, `${CHECK_PORTS.dashboard},${CHECK_PORTS.api},${CHECK_PORTS.worker},1`);
+    // The API's own loader, run where the API runs (cwd = the folder holding .env).
+    const dotenvConfig = createRequire(join(REPO_ROOT, "server", "package.json")).resolve("dotenv/config");
+    const script = `require(${JSON.stringify(dotenvConfig)}); console.log(JSON.stringify({ a: process.env.JOBBORED_APPLICATIONS_ROOT || null, p: process.env.JOBBORED_PROFILE_PATH || null }));`;
+    const fenced = spawnSync(process.execPath, ["-e", script], { cwd: checkout, env: { PATH: env.PATH, DOTENV_PATH: env.DOTENV_PATH, DOTENV_CONFIG_PATH: env.DOTENV_CONFIG_PATH }, encoding: "utf8" });
+    assert.equal(fenced.status, 0, fenced.stderr);
+    assert.deepEqual(JSON.parse(fenced.stdout.trim()), { a: null, p: null });
+    // Control: without the two paths the same loader does read the sentinel paths.
+    const open = spawnSync(process.execPath, ["-e", script], { cwd: checkout, env: { PATH: env.PATH }, encoding: "utf8" });
+    assert.deepEqual(JSON.parse(open.stdout.trim()), { a: "/sentinel/owner/applications", p: "/sentinel/owner/profile.json" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(checkout, { recursive: true, force: true });
+  }
 });

@@ -3,10 +3,18 @@
 #
 # - pull_request (desktop paths and the release check's own files): unsigned
 #   build + release check. Never touches a secret, never releases.
-# - workflow_dispatch: same build; when MAC_CSC_LINK is set it signs with the
-#   Developer ID, notarizes with the App Store Connect API key, staples, and
-#   uploads a DRAFT release `desktop-v<version>` to emilio3435/jobbored-desktop.
-#   Emilio publishes that draft by hand; publishing is the moment users update.
+# - workflow_dispatch on main: same build; when MAC_CSC_LINK is set it signs
+#   with the Developer ID, notarizes with the App Store Connect API key,
+#   staples, and uploads a DRAFT release `desktop-v<version>` to
+#   emilio3435/jobbored-desktop. Emilio publishes that draft by hand;
+#   publishing is the moment users update.
+#
+# Credentials (Sol W4-B1): the signing, notarization and feed secrets live in
+# the protected `desktop-release` environment, whose deployment rule allows
+# only main. Only a dispatch from main attaches that environment, and the
+# event and branch are checked before any secret is put in a step's env. A
+# dispatch from another branch builds unsigned. All signing material is
+# deleted before the release check launches the app and a browser.
 #
 # The release gate (W4-S3): the packaged app is launched and driven through
 # the morning page and a role's dossier before anything is uploaded. If the
@@ -48,6 +56,8 @@ jobs:
   build-mac:
     runs-on: macos-15
     timeout-minutes: 60
+    # The protected environment holds the credentials; PR jobs never attach it.
+    environment: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && 'desktop-release' || '' }}
     outputs:
       sign: ${{ steps.gate.outputs.sign }}
       version: ${{ steps.gate.outputs.version }}
@@ -61,16 +71,18 @@ jobs:
             package-lock.json
             desktop/package-lock.json
 
-      # SIGN is true only for a manual dispatch with the certificate present.
-      # PR builds (including forks, which see no secrets) stay unsigned.
+      # SIGN is true only for a manual dispatch from main with the
+      # certificate present. The event and branch are tested in the
+      # expression, so a PR job's env never receives the certificate.
       - name: Decide signing and version
         id: gate
         env:
-          MAC_CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          MAC_CSC_LINK: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') && secrets.MAC_CSC_LINK || '' }}
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "$MAC_CSC_LINK" ] && [ "$EVENT" = "workflow_dispatch" ]; then
+          if [ -n "$MAC_CSC_LINK" ] && [ "$EVENT" = "workflow_dispatch" ] && [ "$REF" = "refs/heads/main" ]; then
             echo "sign=true" >> "$GITHUB_OUTPUT"
           else
             echo "sign=false" >> "$GITHUB_OUTPUT"
@@ -249,6 +261,19 @@ jobs:
           app_version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")
           node scripts/verify-update-artifacts.mjs dist "$VERSION" "$app_version"
 
+      # Before the release check runs any app or browser code (Sol W4-B1):
+      # the notarization key and the signing keychain are gone by then.
+      - name: Remove signing material before the release check
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/jobbored-AuthKey.p8" "$RUNNER_TEMP/jobbored-signing.p12"
+          if [ -f "$RUNNER_TEMP/jobbored-signing.keychain-db" ]; then
+            security delete-keychain "$RUNNER_TEMP/jobbored-signing.keychain-db" || true
+          fi
+          if [ -e "$RUNNER_TEMP/jobbored-AuthKey.p8" ] || [ -e "$RUNNER_TEMP/jobbored-signing.keychain-db" ]; then
+            echo "::error::signing material still present"; exit 1
+          fi
+
       - name: Read installed Playwright version
         id: pw
         run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
@@ -328,7 +353,9 @@ jobs:
   # this repository, pushes a tag, or publishes a release.
   draft-release:
     needs: build-mac
-    if: github.event_name == 'workflow_dispatch' && needs.build-mac.outputs.sign == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.build-mac.outputs.sign == 'true'
+    # The feed token lives in the same main-only environment.
+    environment: desktop-release
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

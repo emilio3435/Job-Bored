@@ -6,13 +6,24 @@
  * foreign API is the same failure as a foreign dashboard, this build's page
  * over another build's data. So is our own dashboard or API failing.
  *
- * No "Stop the other copy" button: owner decision D-5 is unanswered, so the
- * dialog names the other copy and offers Try again and Quit only.
+ * Decision D-5 (may the app stop another copy on the owner's click?) is
+ * relayed but not confirmed, so it ships off: the dialog names the other
+ * copy and offers Try again and Quit only. Flipping OFFER_STOP_OTHER_COPY
+ * to true asks "Another JobBored is open. Close it and use this one?" and
+ * adds a button that runs supervisor.stopForeign, which stops only a
+ * JobBored server it has just identified by its fingerprint.
  */
+
+/** Owner decision D-5. Core logic, not a UI flag: one constant, both values tested. */
+export const OFFER_STOP_OTHER_COPY = false;
 
 export const TRY_AGAIN = 0;
 export const QUIT = 1;
 const BUTTONS = Object.freeze(["Try again", "Quit JobBored"]);
+const STOP_BUTTONS = Object.freeze(["Close the other copy", "Try again", "Quit JobBored"]);
+/** What each button of a dialog does, by index. */
+const ACTIONS = Object.freeze(["retry", "quit"]);
+const STOP_ACTIONS = Object.freeze(["stop", "retry", "quit"]);
 
 /** Order matters: the first problem found is the one the owner is told about. */
 const ORDER = /** @type {const} */ (["dashboard", "api", "worker"]);
@@ -52,16 +63,38 @@ function tildify(path, home) {
 }
 
 /**
- * The native dialog for one blocker. Buttons are always Try again, Quit.
+ * The native dialog for one blocker. Buttons are Try again and Quit; for
+ * another JobBored with D-5 on, "Close the other copy" comes first.
+ * `actions[response]` says what the owner chose: "stop" | "retry" | "quit".
  * @param {Blocker} problem
- * @param {{ home?: string }} [opts]
+ * @param {{ home?: string, offerStop?: boolean }} [opts]
  */
-export function conflictDialog(problem, { home = "" } = {}) {
-  const base = { type: /** @type {const} */ ("warning"), buttons: [...BUTTONS], defaultId: TRY_AGAIN, cancelId: QUIT };
+export function conflictDialog(problem, { home = "", offerStop = OFFER_STOP_OTHER_COPY } = {}) {
+  const base = {
+    type: /** @type {const} */ ("warning"),
+    buttons: [...BUTTONS],
+    actions: [...ACTIONS],
+    defaultId: TRY_AGAIN,
+    cancelId: QUIT,
+  };
   const { snap } = problem;
   const owner = snap.conflict?.owners?.[0];
   if (problem.kind === "other-jobbored") {
     const where = owner ? (owner.cwd ? tildify(owner.cwd, home) : owner.command) : "somewhere else on this Mac";
+    if (offerStop) {
+      return {
+        ...base,
+        buttons: [...STOP_BUTTONS],
+        actions: [...STOP_ACTIONS],
+        defaultId: 0,
+        cancelId: STOP_ACTIONS.indexOf("quit"),
+        message: "Another JobBored is open. Close it and use this one?",
+        detail:
+          `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
+          "JobBored can't show you the right screens while that copy is using its ports. " +
+          "Closing it does not delete anything.",
+      };
+    }
     return {
       ...base,
       message: "Another copy of JobBored is already running",
@@ -97,4 +130,22 @@ export function pingIsOurs(ping, ourBuild) {
   return Boolean(
     ping && typeof ping === "object" && ping.ok === true && typeof ourBuild === "string" && ourBuild && ping.desktopBuild === ourBuild,
   );
+}
+
+/**
+ * After "Close the other copy": what to tell the owner when it did not
+ * work. Null when it worked. Buttons are Try again and Quit only.
+ * @param {{ ok: boolean, reason?: string }} result supervisor.stopForeign's answer
+ */
+export function stopResultDialog(result) {
+  if (!result || result.ok) return null;
+  const base = { type: /** @type {const} */ ("warning"), buttons: [...BUTTONS], actions: [...ACTIONS], defaultId: TRY_AGAIN, cancelId: QUIT };
+  if (result.reason === "came-back") {
+    return { ...base, message: "It started again by itself", detail: "Something on this Mac is set to keep it running. Quit it yourself, then try again." };
+  }
+  if (result.reason === "still-held") {
+    return { ...base, message: "It did not stop", detail: "Quit it yourself, then try again." };
+  }
+  // The port changed hands before the click: nothing was stopped.
+  return null;
 }

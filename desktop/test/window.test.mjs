@@ -255,3 +255,31 @@ test("packaging: the preload and starting page ship; the starting page runs no s
   assert.match(html, /default-src 'none'/);
   assert.equal(/<script|<a\s|href=/i.test(html), false);
 });
+
+test("W3-S3: with googleSignIn the bridge gains google.*, which passes only two booleans and never a URL or token", async () => {
+  const info = { ...INFO, googleClientId: "123-desktop.apps.googleusercontent.com", capabilities: { googleSignIn: true, handoff: false } };
+  const { exposed, invoked } = runPreload(APP, info);
+  const bridge = exposed.jobboredDesktop;
+  assert.deepEqual(Object.keys(bridge).sort(), ["google", "info", "openInBrowser"]);
+  assert.equal(bridge.info.googleClientId, "123-desktop.apps.googleusercontent.com");
+  assert.equal(bridge.info.capabilities.googleSignIn, true);
+  assert.deepEqual(Object.keys(bridge.google).sort(), ["cancelSignIn", "chooseClientFile", "getAccessToken", "signOut", "status"]);
+  await bridge.google.status();
+  await bridge.google.getAccessToken({ interactive: true, forceConsent: "yes", redirect: "https://evil.test" });
+  await bridge.google.cancelSignIn("x");
+  await bridge.google.signOut();
+  await bridge.google.chooseClientFile("/etc/passwd");
+  assert.deepEqual(invoked, ["jb:google-status", "jb:google-token", "jb:google-cancel", "jb:google-sign-out", "jb:google-choose-client"]);
+  // Without the capability there is no google object at all.
+  assert.equal(runPreload(APP).exposed.jobboredDesktop.google, undefined);
+});
+
+test("W3-S3: a smoke window cancels every Google address, so the sample token never leaves the Mac", () => {
+  const smokeSession = fakeSession();
+  lockSession(smokeSession, { appOrigin: APP, log: () => {}, smoke: true });
+  assert.ok(smokeSession.filter.urls.includes("https://*.googleapis.com/*"));
+  assert.ok(smokeSession.filter.urls.includes("https://accounts.google.com/*"));
+  const normal = fakeSession();
+  lockSession(normal, { appOrigin: APP, log: () => {} });
+  assert.deepEqual(normal.filter.urls, ["https://accounts.google.com/gsi/*"], "the owner's window still reaches Google");
+});
