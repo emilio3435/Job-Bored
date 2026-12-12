@@ -28,8 +28,9 @@
        clear():  void
      };
 
-   This file has no dependencies. Reads URL hash on load and
-   fires jb:role:opened if a key is present.
+   The recents list is kept through owner-records.js (loaded
+   first). Reads URL hash on load and fires jb:role:opened if a
+   key is present.
    ============================================================ */
 
 (function (root) {
@@ -195,11 +196,14 @@
 
   /* -------------------- recents -------------------- */
 
+  /* The list names roles, so it belongs to the Google account that opened
+     them (owner-records.js): kept across a reload, listed only while that
+     account is signed in (WAVE8 section 2). */
   function readRecents() {
     try {
-      var raw = root.localStorage && root.localStorage.getItem(STORAGE_KEY);
-      if (!raw) return [];
-      var parsed = JSON.parse(raw);
+      var records = root.JobBoredOwner;
+      var kept = records && root.localStorage ? records.read(STORAGE_KEY) : null;
+      var parsed = kept && kept.recents;
       if (!Array.isArray(parsed)) return [];
       var now = Date.now();
       return parsed.filter(function (r) {
@@ -210,7 +214,8 @@
 
   function writeRecents(list) {
     try {
-      if (root.localStorage) root.localStorage.setItem(STORAGE_KEY, JSON.stringify(list.slice(0, RECENT_LIMIT)));
+      var records = root.JobBoredOwner;
+      if (records && root.localStorage) records.write(STORAGE_KEY, { recents: list.slice(0, RECENT_LIMIT) });
     } catch (e) { /* */ }
   }
 
@@ -243,7 +248,7 @@
   }
 
   function clearRecents() {
-    writeRecents([]);
+    try { if (root.localStorage) root.localStorage.removeItem(STORAGE_KEY); } catch (e) { /* */ }
   }
 
   /* -------------------- openRole API -------------------- */

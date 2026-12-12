@@ -81,7 +81,7 @@ describe("W1-S0 · commitRow proves which role it changed", () => {
     const job = env.state.data[env.indexOf(B)];
     assert.equal(job.lastHeardFrom, "2026-12-11");
     assert.equal(job.followUpDate, "2026-12-18");
-    assert.deepEqual(env.sw.listWriteIncidents(), []);
+    assert.equal(env.sw.listWriteIncidents().length, 0);
   });
 
   it("a row moved before the check is found again by identity", async () => {
@@ -191,7 +191,7 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
     assert.equal(back.ok, true);
     assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
     assert.equal(rowByLink(fake, B)[COL.followUpDate], "2026-12-03");
-    assert.deepEqual(env.sw.listWriteIncidents(), [], "the incident is settled");
+    assert.equal(env.sw.listWriteIncidents().length, 0, "the incident is settled");
   });
 
   it("the other role changed since the page loaded: not restored, the incident names company, title, columns and values; Put back uses the row's own earlier values", async () => {
@@ -332,7 +332,7 @@ describe("W1-S0 · a save that lands on another role is reported, never undone b
 /* ---------------- stage moves (workflow fixture Sheet) ---------------- */
 
 const workflowScripts = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js",
   "role-workflow-fixture.js", "sheets-writeback.js", "pipeline-transition-adapter.js",
 ].map((name) => [name, readFileSync(new URL("../" + name, import.meta.url), "utf8")]);
 
@@ -443,7 +443,7 @@ describe("autopilot-w1-train-B3 · Put back restores the exact earlier values or
     assert.equal(back.ok, true, back.message);
     assert.equal(rowByLink(fake, B)[COL.notes], NOTE, "the exact earlier note, untrimmed");
     assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
-    assert.deepEqual(env.sw.listWriteIncidents(), []);
+    assert.equal(env.sw.listWriteIncidents().length, 0);
   });
 
   it("a row inserted above the role before Put back: the message names the row the role is on now", async () => {
@@ -492,12 +492,13 @@ describe("autopilot-w1-train-B3 · Put back restores the exact earlier values or
     swapUnderTheSave(fake);
     await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
     const key = "jobBored:writeIncident:v1";
-    const stored = JSON.parse(env.context.localStorage.getItem(key));
+    const kept = JSON.parse(env.context.localStorage.getItem(key));
+    const stored = kept.incidents;
     // What the round-1 build stored: trimmed earlier values and no exactness mark.
     stored[0].before = { O: "Contact prefers email." };
     delete stored[0].beforeExact;
     for (const c of stored[0].cells) delete c.shown;
-    env.context.localStorage.setItem(key, JSON.stringify(stored));
+    env.context.localStorage.setItem(key, JSON.stringify(kept));
     const [incident] = env.sw.listWriteIncidents();
     assert.equal(incident.canPutBack, false);
     const writesBefore = writes(fake).length;

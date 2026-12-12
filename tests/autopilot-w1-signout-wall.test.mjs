@@ -48,7 +48,7 @@ describe("autopilot-w1-train-B5 residual A · no workflow read or event while si
 
     await h.tickPoll();
     await h.tickPoll();
-    await h.fire("jb:data:loaded");
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
     await h.fire("visibilitychange");
     await h.fireWindow("online");
     await h.fireWindow("storage", { key: "jobBored:workflowAction:v1:other-tab" });
@@ -330,7 +330,7 @@ describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session
     h.net.holdSheetWrites = null;
     const result = await moving;
     assert.equal(result.code, "wrong_row");
-    const kept = JSON.parse(h.localStorage.getItem("jobBored:writeIncident:v1"));
+    const kept = JSON.parse(h.localStorage.getItem("jobBored:writeIncident:v1")).incidents;
     assert.equal(kept.length, 1);
     assert.equal(kept[0].intended.title, "Growth Analyst", "signed in, the incident names both roles");
     h.signOut();
@@ -345,7 +345,7 @@ describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session
     h.localStorage.setItem(OUTBOX + "other-tab-1", JSON.stringify({
       action: { actionId: "other-tab-1", sheetId: SHEET_ID, roleId: h.roleOf(CEDAR), type: "transition",
         role: { title: "Revenue Operations Lead", company: "Cedar Relay" }, to: "Researching" },
-      status: "ready", createdAt: Date.now(),
+      status: "ready", createdAt: Date.now(), owner: h.window.JobBoredOwner.current(),
     }));
     h.signOut();
     await h.settle();
@@ -512,7 +512,7 @@ describe("autopilot-w1-train-B5 · WAVE7 item 3: signed out with everything load
     h.signOut();
     await h.settle();
     // A load announced while signed out (a late Sheet answer of the ended session) opens nothing.
-    await h.fire("jb:data:loaded");
+    await h.fire("jb:data:loaded", { sheetId: SHEET_ID });
     const before = { inbox: h.net.inboxGets, runs: h.net.runReads, started: h.net.posted.length };
     await h.signIn("tok-b");
     await h.inbox().refresh();

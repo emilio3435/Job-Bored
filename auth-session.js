@@ -138,6 +138,54 @@ function canUseSessionStorage() {
   }
 }
 
+/** owner-records.js: whose stored records are whose (WAVE8 section 2). */
+function ownerRecords() {
+  return (typeof window !== "undefined" && window.JobBoredOwner) || null;
+}
+
+/** A new token from a sign-in, a silent restore or the app: its account is unknown until Google names it. */
+function beginOwnerSession(kept) {
+  try {
+    ownerRecords()?.begin?.(kept);
+  } catch (_) {
+    /* best effort: without the records module nothing owned is kept */
+  }
+}
+
+/**
+ * The stable id of the signed-in Google account, as the records' owner tag:
+ * userinfo's `sub`; with no `sub`, a SHA-256 of the address (never the
+ * address itself). "" when neither can be had.
+ */
+async function accountTagOf(data) {
+  const sub = data && typeof data.sub === "string" ? data.sub.trim() : "";
+  if (sub) return "a:" + sub;
+  const email = data && typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+  const subtle = typeof crypto !== "undefined" && crypto && crypto.subtle;
+  if (!email || !subtle || typeof TextEncoder !== "function") return "";
+  try {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(email));
+    return "a:e" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return "";
+  }
+}
+
+/** Google's userinfo answer for the session `asked` began: its records become readable, or go. */
+async function settleOwner(data, asked) {
+  const records = ownerRecords();
+  if (!records) return;
+  const tag = await accountTagOf(data);
+  try {
+    if (tag) records.learn(tag, asked);
+    else records.failed(asked);
+  } catch (_) {
+    /* best effort */
+  }
+  // The tag rides with the token in this tab's runtime session, for a reload.
+  if (tag && records.ticket() === asked && accessToken) persistRuntimeOAuthSession();
+}
+
 function normalizeOauthScopes(raw) {
   if (!raw) return "";
   return [...new Set(String(raw).trim().split(/\s+/).filter(Boolean))].join(
@@ -264,6 +312,8 @@ function persistRuntimeOAuthSession() {
         grantedOauthScopes,
         oauthClientId: cid,
         hasOauthSession: true,
+        // Kept with the token it names, so a reload knows whose records are whose before it draws or posts.
+        owner: ownerRecords()?.current?.() || "",
       }),
     );
     console.info(
@@ -337,6 +387,14 @@ function droppedActionsLine(count, when) {
  */
 function endSessionPrivateState() {
   let dropped = 0;
+  // WAVE8 item 2: a Sheet read on its way holds this session's token, however
+  // the session ends (Sign out, expiry, a 401); its late answer must neither
+  // paint while signed out nor join the next account's load.
+  try {
+    window.JobBoredApp?.sheetsRead?.endSession?.();
+  } catch (e) {
+    /* best effort: the loader may not be on this page */
+  }
   // Wipe in-memory and on-DOM pipeline data so the ended session can't be
   // seen or acted on. A sign-in as someone without access to the Sheet would
   // otherwise keep them: a failed load keeps the last good board.
@@ -396,6 +454,12 @@ function endSessionPrivateState() {
     window.JobBoredApp?.brief?.clear?.();
   } catch (e) {
     /* best effort: the legacy brief may not be on this page */
+  }
+  // WAVE8: every record an account owns goes too, and nothing owned is read until the next sign-in.
+  try {
+    ownerRecords()?.end?.();
+  } catch (e) {
+    /* best effort: the records module may not be on this page */
   }
   return dropped;
 }
@@ -708,6 +772,8 @@ function restoreOAuthSession() {
     grantedOauthScopes = normalizeOauthScopes(
       runtimeSession.grantedOauthScopes || GOOGLE_SIGNIN_SCOPES,
     );
+    // Before anything loads: the records this token's account kept are known to be its own.
+    beginOwnerSession(runtimeSession.owner);
     updateAuthUI();
     if (sheetId()) {
       host().loadAllData().then((ok) => {
@@ -1347,6 +1413,8 @@ function handleTokenResponse(tokenResponse, asked) {
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
   tokenExpiresAt = Date.now() + expiresIn * 1000;
+  // A refresh keeps the session's account; any other token may be anyone's until Google says.
+  if (pending?.kind !== "silent-refresh") beginOwnerSession();
   persistOAuthSession();
 
   if (pending?.kind === "silent-refresh") {
@@ -1416,6 +1484,9 @@ function readGivenName(data) {
 async function fetchUserEmail() {
   if (!accessToken) return;
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
+  // WAVE8: the answer names the account of the session this asked for; a later session ignores it.
+  const asked = ownerRecords()?.ticket?.();
+  let answered = false;
   try {
     let resp = await fetch(userInfoUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -1430,6 +1501,8 @@ async function fetchUserEmail() {
       userGivenName = readGivenName(data);
       updateAuthUI();
       updatePersistedUserEmail();
+      answered = true;
+      await settleOwner(data, asked);
       return;
     }
     if (resp.status === 401) {
@@ -1448,10 +1521,15 @@ async function fetchUserEmail() {
         userGivenName = readGivenName(data);
         updateAuthUI();
         updatePersistedUserEmail();
+        answered = true;
+        await settleOwner(data, asked);
       }
     }
   } catch (err) {
     console.warn("[JobBored] Could not fetch user email:", err.message);
+  } finally {
+    // Google did not say who is signed in: no record kept by an earlier session is this one's.
+    if (!answered) await settleOwner(null, asked);
   }
 }
 
@@ -1554,13 +1632,6 @@ function endSessionLocally(message) {
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
-  // A Sheet read on its way holds this session's token; its answer must not
-  // fill the board of whoever signs in next.
-  try {
-    window.JobBoredApp?.sheetsRead?.endSession?.();
-  } catch (e) {
-    /* best effort: the loader may not be on this page */
-  }
   try {
     host().renderPipeline();
   } catch (e) {

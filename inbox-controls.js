@@ -359,7 +359,7 @@
   if (doc && typeof doc.addEventListener === "function") {
     /* State signals only; the slot is found again each time because the
        morning page may have drawn a new one. */
-    ["jb:inbox:changed", "jb:write:incident", "jb:data:loaded", "jb:brief:rendered", "jb:morning:rendered"].forEach(function (name) {
+    ["jb:inbox:changed", "jb:write:incident", "jb:owner:changed", "jb:data:loaded", "jb:brief:rendered", "jb:morning:rendered"].forEach(function (name) {
       doc.addEventListener(name, function () { render(); });
     });
     doc.addEventListener("jb:inbox:reset", resetView);

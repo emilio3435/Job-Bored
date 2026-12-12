@@ -25,7 +25,7 @@
    announcements, every event detail it dispatches, the inbox state and the
    run-controls markup inbox-controls.js writes.
    ============================================================ */
-import { randomUUID } from "node:crypto";
+import { randomUUID, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -48,7 +48,7 @@ export const ROLE_TEXT = [
 ];
 
 const PAGE_SCRIPTS = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
   "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "flowing-store.js", "inbox-data.js", "auth-session.js",
 ];
 
@@ -124,6 +124,7 @@ function element(id) {
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     setAttribute() {}, removeAttribute() {}, getAttribute: () => null, addEventListener() {}, contains: () => false,
     querySelector: () => null, querySelectorAll: () => [],
+    appendChild() {}, insertBefore() {}, remove() {}, replaceChildren() {}, firstChild: null,
   };
 }
 
@@ -139,17 +140,25 @@ function controlsSlot() {
   };
 }
 
-export function signOutWall({ controls = true } = {}) {
-  const google = makeGoogleSheets();
-  const localStorage = memoryStorage();
-  const sessionStorage = memoryStorage();
+/**
+ * One page. `from` is an earlier page of the same browser: the new page is
+ * new module instances over the same localStorage, Google and helper, as a
+ * new tab or an app relaunch (fresh sessionStorage), or a reload of the
+ * same tab (`reload: true`, which keeps sessionStorage and its token).
+ */
+export function signOutWall({ controls = true, from = null, reload = false, realLoader = false } = {}) {
+  const google = from ? from.google : makeGoogleSheets();
+  const localStorage = from ? from.localStorage : memoryStorage();
+  const sessionStorage = from && reload ? from.sessionStorage : memoryStorage();
   const shown = [];   // toasts and announcements: what the owner reads
   const events = [];  // every event the page dispatches, with its detail
   const timers = [];
   const intervals = [];
   const slot = controls ? controlsSlot() : null;
   const windowListeners = {};
-  const elements = new Map(["signInBtn", "authUser"].map((id) => [id, element(id)]));
+  // The real loader draws its error state and sync bar into these; they hold no role text here.
+  const loaderIds = realLoader ? ["errorState", "jobCards", "errorStateHint", "errorOpenDirect", "errorViewSheet"] : [];
+  const elements = new Map(["signInBtn", "authUser", ...loaderIds].map((id) => [id, element(id)]));
 
   const document = new EventTarget();
   document.hidden = false;
@@ -158,15 +167,27 @@ export function signOutWall({ controls = true } = {}) {
   document.activeElement = null;
   document.body = element("body");
   document.getElementById = (id) => elements.get(id) || null;
+  // The real loader's public-Sheet fallback adds a script tag; it never loads here.
+  document.createElement = (tag) => element(tag);
+  document.head = { appendChild(el) { if (typeof el.onerror === "function") el.onerror(); } };
+  const gates = [];   // the access gate modes the page showed (sign-in, loading, error)
+  let accessResolved = false;
   document.querySelectorAll = (sel) => (slot && sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
   const dispatch = document.dispatchEvent.bind(document);
   document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return dispatch(event); };
 
   /* ---------------- the network ---------------- */
-  const tokens = { "tok-a": "owner-a@example.com", "tok-b": "other-b@example.com" };
-  const net = {
+  /* Google's userinfo per token: a stable account id (sub) and the address. */
+  const tokens = {
+    "tok-a": { sub: "104200000000000000001", email: "owner-a@example.com" },
+    "tok-a2": { sub: "104200000000000000001", email: "owner-a@example.com" },
+    "tok-b": { sub: "104200000000000000002", email: "other-b@example.com" },
+  };
+  const net = from ? from.net : {
     helper: "up",
     roleReads: 0, inboxGets: 0, runReads: 0,
+    /** Every helper read, as "METHOD /path?query", in the order it was sent. */
+    helperReads: [],
     posted: [], decisions: [], candidates: [], sheetWrites: [], sheetReads: 0,
     hold: {},          // path -> gate promise: the helper's answer waits on it
     refuse: {},        // path -> HTTP status
@@ -174,11 +195,16 @@ export function signOutWall({ controls = true } = {}) {
     lastRun: null,
     runEvents: [],
     roles: [],
-    /** Google's Sheets answers wait on this while set. */
+    /** Google's Sheets answers wait on this while set (only reads whose URL matches holdSheetsMatch, when set). */
     holdSheets: null,
+    holdSheetsMatch: null,
     holdSheetWrites: null,
     /** Tokens Google no longer takes: the Sheets API answers 401 (the session ended at Google). */
     expired: new Set(),
+    /** userinfo: "up", "down" (network error), "no-sub" (only the address), or a gate its answer waits on. */
+    userinfo: "up",
+    holdUserinfo: null,
+    userinfoReads: 0,
   };
   const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
 
@@ -192,6 +218,7 @@ export function signOutWall({ controls = true } = {}) {
     if (path === "/roles" && method === "GET") net.roleReads += 1;
     if (path === "/inbox" && method === "GET") net.inboxGets += 1;
     if (path.startsWith("/autopilot/runs") && method === "GET") net.runReads += 1;
+    if (method === "GET") net.helperReads.push(method + " " + path + url.search);
     if (path === "/actions" && method === "POST") net.posted.push(body);
     if (net.hold[key]) await net.hold[key];
     if (net.refuse[key]) return json(net.refuse[key], { error: "Refused." });
@@ -228,11 +255,13 @@ export function signOutWall({ controls = true } = {}) {
       if (net.holdSheetWrites) await net.holdSheetWrites;
     } else {
       net.sheetReads += 1;
-      if (net.holdSheets) await net.holdSheets;
+      if (net.holdSheets && (!net.holdSheetsMatch || net.holdSheetsMatch.test(decodeURIComponent(url.href)))) await net.holdSheets;
     }
     if (net.expired.has(token)) return json(401, { error: { message: "Request had invalid authentication credentials." } });
     /* Account B has no access to account A's Sheet; no token is no access. */
     if (token !== "tok-a") return json(token ? 403 : 401, { error: { message: "The caller does not have permission" } });
+    /* Google holds only account A's one Sheet. */
+    if (!url.pathname.startsWith(`/v4/spreadsheets/${encodeURIComponent(SHEET_ID)}`)) return json(404, { error: { message: "Requested entity was not found." } });
     return google.fetch(url.href, options);
   }
 
@@ -242,7 +271,14 @@ export function signOutWall({ controls = true } = {}) {
     if (url.origin === "https://sheets.googleapis.com") return sheets(url, options);
     if (url.hostname === "www.googleapis.com" && /userinfo/.test(url.pathname)) {
       const token = String(options.headers?.Authorization || "").replace(/^Bearer /, "");
-      return json(200, { email: tokens[token] || "", given_name: "Pat" });
+      net.userinfoReads += 1;
+      const held = net.holdUserinfo;
+      if (held) await held;
+      if (net.userinfo === "down") throw new TypeError("Failed to fetch");
+      const who = tokens[token] || { sub: "", email: "" };
+      return json(200, net.userinfo === "no-sub"
+        ? { email: who.email, given_name: "Pat" }
+        : { sub: who.sub, email: who.email, given_name: "Pat" });
     }
     throw new Error("unexpected request " + url.href);
   }
@@ -263,13 +299,16 @@ export function signOutWall({ controls = true } = {}) {
 
   /* ---------------- the page ---------------- */
   let jobs = [];
+  /** The Sheet the page is configured for (Settings can point it at another). */
+  let activeSheet = SHEET_ID;
   let rawRows = null;
   const ctx = {
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
     document, CustomEvent, Event, EventTarget, URL, URLSearchParams, JSON, Promise, Map, Set, WeakMap,
     localStorage, sessionStorage,
     location: { hostname: "127.0.0.1", origin: "http://127.0.0.1:8080", protocol: "http:", href: "http://127.0.0.1:8080/" },
-    crypto: { randomUUID },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
+    TextEncoder, Uint8Array,
     google: googleGlobal,
     fetch,
     BroadcastChannel: undefined,
@@ -291,9 +330,9 @@ export function signOutWall({ controls = true } = {}) {
 
   const host = {
     getOAuthClientId: () => CLIENT_ID,
-    getSheetId: () => SHEET_ID,
-    getSHEET_ID: () => SHEET_ID,
-    getActiveSheetId: () => SHEET_ID,
+    getSheetId: () => activeSheet,
+    getSHEET_ID: () => activeSheet,
+    getActiveSheetId: () => activeSheet,
     getAccessToken: () => ctx.JobBoredApp.auth.getAccessToken(),
     // app.js hands the writer these two from auth-session.js: a 401 refreshes, then ends the session.
     refreshAccessTokenSilently: () => ctx.JobBoredApp.auth.refreshAccessTokenSilently(),
@@ -303,10 +342,19 @@ export function signOutWall({ controls = true } = {}) {
     setPipelineRawRows(value) { rawRows = value; },
     setPipelineData(value) { jobs = value; },
     setDashboardDataHydrated() {},
-    setInitialSheetAccessResolved() {},
+    setInitialSheetAccessResolved(value) { accessResolved = !!value; },
+    getInitialSheetAccessResolved: () => accessResolved,
+    // What the real loader (sheets-read-load.js) asks of the page besides.
+    setDataLoadFailed() {},
+    applyEnrichmentCache() {},
+    renderBrief() {},
+    updateLastRefresh() {},
+    maybeAutoOpenExpiredReviewModal() {},
+    runPostAccessBootstrapOnce() {},
+    getLastSheetAccessError: () => "",
     setPendingSetupStarterSheetCreate() {},
     getPendingSetupStarterSheetCreate: () => false,
-    showSheetAccessGate() {},
+    showSheetAccessGate(mode) { gates.push(mode); },
     maybeSyncSettingsModalModeAfterAuth() {},
     renderAppsScriptDeployUi() {},
     recordSheetAccessError() {},
@@ -319,7 +367,8 @@ export function signOutWall({ controls = true } = {}) {
     /** What sheets-read-load.js does after a sign-in: read the Pipeline with the token, then announce it. */
     async loadAllData() {
       const token = ctx.JobBoredApp.auth.getAccessToken();
-      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Pipeline!A1:Z`, {
+      const sheet = activeSheet;
+      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheet}/values/Pipeline!A1:Z`, {
         headers: { Authorization: "Bearer " + token },
       });
       if (!response.ok || ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
@@ -332,10 +381,11 @@ export function signOutWall({ controls = true } = {}) {
         _rawNotes: row[14] || "", followUpDate: cell(row[15]), lastHeardFrom: cell(row[17]), responseFlag: cell(row[18]),
         favorite: row[21] === "★", dismissedAt: cell(row[22]),
       }));
-      await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, SHEET_ID);
+      await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, sheet);
       if (ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
       jobs = loaded;
-      document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+      // The loader names the Sheet it read (sheets-read-load.js recordLoadSuccess).
+      document.dispatchEvent(new CustomEvent("jb:data:loaded", { detail: { sheetId: sheet } }));
       return true;
     },
   };
@@ -349,10 +399,20 @@ export function signOutWall({ controls = true } = {}) {
       },
     },
   };
-  ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => SHEET_ID, getAccessToken: () => host.getAccessToken() };
+  ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => activeSheet, getAccessToken: () => host.getAccessToken() };
 
   vm.createContext(ctx);
-  for (const name of PAGE_SCRIPTS) vm.runInContext(source(name), ctx, { filename: name });
+  /* `realLoader`: the page's own sheets-read-load.js reads the Sheet, as index.html loads it (after
+     sheets-writeback.js, before auth-session.js); without it the stand-in loadAllData above does. */
+  const scripts = realLoader
+    ? PAGE_SCRIPTS.flatMap((name) => (name === "auth-session.js" ? ["sheets-read-load.js", name] : [name]))
+    : PAGE_SCRIPTS;
+  for (const name of scripts) vm.runInContext(source(name), ctx, { filename: name });
+  if (realLoader) {
+    host.loadAllData = () => ctx.JobBoredApp.sheetsRead.loadAllData();
+    // The real loader asks the page for the cells it parsed into rows.
+    host.getPipelineRawRows = () => rawRows;
+  }
   if (slot) vm.runInContext(source("inbox-controls.js"), ctx, { filename: "inbox-controls.js" });
   // app.js, after registering its bridge hosts: the workflow outbox and its poll start.
   ctx.JBRoleWorkflow.start();
@@ -368,7 +428,7 @@ export function signOutWall({ controls = true } = {}) {
   }
 
   return {
-    ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf,
+    ctx, window: ctx, document, auth, net, google, gis, shown, events, localStorage, sessionStorage, slot, roleOf, gates,
     jobs: () => jobs,
     writer: () => ctx.JobBoredApp.sheetsWrite,
     workflow: () => ctx.JBRoleWorkflow,
@@ -383,6 +443,16 @@ export function signOutWall({ controls = true } = {}) {
       await attempt;
       await settle();
     },
+    /** Google answers the request it holds (a silent restore at boot) with `token`. */
+    async answerGoogle(token = "tok-a") {
+      gis.config.callback({ access_token: token, expires_in: 3600, scope: SCOPES });
+      await settle();
+      await settle();
+    },
+    /** What the page draws for wrong-row saves: the incident list and the run-controls markup. */
+    incidents() {
+      return ctx.JobBoredApp.sheetsWrite.listWriteIncidents();
+    },
     /** The token runs out and Google's silent refreshes go unanswered: auth-session's own refresh,
      *  retry and expiry timers run, as they would over an hour, until the session ends. */
     async expireSession() {
@@ -391,6 +461,8 @@ export function signOutWall({ controls = true } = {}) {
       }
       await settle();
     },
+    /** Settings point the page at another Sheet (no load is started here). */
+    switchSheet(id) { activeSheet = id; },
     /** A click on Sign out (auth-session.js signOut, the real one). */
     signOut() { auth.signOut(); },
     /** role-workflow.js's poll (every 4 seconds in app.js). */

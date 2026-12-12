@@ -14,6 +14,30 @@
   /* The session a Sheet-bound action was prepared in. A symbol, so it is
      never stored with the action. */
   const BORN = Symbol("session");
+  /* The Sheets this session has read itself (WAVE8 item 3), keyed with the
+     session and the sign-in they were read in. The helper keeps roles per
+     Sheet, not per Google account, so its roles are read only for a Sheet
+     the signed-in account could read: the gate the inbox keeps as rowsLoaded. */
+  const readSheets = new Set();
+
+  function readKey(sid) {
+    const records = root.JobBoredOwner;
+    return session + ":" + (records && typeof records.ticket === "function" ? records.ticket() : 0) + ":" + sid;
+  }
+
+  function sameSheet(read, sid) {
+    return typeof read === "string" && read.trim() !== "" && read.trim() === String(sid || "").trim();
+  }
+
+  function sheetRead(sid) {
+    if (!sid) return false;
+    // The local preview Sheet is synthetic and belongs to no Google account.
+    const preview = root.JBRoleWorkflowFixture;
+    try {
+      if (preview && typeof preview.enabled === "function" && preview.enabled() && sid === preview.sheetId) return true;
+    } catch (_) {}
+    return readSheets.has(readKey(sid));
+  }
 
   function localHost(hostname) {
     return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
@@ -130,22 +154,32 @@
      answer as a duplicate instead of a second approval. */
   const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 
+  /* A queued action belongs to the Google account that queued it (owner-records.js): it is kept across
+     a reload, and read, drawn and posted only while that account is signed in (WAVE8 section 2). */
+  function owner() {
+    return root.JobBoredOwner || null;
+  }
+
   function write(entry) {
-    root.localStorage.setItem(OUTBOX + entry.action.actionId, JSON.stringify(entry));
+    const records = owner();
+    if (!records || !records.write(OUTBOX + entry.action.actionId, entry)) throw new Error("Nobody is signed in.");
   }
 
   function readEntries(sid) {
     const entries = [];
+    const records = owner();
+    if (!records || !records.current()) return entries;
     try {
       const storage = root.localStorage;
+      const keys = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (!key || !key.startsWith(OUTBOX)) continue;
-        try {
-          const entry = JSON.parse(storage.getItem(key));
-          if (entry && entry.action && entry.action.sheetId === sid &&
-              key === OUTBOX + entry.action.actionId) entries.push(entry);
-        } catch (_) {}
+        if (key && key.startsWith(OUTBOX)) keys.push(key);
+      }
+      for (const key of keys) {
+        const entry = records.read(key);
+        if (entry && entry.action && entry.action.sheetId === sid &&
+            key === OUTBOX + entry.action.actionId) entries.push(entry);
       }
     } catch (_) {}
     return entries.sort((a, b) => a.createdAt - b.createdAt || a.action.actionId.localeCompare(b.action.actionId));
@@ -156,7 +190,8 @@
   }
 
   function stillQueued(actionId) {
-    try { return root.localStorage.getItem(OUTBOX + actionId) !== null; } catch (_) { return false; }
+    const records = owner();
+    return !!(records && records.read(OUTBOX + actionId));
   }
 
   /* Drops every queued action whose id starts with the prefix, on every Sheet, and says how many.
@@ -327,7 +362,7 @@
     const run = Promise.resolve().then(async () => {
       try {
         await deliver(sid, mine);
-        if (sheetId() !== sid || mine !== session) return;
+        if (sheetId() !== sid || mine !== session || !sheetRead(sid)) return;
         const result = await api("/roles?sheetId=" + encodeURIComponent(sid));
         if (mine !== session) return;
         if (Array.isArray(result.roles)) replaceRoles(sid, result.roles);
@@ -525,6 +560,7 @@
     session += 1;
     bySheet.clear();
     runs.clear();
+    readSheets.clear();
     return dropQueued("");
   }
 
@@ -536,7 +572,16 @@
     root.addEventListener("storage", (event) => {
       if (event.key && event.key.startsWith(OUTBOX)) tick();
     });
-    root.document.addEventListener("jb:data:loaded", tick);
+    root.document.addEventListener("jb:data:loaded", (event) => {
+      // Mark the Sheet the load read, and only while it is still the one configured: Settings
+      // switches the Sheet before the page reloads, and a read of the old Sheet can land in
+      // between. A load announced while signed out is no read of this session's (sheetId() is "").
+      const sid = sheetId();
+      if (sid && sameSheet(event && event.detail && event.detail.sheetId, sid)) readSheets.add(readKey(sid));
+      tick();
+    });
+    // The signed-in account was learned: its own queued actions, kept across a reload, are posted now.
+    root.document.addEventListener("jb:owner:changed", tick);
     root.document.addEventListener("visibilitychange", () => {
       if (!root.document.hidden) tick();
     });

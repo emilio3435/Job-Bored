@@ -7,6 +7,9 @@ import vm from "node:vm";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const flowingStoreJs = readFileSync(join(repoRoot, "flowing-store.js"), "utf8");
+// WAVE8: the recents list belongs to the signed-in Google account (owner-records.js, loaded first).
+const ownerRecordsJs = readFileSync(join(repoRoot, "owner-records.js"), "utf8");
+const OWNER = "a:flowing-store-test";
 
 // ============================================================
 // Behavioral coverage for flowing-store.js — the flowing-page
@@ -24,6 +27,11 @@ const flowingStoreJs = readFileSync(join(repoRoot, "flowing-store.js"), "utf8");
 const STORAGE_KEY = "jb-v2-flowing-recents";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** The list as the store keeps it: tagged with the account that opened the roles. */
+function owned(recents) {
+  return JSON.stringify({ owner: OWNER, recents });
+}
+
 function makeLocalStorage(seed = {}) {
   const map = new Map(Object.entries(seed));
   return {
@@ -33,6 +41,15 @@ function makeLocalStorage(seed = {}) {
     },
     setItem(key, value) {
       map.set(key, String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+    get length() {
+      return map.size;
+    },
+    key(i) {
+      return Array.from(map.keys())[i] ?? null;
     },
   };
 }
@@ -54,6 +71,7 @@ function loadFlowing({
   localStorage: localStorageOption,
   cards = {},
   readyState = "complete",
+  signedIn = true,
 } = {}) {
   const ls = localStorageOption === null ? undefined : localStorageOption || makeLocalStorage();
   const winListeners = new Map();
@@ -151,6 +169,8 @@ function loadFlowing({
   };
   const ctx = { window: win, document: doc, console, setTimeout, clearTimeout };
   vm.createContext(ctx);
+  vm.runInContext(ownerRecordsJs, ctx, { filename: "owner-records.js" });
+  if (signedIn) win.JobBoredOwner.begin(OWNER);
   vm.runInContext(flowingStoreJs, ctx, { filename: "flowing-store.js" });
   return {
     win,
@@ -361,7 +381,7 @@ describe("flowing-store — recents: ordering, dedupe, cap, TTL", () => {
 
   it("entries older than the 7-day TTL are dropped on read so the shelf never resurfaces stale roles", () => {
     const ls = makeLocalStorage({
-      [STORAGE_KEY]: JSON.stringify([
+      [STORAGE_KEY]: owned([
         { jobKey: "fresh", role: "R", company: "C", ts: Date.now() - DAY_MS },
         { jobKey: "stale", role: "R", company: "C", ts: Date.now() - 8 * DAY_MS },
       ]),
@@ -406,7 +426,7 @@ describe("flowing-store — recents: defensive persistence", () => {
   it("malformed entries (missing/non-string jobKey, bad ts) are filtered out while healthy ones survive", () => {
     const now = Date.now();
     const ls = makeLocalStorage({
-      [STORAGE_KEY]: JSON.stringify([
+      [STORAGE_KEY]: owned([
         { jobKey: "good", role: "R", company: "C", ts: now },
         { role: "no jobKey", company: "C", ts: now },
         { jobKey: 5, role: "numeric key", company: "C", ts: now },
@@ -472,5 +492,34 @@ describe("flowing-store — openRole records recents with kanban-card meta", () 
       !selector.includes('k"1'),
       "the raw quote must never reach the attribute selector — a real browser would throw on the lookup",
     );
+  });
+});
+
+describe("flowing-store — recents belong to the account that opened them (WAVE8 section 2)", () => {
+  it("a new page signed in as another account lists none of the first account's roles and deletes them", () => {
+    const ls = makeLocalStorage();
+    const first = loadFlowing({ localStorage: ls });
+    first.recents.record({ jobKey: "k1", role: "Growth Analyst", company: "Northwind" });
+    const other = loadFlowing({ localStorage: ls, signedIn: false });
+    other.win.JobBoredOwner.begin("a:someone-else");
+    assert.equal(other.recents.list().length, 0, "not listed for another account");
+    assert.equal(ls.getItem(STORAGE_KEY), null, "and deleted at that account's sign-in");
+  });
+
+  it("while nobody is signed in the list is kept but not listed, and nothing new is recorded", () => {
+    const ls = makeLocalStorage({ [STORAGE_KEY]: owned([{ jobKey: "kept", role: "R", company: "C", ts: Date.now() }]) });
+    const env = loadFlowing({ localStorage: ls, signedIn: false });
+    assert.equal(env.recents.list().length, 0, "nothing listed while signed out");
+    env.recents.record({ jobKey: "k2", role: "R2", company: "C2" });
+    assert.equal(JSON.parse(ls.getItem(STORAGE_KEY)).recents.length, 1, "nothing recorded; the owner's list is kept");
+    env.win.JobBoredOwner.begin(OWNER);
+    assert.deepEqual(keysOf(env.recents.list()), ["kept"], "listed again once its account signs in");
+  });
+
+  it("a list an older build wrote (no owner tag) is deleted at boot", () => {
+    const ls = makeLocalStorage({ [STORAGE_KEY]: JSON.stringify([{ jobKey: "old", role: "R", company: "C", ts: Date.now() }]) });
+    const env = loadFlowing({ localStorage: ls });
+    assert.equal(env.recents.list().length, 0);
+    assert.equal(ls.getItem(STORAGE_KEY), null);
   });
 });

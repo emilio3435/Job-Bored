@@ -394,9 +394,11 @@ export function loadWriteback(fake, options = {}) {
     Promise,
     JSON,
   });
-  for (const file of ["sheets-read-load.js", "sheets-writeback.js", ...(options.files || [])]) {
+  for (const file of ["owner-records.js", "sheets-read-load.js", "sheets-writeback.js", ...(options.files || [])]) {
     vm.runInContext(readFileSync(join(repoRoot, file), "utf8"), context, { filename: file });
   }
+  // WAVE8: a signed-in Google account owns what the writer keeps (its wrong-row incidents).
+  if (options.signedIn !== false) windowTarget.JobBoredOwner.begin("a:holes-sheets-owner");
   const app = windowTarget.JobBoredApp;
   /** Parse the fake's current Pipeline into pipelineData, like a load. */
   function load() {

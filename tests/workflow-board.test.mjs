@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const scripts = [
-  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js",
+  "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js",
   "role-workflow-fixture.js", "sheets-writeback.js", "pipeline-transition-adapter.js",
 ].map((name) => [name, readFileSync(new URL("../" + name, import.meta.url), "utf8")]);
 

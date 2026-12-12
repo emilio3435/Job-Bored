@@ -147,9 +147,10 @@ describe("autopilot-w1-train-B5 · the real Sheet loader drops a read of the end
     assert.equal(h.events.filter((e) => e.type === "jb:data:loaded").length, 1);
   });
 
-  it("auth-session's sign-out ends the loader's read on its way", () => {
+  it("auth-session ends the loader's read on its way however the session ends (sign-out, expiry, a 401; WAVE8 item 2)", () => {
     const auth = source("auth-session.js");
-    const body = auth.slice(auth.indexOf("function endSessionLocally("), auth.indexOf("showToast(message", auth.indexOf("function endSessionLocally(")));
-    assert.match(body, /sheetsRead\?\.endSession\?\.\(\)/);
+    const fn = (name) => auth.slice(auth.indexOf("function " + name + "("), auth.indexOf("\n}\n", auth.indexOf("function " + name + "(")));
+    assert.match(fn("endSessionPrivateState"), /sheetsRead\?\.endSession\?\.\(\)/);
+    assert.match(fn("dropSessionAuthState"), /endSessionPrivateState\(\)/, "which every session end runs");
   });
 });

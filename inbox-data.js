@@ -55,7 +55,10 @@
   var serverFor = "";         // the Sheet that answer is for
   var serverStatus = "unavailable";
   var serverReason = "";
-  var rowsLoaded = false;
+  /* The Sheet this session has read itself (a jb:data:loaded naming it).
+     A boolean opened the helper for whatever Sheet was configured next:
+     Settings switches the Sheet before the page reloads (WAVE8 item 3). */
+  var loadedSheet = "";
   var meta = new Map();       // item id -> private facts the contract has no field for
   var firstSeen = new Map();  // item id -> createdAt, stable across rebuilds
   var settled = new Map();    // item id + verb (+ attempt and handoff for an approval) -> result of a write that already succeeded
@@ -98,6 +101,10 @@
   /** Signed in to Google (the page holds a token), or the preview Sheet that
    *  needs none and has not been signed out of. While signed out the inbox
    *  reads nothing, keeps nothing and shows nothing (W1 B5). */
+  function rowsLoaded() {
+    return loadedSheet !== "" && loadedSheet === currentSheetId().trim();
+  }
+
   function signedIn() {
     var app = root.JobBoredApp;
     var host = app && app.core && app.core.host;
@@ -296,11 +303,14 @@
     return SKIP_PREFIX + sid;
   }
 
+  /* A skip names its role, so it belongs to the Google account that made it
+     (owner-records.js): read only while that account is signed in (WAVE8 section 2). */
   function readSkips(sid) {
     try {
-      var raw = root.localStorage.getItem(skipKey(sid));
-      var parsed = raw ? JSON.parse(raw) : {};
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      var records = root.JobBoredOwner;
+      var kept = records ? records.read(skipKey(sid)) : null;
+      var days = kept && kept.days;
+      return days && typeof days === "object" && !Array.isArray(days) ? days : {};
     } catch (_) {
       return {};
     }
@@ -311,9 +321,12 @@
     var kept = {};
     Object.keys(skips).forEach(function (id) { if (skips[id] === today) kept[id] = today; });
     try {
-      if (Object.keys(kept).length) root.localStorage.setItem(skipKey(sid), JSON.stringify(kept));
-      else root.localStorage.removeItem(skipKey(sid));
-      return true;
+      if (!Object.keys(kept).length) {
+        root.localStorage.removeItem(skipKey(sid));
+        return true;
+      }
+      var records = root.JobBoredOwner;
+      return !!(records && records.write(skipKey(sid), { days: kept }));
     } catch (_) {
       return false;
     }
@@ -654,7 +667,7 @@
       next.status = "unavailable";
       next.reason = "Connect your Sheet to see what is ready.";
       next.items = [];
-    } else if (!rowsLoaded && !jobs().length) {
+    } else if (!rowsLoaded() && !jobs().length) {
       next.status = "loading";
     } else if (serverStatus !== "ok" && serverReason) {
       next.reason = serverReason;
@@ -719,7 +732,7 @@
        It is read only once this session has read the Sheet itself, so a
        sign-in as someone without access to the configured Sheet sees none
        of it (W1 B5). */
-    if (!rowsLoaded) {
+    if (!rowsLoaded()) {
       server = null;
       serverFor = "";
       serverStatus = "unavailable";
@@ -815,7 +828,7 @@
     signedOut = true;
     forget();
     refreshing = null;
-    rowsLoaded = false;
+    loadedSheet = "";
     lastSheet = "";
     signature = "";
     serverReason = SIGNED_OUT;
@@ -875,7 +888,7 @@
   }
 
   async function sendCandidates(sid, force) {
-    if (!signedIn() || !sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
+    if (!signedIn() || !sid || serverStatus !== "ok" || (!rowsLoaded() && !jobs().length)) return { ok: false };
     var rows = candidateRows();
     var sig = sid + "\n" + JSON.stringify(rows);
     if (!force && sig === candidatesSent) return { ok: true };
@@ -1231,7 +1244,7 @@
 
   async function prepareNow() {
     if (!signedIn()) return fail(SIGNED_OUT);
-    if (!rowsLoaded) return fail(SHEET_FIRST);
+    if (!rowsLoaded()) return fail(SHEET_FIRST);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     try {
@@ -1251,7 +1264,7 @@
     /* Only this Sheet's log, and only for this session (W1 B5). */
     var mine = session;
     if (!signedIn()) return fail(SIGNED_OUT);
-    if (!rowsLoaded) return fail(SHEET_FIRST);
+    if (!rowsLoaded()) return fail(SHEET_FIRST);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     var scope = "sheetId=" + encodeURIComponent(sid);
@@ -1293,11 +1306,15 @@
 
   /* ---------------- wiring ---------------- */
 
-  function onRowsLoaded() {
+  function onRowsLoaded(event) {
     /* A load announced while signed out is not this session's read of the
        Sheet, and must not open the helper to the next sign-in (W1 B5). */
     if (!signedIn()) return;
-    rowsLoaded = true;
+    /* Only the Sheet the load read, while it is still the one configured:
+       a late read of the old Sheet must not open the new one (WAVE8 item 3). */
+    var read = event && event.detail && event.detail.sheetId;
+    var sid = currentSheetId().trim();
+    if (typeof read === "string" && sid && read.trim() === sid) loadedSheet = sid;
     moved.clear();
     settled.clear();
     void refresh();
@@ -1310,6 +1327,8 @@
        let-go; rebuilding from the held answer costs no request. */
     doc.addEventListener("jb:write:succeeded", function () { build(); });
     doc.addEventListener("jb:workflow:changed", function () { void refresh(); });
+    /* Today's skips became readable (the account was learned) or were deleted. */
+    doc.addEventListener("jb:owner:changed", function () { build(); });
   }
 
   root.JobBoredInbox = {
