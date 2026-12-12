@@ -780,8 +780,14 @@
    * @param {Element} cardEl
    * @param {{stages: Array<{key: string, label: string}>, current: string,
    *          jobKey: string, getLabel?: (key: string) => string,
+   *          sheet?: boolean | (() => boolean),
    *          commitMove: (jobKey: string, toStage: string, fromStage: string)
    *            => Promise<boolean>}} opts
+   *
+   * sheet (STEP C): when true, or a function returning true at open time, the
+   * list opens as a bottom sheet instead: every stage is a row (the current
+   * one marked aria-current), Tab is trapped inside it, and the list carries
+   * data-mode="sheet" for jb-a11y.css. Absent or false, nothing changes.
    * @returns {Function} detach
    */
   function attachStageMenu(cardEl, opts) {
@@ -799,6 +805,15 @@
 
     var current = o.current;
     var open = false;
+    var sheet = false;
+
+    function wantsSheet() {
+      try {
+        return typeof o.sheet === "function" ? o.sheet() === true : o.sheet === true;
+      } catch (_) {
+        return false;
+      }
+    }
 
     function labelFor(key) {
       if (typeof o.getLabel === "function") return String(o.getLabel(key));
@@ -842,7 +857,8 @@
       while (menu.children.length) menu.removeChild(menu.children[0]);
       items = [];
       for (var i = 0; i < stages.length; i++) {
-        if (stages[i].key === current) continue;
+        var isCurrent = stages[i].key === current;
+        if (isCurrent && !sheet) continue;
         var item = document.createElement("button");
         item.type = "button";
         item.className = "jb-a11y-stage-menu__item jb-a11y-touch-target";
@@ -854,6 +870,7 @@
           stageToken(stages[i].key),
         );
         item.textContent = labelFor(stages[i].key);
+        if (isCurrent) item.setAttribute("aria-current", "true");
         item.addEventListener("click", onItemClick);
         item.addEventListener("keydown", onItemKeydown);
         menu.appendChild(item);
@@ -878,8 +895,16 @@
     var canPopover = typeof menu.showPopover === "function";
     if (canPopover) menu.setAttribute("popover", "manual");
 
+    var PLACED = ["position", "margin", "inset", "left", "top", "min-width"];
+
     function placeMenu() {
       if (!canPopover || !open) return;
+      if (sheet) {
+        // The sheet is placed by CSS on the bottom edge; drop any inline
+        // geometry a previous menu-mode open left behind.
+        for (var p = 0; p < PLACED.length; p++) menu.style.removeProperty(PLACED[p]);
+        return;
+      }
       var r = trigger.getBoundingClientRect();
       var vw = window.innerWidth || document.documentElement.clientWidth || 0;
       var vh = window.innerHeight || document.documentElement.clientHeight || 0;
@@ -902,11 +927,46 @@
     function onOutsidePointer(event) {
       var t = event.target;
       if (t && (menu.contains(t) || trigger.contains(t))) return;
-      closeMenu(false);
+      // A tap outside the phone sheet closes it, hands focus back to its
+      // control, and is swallowed so it cannot press whatever lay under the
+      // scrim.
+      if (sheet) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        swallowNextClick();
+      }
+      closeMenu(sheet);
+    }
+
+    function swallowNextClick() {
+      var done = false;
+      function swallow(e) {
+        if (done) return;
+        done = true;
+        e.preventDefault();
+        e.stopPropagation();
+        document.removeEventListener("click", swallow, true);
+      }
+      document.addEventListener("click", swallow, true);
+      setTimeout(function () {
+        done = true;
+        document.removeEventListener("click", swallow, true);
+      }, 600);
     }
 
     function onViewportChange() {
       placeMenu();
+    }
+
+    function setSheet(next) {
+      sheet = next === true;
+      if (sheet) {
+        menu.setAttribute("data-mode", "sheet");
+        menu.setAttribute("aria-label", "Move to stage");
+      } else {
+        menu.removeAttribute("data-mode");
+        menu.removeAttribute("aria-label");
+      }
+      renderItems();
     }
 
     function setOpen(next) {
@@ -945,8 +1005,13 @@
         closeMenu(true);
         return;
       }
+      if (wantsSheet() !== sheet) setSheet(!sheet);
       setOpen(true);
-      focusItem(0);
+      var start = 0;
+      for (var i = 0; sheet && i < items.length; i++) {
+        if (items[i].getAttribute("aria-current") === "true") start = i;
+      }
+      focusItem(start);
     }
 
     function onItemKeydown(event) {
@@ -967,6 +1032,10 @@
       } else if (event.key === "Escape") {
         event.preventDefault();
         closeMenu(true);
+      } else if (event.key === "Tab" && sheet) {
+        // The sheet is modal on a phone: Tab cycles its rows.
+        event.preventDefault();
+        focusItem(index + (event.shiftKey ? -1 : 1));
       }
     }
 
@@ -976,6 +1045,7 @@
       if (!toStage) return;
       var fromStage = current;
       closeMenu(true);
+      if (toStage === fromStage) return;
 
       // AX-03: announce only once the write settles. commitMove resolves true
       // (written), "cancelled" (the person backed out, e.g. the Applied

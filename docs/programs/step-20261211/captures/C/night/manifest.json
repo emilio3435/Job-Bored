@@ -1,0 +1,46 @@
+{
+  "head": "55c6906dadbb01ce834584a95091502d5e548e32",
+  "timestamp": "2026-12-12T02:35:06.376Z",
+  "clock": "2026-12-11T15:00:00.000Z",
+  "timezone": "America/Chicago",
+  "browser": "chromium 159.0.8154.6",
+  "theme": "night",
+  "widths": [
+    1440,
+    390
+  ],
+  "only": [
+    "pipeline",
+    "runs-log"
+  ],
+  "shots": [
+    {
+      "id": "pipeline",
+      "width": 1440,
+      "file": "pipeline-1440.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "runs-log",
+      "width": 1440,
+      "file": "runs-log-1440.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal"
+    },
+    {
+      "id": "pipeline",
+      "width": 390,
+      "file": "pipeline-390.png",
+      "ok": true,
+      "note": ""
+    },
+    {
+      "id": "runs-log",
+      "width": 390,
+      "file": "runs-log-390.png",
+      "ok": true,
+      "note": "viewport shot: Runs is a fixed modal"
+    }
+  ]
+}
