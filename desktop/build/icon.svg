@@ -1,69 +1,39 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- JobBored for Mac app icon. macOS grid: 824x824 tile at (100,100),
-       radius 185, with the artwork's own drop shadow. The mascot is the
-       brand bean (mint body, navy hand-drawn outline); eyes and smile are
-       the paths from jobbored.svg, scaled. -->
+  <!-- JobBored for Mac app icon (PAINT B). macOS grid: 824x824 tile at (100,100),
+       radius 185, with its own drop shadow. Navy tile, a highlight along the top
+       edge, and the one bean (canonical shapes from jb-bean.js, curious) rising
+       from the bottom edge, as on the direction board's "App icon" card.
+       Rebuild icon.icns with: node tools/paint-brand-export.mjs -->
   <defs>
-    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0E5578"/>
-      <stop offset="1" stop-color="#003851"/>
-    </linearGradient>
-    <radialGradient id="glow" cx="0.3" cy="0.05" r="0.75">
-      <stop offset="0" stop-color="#2E86AE" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#2E86AE" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="bean" x1="0.15" y1="0.05" x2="0.85" y2="0.95">
-      <stop offset="0" stop-color="#7BE0A5"/>
-      <stop offset="0.55" stop-color="#59CB89"/>
-      <stop offset="1" stop-color="#3FAE70"/>
-    </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.16"/>
-      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0"/>
-    </linearGradient>
     <clipPath id="tileClip">
       <rect x="100" y="100" width="824" height="824" rx="185" ry="185"/>
     </clipPath>
     <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
-      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#000000" flood-opacity="0.32"/>
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#00141E" flood-opacity="0.35"/>
     </filter>
   </defs>
 
   <g filter="url(#shadow)">
-    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#tile)"/>
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#003851"/>
   </g>
 
   <g clip-path="url(#tileClip)">
-    <rect x="100" y="100" width="824" height="824" fill="url(#glow)"/>
-
-    <!-- sparkle, from the thought bubble -->
-    <path d="M262 236 C267 262 274 269 300 274 C274 279 267 286 262 312 C257 286 250 279 224 274 C250 269 257 262 262 236 Z" fill="#7BE0A5"/>
-    <circle cx="752" cy="236" r="34" fill="#EF8F26"/>
-    <circle cx="742" cy="224" r="10" fill="#FFFFFF" opacity="0.35"/>
-    <circle cx="330" cy="206" r="9" fill="#FEFFFE" opacity="0.5"/>
+    <!-- top highlight: a light tile with the navy tile drawn 14px lower over it -->
+    <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="#FFFFFF" fill-opacity="0.25"/>
+    <rect x="100" y="114" width="824" height="824" rx="185" ry="185" fill="#003851"/>
 
     <!-- the bean, rising from the bottom edge -->
-    <g transform="translate(166 190) scale(3.4)">
-      <path d="M36 250 C30 156 32 104 58 74 C84 44 136 42 160 70 C182 96 178 142 171 170 C167 187 168 205 172 250 Z"
-            fill="url(#bean)" stroke="#003851" stroke-width="2.8" stroke-linejoin="round"/>
-      <path d="M36 250 C30 156 32 104 58 74 C84 44 136 42 160 70 C182 96 178 142 171 170 C167 187 168 205 172 250 Z"
-            fill="url(#sheen)"/>
-      <!-- cheek blush -->
-      <ellipse cx="66" cy="126" rx="11" ry="6" fill="#F6A99B" opacity="0.85"/>
-      <ellipse cx="146" cy="127" rx="10" ry="5.5" fill="#F6A99B" opacity="0.85"/>
-      <g transform="translate(-88.5 -95) scale(2.15)">
-        <path d="m85.88 89.82c0.58-4.91-2.31-6.95-5.73-7.25-4.14-0.36-7.46 2.49-7.72 6.96-0.26 4.21 2.76 7.42 7 7.42 3.58 0 5.99-3.11 6.45-7.13z" fill="#FEFFFE" stroke="#003851" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
-        <path d="m82.65 94.21c3.04-0.62 4.75-3.94 3.86-6.49-1.2-3.46-4.22-2.79-5.22-2.53-3.18 0.88-4.21 3.63-3.38 5.9 0.87 2.52 2.86 3.58 4.74 3.12z" fill="#003851"/>
-        <path d="m106.7 90.06c0-4.21-2.83-6.48-6.3-6.48-4.19 0-6.51 3.26-6.51 6.67 0 3.96 2.93 6.48 6.25 6.48 4.04 0 6.56-2.8 6.56-6.67z" fill="#FEFFFE" stroke="#003851" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
-        <path d="m102.1 94.31c2.67-0.65 3.7-3.5 3.03-5.77-0.93-3.11-3.4-2.53-4.18-2.28-2.59 0.88-3.47 3.3-2.75 5.47 0.73 2.18 2.12 3.06 3.9 2.58z" fill="#003851"/>
-        <!-- catchlights -->
-        <circle cx="84.2" cy="88.2" r="0.9" fill="#FEFFFE"/>
-        <circle cx="103.7" cy="88.6" r="0.85" fill="#FEFFFE"/>
-        <path d="m86.03 100c1.75 2.12 5.69 2.67 8.26-0.38" fill="none" stroke="#003851" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.3"/>
-      </g>
+    <g transform="translate(100 278.53) scale(6.86667)">
+      <path d="M64 17c0-10 9-15 16-9" fill="none" stroke="#1B6E48" stroke-width="4" stroke-linecap="round"/>
+      <path d="M60 17c24 0 39 21 39 48s-16 41-39 41-39-15-39-41 15-48 39-48z" fill="#59CB89" stroke="#003851" stroke-width="4" stroke-linejoin="round"/>
+      <path d="M33 48c3-11 11-18 21-20" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>
+      <ellipse cx="47" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="#003851" stroke-width="3"/>
+      <ellipse cx="74" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="#003851" stroke-width="3"/>
+      <circle cx="51" cy="60" r="5.5" fill="#003851"/>
+      <circle cx="78" cy="60" r="5.5" fill="#003851"/>
+      <circle cx="53" cy="58" r="1.6" fill="#FFFFFF"/>
+      <circle cx="80" cy="58" r="1.6" fill="#FFFFFF"/>
+      <path d="M53 81q8 6 16 0" fill="none" stroke="#003851" stroke-width="3" stroke-linecap="round"/>
     </g>
-
-    <!-- inner edge light -->
-    <rect x="101.5" y="101.5" width="821" height="821" rx="184" ry="184" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="3"/>
   </g>
 </svg>

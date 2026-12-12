@@ -1,0 +1,14 @@
+<!-- bean-curious.svg — PAINT F0. Same shapes as <jb-bean mood="curious">, fixed Paper colours. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="120" height="120" role="img" aria-labelledby="t">
+  <title id="t">JobBored bean, curious</title>
+  <path d="M64 17c0-10 9-15 16-9" fill="none" stroke="#1B6E48" stroke-width="4" stroke-linecap="round"/>
+  <path d="M60 17c24 0 39 21 39 48s-16 41-39 41-39-15-39-41 15-48 39-48z" fill="#59CB89" stroke="#003851" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M33 48c3-11 11-18 21-20" fill="none" stroke="#FFFFFF" stroke-opacity=".6" stroke-width="4" stroke-linecap="round"/>
+  <ellipse cx="47" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="#003851" stroke-width="3"/>
+  <ellipse cx="74" cy="57" rx="11" ry="13" fill="#FFFDF6" stroke="#003851" stroke-width="3"/>
+  <circle cx="51" cy="60" r="5.5" fill="#003851"/>
+  <circle cx="78" cy="60" r="5.5" fill="#003851"/>
+  <circle cx="53" cy="58" r="1.6" fill="#FFFFFF"/>
+  <circle cx="80" cy="58" r="1.6" fill="#FFFFFF"/>
+  <path d="M53 81q8 6 16 0" fill="none" stroke="#003851" stroke-width="3" stroke-linecap="round"/>
+</svg>

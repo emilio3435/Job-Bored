@@ -5,10 +5,11 @@
 
 .discovery-run-preview {
   padding: var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--bg);
-  color: var(--text);
+  /* PAINT: nested inside the drawer's edged footer area — hairline group. */
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
 }
 
 .discovery-run-preview__title {
@@ -24,5 +25,12 @@
   font-family: inherit;
   font-size: var(--text-xs);
   line-height: 1.5;
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
+}
+
+.discovery-run-preview__details > summary {
+  cursor: pointer;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--jb-ink-2);
 }
