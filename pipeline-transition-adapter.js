@@ -267,6 +267,37 @@
     return null;
   }
 
+  /* The cells that decide a role's stage: Status (M) and Dismissed (W).
+     Notes and dates are left out on purpose: the local copy of Notes is
+     cleaned of automation lines, so comparing it would refuse good Undos. */
+  var STAGE_FIELDS = { M: "status", W: "dismissedAt" };
+
+  function sameCell(column, current, written) {
+    var a = String(current == null ? "" : current).trim();
+    var b = String(written == null ? "" : written).trim();
+    if (column !== "M") return a === b;
+    return a.toLowerCase() === b.toLowerCase();
+  }
+
+  /** True when the role no longer holds what `planned` wrote, read from the
+   *  live row (the host's getRow) for the job the move was made on. */
+  function movedSince(payload, planned) {
+    if (!planned || !Array.isArray(planned.patches)) return false;
+    var key = currentKey(planned.jobRef, payload.jobKey);
+    if (key == null) return false;
+    var host = hostOf();
+    var row = null;
+    try { row = host && typeof host.getRow === "function" ? host.getRow(key) : null; } catch (_) { row = null; }
+    if (!row) return false;
+    for (var i = 0; i < planned.patches.length; i++) {
+      var p = planned.patches[i];
+      var field = p && STAGE_FIELDS[p.column];
+      if (!field || !Object.prototype.hasOwnProperty.call(row, field)) continue;
+      if (!sameCell(p.column, row[field], p.value)) return true;
+    }
+    return false;
+  }
+
   function undo(payload, planned) {
     var writer = root.JobBoredPipelineTransitions;
     var patchApi = resolvePatchApi(payload, hostOf());
@@ -277,6 +308,14 @@
     }
     if (!writer || typeof writer.applyUndo !== "function" || !planned || !planned.rollback) {
       return Promise.resolve({ ok: false, code: "no_rollback" });
+    }
+    /* An Undo is only for the move it came from. If the role has moved since
+       (its stage cells no longer hold what this move wrote), rolling back
+       would overwrite the newer move with an old snapshot: refuse, write
+       nothing, emit nothing. */
+    if (movedSince(payload, planned)) {
+      toast("This role has moved since. Nothing was undone.", "info");
+      return Promise.resolve({ ok: false, code: "stale_undo" });
     }
     var sw = sheetsWrite();
     var wf = workflow();
