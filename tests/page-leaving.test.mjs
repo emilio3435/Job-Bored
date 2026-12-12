@@ -61,6 +61,7 @@ const HELPER_USERS = [
   "role-workflow.js",
   "role-materials.js",
   "sheets-writeback.js",
+  "discovery-wizard-ui.js",
 ];
 
 function loadHelper() {
@@ -327,5 +328,86 @@ describe("posting-enrichment.js on a page that is leaving", () => {
     r.cancelScrape();
     await run;
     assert.deepEqual(r.modelCalls, ["gemini url context https://jobs.example/roles/123", "model enrich"]);
+  });
+});
+
+/* ---------------- "Set it up for me" (discovery-wizard-ui.js) ---------------- */
+
+/** The wizard with the helper; the worker probe of the auto-setup is held open. */
+function tailscaleSetupWithHeldWorkerProbe() {
+  const listeners = {};
+  const win = {
+    listeners,
+    addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+    setTimeout,
+    clearTimeout,
+  };
+  const runtime = { drafts: {}, snapshot: {}, state: {} };
+  const ctx = {
+    getDiscoveryWizardDefaultDrafts: () => ({}),
+    getDiscoveryWizardRuntime: () => runtime,
+    window: win,
+    document: {
+      createElement: () => ({ appendChild() {}, setAttribute() {}, addEventListener() {}, style: {} }),
+      createTextNode: () => ({}),
+      body: { appendChild() {}, removeChild() {} },
+      getElementById: () => null,
+    },
+    console: { warn() {}, error() {}, log() {} },
+    setTimeout,
+    clearTimeout,
+    URL,
+  };
+  vm.createContext(ctx);
+  for (const file of ["page-leaving.js", "local-server.js", "discovery-wizard-ui.js"]) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+  win.JobBoredDiscoveryWizard.ui.host = new Proxy({
+    getDiscoveryWizardRuntime: () => runtime,
+    updateDiscoveryWizardRuntime: (patch) => Object.assign(runtime, patch || {}),
+    isLocalDashboardOrigin: () => true,
+  }, { get: (t, p) => (p in t ? t[p] : typeof p === "symbol" ? undefined : () => ({})) });
+  const sent = [];
+  let rejectProbe = null;
+  const fetchImpl = (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes("discovery-state")) return new Promise((_, reject) => { rejectProbe = reject; });
+    sent.push(`${opts.method || "GET"} ${u}`);
+    if (u.includes("tailscale-state")) return Promise.resolve({ ok: true, json: async () => ({ installed: true, loggedIn: true }) });
+    if (u.includes("full-boot")) return Promise.resolve({ ok: true, json: async () => ({ ok: true }) });
+    if (u.includes("tailscale-serve")) return Promise.resolve({ ok: true, json: async () => ({ ok: true, url: "https://mac.tailnet.ts.net" }) });
+    return Promise.resolve({ ok: false, json: async () => ({}) });
+  };
+  const deps = {
+    fetchImpl,
+    confirmHostChange: () => true,
+    verify: async () => ({ ok: true }),
+    render: () => null,
+    onStage: () => {},
+  };
+  return { win, sent, deps, ui: win.JobBoredDiscoveryWizard.ui, cancelProbe: () => rejectProbe(new TypeError("Failed to fetch")) };
+}
+
+describe("discovery-wizard-ui.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`does not boot the worker when a reload cancels the worker probe${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = tailscaleSetupWithHeldWorkerProbe();
+      if (earlier) addEarlierListener(r.win);
+      const run = r.ui._internal.runDiscoveryTailscaleAutoSetup(r.deps);
+      await settle();
+      await leavePage(r.win, r.cancelProbe);
+      await settle();
+      await run;
+      assert.deepEqual(r.sent.filter((s) => /full-boot|tailscale-serve/.test(s)), [], r.sent.join("\n"));
+    });
+  }
+
+  it("still boots the worker when the probe fails on a page that stays", async () => {
+    const r = tailscaleSetupWithHeldWorkerProbe();
+    const run = r.ui._internal.runDiscoveryTailscaleAutoSetup(r.deps);
+    await settle();
+    r.cancelProbe();
+    await run;
+    assert.ok(r.sent.some((s) => s.startsWith("POST /__proxy/full-boot")), r.sent.join("\n"));
   });
 });
