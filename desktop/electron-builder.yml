@@ -40,6 +40,10 @@ extraResources:
       - "**/*"
 
 asar: true
+# The starting page loads over file://, which cannot read inside the asar
+# with grantFileProtocolExtraPrivileges off (see main.mjs STARTING_PAGE).
+asarUnpack:
+  - starting.html
 
 protocols:
   - name: JobBored

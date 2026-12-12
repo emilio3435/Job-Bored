@@ -81,7 +81,10 @@ import { restoreBounds } from "./window-state.mjs";
 
 const DESKTOP_DIR = dirname(fileURLToPath(import.meta.url));
 const PRELOAD = join(DESKTOP_DIR, "preload.cjs");
-const STARTING_PAGE = join(DESKTOP_DIR, "starting.html");
+/* The file:// loader cannot read inside app.asar while the
+   grantFileProtocolExtraPrivileges fuse is off, so the packaged starting
+   page ships unpacked beside it (electron-builder.yml asarUnpack). */
+const STARTING_PAGE = join(DESKTOP_DIR.replace(/app\.asar$/, "app.asar.unpacked"), "starting.html");
 const smoke = isSmokeMode(process.env);
 const launchGate = createLaunchGate();
 /** The origin the window may show: the live dashboard, or the smoke run's. */
