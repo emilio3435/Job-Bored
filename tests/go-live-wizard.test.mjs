@@ -981,7 +981,7 @@ describe("go-live wizard — continuity chrome (journey strip + mascot)", () => 
     const { api, renderCalls } = loadGoLive();
     await api.openGoLiveSetupWizard();
     assert.equal(renderCalls[0].journeyStage, "devices");
-    assert.match(String(renderCalls[0].mascotSrc || ""), /pose-/);
+    assert.match(String(renderCalls[0].mascotSrc || ""), /assets\/brand\/bean-[a-z]+\.svg$/);
   });
 });
 

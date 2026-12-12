@@ -1493,7 +1493,8 @@
     var st = tune.getState();
     var note = st.historyStatus === "unavailable" ? '<p class="jbt-note">This browser can’t keep your change history, so it lasts until you reload.</p>' : "";
     if (!st.history.length) {
-      return note + '<p class="jbt-hist__empty">No changes yet. Everything you apply here, by hand or through the agent, is listed with an undo.</p>';
+      return note + '<div class="jbt-hist__empty jb-empty"><jb-bean class="jb-empty__bean" mood="sleepy" size="md" decorative></jb-bean>' +
+        '<p class="jb-empty__body">No changes yet. Everything you apply here, by hand or through the agent, is listed with an undo.</p></div>';
     }
     return note + '<ol class="jbt-hist__list">' + st.history.map(function (h) {
       var undone = tune.isUndone(h);

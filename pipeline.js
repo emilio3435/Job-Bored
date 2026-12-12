@@ -1183,9 +1183,16 @@
     var tags = job && job.tags ? String(job.tags).split(/[,;|]/).map(function (t) { return t.trim(); }).filter(Boolean).slice(0, 3) : [];
     var flag = card.flag || "";
     var hasMeta = !!(location || source || tags.length);
-    /* TR-16: one readable "place · pay" line for a resting card. The source
-       and tag chips stay in .pipe-sticker__detail for the selected card. */
-    var metaLine = [location, salary].filter(Boolean).join(" · ");
+    /* TR-16: one readable "mode · place · pay" line (two lines at most) for
+       a resting card. The source and tag chips stay in .pipe-sticker__detail
+       for the selected card. */
+    var metaLine = cardMetaLine(job, salary);
+    /* A Discovered card is for triage: it shows up to two tag chips at rest
+       with a "+N" for the rest, keeps the fact line when selected, and has no
+       recruiter Next action yet. */
+    var isNew = stageKey === "new";
+    var chips = isNew ? cardChips(job, 2) : null;
+    if (isNew) hasMeta = chips.shown.length > 0;
     var materials = materialsBadgeData(card, job);
 
     /* AX-13 / TR-23: the article is no longer a role=button wrapping eleven
@@ -1242,15 +1249,17 @@
       metaLine
         ? '<p class="pipe-sticker__meta">' + escapeHtml(metaLine) + '</p>'
         : '',
-      hasMeta
+      hasMeta && isNew
+        ? '<div class="pipe-sticker__detail">' + chipsHtml(chips) + '</div>'
+        : hasMeta
         ? '<div class="pipe-sticker__detail">' +
             (location ? '<span>' + escapeHtml(location) + '</span>' : '') +
             (source ? '<span>' + escapeHtml(source) + '</span>' : '') +
             tags.map(function (tag) { return '<span>' + escapeHtml(tag) + '</span>'; }).join("") +
           '</div>'
         : '',
-      (salary || note || appliedAgeHtml) ? '<footer class="pipe-sticker__foot">' +
-        (salary ? '<span class="pipe-sticker__salary jb-data">' + escapeHtml(salary) + '</span>' : '') +
+      ((salary && !isNew) || note || appliedAgeHtml) ? '<footer class="pipe-sticker__foot">' +
+        (salary && !isNew ? '<span class="pipe-sticker__salary jb-data">' + escapeHtml(salary) + '</span>' : '') +
         (note ? '<span class="pipe-sticker__note">' + escapeHtml(note) + '</span>' : '') +
         appliedAgeHtml +
         '</footer>' : '',
@@ -1295,7 +1304,7 @@
        board renders exactly as before when recruiter-strip.js is not in the
        page. Appended after the innerHTML assignment so the strip's own nodes
        survive it. */
-    if (root.JobBoredRecruiterStrip &&
+    if (parts.stageKey !== "new" && root.JobBoredRecruiterStrip &&
         typeof root.JobBoredRecruiterStrip.renderCompact === "function") {
       var recruiterMount = document.createElement("div");
       recruiterMount.className = "pipe-sticker__recruiter-mount";
@@ -1349,8 +1358,154 @@
     });
   }
 
+  var WORK_MODE_LABEL = { remote: "Remote", hybrid: "Hybrid", onsite: "On-site" };
+  var WORK_MODE_IN_TEXT = {
+    remote: /\b(remote|remote-first|distributed|work from home|wfh|anywhere)\b/i,
+    hybrid: /\bhybrid\b/i,
+    onsite: /\b(on[\s-]?site|in[\s-]?office|office-based)\b/i,
+  };
+
+  /** "Remote" / "Hybrid" / "On-site" from the row's Work Mode (column Z),
+   *  or "" when it is unknown or the location already says it. */
+  function workModeLabel(job) {
+    var mode = job && job.workMode ? String(job.workMode).trim().toLowerCase() : "";
+    var label = Object.prototype.hasOwnProperty.call(WORK_MODE_LABEL, mode) ? WORK_MODE_LABEL[mode] : "";
+    if (!label) return "";
+    var location = job && job.location ? String(job.location) : "";
+    return WORK_MODE_IN_TEXT[mode].test(location) ? "" : label;
+  }
+
+  /** The resting card's one fact line: work mode · place · pay. */
+  function cardMetaLine(job, salary) {
+    var location = job && job.location ? String(job.location).trim() : "";
+    return [workModeLabel(job), location, salary ? String(salary).trim() : ""]
+      .filter(Boolean).join(" · ");
+  }
+
+  /** Discovered cards show at most `max` chips (tags first, then the board
+   *  source) and fold the rest into a "+N" count, so chips never overflow. */
+  function cardChips(job, max) {
+    var seen = new Set();
+    var tags = job && job.tags ? String(job.tags).split(/[,;|]/) : [];
+    var all = tags.concat(job && job.source ? [String(job.source)] : [])
+      .map(function (t) { return String(t).trim(); })
+      .filter(function (t) {
+        var k = t.toLowerCase();
+        if (!t || seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    return { shown: all.slice(0, max), hidden: all.slice(max) };
+  }
+
+  function chipsHtml(chips) {
+    var more = chips.hidden.length;
+    return chips.shown.map(function (c) { return '<span>' + escapeHtml(c) + '</span>'; }).join("") +
+      (more
+        ? '<span class="pipe-sticker__chip-more" data-card-action="chip-more" role="button" tabindex="0" aria-expanded="false"' +
+            ' data-more-chips="' + escapeHtml(JSON.stringify(chips.hidden)) + '"' +
+            ' title="' + escapeHtml(chips.hidden.join(", ")) + '">+' + more +
+            '<span class="jb-a11y-visually-hidden"> more: ' + escapeHtml(chips.hidden.join(", ")) + '</span></span>'
+        : '');
+  }
+
+  root.JobBoredPipeline = root.JobBoredPipeline || {};
+  root.JobBoredPipeline.cardMetaLine = cardMetaLine;
+  root.JobBoredPipeline.cardChips = cardChips;
+
+  /* PAINT P: an empty column is a small .jb-empty — a sleepy bean over its
+     one-line next step. Same <p class="pipe-col__empty"> contract. */
   function emptyPlaceholderHtml(stageKey) {
-    return '<p class="pipe-col__empty">' + escapeHtml(EMPTY_COPY[stageKey] || "Drop a role here.") + '</p>';
+    return '<p class="pipe-col__empty jb-empty">' +
+      '<jb-bean class="jb-empty__bean" mood="sleepy" size="sm" decorative></jb-bean>' +
+      '<span class="jb-empty__body">' + escapeHtml(EMPTY_COPY[stageKey] || "Drop a role here.") + '</span></p>';
+  }
+
+  /* #181 follow-up 1: the "+N" chip is a real control. Tap or Enter opens a
+     small list of the chips it hid; Escape and an outside tap close it. The
+     list is appended to the card (not the chip), so the chip's own text and
+     the .pipe-sticker__detail > span contract stay as they were. */
+  function chipPopId(card) {
+    return "pipe-chip-pop-" + String(card.getAttribute("data-stable-key") || "card").replace(/[^A-Za-z0-9_-]/g, "_");
+  }
+
+  function closeChipPops(region) {
+    var open = region.querySelectorAll('.pipe-sticker__chip-more[aria-expanded="true"]');
+    var last = null;
+    for (var i = 0; i < open.length; i++) {
+      var chip = open[i];
+      chip.setAttribute("aria-expanded", "false");
+      var card = chip.closest(".pipe-sticker");
+      var pop = card && card.querySelector(".pipe-sticker__chip-pop");
+      if (pop) pop.hidden = true;
+      last = chip;
+    }
+    return last;
+  }
+
+  function openChipPop(region, chip) {
+    var card = chip.closest(".pipe-sticker");
+    if (!card) return;
+    closeChipPops(region);
+    var items = [];
+    try { items = JSON.parse(chip.getAttribute("data-more-chips") || "[]"); } catch (_) { items = []; }
+    var pop = card.querySelector(".pipe-sticker__chip-pop");
+    if (!pop) {
+      pop = document.createElement("div");
+      pop.className = "pipe-sticker__chip-pop";
+      pop.setAttribute("role", "group");
+      pop.setAttribute("aria-label", "More tags");
+      card.appendChild(pop);
+    }
+    pop.setAttribute("id", chipPopId(card));
+    pop.innerHTML = items.map(function (t) { return '<span>' + escapeHtml(String(t)) + '</span>'; }).join("");
+    if (pop.style && typeof pop.style.setProperty === "function") {
+      var top = (Number(chip.offsetTop) || 0) + (Number(chip.offsetHeight) || 0) + 6;
+      if (top > 6) pop.style.setProperty("--pipe-chip-pop-top", top + "px");
+    }
+    pop.hidden = false;
+    chip.setAttribute("aria-controls", pop.getAttribute("id"));
+    chip.setAttribute("aria-expanded", "true");
+  }
+
+  function inChipPop(el) {
+    return !!(el && el.closest && (el.closest(".pipe-sticker__chip-more") || el.closest(".pipe-sticker__chip-pop")));
+  }
+
+  function toggleChipPop(region, chip) {
+    if (chip.getAttribute("aria-expanded") === "true") closeChipPops(region);
+    else openChipPop(region, chip);
+  }
+
+  /* Stage stamp: the card that just changed stage lands with a short stamp
+     (pipeline.css data-stage-stamp). Reduced motion gets none. */
+  function prefersReducedMotion() {
+    try {
+      return !!(root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function stampCard(card) {
+    if (!card || prefersReducedMotion()) return;
+    card.removeAttribute("data-stage-stamp");
+    card.setAttribute("data-stage-stamp", "true");
+    if (card.__pipeStampTimer) clearTimeout(card.__pipeStampTimer);
+    card.__pipeStampTimer = setTimeout(function () {
+      card.removeAttribute("data-stage-stamp");
+      card.__pipeStampTimer = null;
+    }, 700);
+  }
+
+  function applyStageStamp(region) {
+    var stamp = region.__pipeStamp;
+    if (!stamp) return;
+    if (Date.now() > stamp.until) { region.__pipeStamp = null; return; }
+    var card = region.querySelector('.pipe-sticker[data-stable-key="' + cssEscape(stamp.key) + '"]');
+    if (!card || (stamp.toStage && card.getAttribute("data-stage") !== stamp.toStage)) return;
+    region.__pipeStamp = null;
+    stampCard(card);
   }
 
   /** R5: the cap's note is a Show all / Show fewer toggle for its column.
@@ -1407,6 +1562,7 @@
       '    </div>',
       '  </div>',
       '  <div class="pipe-tool__actions">',
+      '    <div class="pipe-tool__density" data-jb-host="density"></div>',
       '    <div class="pipe-tool__view" role="group" aria-label="Pipeline layout">',
       '      <button type="button" class="pipe-tool__chip pipe-tool__chip--view" data-pipeline-view="board" aria-pressed="' + (resolveView(state) === "board" ? "true" : "false") + '">Board</button>',
       '      <button type="button" class="pipe-tool__chip pipe-tool__chip--view" data-pipeline-view="list" aria-pressed="' + (resolveView(state) === "list" ? "true" : "false") + '">List</button>',
@@ -1535,7 +1691,7 @@
       roleWorkflow() ? '<header class="pipe-work-head"><div><h1>Pipeline</h1><p>Move roles into Researching to build a dossier. Draft and prepare the application from the same card.</p></div>' +
         '<img src="assets/chrome/jobbored-mascot-rocket.webp" alt=""></header>' : "",
       buildToolbar(state),
-      '<p class="pipe-status" data-pipeline-status role="status" hidden></p>',
+      '<p class="pipe-status jb-empty" data-pipeline-status role="status" hidden></p>',
       '<div class="pipe-shell">',
         buildBoardSkeleton(),
       '</div>',
@@ -1749,6 +1905,11 @@
     setSearchInputState(region, state);
     bindToolbar(region, state);
     bindRegion(region, state);
+    // PAINT P: fill the density host (jb-density.js). Off-by-failure.
+    try {
+      var density = root.JobBoredPaint && root.JobBoredPaint.density;
+      if (density && typeof density.mount === "function") density.mount(region);
+    } catch (_) { /* the board renders without the density choice */ }
   }
 
   function rerender(region, state) {
@@ -1762,6 +1923,7 @@
       renderCards(region, vm, state);
     }
     applyLoadState(region);
+    applyStageStamp(region);
   }
 
   /** B3: an empty board says whether it is still loading or failed to load;
@@ -1779,7 +1941,12 @@
     var status = region.querySelector("[data-pipeline-status]");
     if (status) {
       status.hidden = !shown;
-      status.textContent = shown ? LOAD_COPY[shown] : "";
+      /* PAINT P: loading is a sleepy bean (quiet waiting); a failed load is a
+         curious bean whose line names the fix. */
+      status.innerHTML = shown
+        ? '<jb-bean class="jb-empty__bean" mood="' + (shown === "failed" ? "curious" : "sleepy") + '" size="sm" decorative></jb-bean>' +
+          '<span class="jb-empty__body">' + escapeHtml(LOAD_COPY[shown]) + '</span>'
+        : "";
     }
   }
 
@@ -2024,6 +2191,14 @@
 
     // Card click → open role dossier (delegated, but drag handler suppresses click on drag).
     region.addEventListener("click", function (e) {
+      var moreChip = e.target.closest(".pipe-sticker__chip-more");
+      if (moreChip) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleChipPop(region, moreChip);
+        return;
+      }
+      if (e.target.closest(".pipe-sticker__chip-pop")) return;
       var draftBtn = e.target.closest('[data-card-action="start-draft"]');
       if (draftBtn) {
         e.preventDefault();
@@ -2110,6 +2285,33 @@
       if (sticker) sticker.__pipeTapPending = false;
     }, on);
 
+    // The "+N" chip: Enter / Space toggle its list; Escape, a tap outside or
+    // focus leaving close it. Escape hands focus back to the chip only when
+    // focus was still on the chip or its list.
+    region.addEventListener("keydown", function (e) {
+      if (e.key !== "Enter" && e.key !== " ") return;
+      var chip = e.target && e.target.closest ? e.target.closest(".pipe-sticker__chip-more") : null;
+      if (!chip) return;
+      e.preventDefault();
+      toggleChipPop(region, chip);
+    }, on);
+    document.addEventListener("keydown", function (e) {
+      if (e.key !== "Escape") return;
+      var chip = closeChipPops(region);
+      if (!chip || !inChipPop(document.activeElement)) return;
+      e.preventDefault();
+      if (typeof chip.focus === "function") chip.focus();
+    }, on);
+    region.addEventListener("focusout", function (e) {
+      if (!inChipPop(e.target) || inChipPop(e.relatedTarget)) return;
+      closeChipPops(region);
+    }, on);
+    document.addEventListener("pointerdown", function (e) {
+      var t = e.target;
+      if (t && t.closest && (t.closest(".pipe-sticker__chip-more") || t.closest(".pipe-sticker__chip-pop"))) return;
+      closeChipPops(region);
+    }, on);
+
     // Keyboard: Enter / Space on a sticker = open role.
     region.addEventListener("keydown", function (e) {
       if (e.key !== "Enter" && e.key !== " ") return;
@@ -2134,6 +2336,14 @@
       var pendingList = region.__pipePending || [];
       for (var i = pendingList.length - 1; i >= 0; i--) {
         if (matchesMove(pendingList[i], detail)) pendingList.splice(i, 1);
+      }
+      // Stage stamp for moves the board did not already show (menu, dossier,
+      // Today). A dragged card was stamped when it landed.
+      if (detail.toStage) {
+        var landed = region.querySelector('.pipe-sticker[data-stable-key="' + cssEscape(String(jobKey)) + '"]');
+        if (!landed || landed.getAttribute("data-stage") !== detail.toStage) {
+          region.__pipeStamp = { key: String(jobKey), toStage: detail.toStage, until: Date.now() + 3000 };
+        }
       }
       scheduleRender();
     }, on);
@@ -2433,6 +2643,7 @@
     updateColumnCount(region, drag.fromStage, -1);
     updateColumnCount(region, toStage, +1);
     pulseColumnDrop(region, toStage);
+    stampCard(card);
 
     region.__pipePending = region.__pipePending || [];
     region.__pipePending.push({ jobKey: drag.jobKey, jobRef: drag.jobRef, fromStage: drag.fromStage, toStage: toStage });

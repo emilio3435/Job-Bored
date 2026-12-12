@@ -20,7 +20,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads {
   --jbl-row-hover: var(--jb-paper-2);
-  --jbl-row-active: var(--jb-info-tint);
+  --jbl-row-active: var(--jb-paper);
   --jbl-cols: 58px minmax(0, 1fr) 116px 104px 64px 140px 76px;
   max-width: 1440px;
   margin: 0 auto;
@@ -127,9 +127,9 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   display: inline-flex;
   padding: 3px;
   gap: 2px;
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill, 999px);
-  background: var(--jb-paper-2);
+  background: var(--jb-paper);
 }
 
 .jb-leads .jbl-modes__btn {
@@ -152,11 +152,12 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   background: var(--jb-paper);
 }
 
+/* PAINT: the pressed half fills with the action pair (navy in Paper, mint
+   in Night) — dark-on-mint-soft was unreadable in Night shift. */
 .jb-leads .jbl-modes__btn[aria-pressed="true"] {
-  background: var(--jb-mint-soft);
-  color: var(--jb-on-accent);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
   font-weight: 600;
-  box-shadow: inset 0 0 0 1px var(--jb-green-ink);
 }
 
 .jb-leads .jbl-findbar {
@@ -184,9 +185,11 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 .jb-leads .jbl-search__input {
   width: 100%;
   height: 44px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background: var(--jb-paper);
+  /* PAINT: input recipe — inked well. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   padding: 0 72px 0 40px;
   font-size: 15px;
   box-sizing: border-box;
@@ -203,8 +206,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads .jbl-search__input:focus {
   outline: none;
-  box-shadow: var(--jb-shadow-focus);
-  border-color: transparent;
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbl-search__hint {
@@ -229,9 +231,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads .jbl-select {
   height: 44px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background-color: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background-color: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   padding: 0 34px 0 12px;
   font-size: 14px;
   appearance: none;
@@ -248,8 +251,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 /* ---- Role lens: the one bold element ---------------------- */
 .jb-leads .jbl-lens {
   display: flex;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  /* PAINT: the role lens is a tab group — ink edge only; the chosen tab
+     changes fill and carries the mint bar. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
   overflow: hidden;
   background: var(--jb-paper-2);
   margin-bottom: 18px;
@@ -286,8 +291,9 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   left: 0;
   right: 0;
   bottom: 0;
-  height: 3px;
+  height: 4px;
   background: var(--jb-mint);
+  border-top: 1px solid var(--jb-edge);
 }
 
 .jb-leads .jbl-lens__name {
@@ -445,7 +451,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads .jbl-seg {
   display: flex;
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
   overflow: hidden;
 }
@@ -467,8 +473,8 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbl-seg button[aria-pressed="true"] {
-  background: var(--jb-mint-soft);
-  color: var(--jb-on-accent);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
   font-weight: 600;
 }
 
@@ -505,7 +511,8 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbl-view__open[aria-pressed="true"] {
-  background: var(--jbl-row-active);
+  background: var(--jb-mint-soft);
+  color: var(--jb-ink);
   font-weight: 600;
 }
 
@@ -559,9 +566,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   width: 100%;
   height: 34px;
   box-sizing: border-box;
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   padding: 0 10px;
   font-size: 14px;
   margin-bottom: 6px;
@@ -619,11 +627,12 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper-2);
-  border-radius: 999px;
+  border-radius: var(--jb-radius-pill);
   padding: 3px 6px 3px 10px;
   font-size: 13px;
+  font-weight: 600;
   color: var(--jb-ink);
 }
 
@@ -647,6 +656,8 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads .jbl-chip--clear {
   border-style: dashed;
+  border-color: var(--jb-line);
+  font-weight: 500;
   padding: 3px 10px;
   background: transparent;
   color: var(--jb-ink-2);
@@ -693,11 +704,32 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   background: var(--jbl-row-hover);
 }
 
-.jb-leads .jbl-row:focus-visible,
+/* PAINT: rows are a hairline list; the selected lead is the one edged
+   object (card recipe), lifted off the list. */
 .jb-leads .jbl-row.is-active {
+  z-index: 1;
   background: var(--jbl-row-active);
-  box-shadow: inset 3px 0 0 var(--jb-navy);
-  border-radius: 0;
+  border-bottom-color: transparent;
+  border-radius: var(--jb-radius-sm);
+  box-shadow:
+    0 0 0 var(--jb-edge-w) var(--jb-edge),
+    var(--jb-shadow-rest),
+    inset 4px 0 0 var(--jb-mint);
+}
+
+.jb-leads .jbl-row:focus-visible {
+  z-index: 1;
+  background: var(--jbl-row-active);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-focus);
+}
+
+.jb-leads .jbl-row.is-active:focus-visible {
+  box-shadow:
+    0 0 0 var(--jb-edge-w) var(--jb-edge),
+    var(--jb-shadow-rest),
+    inset 4px 0 0 var(--jb-mint),
+    var(--jb-shadow-focus);
 }
 
 .jb-leads .jbl-row--hidden {
@@ -787,8 +819,8 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   letter-spacing: 0.06em;
   text-transform: uppercase;
   padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--jb-line-soft);
+  border-radius: var(--jb-radius-xs);
+  border: 1px solid var(--jb-line);
   color: var(--jb-ink-2);
   white-space: nowrap;
   flex: none;
@@ -898,18 +930,24 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   color: var(--jb-ink);
 }
 
+/* PAINT: empty and error states are .jb-empty (bean, title, one next step). */
 .jb-leads .jbl-empty {
-  padding: 48px 16px;
+  padding: 40px 16px 48px;
   text-align: center;
   border-bottom: 1px solid var(--jb-line-soft);
 }
 
+.jb-leads .jbl-empty.jb-empty {
+  max-width: none;
+}
+
 .jb-leads .jbl-empty__title {
-  font-family: var(--jb-font-serif);
-  font-size: 20px;
-  font-weight: 600;
+  font-family: var(--jb-font-display);
+  font-size: var(--jb-type-title);
+  font-weight: 700;
+  line-height: 1.1;
   margin: 0 0 6px;
-  color: var(--jb-ink);
+  color: var(--jb-navy);
 }
 
 .jb-leads .jbl-empty p {
@@ -926,31 +964,73 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   flex-wrap: wrap;
 }
 
+/* PAINT: .jbl-btn wears the .jb-btn coat. Shadow hierarchy: secondary
+   buttons rest on the light shadow; only --primary (the one main action)
+   wears the solid pop shadow and lifts. --quiet is the ghost. */
 .jb-leads .jbl-btn {
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   background: var(--jb-paper);
   border-radius: var(--jb-radius-sm);
   padding: 8px 14px;
   font-size: 14px;
-  font-weight: 500;
-  color: var(--jb-ink);
+  font-weight: 600;
+  color: var(--jb-navy);
   min-height: 38px;
+  box-shadow: var(--jb-shadow-rest);
+  transition:
+    transform 120ms var(--jb-ease),
+    box-shadow 120ms var(--jb-ease),
+    background-color 120ms var(--jb-ease);
 }
 
-.jb-leads .jbl-btn:hover {
-  border-color: var(--jb-ink-3);
+.jb-leads .jbl-btn:hover:not(:disabled) {
+  background: var(--jb-paper-2);
+}
+
+.jb-leads .jbl-btn:active:not(:disabled) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+.jb-leads .jbl-btn:focus-visible {
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
+}
+
+.jb-leads .jbl-btn:disabled {
+  opacity: 0.5;
+  box-shadow: none;
+  cursor: not-allowed;
 }
 
 .jb-leads .jbl-btn--primary {
   background: var(--jb-action);
-  border-color: var(--jb-action);
   color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.jb-leads .jbl-btn--primary:hover:not(:disabled) {
+  background: var(--jb-action);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.jb-leads .jbl-btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbl-btn--quiet {
   border-color: transparent;
   background: transparent;
   color: var(--jb-ink-2);
+  box-shadow: none;
+}
+
+.jb-leads .jbl-btn--quiet:hover:not(:disabled),
+.jb-leads .jbl-btn--quiet:active:not(:disabled) {
+  transform: none;
+  box-shadow: none;
+  background: var(--jb-paper-2);
+  color: var(--jb-ink);
 }
 
 .jb-leads .jbl-skel {
@@ -971,9 +1051,9 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   z-index: var(--jb-z-dropdown);
   min-width: 240px;
   background: var(--jb-paper);
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-md);
-  box-shadow: var(--jb-shadow-lg);
+  box-shadow: var(--jb-shadow-float);
   padding: 6px;
 }
 
@@ -1030,13 +1110,13 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbl-dialog {
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-lg);
   background: var(--jb-paper);
   color: var(--jb-ink);
   padding: 20px;
   width: min(460px, calc(100vw - 32px));
-  box-shadow: var(--jb-shadow-lg);
+  box-shadow: var(--jb-shadow-float);
 }
 
 .jb-leads .jbl-dialog::backdrop {
@@ -1062,9 +1142,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   box-sizing: border-box;
   height: 40px;
   margin: 6px 0 10px;
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   padding: 0 10px;
 }
 
@@ -1171,11 +1252,13 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
     align-items: center;
     gap: 6px;
     height: 44px;
-    border: 1px solid var(--jb-line);
-    border-radius: var(--jb-radius-md);
-    background: var(--jb-paper-2);
+    border: var(--jb-edge-w) solid var(--jb-edge);
+    border-radius: var(--jb-radius-sm);
+    background: var(--jb-paper);
+    box-shadow: var(--jb-shadow-rest);
     font-size: 14px;
-    color: var(--jb-ink);
+    font-weight: 600;
+    color: var(--jb-navy);
   }
 
   .jb-leads .jbl-sort {
@@ -1226,11 +1309,13 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
     max-height: 82vh;
     z-index: calc(var(--jb-z-drawer) + 1);
     background: var(--jb-paper);
-    border-radius: 18px 18px 0 0;
+    border: var(--jb-edge-w) solid var(--jb-edge);
+    border-bottom: 0;
+    border-radius: var(--jb-radius-lg) var(--jb-radius-lg) 0 0;
     padding: 0 16px 24px;
     transform: translateY(105%);
     transition: transform var(--jb-duration-slow) var(--jb-ease);
-    box-shadow: var(--jb-shadow-lg);
+    box-shadow: var(--jb-shadow-float);
   }
 
   .jb-leads .jbl-rail.is-open {
@@ -1353,6 +1438,11 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .jb-leads .jbl-btn--primary:hover:not(:disabled),
+  .jb-leads .jbl-btn:active:not(:disabled) {
+    transform: none;
+  }
+
   .jb-leads *,
   .jb-leads *::before,
   .jb-leads *::after {
@@ -1426,9 +1516,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 .jb-leads .jbt-now-next {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
   overflow: hidden;
+  box-shadow: var(--jb-shadow-rest);
   margin-bottom: 22px;
 }
 
@@ -1541,10 +1632,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 
 .jb-leads .jbt-group {
   margin-bottom: 14px;
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-card);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .jb-leads .jbt-group__head {
@@ -1634,14 +1725,14 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   gap: 6px;
   min-height: 44px;
   padding: 6px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
 }
 
 .jb-leads .jbt-chipset:focus-within {
-  border-color: transparent;
-  box-shadow: var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbt-chip {
@@ -1649,10 +1740,11 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   align-items: center;
   gap: 4px;
   padding: 3px 4px 3px 10px;
-  border: 1px solid var(--jb-line-soft);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
-  background: var(--jb-paper-2);
+  background: var(--jb-paper);
   font-size: 13px;
+  font-weight: 600;
   color: var(--jb-ink);
 }
 
@@ -1723,7 +1815,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   gap: 6px;
   min-height: 36px;
   padding: 6px 12px;
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
   background: var(--jb-paper);
   font-size: 14px;
@@ -1738,10 +1830,19 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   accent-color: var(--jb-green-ink);
 }
 
+/* PAINT: dark-on-mint-soft was unreadable in Night; the chosen radio
+   takes the action pair like .jb-chip[aria-pressed]. */
 .jb-leads .jbt-radio:has(input:checked) {
-  border-color: var(--jb-green-ink);
-  background: var(--jb-mint-soft);
-  color: var(--jb-on-accent);
+  background: var(--jb-action);
+  color: var(--jb-on-action);
+}
+
+.jb-leads .jbt-radio:has(input:checked) input {
+  accent-color: var(--jb-mint);
+}
+
+.jb-leads .jbt-radio:has(input:checked) .jbt-radio__hint {
+  color: inherit;
 }
 
 .jb-leads .jbt-radio:has(input:focus-visible) {
@@ -1764,9 +1865,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   width: 160px;
   height: 40px;
   padding: 0 10px;
-  border: 1px solid var(--jb-line);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   font-family: var(--jb-font-mono);
   font-size: 14px;
   color: var(--jb-ink);
@@ -1775,8 +1877,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 .jb-leads .jbt-num:focus,
 .jb-leads .jbt-composer__input:focus {
   outline: none;
-  border-color: transparent;
-  box-shadow: var(--jb-shadow-focus);
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
 }
 
 .jb-leads .jbt-check {
@@ -1802,9 +1903,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   height: calc(100vh - 100px);
   min-height: 520px;
   overflow: hidden;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
   background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 .jb-leads .jbt-side__tabs {
@@ -1947,11 +2049,12 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   align-self: center;
 }
 
+/* Suggestions sit inside the edged side panel: hairline, not edge. */
 .jb-leads .jbt-suggest__btn {
   min-height: 36px;
   padding: 8px 12px;
-  border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-md);
+  border: 1px solid var(--jb-line);
+  border-radius: var(--jb-radius-sm);
   background: var(--jb-paper-2);
   font-size: 14px;
   text-align: left;
@@ -1959,7 +2062,8 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
 }
 
 .jb-leads .jbt-suggest__btn:hover {
-  border-color: var(--jb-line);
+  border-color: var(--jb-edge);
+  background: var(--jb-paper);
 }
 
 .jb-leads .jbt-suggest.is-compact .jbt-suggest__btn {
@@ -1991,9 +2095,11 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   flex: 1;
   height: 44px;
   padding: 11px 12px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-md);
-  background: var(--jb-paper);
+  /* PAINT: input recipe — inked well. */
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   font-family: var(--jb-font-body);
   font-size: 14px;
   line-height: 1.4;
@@ -2272,6 +2378,15 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   color: var(--jb-ink-3);
 }
 
+.jb-leads .jbt-hist__empty.jb-empty {
+  padding: 32px 8px;
+}
+
+.jb-leads .jbt-hist__empty .jb-empty__body {
+  font-size: 14px;
+  color: var(--jb-ink-2);
+}
+
 /* ---- Review bar (slides up while a draft is open) ---- */
 .jb-leads .jbt-review {
   position: fixed;
@@ -2283,10 +2398,10 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   gap: 16px;
   width: min(760px, calc(100vw - 32px));
   padding: 12px 14px;
-  border: 1px solid var(--jb-line);
-  border-radius: var(--jb-radius-lg);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
   background: var(--jb-paper);
-  box-shadow: var(--jb-shadow-lg);
+  box-shadow: var(--jb-shadow-float);
   transform: translate(-50%, 0);
   animation: jbt-rise var(--jb-duration-slow) var(--jb-ease);
 }
@@ -2375,7 +2490,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
     display: flex;
     margin-bottom: 14px;
     overflow: hidden;
-    border: 1px solid var(--jb-line);
+    border: var(--jb-edge-w) solid var(--jb-edge);
     border-radius: var(--jb-radius-md);
     background: var(--jb-paper);
   }
@@ -2396,8 +2511,9 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
   }
 
   .jb-leads .jbt-mtabs__btn[aria-selected="true"] {
-    background: var(--jb-paper-3);
-    color: var(--jb-ink);
+    background: var(--jb-action);
+    color: var(--jb-on-action);
+    font-weight: 600;
   }
 
   .jb-leads .jbt-grid {
@@ -2417,6 +2533,7 @@ html body.jb-v2[data-jb-view="leads"]:has(#dashboard:not([style*="display: none"
     border: 0;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
   }
 
   .jb-leads .jbt-side__tabs {

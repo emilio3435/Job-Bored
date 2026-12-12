@@ -12,46 +12,59 @@
    - `npm run lint:tokens` (tools/lint-tokens.mjs) fails CI on a
      new colour literal outside this file, a var() that names an
      undefined token with no fallback, or an unbalanced brace.
-   Contrast figures are WCAG ratios on --jb-paper (#FFFEF9).
+   PAINT F0 (docs/programs/paint-20261211/SPEC §2): "Fresh ink".
+   Two themes: Paper (default, :root) and Night shift
+   (:root[data-theme="night"], set by jb-theme.js and the pre-paint
+   snippet). Night works by flipping primitives, so anything on
+   tokens follows; a colour literal is the only thing that breaks it.
+   Contrast figures are WCAG ratios on --jb-paper; the ones that
+   matter are proved in tests/paint-F0.test.mjs for both themes.
    ============================================================ */
 
 :root {
+  color-scheme: light;
+
   /* ========================================================
      TIER 1 — PRIMITIVES
      ======================================================== */
 
   /* Surfaces — warm-paper newsprint foundation. */
-  --jb-paper:          #FFFEF9;
-  --jb-paper-2:        #FBF7EE;
-  --jb-paper-3:        #F3EEE2;
+  --jb-paper:          #FFFDF6;
+  --jb-paper-2:        #F8F3E6;   /* the desk behind cards */
+  --jb-paper-3:        #EFE8D6;
   --jb-surface:        var(--jb-paper);
   --jb-surface-raised: var(--jb-paper-2);
+  /* Generated-document previews (résumé, cover letter) are printed pages:
+     a fixed light sheet in both themes, never the theme's paper or the
+     system Canvas (which turns dark under color-scheme: dark). */
+  --jb-doc-sheet:      #FFFFFF;
 
   /* Lines */
-  --jb-line:        #C9C2B0;
-  --jb-line-soft:   #E5DFCC;
-  --jb-line-strong: rgba(14, 58, 78, 0.12);
+  --jb-line:        #D6CDB8;
+  --jb-line-soft:   #E8E1CF;
+  --jb-line-strong: #BFB398;   /* a hairline one step darker than --jb-line (PAINT U) */
 
   /* Ink */
-  --jb-ink:         #1B2B33;   /* 14.4:1 */
-  --jb-ink-2:       #3A5566;   /*  7.8:1 */
-  --jb-ink-3:       #587080;   /*  5.1:1 (was #6B8493, 3.9:1 — AX-07) */
-  --jb-ink-inverse: #FFFEF9;
+  --jb-ink:         #10242E;   /* 15.7:1 */
+  --jb-ink-2:       #3A5566;   /*  7.7:1 */
+  --jb-ink-3:       #546C7C;   /*  5.4:1; 4.5:1 on paper-3 (PAINT F0: was #587080, 4.25:1 there) */
+  --jb-ink-inverse: #FFFDF6;   /* text on an ink/navy fill; flips with it */
 
   /* Brand */
-  --jb-navy:        #0E3A4E;   /* 12.0:1 — the one primary */
+  --jb-navy:        #003851;   /* 12.3:1 — the one primary; FOREGROUND role (flips in Night) */
   --jb-navy-soft:   #355467;
-  --jb-mint:        #5FCB8E;
-  --jb-mint-hover:  #52C184;   /* navy text on it 5.4:1 */
+  --jb-mint:        #59CB89;
+  --jb-mint-hover:  #4CC07E;
   --jb-mint-deep:   #2F8A5A;
-  --jb-mint-soft:   #DCF1E2;
-  --jb-mint-tint:   rgba(95, 203, 142, 0.12);
-  --jb-green-ink:   #1F6F4A;   /*  6.1:1 */
+  --jb-mint-soft:   #DDF4E6;
+  --jb-mint-tint:   rgba(89, 203, 137, 0.12);
+  --jb-green-ink:   #1B6E48;   /*  6.1:1; 5.4:1 on mint-soft */
   --jb-amber:       #EF8F26;
-  --jb-amber-soft:  #FAE2C2;
-  --jb-violet:      #7C3AED;
-  --jb-violet-ink:  #6D28D9;   /* 5.5:1 on --jb-violet-soft */
-  --jb-violet-soft: #E8DEF7;
+  --jb-amber-soft:  #FCE7C8;
+  --jb-amber-ink:   #8F4F05;   /*  5.3:1 on amber-soft */
+  --jb-violet:      #6D3BE0;
+  --jb-violet-ink:  #6D28D9;   /* 5.7:1 on --jb-violet-soft */
+  --jb-violet-soft: #EAE2FB;
   --jb-rose:        #C0392B;
   --jb-yellow-tape: #FCEFA8;
   --jb-yellow:      var(--jb-yellow-tape);
@@ -59,23 +72,31 @@
   --jb-cyan:        #5BB5C9;   /* funnel "Phone screen" tick */
   --jb-green:       #1FA463;   /* funnel "Offer" tick */
 
-  /* Dossier (Direction F) primitives — promoted from style.css
-     (DS-02). Values unchanged; role.css / role-case.css read them
-     through their legacy aliases (--navy, --parchment, --crimson …). */
-  --jb-dossier-navy:      #1B2A4E;
-  --jb-dossier-navy-soft: #2A3A60;
-  --jb-dossier-ink:       #1A1A1A;
-  --jb-dossier-ink-soft:  #4A4A4A;
-  --jb-dossier-mute:      #7A7468;
-  --jb-parchment:         #FBF7EC;
-  --jb-parchment-deep:    #F5EFDC;
-  --jb-workshop-bg:       #EDEDE4;
-  --jb-workshop-card:     #F8F7F1;
-  --jb-dossier-line:      #C9C2A8;
-  --jb-dossier-mint:      #B5D4C2;
-  --jb-dossier-mint-deep: #6E9F87;
-  --jb-dossier-amber:     #E7B549;
-  --jb-crimson:           #B23A48;
+  /* Fresh ink (SPEC §2.3): the pen every object is drawn with. */
+  --jb-edge:        #003851;           /* 12.3:1 on paper */
+  --jb-shade:       0, 56, 81;         /* rgb triplet for the solid shadow */
+  --jb-gloss:       rgba(255, 255, 255, 0.9);
+  --jb-bean-line:   #003851;           /* the bean's outline and face */
+  --jb-bean-eye:    #FFFDF6;           /* eye whites stay cream in both themes */
+
+  /* Dossier (Direction F) — PAINT F0: aliases of the main palette
+     (one navy, one paper), so the dossier follows Night shift.
+     role.css / role-case.css read them through their legacy aliases
+     (--navy, --parchment, --crimson …). */
+  --jb-dossier-navy:      var(--jb-navy);
+  --jb-dossier-navy-soft: var(--jb-navy-soft);
+  --jb-dossier-ink:       var(--jb-ink);
+  --jb-dossier-ink-soft:  var(--jb-ink-2);
+  --jb-dossier-mute:      var(--jb-ink-3);
+  --jb-parchment:         var(--jb-paper);
+  --jb-parchment-deep:    var(--jb-paper-2);
+  --jb-workshop-bg:       var(--jb-paper-2);
+  --jb-workshop-card:     var(--jb-paper);
+  --jb-dossier-line:      var(--jb-line);
+  --jb-dossier-mint:      var(--jb-mint-soft);
+  --jb-dossier-mint-deep: var(--jb-mint-deep);
+  --jb-dossier-amber:     var(--jb-amber);
+  --jb-crimson:           var(--jb-rose);
 
   /* Materials families (materials slice 7) — Volt is the one accent every
      family shares; each family defines its own ink. css/materials.css reads
@@ -95,12 +116,16 @@
      ======================================================== */
 
   /* Roles (SPEC §2 colour roles) */
-  --jb-action:      var(--jb-navy);       /* the only primary */
+  /* Navy has two jobs (SPEC §2.2): --jb-navy is the FOREGROUND role
+     (headlines, text, icons) and flips to cream in Night. FILLS use
+     --jb-action (navy in Paper, mint in Night) with --jb-on-action. */
+  --jb-action:      #003851;              /* the only primary fill */
+  --jb-on-action:   var(--jb-ink-inverse);/* 12.3:1 on action */
+  --jb-navy-fill:   var(--jb-action);     /* legacy "navy as a fill" uses */
   --jb-accent:      var(--jb-mint);
-  --jb-on-accent:   var(--jb-navy);       /* text on a mint fill: 6.0:1 (white was 2.0:1 — DS-06/AX-06) */
+  --jb-on-accent:   #06283A;              /* dark in BOTH themes: 7.5:1 on mint (white was 2.0:1) */
   --jb-on-mint:     var(--jb-on-accent);
   --jb-accent-ink:  var(--jb-green-ink);  /* mint-family text on paper: 6.1:1 */
-  --jb-on-action:   var(--jb-ink-inverse);
 
   /* Status — text passes 4.5:1 on paper and on its tint. */
   --jb-ok:        #15803D;
@@ -113,10 +138,10 @@
   --jb-err-bg:    rgba(180, 50, 31, 0.12);
   --jb-err-tint:  #FBEBE8;
   --jb-info:      var(--jb-navy);
-  --jb-info-bg:   rgba(14, 58, 78, 0.08);
+  --jb-info-bg:   rgba(0, 56, 81, 0.08);
   --jb-info-tint: #EDF2F4;
 
-  /* Stage rails — unchanged by UX01. */
+  /* Stage rails — dots and thin rails only, never whole-card tints. */
   --jb-stage-new:           #6B8493;
   --jb-stage-researching:   var(--jb-violet);
   --jb-stage-applied:       var(--jb-amber);
@@ -127,7 +152,7 @@
   --jb-stage-passed:        #64748B;
   --jb-stage-expired:       #57534E;
 
-  /* Fit — unchanged by UX01. */
+  /* Fit */
   --jb-fit-high: var(--jb-mint-deep);
   --jb-fit-mid:  #A16207;
   --jb-fit-low:  #6B8493;
@@ -193,37 +218,51 @@
   --jb-space-16: 4rem;      /* 64 */
 
   /* ========================================================
-     RADIUS — 6 · 10 · 14 · pill
+     RADIUS — 4 · 8 · 12 · 18 · pill (PAINT F0, Fresh ink)
      ======================================================== */
   --jb-radius-xs:   4px;
-  --jb-radius-sm:   6px;
-  --jb-radius-md:   10px;
-  --jb-radius-lg:   14px;
+  --jb-radius-sm:   8px;
+  --jb-radius-md:   12px;
+  --jb-radius-lg:   18px;
   --jb-radius-xl:   var(--jb-radius-lg);
   --jb-radius-pill: 999px;
 
   /* ========================================================
-     SHADOW
-     pencil / sticker / card — the paper look.
-     sm / md / lg / hover  — soft elevation (legacy surfaces).
-     soft / strong         — dossier elevation.
-     focus                 — 2px navy ring on a 2px paper gap, 12:1
-                             (was 35% mint, 1.28:1 — AX-11).
+     EDGES AND SHADOW — Fresh ink (SPEC §2.3)
+     An object on the page: ink edge + rest (cards) or pop (buttons,
+     the main action). Pressable: hover lift, active pressed.
+     Something floating (menu, drawer, modal, toast): ink edge + float.
+     Edge budget: one edged level deep; nested groups and list rows
+     use a --jb-line hairline and a --jb-paper-2 fill.
+     focus — 2px ring on a 2px paper gap; flips with --jb-navy.
      ======================================================== */
-  --jb-shadow-pencil:  0 1px 0 var(--jb-line), 0 6px 0 -3px rgba(14, 58, 78, 0.08);
-  --jb-shadow-sticker: 3px 4px 0 rgba(14, 58, 78, 0.12);
-  --jb-shadow-card:    2px 3px 0 rgba(14, 58, 78, 0.08), 0 0 0 1px rgba(14, 58, 78, 0.10);
-  --jb-shadow-sm:      0 1px 2px rgba(0, 0, 0, 0.04);
-  --jb-shadow-md:      0 1px 3px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
-  --jb-shadow-lg:      0 4px 12px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.04);
-  --jb-shadow-hover:   0 4px 16px rgba(0, 0, 0, 0.1), 0 2px 4px rgba(0, 0, 0, 0.04);
-  --jb-shadow-soft:    0 1px 2px rgba(27, 42, 78, 0.06), 0 8px 24px rgba(27, 42, 78, 0.08);
-  --jb-shadow-strong:  0 2px 4px rgba(27, 42, 78, 0.10), 0 18px 40px rgba(27, 42, 78, 0.14);
+  --jb-edge-w:         1.5px;
+  --jb-press-shift:    2px;
+  --jb-shadow-rest:    3px 3px 0 rgba(var(--jb-shade), 0.18), inset 0 1px 0 var(--jb-gloss);
+  --jb-shadow-pop:     3px 3px 0 rgba(var(--jb-shade), 0.95), inset 0 1px 0 var(--jb-gloss);
+  --jb-shadow-lift:    5px 5px 0 rgba(var(--jb-shade), 0.95), inset 0 1px 0 var(--jb-gloss);
+  --jb-shadow-pressed: 0 0 0 rgba(var(--jb-shade), 0), inset 0 1px 0 var(--jb-gloss);
+  /* Edge-only: chips, toggles, tabs, segmented controls, icon buttons and
+     badges carry the ink edge and no offset shadow. A real (transparent)
+     shadow rather than `none`, so it composes with --jb-shadow-focus. */
+  --jb-shadow-none:    0 0 0 0 transparent;
+  --jb-shadow-float:   0 14px 36px rgba(var(--jb-shade), 0.24);
+  --jb-shadow-inset:   inset 2px 2px 0 rgba(var(--jb-shade), 0.08);
+  /* Legacy names, re-pointed so surfaces on them inherit the coat. */
+  --jb-shadow-pencil:  var(--jb-shadow-rest);
+  --jb-shadow-sticker: var(--jb-shadow-rest);
+  --jb-shadow-card:    var(--jb-shadow-rest);
+  --jb-shadow-sm:      var(--jb-shadow-rest);
+  --jb-shadow-md:      var(--jb-shadow-rest);
+  --jb-shadow-lg:      var(--jb-shadow-float);
+  --jb-shadow-hover:   var(--jb-shadow-float);
+  --jb-shadow-soft:    var(--jb-shadow-float);
+  --jb-shadow-strong:  var(--jb-shadow-float);
   /* Overlay chassis (css/overlay.css, UX01 C4): the modal and drawer scrims
      and the drawer edge shadow, at the values they already rendered with. */
   --jb-scrim-modal:    rgba(15, 23, 42, 0.45);
   --jb-scrim-drawer:   rgba(15, 23, 42, 0.32);
-  --jb-shadow-drawer:  -4px 0 32px rgba(15, 23, 42, 0.14);
+  --jb-shadow-drawer:  var(--jb-shadow-float);
   --jb-focus-color:    var(--jb-navy);
   --jb-focus-gap:      var(--jb-paper);
   --jb-shadow-focus:   0 0 0 2px var(--jb-focus-gap), 0 0 0 4px var(--jb-focus-color);
@@ -266,4 +305,99 @@
   --jb-bp-md: 760px;    /* tablet */
   --jb-bp-lg: 1100px;   /* laptop */
   --jb-bp-xl: 1280px;   /* desktop */
+}
+
+/* ============================================================
+   NIGHT SHIFT — :root[data-theme="night"]
+   Paper and navy swap; mint does the primary buttons. Only values
+   change here, never names. Set by jb-theme.js and the pre-paint
+   snippet in index.html / privacy.html / terms.html.
+   ============================================================ */
+:root[data-theme="night"] {
+  color-scheme: dark;
+
+  /* Surfaces: cards lighter than the desk behind them. */
+  --jb-paper:          #0E2A38;
+  --jb-paper-2:        #0A212D;
+  --jb-paper-3:        #163A4B;
+  --jb-line:           #2C5568;
+  --jb-line-soft:      #1F4354;
+  --jb-line-strong:    #3E6A7E;
+
+  /* Ink */
+  --jb-ink:            #F6F1E2;   /* 13.2:1 */
+  --jb-ink-2:          #BCCDD4;   /*  9.1:1 */
+  --jb-ink-3:          #93AAB4;   /*  6.2:1; 5.0:1 on paper-3 */
+  --jb-ink-inverse:    #06283A;   /* text on a cream (flipped navy) fill */
+
+  /* Brand */
+  --jb-navy:           #F6F1E2;   /* flips, so tokenised "navy text" stays readable */
+  --jb-navy-soft:      #BCCDD4;
+  --jb-mint:           #59CB89;
+  --jb-mint-hover:     #6AD497;
+  --jb-mint-deep:      #59CB89;   /* 7.3:1 — links and "offer" read as mint */
+  --jb-mint-soft:      #14493F;
+  --jb-mint-tint:      rgba(89, 203, 137, 0.16);
+  --jb-green-ink:      #86E3AD;   /* 9.7:1; 6.6:1 on mint-soft */
+  --jb-amber:          #F5A545;
+  --jb-amber-soft:     #4A3A1E;
+  --jb-amber-ink:      #F8C98A;   /* 7.2:1 on amber-soft */
+  --jb-violet:         #A98BFF;
+  --jb-violet-ink:     #C9B8FF;   /* 7.4:1 on violet-soft */
+  --jb-violet-soft:    #2C2A5C;
+  --jb-rose:           #F07A6B;
+  --jb-yellow-tape:    #5C5020;
+  --jb-yellow-soft:    #2A2A1C;
+  --jb-cyan:           #4FC3DC;
+  --jb-green:          #59CB89;
+
+  /* Fresh ink. The edge is lighter than the card so it still reads as
+     an outline (3.5:1, WCAG 1.4.11); the solid shadow stays dark. */
+  --jb-edge:           #5A7F93;
+  --jb-shade:          2, 12, 18;
+  --jb-gloss:          rgba(255, 255, 255, 0.12);
+  --jb-bean-line:      #04202D;
+
+  /* Roles */
+  --jb-action:         var(--jb-mint);
+  --jb-on-action:      #06283A;   /* 7.5:1 on mint */
+
+  /* Status — text passes 4.5:1 on paper and on its tint. */
+  --jb-ok:             #86E3AD;
+  --jb-ok-bg:          rgba(134, 227, 173, 0.14);
+  --jb-ok-tint:        #133A30;
+  --jb-warn:           #F8C98A;
+  --jb-warn-bg:        rgba(248, 201, 138, 0.14);
+  --jb-warn-tint:      #3A2E17;
+  --jb-err:            #FFA494;
+  --jb-err-bg:         rgba(255, 164, 148, 0.14);
+  --jb-err-tint:       #3F2226;
+  --jb-info-bg:        rgba(246, 241, 226, 0.08);
+  --jb-info-tint:      #163A4B;
+
+  /* Stage rails */
+  --jb-stage-new:      #93AAB4;
+  --jb-stage-phone:    #4FC3DC;
+  --jb-stage-passed:   #9AA8B8;
+  --jb-stage-expired:  #A8A29E;
+
+  /* Fit */
+  --jb-fit-mid:        #E5A93C;
+  --jb-fit-low:        #93AAB4;
+
+  /* Overlays sit over a dark page: deeper scrims. */
+  --jb-scrim-modal:    rgba(2, 12, 18, 0.62);
+  --jb-scrim-drawer:   rgba(2, 12, 18, 0.5);
+}
+
+/* Theme change: a 200ms colour cross-fade, only while jb-theme.js is
+   switching (html.jb-theme-fading), never under reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  html.jb-theme-fading,
+  html.jb-theme-fading *,
+  html.jb-theme-fading *::before,
+  html.jb-theme-fading *::after {
+    transition: background-color var(--jb-duration-base) ease, color var(--jb-duration-base) ease,
+      border-color var(--jb-duration-base) ease, fill var(--jb-duration-base) ease;
+  }
 }

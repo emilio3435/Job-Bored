@@ -77,6 +77,11 @@
     return el;
   }
 
+  /* PAINT M: the bean in empty, waiting and error states (JB-UI.md .jb-empty). */
+  function bean(mood, size) {
+    return h("jb-bean", { class: "jb-empty__bean", mood: mood, size: size || "md", decorative: true });
+  }
+
   function clear(el) {
     while (el && el.firstChild) el.removeChild(el.firstChild);
   }
@@ -469,7 +474,13 @@
     clear(el);
     var list = ctl.state.versions || [];
     if (!list.length) {
-      el.appendChild(h("li", { class: "scribe__ver-empty", text: ctl.state.loading ? "Loading versions…" : "No saved versions yet." }));
+      el.appendChild(ctl.state.loading
+        ? h("li", { class: "scribe__ver-empty jb-empty" }, [bean("sleepy"), h("span", { class: "jb-empty__title", text: "Loading versions…" })])
+        : h("li", { class: "scribe__ver-empty jb-empty" }, [
+          bean("sleepy"),
+          h("span", { class: "jb-empty__title", text: "No saved versions yet." }),
+          h("span", { class: "jb-empty__body", text: "Accept a suggested change and it’s saved here as a version." }),
+        ]));
       if (ui) ui.sync();
       return;
     }
@@ -648,7 +659,13 @@
   }
 
   function showDocNote(ctl, text, tone) {
-    ctl.refs.docNote.textContent = text;
+    var note = ctl.refs.docNote;
+    clear(note);
+    note.className = "scribe__docnote jb-empty";
+    note.appendChild(bean("curious"));
+    if (tone === "error") note.appendChild(h("span", { class: "jb-empty__title", text: "This didn’t load" }));
+    note.appendChild(h("span", { class: "jb-empty__body", text: text }));
+    if (tone === "error") note.appendChild(h("span", { class: "jb-empty__body", text: "Close Scribe and open it again to retry." }));
     ctl.refs.docNote.setAttribute("data-tone", tone || "info");
     ctl.refs.docNote.removeAttribute("hidden");
     ctl.refs.pageBox.setAttribute("hidden", "");
@@ -2622,7 +2639,11 @@
     doc().body.appendChild(r.host);
     fitViewport(this);
     if (doc().documentElement && doc().documentElement.classList) doc().documentElement.classList.add("jb-scribe-open");
-    logMessage(this, "note", ["Ask for a change. You review every suggested change before it’s saved."]);
+    logMessage(this, "note", [
+      bean("curious"),
+      h("span", { class: "jb-empty__title", text: "Ask for a change." }),
+      h("span", { class: "jb-empty__body", text: "You review every suggested change before it’s saved." }),
+    ]).classList.add("jb-empty");
     renderAll(this);
     var raf = typeof root.requestAnimationFrame === "function" ? root.requestAnimationFrame : function (fn) { fn(); };
     raf(function () { if (!self.closed) r.host.classList.add("is-open"); });

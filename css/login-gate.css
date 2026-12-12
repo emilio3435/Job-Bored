@@ -7,7 +7,8 @@
   display: flex;
   align-items: stretch;
   justify-content: center;
-  background: var(--bg);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
 }
 
 /* Pre-paint guard (set by the inline boot script in index.html when a
@@ -45,42 +46,23 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
 }
 
 .login-gate__mesh {
+  /* PAINT O: a calm desk, not a light show. Two soft washes on the
+     paper-2 desk, both from tokens, so Night shift reads as one calm
+     dark page. The old 22s hue-rotate drift is gone (no ambient motion). */
   position: absolute;
   inset: 0;
   background:
     radial-gradient(
-      120% 90% at 15% 20%,
-      rgba(89, 203, 137, 0.45) 0%,
+      90% 70% at 18% 22%,
+      color-mix(in srgb, var(--jb-mint) 22%, transparent) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      70% 60% at 85% 82%,
+      color-mix(in srgb, var(--jb-amber) 12%, transparent) 0%,
       transparent 55%
     ),
-    radial-gradient(
-      90% 80% at 85% 75%,
-      rgba(0, 100, 130, 0.35) 0%,
-      transparent 50%
-    ),
-    radial-gradient(
-      70% 60% at 50% 45%,
-      rgba(239, 143, 38, 0.2) 0%,
-      transparent 45%
-    ),
-    linear-gradient(165deg, #0a2740 0%, #0d3d52 42%, #12324a 100%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .login-gate__mesh {
-    animation: loginGateMesh 22s ease-in-out infinite alternate;
-  }
-}
-
-@keyframes loginGateMesh {
-  0% {
-    filter: hue-rotate(-6deg) saturate(1.05);
-    transform: scale(1);
-  }
-  100% {
-    filter: hue-rotate(8deg) saturate(1.12);
-    transform: scale(1.03);
-  }
+    var(--jb-paper-2);
 }
 
 .login-gate__hero-inner {
@@ -93,48 +75,62 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   padding: var(--space-10) var(--space-10) var(--space-12);
 }
 
+/* The live wordmark (SPEC §2.4): "Job" in Geist 800, "Bored" in Caveat 700. */
 .login-gate__eyebrow {
   margin: 0 0 var(--space-8);
-  font-size: var(--text-xs);
-  font-weight: 600;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
-  color: rgba(254, 255, 254, 0.55);
+  font-family: var(--jb-font-body);
+  font-size: clamp(2.25rem, 1.6rem + 2vw, 3.25rem);
+  line-height: 1;
+  color: var(--jb-navy);
+}
+
+.login-gate__wordmark-job {
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.login-gate__wordmark-bored {
+  font-family: var(--jb-font-display);
+  font-weight: 700;
+  font-size: 1.12em;
+  margin-left: 0.04em;
+  color: var(--jb-green-ink);
 }
 
 .login-gate__showcase {
   max-width: 26rem;
   padding: var(--space-6);
-  border-radius: var(--radius-xl);
-  border: 1px solid rgba(254, 255, 254, 0.2);
-  background: rgba(254, 255, 254, 0.08);
-  box-shadow: 0 35px 95px -55px rgba(10, 20, 35, 0.85);
-  backdrop-filter: blur(18px);
+  /* A hairline note: paper on the desk, one line, no shadow. */
+  border-radius: var(--jb-radius-md);
+  border: 1px solid var(--jb-line);
+  border-left: 3px solid var(--jb-mint);
+  background: var(--jb-paper);
 }
 
 .login-gate__tip-label {
   margin: 0 0 var(--space-2);
-  font-size: var(--text-xs);
-  font-weight: 700;
-  letter-spacing: 0.08em;
+  font-family: var(--jb-font-mono);
+  font-size: var(--jb-type-label);
+  font-weight: 600;
+  letter-spacing: var(--jb-label-tracking);
   text-transform: uppercase;
-  color: rgba(254, 255, 254, 0.65);
+  color: var(--jb-ink-3);
 }
 
 .login-gate__tip-headline {
   margin: 0 0 var(--space-3);
   font-size: var(--text-2xl);
   font-weight: 700;
-  letter-spacing: -0.03em;
-  line-height: 1.2;
-  color: var(--text-inverse);
+  line-height: 1.1;
+  font-family: var(--jb-font-display);
+  color: var(--jb-navy);
 }
 
 .login-gate__tip-body {
   margin: 0;
   font-size: var(--text-base);
   line-height: 1.55;
-  color: rgba(254, 255, 254, 0.82);
+  color: var(--jb-ink-2);
 }
 
 .login-gate__panel {
@@ -144,22 +140,20 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   align-items: center;
   justify-content: center;
   padding: var(--space-8) var(--space-6);
-  background: linear-gradient(
-    180deg,
-    rgba(89, 203, 137, 0.06) 0%,
-    var(--surface) 28%
-  );
-  border-left: 1px solid var(--border);
+  background: var(--jb-paper);
+  border-left: var(--jb-edge-w) solid var(--jb-line);
 }
 
 @media (max-width: 767px) {
   .login-gate__panel {
     border-left: none;
-    background: linear-gradient(
-      165deg,
-      rgba(89, 203, 137, 0.1) 0%,
-      var(--surface) 38%
-    );
+    background:
+      radial-gradient(
+        120% 50% at 50% 0%,
+        color-mix(in srgb, var(--jb-mint) 12%, transparent) 0%,
+        transparent 70%
+      ),
+      var(--jb-paper);
   }
 }
 
@@ -184,12 +178,16 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   display: block;
   overflow: visible;
   object-fit: contain;
-  filter: drop-shadow(0 16px 40px rgba(0, 56, 81, 0.14));
 }
 
+/* The curious bean, large (<jb-bean>, vector, follows the theme). */
 .login-gate__logo--mascot {
-  width: min(17rem, 78vw);
-  filter: none;
+  width: min(10rem, 42vw);
+}
+
+.login-gate__logo--mascot svg {
+  width: 100%;
+  height: auto;
 }
 
 @media (min-width: 768px) {
@@ -197,7 +195,7 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
     width: min(15.5rem, 28vw);
   }
   .login-gate__logo--mascot {
-    width: min(18rem, 22vw);
+    width: min(11rem, 16vw);
   }
 }
 
@@ -210,27 +208,16 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-base);
   font-weight: 600;
-  color: var(--text-inverse);
+  color: var(--jb-on-action);
   cursor: pointer;
-  border: none;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(
-    135deg,
-    var(--accent) 0%,
-    #3dad73 48%,
-    #0a7a8c 100%
-  );
-  box-shadow:
-    0 4px 14px rgba(0, 56, 81, 0.18),
-    0 1px 2px rgba(0, 0, 0, 0.06);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-action);
+  box-shadow: var(--jb-shadow-pop);
   transition:
-    filter var(--transition),
-    transform var(--transition);
-}
-
-.login-gate__btn-oauth-primary:hover {
-  filter: brightness(1.04);
-  transform: translateY(-1px);
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
 .login-gate__btn-oauth-primary:focus-visible {
@@ -247,19 +234,15 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-base);
   font-weight: 600;
-  color: var(--text);
+  color: var(--jb-navy);
   cursor: pointer;
-  border: 2px solid var(--border-bright);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   transition:
-    background var(--transition),
-    border-color var(--transition);
-}
-
-.login-gate__btn-oauth-secondary:hover {
-  background: var(--surface-2);
-  border-color: var(--accent);
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .login-gate__btn-copy-origin {
@@ -268,16 +251,15 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--text);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  color: var(--jb-navy);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
-  transition: background var(--transition);
-}
-
-.login-gate__btn-copy-origin:hover {
-  background: var(--surface-2);
+  transition:
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .login-gate__spinner {
@@ -294,31 +276,32 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   width: 40px;
   height: 40px;
   border-radius: 50%;
-  border: 3px solid var(--border);
-  border-top-color: var(--accent);
+  border: 3px solid var(--jb-line);
+  border-top-color: var(--jb-mint);
   animation: spin 0.85s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .login-gate__spinner-ring {
     animation: none;
-    border-top-color: var(--border);
+    border-top-color: var(--jb-line);
     opacity: 0.5;
   }
 }
 
 .login-gate__title {
-  margin: 0 0 var(--space-2);
-  font-size: var(--text-xl);
+  margin: 0 0 var(--space-3);
+  font-size: var(--jb-text-2xl);
+  line-height: 1.1;
   font-weight: 700;
   letter-spacing: -0.02em;
-  color: var(--text);
+  color: var(--jb-navy);
 }
 
 .login-gate__lede {
   margin: 0 0 var(--space-5);
   font-size: var(--text-sm);
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
   line-height: 1.5;
   min-height: 0;
 }
@@ -331,9 +314,10 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   text-align: left;
   margin-bottom: var(--space-5);
   padding: var(--space-4);
-  border-radius: var(--radius-lg);
-  background: var(--surface-2);
-  border: 1px solid var(--border);
+  /* Nested inside the panel: a hairline group, not a second card. */
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2);
+  border: 1px solid var(--jb-line);
 }
 
 .login-gate__callout[hidden] {
@@ -344,13 +328,13 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   margin: 0 0 var(--space-1);
   font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--text);
+  color: var(--jb-ink);
 }
 
 .login-gate__callout-body {
   margin: 0;
   font-size: var(--text-xs);
-  color: var(--text-muted);
+  color: var(--jb-ink-2);
   line-height: 1.5;
 }
 
@@ -371,31 +355,16 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-base);
   font-weight: 600;
-  color: var(--text-inverse);
+  color: var(--jb-on-action);
   cursor: pointer;
-  border: none;
-  border-radius: var(--radius-lg);
-  background: linear-gradient(
-    135deg,
-    var(--accent) 0%,
-    #3dad73 48%,
-    #0a7a8c 100%
-  );
-  box-shadow:
-    0 4px 14px rgba(0, 56, 81, 0.18),
-    0 1px 2px rgba(0, 0, 0, 0.06);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-action);
+  box-shadow: var(--jb-shadow-pop);
   transition:
-    transform var(--transition),
-    box-shadow var(--transition),
-    filter var(--transition);
-}
-
-.login-gate__btn-google:hover {
-  filter: brightness(1.04);
-  box-shadow:
-    0 8px 22px rgba(0, 56, 81, 0.2),
-    0 2px 4px rgba(0, 0, 0, 0.06);
-  transform: translateY(-1px);
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
 }
 
 .login-gate__btn-google:focus-visible {
@@ -417,21 +386,15 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-base);
   font-weight: 600;
-  color: var(--text);
+  color: var(--jb-navy);
   cursor: pointer;
-  border: 2px solid var(--border-bright);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
-  box-shadow: var(--shadow-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper);
+  box-shadow: var(--jb-shadow-rest);
   transition:
-    background var(--transition),
-    border-color var(--transition),
-    transform var(--transition);
-}
-
-.login-gate__btn-connect:hover {
-  background: var(--surface-2);
-  border-color: var(--accent);
+    transform var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .login-gate__btn-connect:focus-visible {
@@ -462,7 +425,7 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
   font-family: var(--font-body);
   font-size: var(--text-xs);
   font-weight: 600;
-  color: var(--text-faint);
+  color: var(--jb-ink-2);
   background: none;
   border: none;
   cursor: pointer;
@@ -472,14 +435,56 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
 }
 
 .login-gate__text-btn:hover {
-  color: var(--accent-text);
+  color: var(--jb-navy);
 }
 
 .login-gate__foot {
   margin: var(--space-8) 0 0;
   font-size: var(--text-xs);
-  color: var(--text-faint);
+  color: var(--jb-ink-3);
   text-align: center;
+}
+
+/* Fresh ink press (SPEC §2.3): lift on hover, push into the shadow
+   on press; reduced motion keeps the shadow change only. */
+.login-gate__btn-google:hover,
+.login-gate__btn-oauth-primary:hover,
+.login-gate__btn-oauth-secondary:hover,
+.login-gate__btn-connect:hover,
+.login-gate__btn-copy-origin:hover {
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.login-gate__btn-google:active,
+.login-gate__btn-oauth-primary:active,
+.login-gate__btn-oauth-secondary:active,
+.login-gate__btn-connect:active,
+.login-gate__btn-copy-origin:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-gate__btn-google,
+  .login-gate__btn-oauth-primary,
+  .login-gate__btn-oauth-secondary,
+  .login-gate__btn-connect,
+  .login-gate__btn-copy-origin {
+    transition: box-shadow var(--jb-transition-fast);
+  }
+  .login-gate__btn-google:hover,
+  .login-gate__btn-google:active,
+  .login-gate__btn-oauth-primary:hover,
+  .login-gate__btn-oauth-primary:active,
+  .login-gate__btn-oauth-secondary:hover,
+  .login-gate__btn-oauth-secondary:active,
+  .login-gate__btn-connect:hover,
+  .login-gate__btn-connect:active,
+  .login-gate__btn-copy-origin:hover,
+  .login-gate__btn-copy-origin:active {
+    transform: none;
+  }
 }
 
 /* Compact Google CTA on cards (no extra copy) */
