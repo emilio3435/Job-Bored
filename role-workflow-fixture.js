@@ -109,7 +109,10 @@
     const tab = state.tabs[cell.tab];
     values.forEach((updatedRow, offset) => {
       const existing = tab[cell.firstRow + offset] || (tab[cell.firstRow + offset] = []);
-      updatedRow.forEach((value, column) => { existing[cell.firstCol + column] = value; });
+      // Like Google, a null cell is skipped and an empty string clears one.
+      updatedRow.forEach((value, column) => {
+        if (value !== null && value !== undefined) existing[cell.firstCol + column] = value;
+      });
     });
   }
 
@@ -163,6 +166,25 @@
     save(state);
   }
 
+  /* The reply of a :batchUpdate with includeSpreadsheetInResponse: the
+     requested responseRanges as grid data, as Google returns them. */
+  function spreadsheetAfter(state, body) {
+    const sheets = Object.entries(gridIds).map(([title, sheetId]) => ({ properties: { title, sheetId } }));
+    if (!body.responseIncludeGridData) return { sheets };
+    for (const range of body.responseRanges || []) {
+      const cell = coordinates(range);
+      if (!cell) continue;
+      const sheet = sheets.find((item) => item.properties.title === cell.tab);
+      (sheet.data || (sheet.data = [])).push({
+        startRow: cell.firstRow,
+        rowData: valuesAt(state, range).map((row) => ({
+          values: row.map((value) => ({ formattedValue: value == null ? "" : String(value) })),
+        })),
+      });
+    }
+    return { sheets };
+  }
+
   async function fetch(urlString, options = {}) {
     const url = new URL(urlString);
     const prefix = "/v4/spreadsheets/" + sheetId;
@@ -188,12 +210,14 @@
       }
       if (path === ":batchUpdate") {
         batch(state, body.requests);
-        return response(200, {});
+        return response(200, body.includeSpreadsheetInResponse ? { updatedSpreadsheet: spreadsheetAfter(state, body) } : {});
       }
       if (path === "/values:batchUpdate") {
         body.data.forEach((cell) => put(state, cell.range, cell.values));
         save(state);
-        return response(200, {});
+        return response(200, body.includeValuesInResponse ? { responses: body.data.map((cell) => ({
+          updatedRange: cell.range, updatedData: { range: cell.range, values: valuesAt(state, cell.range) },
+        })) } : {});
       }
       if (path.startsWith("/values/")) {
         const append = path.endsWith(":append");
@@ -209,7 +233,8 @@
         if (options.method === "PUT") {
           put(state, range, body.values);
           save(state);
-          return response(200, {});
+          return response(200, url.searchParams.get("includeValuesInResponse") === "true"
+            ? { updatedRange: range, updatedData: { range, values: valuesAt(state, range) } } : {});
         }
         return response(200, { values: valuesAt(state, range) });
       }

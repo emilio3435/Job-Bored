@@ -94,13 +94,21 @@ it("PIPE-04 writes M+N+P once through sheets-writeback side effects", async () =
     encodeURIComponent,
     fetch: async (url, options = {}) => {
       fetchCalls.push({ url, options });
-      // HOLES A4: the guarded write re-reads row 7 first; it still holds
-      // this (link-less) job, so the write proceeds.
+      // HOLES A4 / W1-S0: the guarded write reads the Pipeline tab first;
+      // row 7 still holds this (link-less) job and nothing else claims it,
+      // so the write proceeds, and the write's reply shows row 7 after it.
+      const sheetRows = [[], [], [], [], [], [], ["", "Infrastructure Engineer"]];
       if (!options.method || options.method === "GET") {
-        const cells = ["", "Infrastructure Engineer"];
-        return { ok: true, status: 200, json: async () => ({ valueRanges: [{ values: [cells] }] }) };
+        return { ok: true, status: 200, json: async () => ({ values: sheetRows }) };
       }
-      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+      const sent = JSON.parse(options.body || "{}");
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          responses: (sent.data || []).map((entry) => ({ updatedData: { range: entry.range, values: [sheetRows[6]] } })),
+        }),
+      };
     },
     setTimeout(callback) {
       callback();
@@ -131,19 +139,19 @@ it("PIPE-04 writes M+N+P once through sheets-writeback side effects", async () =
   const body = JSON.parse(writes[0].options.body);
   // D11: the same single batch now also carries the "Applied via …" audit
   // note in O — the evidence the dialog collected must reach the Sheet.
-  assert.deepEqual(
-    body.data.map((entry) => entry.range),
-    ["Pipeline!M7", "Pipeline!N7", "Pipeline!P7", "Pipeline!O7"],
-  );
-  assert.deepEqual(
-    body.data.map((entry) => entry.values[0][0]),
-    [
-      "Applied",
-      "2026-08-31",
-      "2026-09-07",
-      "[2026-08-31] Applied via Company portal · receipt: Checklist complete",
-    ],
-  );
+  // W1-S0: the batch writes row 7 as one row range; null cells are skipped.
+  assert.deepEqual(body.data.map((entry) => entry.range), ["Pipeline!A7:Z7"]);
+  assert.equal(body.includeValuesInResponse, true);
+  const written = {};
+  body.data[0].values[0].forEach((value, i) => {
+    if (value !== null) written[String.fromCharCode(65 + i) + "7"] = value;
+  });
+  assert.deepEqual(written, {
+    M7: "Applied",
+    N7: "2026-08-31",
+    O7: "[2026-08-31] Applied via Company portal · receipt: Checklist complete",
+    P7: "2026-09-07",
+  });
   assert.equal(jobs[0].status, "Applied");
   assert.equal(jobs[0].appliedDate, "2026-08-31");
   assert.equal(jobs[0].followUpDate, "2026-09-07");

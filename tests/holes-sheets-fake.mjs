@@ -10,6 +10,11 @@
  *   GET  {id}?fields=…                  deleteDimension, updateSpreadsheetProperties)
  * with Google's shapes: trailing empty cells and rows are dropped from
  * reads, and a range on a missing tab is HTTP 400 "Unable to parse range".
+ * Writes skip `null` cells and, with includeValuesInResponse, answer with
+ * the range as it stands after the write (the verified save reads that).
+ * `beforeNextWrite(fn)` runs `fn` between a read and the next write, to
+ * shift rows under a save the way a person sorting the Sheet would;
+ * `afterNextWrite(fn)` runs `fn` right after it (rows moved back).
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -87,6 +92,8 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
   }
   const requests = [];
   const interceptors = [];
+  const beforeWrites = [];
+  const afterWrites = [];
   const spreadsheetTitle = opts.title || "JobBored Pipeline";
   let readOnly = !!opts.readOnly;
 
@@ -126,9 +133,11 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
       while (t.rows.length <= r) t.rows.push([]);
       const row = t.rows[r];
       rowValues.forEach((value, j) => {
+        // Google skips null cells; an empty string clears one.
+        if (value === null || value === undefined) return;
         const c = a.c0 + j;
         while (row.length <= c) row.push("");
-        row[c] = value == null ? "" : String(value);
+        row[c] = String(value);
       });
     });
   }
@@ -148,6 +157,10 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
   function valuesResponse(range) {
     const values = readRange(range);
     return values.length ? { range, values } : { range };
+  }
+
+  function updatedData(range) {
+    return { range, majorDimension: "ROWS", values: readRange(range) };
   }
 
   async function handle(url, init) {
@@ -178,11 +191,18 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
       }
       if (method === "POST" && path === "/values:batchUpdate") {
         for (const d of body.data || []) writeRange(d.range, d.values);
-        return jsonResponse(200, { totalUpdatedCells: (body.data || []).length });
+        const out = { totalUpdatedCells: (body.data || []).length };
+        if (body.includeValuesInResponse) {
+          out.responses = (body.data || []).map((d) => ({ updatedRange: d.range, updatedData: updatedData(d.range) }));
+        }
+        return jsonResponse(200, out);
       }
       if (method === "PUT" && path.startsWith("/values/")) {
-        writeRange(path.slice("/values/".length), body.values);
-        return jsonResponse(200, { updatedCells: 1 });
+        const range = path.slice("/values/".length);
+        writeRange(range, body.values);
+        const out = { updatedRange: range, updatedCells: 1 };
+        if (u.searchParams.get("includeValuesInResponse") === "true") out.updatedData = updatedData(range);
+        return jsonResponse(200, out);
       }
       if (method === "POST" && path.startsWith("/values/") && path.endsWith(":append")) {
         appendRows(path.slice("/values/".length, -":append".length), body.values);
@@ -216,11 +236,14 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
       body: init && init.body ? JSON.parse(init.body) : null,
     };
     requests.push(entry);
+    if (entry.method !== "GET" && beforeWrites.length) await beforeWrites.shift()(entry);
     for (const intercept of interceptors) {
       const res = await intercept(entry);
       if (res) return res;
     }
-    return handle(String(url), init);
+    const res = await handle(String(url), init);
+    if (entry.method !== "GET" && afterWrites.length) await afterWrites.shift()(entry);
+    return res;
   }
 
   return {
@@ -237,6 +260,15 @@ export function createFakeSheets(initialTabs = {}, opts = {}) {
     },
     intercept(fn) {
       interceptors.push(fn);
+    },
+    /** Run `fn` once, just before the next write is applied. */
+    beforeNextWrite(fn) {
+      beforeWrites.push(fn);
+    },
+    /** Run `fn` once, just after the next write is applied (before its reply
+     *  is read), e.g. to move rows back so a wrong-row write is hidden. */
+    afterNextWrite(fn) {
+      afterWrites.push(fn);
     },
     rows(name = "Pipeline") {
       return tab(name).rows;
@@ -316,24 +348,31 @@ export function loadWriteback(fake, options = {}) {
     },
     ...(options.host || {}),
   };
-  const windowTarget = {
+  // Listeners are honoured so a test can load flowing-writes.js beside the
+  // writer (options.files) and drive it with real intents.
+  function eventTarget() {
+    const listeners = new Map();
+    return {
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatchEvent(ev) {
+        events.push(ev);
+        for (const fn of listeners.get(ev.type) || []) fn(ev);
+        return true;
+      },
+    };
+  }
+  const windowTarget = Object.assign(eventTarget(), {
     JobBoredApp: { core: { host } },
     navigator: { onLine: true },
-    addEventListener() {},
-    dispatchEvent(ev) {
-      events.push(ev);
-      return true;
-    },
-  };
-  const documentTarget = {
-    dispatchEvent(ev) {
-      events.push(ev);
-      return true;
-    },
+  });
+  const documentTarget = Object.assign(eventTarget(), {
     getElementById: () => null,
     createElement: () => ({ setAttribute() {}, addEventListener() {}, appendChild() {} }),
     head: { appendChild() {} },
-  };
+  });
   const context = vm.createContext({
     window: windowTarget,
     document: documentTarget,
@@ -355,7 +394,7 @@ export function loadWriteback(fake, options = {}) {
     Promise,
     JSON,
   });
-  for (const file of ["sheets-read-load.js", "sheets-writeback.js"]) {
+  for (const file of ["sheets-read-load.js", "sheets-writeback.js", ...(options.files || [])]) {
     vm.runInContext(readFileSync(join(repoRoot, file), "utf8"), context, { filename: file });
   }
   const app = windowTarget.JobBoredApp;
@@ -374,6 +413,9 @@ export function loadWriteback(fake, options = {}) {
     events,
     timers,
     load,
+    window: windowTarget,
+    document: documentTarget,
+    context,
     indexOf(link) {
       return state.data.findIndex((j) => j.link === link);
     },
