@@ -24,7 +24,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { classifyHolder, isHealthyBody, readBuildFingerprint, reportedVersion } from "./identity.mjs";
-import { LAUNCH_CHALLENGE_HEADER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
+import { LAUNCH_CHALLENGE_HEADER, LAUNCH_PROOF_LABEL, LAUNCH_PROOF_LABEL_WORKER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
 import { runFile } from "./run-file.mjs";
 
 export { isHealthyBody };
@@ -271,10 +271,18 @@ export function createSupervisor({
   const proofKey = /** @type {Record<ServiceName, string>} */ ({
     dashboard: launchKey || "",
     api: autopilotToken || "",
-    /* The worker holds the same per-launch token as the API (NIGHTLY-SEARCH-CONTRACT r5). Its proof decides
+    /* The worker holds the same per-launch token as the API (NIGHTLY-SEARCH-CONTRACT r5) and proves it under
+       its own label (proofLabel below). Its proof decides
        only `own` for an attached worker: a worker build that cannot answer is still attached by fingerprint,
        exactly as before, and a child this launch spawned is ours whatever it answers. */
     worker: autopilotToken || "",
+  });
+  /* Domain separation: the worker and the API hold the same token, so each proves under its own label and
+     neither's answer is accepted for the other (no relaying a challenge to the other port). */
+  const proofLabel = /** @type {Record<ServiceName, string>} */ ({
+    dashboard: LAUNCH_PROOF_LABEL,
+    api: LAUNCH_PROOF_LABEL,
+    worker: LAUNCH_PROOF_LABEL_WORKER,
   });
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
@@ -398,7 +406,7 @@ export function createSupervisor({
       } catch {
         body = null;
       }
-      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof) };
+      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof, proofLabel[/** @type {ServiceName} */ (s.name)]) };
       // The worker's proof is not a condition of attaching (older worker builds cannot answer); see attach().
       const asked = s.name === "worker" ? { required: false, ok: false } : proof;
       return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild, asked), body, proven: proof.ok };

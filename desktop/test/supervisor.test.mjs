@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
 import { createSupervisor, decideSupervisorExit, parseLsofFields } from "../supervisor.mjs";
 import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../../server/launch-proof.mjs";
+import { LAUNCH_PROOF_LABEL, LAUNCH_PROOF_LABEL_WORKER, expectedLaunchProof } from "../launch-proof.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HOME = "/Users/tester";
@@ -33,7 +34,9 @@ const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "-
  * launch secret it holds and proves on a challenge, as the real servers do
  * (server/launch-proof.mjs): the dashboard's launch key, the API's
  * timer token.
- * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string }} Listener
+ * `proofLabel`, when set, is the label the listener proves under (the worker's own label, or a relayed
+ * answer under another server's label); unset, it answers as server/launch-proof.mjs does.
+ * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string, proofLabel?: string }} Listener
  */
 function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true, workerProves = false } = {}) {
   /** @type {Map<number, Listener>} */
@@ -59,7 +62,10 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     } else {
       assert.equal(u.pathname, "/health");
     }
-    const proof = launchProof(l.secret, init.headers?.[LAUNCH_CHALLENGE_HEADER]);
+    const challenge = init.headers?.[LAUNCH_CHALLENGE_HEADER];
+    const proof = l.proofLabel
+      ? (l.secret && challenge ? expectedLaunchProof(l.secret, challenge, l.proofLabel) : "")
+      : launchProof(l.secret, challenge);
     const body = {
       ...HEALTHY[service],
       ...(l.build ? { desktopBuild: l.build } : {}),
@@ -120,6 +126,7 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
             // A worker at the train's head cannot answer the challenge; the r5 worker answers with its token.
             secret: service === "dashboard" ? opts.env.JOBBORED_DESKTOP_LAUNCH_KEY
               : service === "api" || (service === "worker" && workerProves) ? opts.env.JOBBORED_AUTOPILOT_TOKEN : undefined,
+            ...(service === "worker" && workerProves ? { proofLabel: LAUNCH_PROOF_LABEL_WORKER } : {}),
           });
         }
       }, spawnHealthyAfterMs);
@@ -864,9 +871,9 @@ function watchWorkerChallenges(w) {
   return seen;
 }
 
-test("r5: an attached same-build worker that proves this launch's token is own: true", async () => {
+test("r5: an attached same-build worker that proves this launch's token under the worker label is own: true", async () => {
   const w = world();
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4400, command: "node", cwd: "/", build: OURS, secret: THIS_LAUNCH_TOKEN });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4400, command: "node", cwd: "/", build: OURS, secret: THIS_LAUNCH_TOKEN, proofLabel: LAUNCH_PROOF_LABEL_WORKER });
   const challenges = watchWorkerChallenges(w);
   const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
   await sup.start();
@@ -883,7 +890,7 @@ test("r5: an attached same-build worker that proves this launch's token is own: 
 
 test("r5: an attached same-build worker that answers with another launch's token stays attached and not own", async () => {
   const w = world();
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4401, command: "node", cwd: "/", build: OURS, secret: EARLIER_TOKEN });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4401, command: "node", cwd: "/", build: OURS, secret: EARLIER_TOKEN, proofLabel: LAUNCH_PROOF_LABEL_WORKER });
   const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
   await sup.start();
   const worker = sup.snapshot().worker;
@@ -934,13 +941,48 @@ test("r5: a worker child this app spawned is own: true whether or not its build 
 
 test("r5: an attached worker that proved, replaced by one that cannot, is no longer own on the next check", async () => {
   const w = world();
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4403, command: "node", build: OURS, secret: THIS_LAUNCH_TOKEN });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4403, command: "node", build: OURS, secret: THIS_LAUNCH_TOKEN, proofLabel: LAUNCH_PROOF_LABEL_WORKER });
   const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
   await sup.start();
   assert.equal(sup.snapshot().worker.own, true);
-  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4404, command: "node", build: OURS, secret: EARLIER_TOKEN });
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4404, command: "node", build: OURS, secret: EARLIER_TOKEN, proofLabel: LAUNCH_PROOF_LABEL_WORKER });
   await sup.checkNow();
   assert.equal(sup.snapshot().worker.state, "attached");
   assert.equal(sup.snapshot().worker.own, false);
   await sup.stop();
+});
+
+// ---- Domain separation: the worker and the API hold the same token, so neither's proof stands for the other ----
+
+test("worker label: an attached worker relaying the API's proof (same token, same nonce, API label) is not own", async () => {
+  const w = world();
+  // The oracle relay: a process on the worker port forwards the app's challenge to the real API and returns its answer.
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4500, command: "node", cwd: "/", build: OURS, secret: THIS_LAUNCH_TOKEN, proofLabel: LAUNCH_PROOF_LABEL });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "attached", "attached by fingerprint as before");
+  assert.equal(worker.own, false, "the API's answer is no worker proof: no Google token goes to it");
+  assert.equal(sup.snapshot().api.own, true);
+  await sup.stop();
+});
+
+test("worker label: an API answering with the worker-label proof is not accepted as this launch's API", async () => {
+  const w = world();
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 4501, command: "JobBored", cwd: "/", build: OURS, workflow: true, secret: THIS_LAUNCH_TOKEN, proofLabel: LAUNCH_PROOF_LABEL_WORKER });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const api = sup.snapshot().api;
+  assert.notEqual(api.state, "attached");
+  assert.equal(api.own, false, "the worker's answer is no API proof");
+  assert.equal(api.conflict?.stale, true, "named as an earlier launch of this JobBored, as any unproven same-build API is");
+  assert.equal(await sup.proveOwn("api"), false);
+  await sup.stop();
+});
+
+test("worker label: the two labels differ, and the default label is the one the dashboard and API prove under", () => {
+  assert.notEqual(LAUNCH_PROOF_LABEL_WORKER, LAUNCH_PROOF_LABEL);
+  const challenge = "c".repeat(32);
+  assert.equal(expectedLaunchProof(THIS_LAUNCH_TOKEN, challenge), launchProof(THIS_LAUNCH_TOKEN, challenge));
+  assert.notEqual(expectedLaunchProof(THIS_LAUNCH_TOKEN, challenge, LAUNCH_PROOF_LABEL_WORKER), launchProof(THIS_LAUNCH_TOKEN, challenge));
 });
