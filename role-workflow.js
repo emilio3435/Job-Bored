@@ -112,10 +112,15 @@
     }
   }
 
-  function action(sid, roleId, type, role, fields) {
+  function action(sid, roleId, type, role, fields, actionId) {
     if (!sid || !roleId) return null;
-    return { ...fields, actionId: id(), sheetId: sid, roleId, type, role };
+    return { ...fields, actionId: actionId || id(), sheetId: sid, roleId, type, role };
   }
+
+  /* A caller-chosen action id (the inbox's fixed approval id) makes a
+     repeated tap the same action, which the outbox and the server both
+     answer as a duplicate instead of a second approval. */
+  const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 
   function write(entry) {
     root.localStorage.setItem(OUTBOX + entry.action.actionId, JSON.stringify(entry));
@@ -365,6 +370,8 @@
 
   async function request(value, type, input, options = {}) {
     if (!enabled()) return { ok: false, code: "workflow_disabled" };
+    const fixedId = options.actionId == null ? "" : String(options.actionId);
+    if (fixedId && !ACTION_ID.test(fixedId)) return { ok: false, code: "bad_action_id" };
     const job = jobOf(value);
     const sid = sheetId();
     const jobs = root.JobBored?.getPipelineJobs() || [];
@@ -397,6 +404,9 @@
       }
       if (statusFor(live).uncertain) return { ok: false, code: "write_uncertain" };
       const current = getRole(job);
+      if (fixedId && readEntries(sid).some((e) => e.action.actionId === fixedId)) {
+        return { ok: true, queued: true, duplicate: true, role: current };
+      }
       const existing = readEntries(sid).find((e) =>
         e.action.roleId === roleId && e.action.type === type && e.status === "ready" &&
         JSON.stringify(e.action.input || {}) === JSON.stringify(input || {}));
@@ -408,7 +418,7 @@
       }
       try {
         const slot = options.slot || (type === "draft" ? "draft:new" : "");
-        write({ action: action(sid, roleId, type, role, { input }), status: "ready", createdAt: nextActionTime(sid), ...(slot ? { slot: String(slot) } : {}) });
+        write({ action: action(sid, roleId, type, role, { input }, fixedId), status: "ready", createdAt: nextActionTime(sid), ...(slot ? { slot: String(slot) } : {}) });
       } catch (_) {
         return { ok: false, code: "outbox_unavailable" };
       }
@@ -465,7 +475,7 @@
   }
 
   root.JBRoleWorkflow = {
-    enabled, start, getRole, refresh, sync, request, recordReceipt, statusFor, clearFailures, roleIdFor, projectStage,
+    enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, clearFailures, roleIdFor, projectStage,
     stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id,
   };
 })(window);

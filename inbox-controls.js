@@ -1,0 +1,334 @@
+/* ============================================================
+   inbox-controls.js: the run controls and Sheet-save problems
+   (W1-PROV, autopilot-20261211, PLAN.md 4.1)
+   ------------------------------------------------------------
+   Draws into <div data-morning-slot="inbox-controls">, which W2's
+   morning page places in its Ready section. W2 draws the cards; this
+   draws only:
+     - Prepare now, the last run and its log, the nightly switch
+       (data-inbox-run, data-inbox-prepare-now, data-inbox-nightly);
+     - saves that landed on another role's row (sheetsWrite incidents),
+       each with Put back when it is provably safe, and Dismiss.
+   Data comes from window.JobBoredInbox (inbox-data.js) and
+   JobBoredApp.sheetsWrite; both are read at call time, so script order
+   does not matter. Nothing here sends anything to anyone.
+   ============================================================ */
+(function (root) {
+  "use strict";
+
+  var SLOT = '[data-morning-slot="inbox-controls"]';
+  var COLUMN_NAMES = {
+    B: "Title", C: "Company", D: "Location", G: "Salary", L: "Contact", M: "Status",
+    N: "Applied Date", O: "Notes", P: "Follow-up Date", R: "Last contact", S: "Did they reply?",
+    V: "Favorite", W: "Dismissed At", Y: "Edit Lock",
+  };
+
+  /* What the owner did here, kept across re-renders of the slot. */
+  var view = {
+    busy: "",          // "prepare" | "nightly" | "incident:<id>"
+    note: "",          // one plain line after an action
+    noteTone: "info",
+    nightly: null,     // true | false | null (not known)
+    nightlyAsked: false,
+    logOpen: false,
+    log: null,         // { run, events } | { error }
+    logLoading: false,
+  };
+
+  function provider() {
+    var inbox = root.JobBoredInbox;
+    return inbox && inbox.runs ? inbox : null;
+  }
+
+  function sheetsWrite() {
+    var app = root.JobBoredApp;
+    return (app && app.sheetsWrite) || null;
+  }
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function when(isoText) {
+    var ms = Date.parse(String(isoText || ""));
+    if (!isFinite(ms)) return "";
+    var d = new Date(ms);
+    var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    var h = d.getHours();
+    var m = d.getMinutes();
+    return months[d.getMonth()] + " " + d.getDate() + ", " + ((h % 12) || 12) + ":" + (m < 10 ? "0" : "") + m + (h < 12 ? " AM" : " PM");
+  }
+
+  function lastRunLine(run) {
+    if (!run) return "No run yet.";
+    if (run.status === "running") return "Working now: " + (run.message || "preparing your best new roles.");
+    var at = when(run.finishedAt || run.startedAt);
+    var line = "Last run" + (at ? " " + at : "") + ": " + run.found + (run.found === 1 ? " role chosen." : " roles chosen.");
+    /* The helper's own sentence already counts what happened to them. */
+    if (run.message) return line + " " + run.message;
+    var counts = [];
+    if (run.researched) counts.push(run.researched + " researched");
+    if (run.drafted) counts.push(run.drafted + " with documents");
+    return line + (counts.length ? " " + counts.join(", ") + "." : "");
+  }
+
+  /* HTML: every Sheet value is escaped, and a written value never breaks
+     across lines (a date split at its hyphen reads as two values). */
+  function incidentHtml(incident) {
+    var meant = [incident.intended && incident.intended.company, incident.intended && incident.intended.title]
+      .filter(Boolean).join(", ") || "a role";
+    var landed = incident.landed || {};
+    var who = [landed.company, landed.title].filter(Boolean).join(", ");
+    var cells = (incident.cells || []).map(function (c) {
+      return esc(COLUMN_NAMES[c.column] || "column " + c.column) + ' set to <span class="jb-inbox-controls__value">“' + esc(c.wrote) + "”</span>";
+    }).join(", ");
+    return "A save meant for " + esc(meant) + " landed on row " + esc(landed.row) + (who ? " (" + esc(who) + ")" : "") +
+      ": " + cells + ". " +
+      (incident.canPutBack
+        ? "Put back restores what this page last saw there."
+        : "JobBored does not know the earlier values, so check that row in your Sheet.");
+  }
+
+  function sheetUrl(sid) {
+    return sid ? "https://docs.google.com/spreadsheets/d/" + encodeURIComponent(sid) + "/edit" : "";
+  }
+
+  function incidentsHtml() {
+    var sw = sheetsWrite();
+    var list = sw && typeof sw.listWriteIncidents === "function" ? sw.listWriteIncidents() : [];
+    if (!list.length) return "";
+    var rows = list.map(function (incident) {
+      var busy = view.busy === "incident:" + incident.id;
+      var url = sheetUrl(incident.sheetId);
+      return '<li class="jb-banner jb-inbox-controls__incident" data-tone="err" data-inbox-incident="' + esc(incident.id) + '">' +
+        '<p class="jb-banner__body">' + incidentHtml(incident) + "</p>" +
+        '<div class="jb-banner__acts">' +
+        (incident.canPutBack
+          ? '<button type="button" class="jb-btn jb-btn--secondary jb-btn--sm" data-inbox-incident-put-back="' + esc(incident.id) + '"' +
+            (busy ? ' disabled aria-busy="true"' : "") + ">" + (busy ? "Putting back…" : "Put back") + "</button>"
+          : "") +
+        (url ? '<a class="jb-btn jb-btn--ghost jb-btn--sm" href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">Open the Sheet</a>' : "") +
+        '<button type="button" class="jb-btn jb-btn--ghost jb-btn--sm" data-inbox-incident-dismiss="' + esc(incident.id) + '"' +
+        (busy ? " disabled" : "") + ">Dismiss</button>" +
+        "</div></li>";
+    }).join("");
+    return '<section class="jb-inbox-controls__incidents" aria-labelledby="jb-inbox-incidents-h">' +
+      '<h3 class="jb-inbox-controls__heading" id="jb-inbox-incidents-h">' +
+      (list.length === 1 ? "A save landed on the wrong row" : list.length + " saves landed on the wrong row") + "</h3>" +
+      '<ul class="jb-inbox-controls__incident-list" role="list">' + rows + "</ul></section>";
+  }
+
+  function logHtml() {
+    if (!view.logOpen) return "";
+    var body;
+    if (view.logLoading) body = '<p class="jb-inbox-controls__muted">Loading the log…</p>';
+    else if (!view.log) body = "";
+    else if (view.log.error) body = '<p class="jb-inbox-controls__muted">' + esc(view.log.error) + "</p>";
+    else if (!view.log.events.length) body = '<p class="jb-inbox-controls__muted">Nothing was logged for this run.</p>';
+    else {
+      body = '<ol class="jb-inbox-controls__log-list">' + view.log.events.map(function (event) {
+        return '<li><time datetime="' + esc(event.at) + '">' + esc(when(event.at)) + "</time> " + esc(event.message) + "</li>";
+      }).join("") + "</ol>";
+    }
+    return '<div class="jb-inbox-controls__log" id="jb-inbox-run-log" data-inbox-run-log>' + body + "</div>";
+  }
+
+  function html() {
+    var inbox = provider();
+    var state = inbox ? inbox.getState() : null;
+    var available = !!(inbox && inbox.runs.available());
+    var running = !!(state && state.lastRun && state.lastRun.status === "running");
+    var parts = [];
+
+    var runBits;
+    if (!inbox) {
+      runBits = '<p class="jb-inbox-controls__muted">Preparing applications is not available on this page.</p>';
+    } else if (!available) {
+      runBits = '<p class="jb-inbox-controls__muted" data-inbox-run-unavailable>' + esc(inbox.runs.unavailableReason()) + "</p>";
+    } else {
+      var preparing = view.busy === "prepare";
+      runBits =
+        '<div class="jb-inbox-controls__row">' +
+        '<button type="button" class="jb-btn jb-btn--secondary jb-btn--sm" data-inbox-prepare-now' +
+        (preparing || running ? ' disabled aria-busy="' + (preparing ? "true" : "false") + '"' : "") + ">" +
+        (preparing ? "Starting…" : running ? "Working…" : "Prepare now") + "</button>" +
+        '<p class="jb-inbox-controls__last" data-inbox-last-run>' + esc(lastRunLine(state && state.lastRun)) + "</p>" +
+        (state && state.lastRun
+          ? '<button type="button" class="jb-btn jb-btn--ghost jb-btn--sm" data-inbox-log-toggle aria-expanded="' +
+            (view.logOpen ? "true" : "false") + '" aria-controls="jb-inbox-run-log">' + (view.logOpen ? "Hide log" : "Show log") + "</button>"
+          : "") +
+        "</div>" +
+        logHtml() +
+        '<label class="jb-inbox-controls__switch">' +
+        '<input type="checkbox" role="switch" data-inbox-nightly' + (view.nightly ? " checked" : "") +
+        (view.nightly === null || view.busy === "nightly" ? " disabled" : "") + ">" +
+        "<span>Prepare applications overnight</span></label>" +
+        '<p class="jb-inbox-controls__muted">' +
+        (view.nightly
+          ? "On. After 2 AM, while this Mac is awake, JobBored reads the postings for the best new roles already in your Sheet. It never submits anything and never changes your Sheet."
+          : "Off. When on, JobBored reads the postings for the best new roles already in your Sheet after 2 AM while this Mac is awake. It never submits anything and never changes your Sheet.") +
+        "</p>";
+    }
+    parts.push('<section class="jb-inbox-controls__run" data-inbox-run data-run-state="' + (running ? "running" : "idle") +
+      '" aria-label="Preparing applications">' + runBits + "</section>");
+    if (view.note) {
+      parts.push('<p class="jb-inbox-controls__note" data-tone="' + esc(view.noteTone) + '" data-inbox-note role="status">' + esc(view.note) + "</p>");
+    }
+    parts.push(incidentsHtml());
+    return '<div class="jb-inbox-controls">' + parts.join("") + "</div>";
+  }
+
+  function slots() {
+    var doc = root.document;
+    return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(SLOT)) : [];
+  }
+
+  function render() {
+    var found = slots();
+    var markup = html();
+    found.forEach(function (slot) {
+      if (slot.__jbInboxControls === markup) return;
+      var active = root.document.activeElement;
+      var focusKey = active && slot.contains(active) ? focusKeyOf(active) : "";
+      slot.innerHTML = markup;
+      slot.__jbInboxControls = markup;
+      if (!slot.__jbInboxBound) {
+        slot.addEventListener("click", onClick);
+        slot.addEventListener("change", onChange);
+        slot.__jbInboxBound = true;
+      }
+      /* A re-render must not drop the owner's keyboard place. */
+      if (focusKey) {
+        var again = slot.querySelector(focusKey);
+        if (again && typeof again.focus === "function") again.focus();
+      }
+    });
+    maybeLoadSettings();
+    return found.length;
+  }
+
+  function focusKeyOf(el) {
+    var hooks = ["data-inbox-prepare-now", "data-inbox-nightly", "data-inbox-log-toggle",
+      "data-inbox-incident-put-back", "data-inbox-incident-dismiss"];
+    for (var i = 0; i < hooks.length; i++) {
+      if (el.hasAttribute(hooks[i])) {
+        var v = el.getAttribute(hooks[i]);
+        return "[" + hooks[i] + (v ? '="' + v.replace(/"/g, '\\"') + '"' : "") + "]";
+      }
+    }
+    return "";
+  }
+
+  function setNote(text, tone) {
+    view.note = text || "";
+    view.noteTone = tone || "info";
+  }
+
+  function maybeLoadSettings() {
+    var inbox = provider();
+    if (view.nightlyAsked || !inbox || !inbox.runs.available()) return;
+    view.nightlyAsked = true;
+    inbox.runs.getSettings().then(function (res) {
+      if (res && res.ok && res.settings) view.nightly = !!res.settings.nightly;
+      else view.nightlyAsked = false;
+      render();
+    });
+  }
+
+  async function prepareNow() {
+    var inbox = provider();
+    if (!inbox || view.busy) return;
+    view.busy = "prepare";
+    setNote("");
+    render();
+    var res = await inbox.runs.prepareNow();
+    view.busy = "";
+    setNote(res.ok ? res.message : res.reason, res.ok ? "info" : "warn");
+    if (view.logOpen) await loadLog();
+    render();
+  }
+
+  async function loadLog() {
+    var inbox = provider();
+    if (!inbox) return;
+    view.logLoading = true;
+    render();
+    var res = await inbox.runs.getRunLog();
+    view.logLoading = false;
+    view.log = res.ok ? { run: res.run, events: res.events || [] } : { error: res.reason || "The log did not load." };
+  }
+
+  async function toggleLog() {
+    view.logOpen = !view.logOpen;
+    if (view.logOpen) await loadLog();
+    render();
+  }
+
+  async function setNightly(on) {
+    var inbox = provider();
+    if (!inbox || view.busy) return;
+    var before = view.nightly;
+    view.busy = "nightly";
+    view.nightly = on;
+    render();
+    var res = await inbox.runs.setNightly(on);
+    view.busy = "";
+    if (res.ok) {
+      view.nightly = !!(res.settings && res.settings.nightly);
+      setNote(view.nightly ? "Overnight preparing is on." : "Overnight preparing is off.", "info");
+    } else {
+      view.nightly = before;
+      setNote(res.reason || "That did not save. Nothing changed.", "warn");
+    }
+    render();
+  }
+
+  async function putBack(id) {
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.putBackWriteIncident !== "function" || view.busy) return;
+    view.busy = "incident:" + id;
+    render();
+    var res = await sw.putBackWriteIncident(id);
+    view.busy = "";
+    setNote(res && res.ok ? "Put back. That row holds what it held before." : (res && res.message) || "That did not save. Nothing changed.",
+      res && res.ok ? "info" : "warn");
+    render();
+  }
+
+  function dismiss(id) {
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.dismissWriteIncident !== "function" || view.busy) return;
+    sw.dismissWriteIncident(id);
+    setNote("");
+    render();
+  }
+
+  function onClick(event) {
+    var target = event.target && event.target.closest ? event.target.closest("button") : null;
+    if (!target || target.disabled) return;
+    if (target.hasAttribute("data-inbox-prepare-now")) void prepareNow();
+    else if (target.hasAttribute("data-inbox-log-toggle")) void toggleLog();
+    else if (target.hasAttribute("data-inbox-incident-put-back")) void putBack(target.getAttribute("data-inbox-incident-put-back"));
+    else if (target.hasAttribute("data-inbox-incident-dismiss")) dismiss(target.getAttribute("data-inbox-incident-dismiss"));
+  }
+
+  function onChange(event) {
+    var target = event.target;
+    if (target && target.hasAttribute && target.hasAttribute("data-inbox-nightly")) void setNightly(!!target.checked);
+  }
+
+  var doc = root.document;
+  if (doc && typeof doc.addEventListener === "function") {
+    /* State signals only; the slot is found again each time because the
+       morning page may have drawn a new one. */
+    ["jb:inbox:changed", "jb:write:incident", "jb:data:loaded", "jb:brief:rendered", "jb:morning:rendered"].forEach(function (name) {
+      doc.addEventListener(name, function () { render(); });
+    });
+    if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { render(); });
+    else if (typeof root.setTimeout === "function") root.setTimeout(render, 0);
+  }
+
+  root.JobBoredInboxControls = { render: render };
+})(typeof window !== "undefined" ? window : globalThis);

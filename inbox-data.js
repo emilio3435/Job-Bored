@@ -1,0 +1,917 @@
+/* ============================================================
+   inbox-data.js: the one provider of window.JobBoredInbox
+   (W1-PROV, autopilot-20261211, PLAN.md 4.1)
+   ------------------------------------------------------------
+   Three kinds of item, one list:
+     application  a role the local helper prepared or the owner drafted,
+                  from GET /api/workflow/inbox, joined to the loaded row;
+     follow-up    a follow-up that slipped or falls in the next two days;
+     let-go       an application gone cold.
+   The two people kinds are built from the Sheet rows the page already
+   holds and are saved through the verified save (sheetsWrite.commitRow
+   with a jobRef captured when the item was built), so they work when the
+   local helper is down. W2's morning page draws the cards; this file
+   draws nothing.
+
+   Nothing here sends anything to an employer or to anyone else. Every
+   item says so with `sends: false`. Decision D-1 is open, so an
+   application's button reads "Review" and opens Application prep: it
+   records no permission and never opens the employer's page (S-4).
+
+   One lock owner (Sol F10): the Sheet writes this file starts
+   (the stage move through JobBoredPipelineTransitionAdapter, the
+   workflow outbox) take JBRoleWorkflow.withLock for the role themselves.
+   This file never takes that lock around them, because a second request
+   for the same lock inside the first one waits forever. It keeps its own
+   per-role single flight instead, shared by every verb, so Approve and
+   Edit on one role cannot both write, and a repeated tap joins the tap
+   already running.
+   ============================================================ */
+(function (root) {
+  "use strict";
+
+  var EVENT = "jb:inbox:changed";
+  var SKIP_PREFIX = "jobBored:inbox:skip:v1:";
+  var NEXT_FOLLOW_UP_DAYS = 7;
+  var SYNC_WAIT_MS = 10000;
+  var ACTIVE_POLL_MS = 5000;
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  var HELPER_DOWN = "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.";
+  var HELPER_OFF = "Prepared applications show in the JobBored app on this Mac. Follow-ups and let-go still work here.";
+  var NOTHING_SENT = "Nothing is sent to the employer.";
+
+  var state = { status: "loading", applications: "unavailable", items: [] };
+  var signature = "";
+  var server = null;          // last good GET /api/workflow/inbox answer
+  var serverFor = "";         // the Sheet that answer is for
+  var serverStatus = "unavailable";
+  var serverReason = "";
+  var rowsLoaded = false;
+  var meta = new Map();       // item id -> private facts the contract has no field for
+  var firstSeen = new Map();  // item id -> createdAt, stable across rebuilds
+  var settled = new Map();    // item id -> result of a write that already succeeded
+  var moved = new Set();      // sheetId:roleId the inbox already moved to Researching
+  var flights = new Map();    // sheetId:roleId -> { itemId, verb, promise }
+  var refreshing = null;
+  var again = false;
+  var pollTimer = null;
+  var candidatesSent = "";
+
+  /* ---------------- page modules, read at call time ---------------- */
+
+  function workflow() {
+    var wf = root.JBRoleWorkflow;
+    return wf && typeof wf.enabled === "function" ? wf : null;
+  }
+
+  function sheetsWrite() {
+    var app = root.JobBoredApp;
+    return (app && app.sheetsWrite) || null;
+  }
+
+  function jobs() {
+    var app = root.JobBored;
+    try {
+      var list = app && typeof app.getPipelineJobs === "function" ? app.getPipelineJobs() : null;
+      return Array.isArray(list) ? list : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function currentSheetId() {
+    var sw = sheetsWrite();
+    try {
+      if (sw && typeof sw.getWorkflowSheetId === "function") return String(sw.getWorkflowSheetId() || "");
+    } catch (_) {}
+    var app = root.JobBored;
+    try {
+      return app && typeof app.getSheetId === "function" ? String(app.getSheetId() || "") : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function todayData() {
+    return (root.JobBoredToday && root.JobBoredToday.data) || null;
+  }
+
+  function dawnData() {
+    return (root.JobBoredDawn && root.JobBoredDawn.data) || null;
+  }
+
+  function stageKey(status) {
+    var reg = root.JobBoredStages;
+    var s = String(status == null ? "" : status);
+    if (reg && typeof reg.toKey === "function") return reg.toKey(s) || "new";
+    s = s.trim().toLowerCase().replace(/\s+/g, "-");
+    if (s === "discovered" || s === "discovery") return "new";
+    return s || "new";
+  }
+
+  /* ---------------- small helpers ---------------- */
+
+  function localDay(ms) {
+    var d = new Date(ms);
+    var m = d.getMonth() + 1;
+    var day = d.getDate();
+    return d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day;
+  }
+
+  function addDays(ms, days) {
+    var d = new Date(ms);
+    d.setDate(d.getDate() + days);
+    return d.getTime();
+  }
+
+  function shortDay(ms) {
+    var d = new Date(ms);
+    return MONTHS[d.getMonth()] + " " + d.getDate();
+  }
+
+  function text(value, fallback) {
+    var s = String(value == null ? "" : value).trim();
+    return s || fallback;
+  }
+
+  function iso(value) {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return undefined;
+    return isFinite(Date.parse(value)) ? value : undefined;
+  }
+
+  function nowIso() {
+    return new Date().toISOString();
+  }
+
+  function fail(reason) {
+    return { ok: false, reason: reason };
+  }
+
+  function emit(name, detail) {
+    var doc = root.document;
+    var CE = root.CustomEvent;
+    if (!doc || typeof doc.dispatchEvent !== "function" || typeof CE !== "function") return;
+    try {
+      doc.dispatchEvent(new CE(name, { detail: detail }));
+    } catch (_) {}
+  }
+
+  /* ---------------- the local helper's API ---------------- */
+
+  function apiBase() {
+    var wf = workflow();
+    if (!wf || !wf.enabled() || typeof wf.apiBase !== "function") return null;
+    return wf.apiBase();
+  }
+
+  /* The same transport the workflow outbox uses, so a configured API token
+     reaches only the JobBored API's own origin. */
+  function apiFetch(url, init) {
+    var auth = root.JobBoredHostedApiAuth;
+    if (auth && typeof auth.apiFetch === "function") return auth.apiFetch(url, init);
+    return root.fetch(url, init);
+  }
+
+  function apiError(message, status, code) {
+    var err = new Error(message);
+    err.status = status;
+    err.code = code || "";
+    return err;
+  }
+
+  async function api(method, path, body) {
+    var base = apiBase();
+    if (base === null) throw apiError(HELPER_OFF, 0, "workflow_disabled");
+    var init = { method: method, cache: "no-store" };
+    if (body !== undefined) {
+      init.headers = { "Content-Type": "application/json" };
+      init.body = JSON.stringify(body);
+    }
+    var response;
+    try {
+      response = await apiFetch(base + "/api/workflow" + path, init);
+    } catch (_) {
+      throw apiError(HELPER_DOWN, 0, "helper_down");
+    }
+    if (!response.ok) {
+      var answer = await response.json().catch(function () { return {}; });
+      /* An API without these routes is an older helper: same as down. */
+      if (response.status === 404 && !answer.code) throw apiError(HELPER_DOWN, 404, "helper_down");
+      throw apiError(answer.error || "The local helper answered HTTP " + response.status + ".", response.status, answer.code);
+    }
+    return response.json();
+  }
+
+  /* ---------------- rows ---------------- */
+
+  /** Each loaded row once, with its index, workflow role id and identity. */
+  function rowIndex() {
+    var wf = workflow();
+    var sw = sheetsWrite();
+    var list = jobs();
+    var byRole = new Map();
+    var identityCount = Object.create(null);
+    var rows = list.map(function (job, index) {
+      var ref = null;
+      if (job && sw && typeof sw.jobRefAt === "function") {
+        try { ref = sw.jobRefAt(index) || null; } catch (_) { ref = null; }
+      }
+      var roleId = "";
+      if (job && wf && wf.enabled() && typeof wf.roleIdFor === "function") {
+        try { roleId = wf.roleIdFor(job) || ""; } catch (_) { roleId = ""; }
+      }
+      var identity = ref && ref.key ? ref.key : "";
+      if (identity) identityCount[identity] = (identityCount[identity] || 0) + 1;
+      return { job: job, index: index, ref: ref, roleId: roleId, identity: identity };
+    });
+    rows.forEach(function (row) {
+      if (row.roleId && !byRole.has(row.roleId)) byRole.set(row.roleId, row);
+      row.duplicate = !!row.identity && identityCount[row.identity] > 1;
+    });
+    return { rows: rows, byRole: byRole };
+  }
+
+  function liveIndexOf(ref) {
+    var sw = sheetsWrite();
+    if (!ref || !sw || typeof sw.indexOfJobRef !== "function") return -1;
+    try { return sw.indexOfJobRef(ref); } catch (_) { return -1; }
+  }
+
+  /* ---------------- skips for the people kinds (this device, today) ---------------- */
+
+  function skipKey(sid) {
+    return SKIP_PREFIX + sid;
+  }
+
+  function readSkips(sid) {
+    try {
+      var raw = root.localStorage.getItem(skipKey(sid));
+      var parsed = raw ? JSON.parse(raw) : {};
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writeSkips(sid, skips) {
+    var today = localDay(Date.now());
+    var kept = {};
+    Object.keys(skips).forEach(function (id) { if (skips[id] === today) kept[id] = today; });
+    try {
+      if (Object.keys(kept).length) root.localStorage.setItem(skipKey(sid), JSON.stringify(kept));
+      else root.localStorage.removeItem(skipKey(sid));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /* ---------------- building items ---------------- */
+
+  function stamp(id, fallback) {
+    if (!firstSeen.has(id)) firstSeen.set(id, iso(fallback) || nowIso());
+    return firstSeen.get(id);
+  }
+
+  function base(id, kind, row, sid, roleId) {
+    var item = {
+      id: id,
+      kind: kind,
+      state: "ready",
+      sheetId: sid,
+      roleId: roleId,
+      title: text(row.job.title, "Untitled role"),
+      company: text(row.job.company, "Unknown company"),
+      summary: "",
+      createdAt: "",
+      verbs: [],
+      approveEffect: "",
+      sends: false,
+    };
+    if (row.ref) item.jobRef = row.ref;
+    return item;
+  }
+
+  function fitLine(fit) {
+    if (!fit || !fit.total) return undefined;
+    return "Your résumé backs " + fit.backed + " of " + fit.total + " requirements" +
+      (fit.gaps ? "; " + fit.gaps + (fit.gaps === 1 ? " gap" : " gaps") + " to address." : ".");
+  }
+
+  function applicationItem(s, row, sid) {
+    var item = base(s.itemId, "application", row, sid, s.roleId);
+    item.title = text(s.title, item.title);
+    item.company = text(s.company, item.company);
+    item.state = s.state;
+    var detail = fitLine(s.fit);
+    if (detail) item.detail = detail;
+    var mark = { kind: "application", server: s, index: row.index };
+    if (s.state === "skipped") {
+      item.summary = "Skipped. Its documents are kept.";
+      item.verbs = ["restore"];
+      item.approveEffect = "Nothing to approve while it is skipped. Restore brings it back.";
+    } else if (s.state === "working") {
+      item.summary = "JobBored is still working on this role.";
+      item.verbs = ["skip"];
+      item.approveEffect = "Nothing to approve until JobBored finishes this role.";
+    } else if (s.state === "failed") {
+      item.summary = "This role needs you before it can be approved.";
+      item.failure = text(s.problem && s.problem.message, "The checks did not pass. Open the role to see why.");
+      item.verbs = ["edit", "skip"];
+      var step = s.problem && s.problem.step;
+      if (step === "check") item.editTab = "application";
+      else if (step && step !== "research") item.editTab = "drafts";
+      item.approveEffect = "Nothing to approve until this is fixed. " + NOTHING_SENT;
+    } else if (s.state === "approved") {
+      item.summary = "Approved. Submitting it stays with you in Application prep.";
+      item.verbs = ["edit"];
+      item.editTab = "application";
+      item.approveEffect = "Already approved. " + NOTHING_SENT;
+    } else if (s.readiness === "documents") {
+      item.summary = "Résumé and cover letter are written and checked. JobBored could not read the application form.";
+      item.verbs = ["approve", "edit", "skip"];
+      item.approveLabel = "Use these documents";
+      item.editTab = "drafts";
+      item.approveEffect = "Moves this role to Researching in your Sheet if it is still New and marks these documents as the ones you will use. You fill in the employer's form yourself. " + NOTHING_SENT;
+      mark.useDocuments = true;
+    } else if (s.readiness === "application") {
+      /* D-1 is unanswered: Review opens Application prep and records no permission. */
+      item.summary = "Résumé, cover letter and the application form are checked.";
+      item.verbs = ["approve", "edit", "skip"];
+      item.approveLabel = "Review";
+      item.editTab = "drafts";
+      item.approveEffect = "Opens Application prep, where you check the form and give permission yourself. Moves this role to Researching in your Sheet if it is still New. " + NOTHING_SENT;
+      mark.reviewTab = "application";
+    } else {
+      item.summary = "The posting is read. No documents are written yet.";
+      item.verbs = ["approve", "skip"];
+      item.approveLabel = "Review";
+      item.approveEffect = "Opens the role so you can write its résumé and cover letter. Moves it to Researching in your Sheet if it is still New. " + NOTHING_SENT;
+      mark.reviewTab = "drafts";
+    }
+    item.createdAt = stamp(item.id, s.preparedAt);
+    meta.set(item.id, mark);
+    return item;
+  }
+
+  function followUpItem(row, sid, verdict, nowMs, skips) {
+    var id = "follow-up:" + row.identity;
+    var item = base(id, "follow-up", row, sid, row.roleId || row.identity);
+    var next = shortDay(addDays(nowMs, NEXT_FOLLOW_UP_DAYS));
+    item.summary = text(verdict.headline, "Follow up");
+    if (verdict.detail) item.detail = String(verdict.detail);
+    item.approveLabel = "Done";
+    item.approveEffect = "Saves today as your last contact and sets the next follow-up for " + next + " in your Sheet. Nothing is sent.";
+    item.verbs = ["approve", "skip"];
+    if (skips[id] === localDay(nowMs)) {
+      item.state = "skipped";
+      item.verbs = ["restore"];
+    }
+    item.createdAt = stamp(id);
+    meta.set(id, { kind: "follow-up", shownP: row.job.followUpDate == null ? "" : String(row.job.followUpDate), index: row.index });
+    return item;
+  }
+
+  function letGoItem(row, sid, nowMs, skips) {
+    var id = "let-go:" + row.identity;
+    var item = base(id, "let-go", row, sid, row.roleId || row.identity);
+    var applied = Date.parse(String(row.job.appliedDate || ""));
+    var days = isFinite(applied) ? Math.max(0, Math.round((nowMs - applied) / 86400000)) : null;
+    item.summary = days == null ? "No reply since you applied." : "Applied " + days + " days ago. No reply.";
+    item.approveLabel = "Let it go";
+    item.approveEffect = "Moves this role to Passed in your Sheet. You can undo it right after. Nothing is sent.";
+    item.verbs = ["approve", "skip"];
+    if (skips[id] === localDay(nowMs)) {
+      item.state = "skipped";
+      item.verbs = ["restore"];
+    }
+    item.createdAt = stamp(id);
+    meta.set(id, { kind: "let-go", index: row.index });
+    return item;
+  }
+
+  /* The same rules W2's ownership uses (today-data.js classify and
+     dawn-data.js isColdApplication), read through their public functions,
+     so a row is in the inbox exactly when the Sheet-only sections would
+     have shown it as a follow-up or a let-go. */
+  function peopleKind(job, nowMs) {
+    var today = todayData();
+    if (!job || job.dismissedAt || !today || typeof today.nextStepFor !== "function") return null;
+    var step = today.nextStepFor(job, { now: nowMs });
+    if (step) return step.reason === "follow-up" || step.reason === "due" ? { kind: "follow-up", verdict: step } : null;
+    var dawn = dawnData();
+    if (!dawn || typeof dawn.isColdApplication !== "function") return null;
+    var reply = String(job.responseFlag || "").trim().toLowerCase();
+    var cold = dawn.isColdApplication({
+      stage: stageKey(job.status),
+      appliedDate: job.appliedDate,
+      followUpDate: job.followUpDate,
+      lastContact: job.lastHeardFrom,
+      responseFlag: reply === "yes" || reply === "y" ? "Yes" : "",
+      dismissedAt: job.dismissedAt,
+    }, new Date(nowMs));
+    return cold ? { kind: "let-go" } : null;
+  }
+
+  function build() {
+    var sid = currentSheetId();
+    var nowMs = Date.now();
+    var index = rowIndex();
+    var items = [];
+    var claimed = new Set();
+    meta = new Map();
+
+    if (server && serverFor === sid) {
+      (server.items || []).forEach(function (s) {
+        var row = s && index.byRole.get(s.roleId);
+        if (!row || !row.job || row.job.dismissedAt) return;
+        var stage = stageKey(row.job.status);
+        if (stage !== "new" && stage !== "researching") return;
+        if (claimed.has(row.index)) return;
+        claimed.add(row.index);
+        items.push(applicationItem(s, row, sid));
+      });
+    }
+
+    var skips = sid ? readSkips(sid) : {};
+    var people = [];
+    index.rows.forEach(function (row) {
+      /* A row listed twice cannot be told apart by any save, so it stays in
+         its Sheet-only section, which already says so. */
+      if (!row.job || !row.ref || !row.identity || row.duplicate || claimed.has(row.index)) return;
+      var found;
+      try { found = peopleKind(row.job, nowMs); } catch (_) { found = null; }
+      if (!found) return;
+      people.push(found.kind === "follow-up"
+        ? followUpItem(row, sid, found.verdict, nowMs, skips)
+        : letGoItem(row, sid, nowMs, skips));
+    });
+    items = items.concat(people);
+
+    var next = { status: "ready", applications: serverStatus, items: items };
+    if (!sid) {
+      next.status = "unavailable";
+      next.reason = "Connect your Sheet to see what is ready.";
+      next.items = [];
+    } else if (!rowsLoaded && !jobs().length) {
+      next.status = "loading";
+    } else if (serverStatus !== "ok" && serverReason) {
+      next.reason = serverReason;
+    }
+    var updated = server && serverFor === sid ? iso(server.generatedAt) : undefined;
+    next.updatedAt = updated || nowIso();
+    var run = server && serverFor === sid && server.run ? (server.run.active || server.run.last) : null;
+    if (run) next.lastRun = lastRunOf(run);
+    publish(next);
+  }
+
+  function lastRunOf(run) {
+    var count = function (v) { return Number.isInteger(v) && v >= 0 ? v : 0; };
+    var status = "ok";
+    if (run.state === "running") status = "running";
+    else if (run.state === "timed_out") status = "failed";
+    else if (run.state === "stopped" || count(run.needsYou) || count(run.notReached) || count(run.failed)) {
+      status = count(run.researched) || count(run.drafted) ? "partial" : "failed";
+    }
+    var out = {
+      status: status,
+      found: count(run.found),
+      researched: count(run.researched),
+      drafted: count(run.drafted),
+    };
+    if (iso(run.startedAt)) out.startedAt = run.startedAt;
+    if (iso(run.finishedAt)) out.finishedAt = run.finishedAt;
+    if (typeof run.message === "string" && run.message.trim()) out.message = run.message.trim();
+    return out;
+  }
+
+  /* jobRef carries the live job object; the change test compares what a
+     renderer would draw, not that object. */
+  function signatureOf(value) {
+    return JSON.stringify(value, function (key, v) {
+      if (key === "jobRef" && v && typeof v === "object") return [v.sid, v.key, v.row];
+      if (key === "updatedAt") return undefined;
+      return v;
+    });
+  }
+
+  function publish(next) {
+    state = next;
+    var sig = signatureOf(next);
+    if (sig === signature) return;
+    signature = sig;
+    emit(EVENT, { status: next.status, count: next.items.length });
+  }
+
+  /* ---------------- refresh ---------------- */
+
+  async function loadServer(sid) {
+    var wf = workflow();
+    if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
+      server = null;
+      serverFor = sid;
+      serverStatus = "unavailable";
+      serverReason = HELPER_OFF;
+      return;
+    }
+    try {
+      var answer = await api("GET", "/inbox?sheetId=" + encodeURIComponent(sid));
+      if (sid !== currentSheetId()) return;
+      server = answer && Array.isArray(answer.items) ? answer : { items: [], run: null };
+      serverFor = sid;
+      serverStatus = "ok";
+      serverReason = "";
+    } catch (err) {
+      if (sid !== currentSheetId()) return;
+      /* Keep nothing from another moment: a stale "ready" card is worse than none. */
+      server = null;
+      serverFor = sid;
+      serverStatus = err.code === "helper_down" || err.code === "workflow_disabled" ? "unavailable" : "failed";
+      serverReason = serverStatus === "failed"
+        ? "Prepared applications did not load: " + err.message
+        : err.message;
+    }
+  }
+
+  function refresh() {
+    if (refreshing) {
+      again = true;
+      return refreshing;
+    }
+    refreshing = (async function () {
+      do {
+        again = false;
+        var sid = currentSheetId();
+        await loadServer(sid);
+        build();
+        await sendCandidates(sid);
+      } while (again);
+    })().catch(function (err) {
+      try { console.warn("[JobBoredInbox] refresh failed", err); } catch (_) {}
+      publish({ status: "failed", reason: "Couldn't load what's ready. Try again.", applications: serverStatus, items: [] });
+    }).finally(function () {
+      refreshing = null;
+      schedulePoll();
+    });
+    return refreshing;
+  }
+
+  function schedulePoll() {
+    if (pollTimer || typeof root.setTimeout !== "function") return;
+    var active = server && server.run && server.run.active && server.run.active.state === "running";
+    if (!active) return;
+    pollTimer = root.setTimeout(function () {
+      pollTimer = null;
+      if (root.document && root.document.hidden) { schedulePoll(); return; }
+      void refresh();
+    }, ACTIVE_POLL_MS);
+  }
+
+  /* The unattended run works only from rows the page sent (it never reads
+     the Sheet itself), so the page sends them whenever they changed. */
+  function candidateRows() {
+    var wf = workflow();
+    return rowIndex().rows.filter(function (row) { return row.job && row.roleId; }).map(function (row) {
+      var job = row.job;
+      return {
+        roleId: row.roleId,
+        title: String(job.title || ""),
+        company: String(job.company || ""),
+        url: String(job.link || job.url || ""),
+        stage: wf && typeof wf.stageOf === "function" ? wf.stageOf(job.status) : String(job.status || ""),
+        fitScore: typeof job.fitScore === "number" ? job.fitScore : null,
+        favorite: !!job.favorite,
+        dateFound: String(job.dateFoundRaw || ""),
+        dismissed: !!job.dismissedAt,
+        location: String(job.location || ""),
+        source: String(job.source || ""),
+      };
+    }).slice(0, 2000);
+  }
+
+  async function sendCandidates(sid, force) {
+    if (!sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
+    var rows = candidateRows();
+    var sig = sid + "\n" + JSON.stringify(rows);
+    if (!force && sig === candidatesSent) return { ok: true };
+    try {
+      await api("PUT", "/autopilot/candidates", { sheetId: sid, rows: rows });
+      candidatesSent = sig;
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, reason: err.message };
+    }
+  }
+
+  /* ---------------- acting ---------------- */
+
+  function findItem(itemId) {
+    for (var i = 0; i < state.items.length; i++) {
+      if (state.items[i].id === itemId) return state.items[i];
+    }
+    return null;
+  }
+
+  function act(itemId, verb, payload) {
+    var item = findItem(String(itemId || ""));
+    if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
+    if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
+    var done = settled.get(item.id + ":" + verb);
+    if (done) return Promise.resolve(done);
+    var key = item.sheetId + ":" + item.roleId;
+    var flight = flights.get(key);
+    if (flight) {
+      return flight.itemId === item.id && flight.verb === verb
+        ? flight.promise
+        : Promise.resolve(fail("Still saving the last change for this role."));
+    }
+    var promise = perform(item, verb, payload || {})
+      .catch(function (err) {
+        try { console.warn("[JobBoredInbox] " + verb + " failed", err); } catch (_) {}
+        return fail("That did not save. Nothing changed.");
+      })
+      .then(function (result) {
+        flights.delete(key);
+        return result;
+      });
+    flights.set(key, { itemId: item.id, verb: verb, promise: promise });
+    return promise;
+  }
+
+  function perform(item, verb, payload) {
+    var mark = meta.get(item.id) || {};
+    if (item.kind === "application") return actApplication(item, verb, mark, payload);
+    if (verb === "skip" || verb === "restore") return Promise.resolve(skipPerson(item, verb === "skip"));
+    if (item.kind === "follow-up") return markFollowUpDone(item, mark);
+    return letGo(item);
+  }
+
+  function liveJobOf(item) {
+    var index = liveIndexOf(item.jobRef);
+    var job = index >= 0 ? jobs()[index] : null;
+    return job ? { index: index, job: job } : null;
+  }
+
+  /** New to Researching through the one stage-move path, at most once per role. */
+  async function moveToResearching(item) {
+    var key = item.sheetId + ":" + item.roleId;
+    var live = liveJobOf(item);
+    if (!live) return fail("This role is not in your Pipeline right now. Refresh, then try again.");
+    if (moved.has(key) || stageKey(live.job.status) !== "new") return { ok: true, index: live.index };
+    var adapter = root.JobBoredPipelineTransitionAdapter;
+    if (!adapter || typeof adapter.move !== "function") return fail("Couldn't move this role here. Use the Pipeline board.");
+    var result = await adapter.move({
+      jobKey: String(live.index),
+      jobRef: item.jobRef,
+      fromStage: "new",
+      toStage: "researching",
+      source: "inbox",
+      announce: false,
+      handOff: false,
+    });
+    if (!result || !result.ok) {
+      return fail((result && result.message) || "Couldn't move this role to Researching. Nothing changed.");
+    }
+    moved.add(key);
+    /* Hand the move to the workflow before opening the dossier, bounded so
+       a slow helper never leaves the tap without an answer. */
+    var wf = workflow();
+    if (wf && typeof wf.sync === "function") {
+      var timer = null;
+      await Promise.race([
+        Promise.resolve(wf.sync()).catch(function () {}),
+        new Promise(function (resolve) { timer = root.setTimeout(resolve, SYNC_WAIT_MS); }),
+      ]);
+      if (timer !== null && typeof root.clearTimeout === "function") root.clearTimeout(timer);
+    }
+    var after = liveJobOf(item);
+    return { ok: true, index: after ? after.index : live.index };
+  }
+
+  function openRole(index, tab) {
+    var flowing = root.JobBoredFlowing;
+    var open = flowing && flowing.openRole;
+    if (!open || typeof open.set !== "function" || index < 0) return false;
+    var jobKey = String(index);
+    open.set(jobKey);
+    if (tab) {
+      /* role-case.js waits for that role's tabbed page for a short while. */
+      root.setTimeout(function () {
+        emit("jb:role:action", { action: "show-tab", tab: tab, jobKey: jobKey });
+      }, 0);
+    }
+    return true;
+  }
+
+  async function actApplication(item, verb, mark, payload) {
+    if (verb === "skip" || verb === "restore") {
+      await api("POST", "/inbox/decisions", {
+        sheetId: item.sheetId,
+        itemId: item.id,
+        decision: verb === "skip" ? "skipped" : "restored",
+        basis: "",
+      });
+      await refresh();
+      return { ok: true, message: verb === "skip" ? "Skipped. Its documents are kept." : "Restored." };
+    }
+    var stay = verb === "edit" && item.state !== "ready";
+    var moveResult = stay ? (function () {
+      var live = liveJobOf(item);
+      return live ? { ok: true, index: live.index } : fail("This role is not in your Pipeline right now. Refresh, then try again.");
+    })() : await moveToResearching(item);
+    if (!moveResult.ok) return moveResult;
+    if (verb === "approve" && mark.useDocuments) {
+      var version = mark.server && mark.server.packet && mark.server.packet.version;
+      if (!version) return fail("These documents are no longer current. Refresh, then try again.");
+      await api("POST", "/inbox/decisions", {
+        sheetId: item.sheetId, itemId: item.id, decision: "approved", basis: version,
+      });
+      await refresh();
+      return { ok: true, message: "These are the documents you will use. Download them from the role. Nothing was sent." };
+    }
+    var tab = verb === "approve" ? mark.reviewTab : (payload.tab === "application" || payload.tab === "drafts" ? payload.tab : item.editTab);
+    var opened = openRole(moveResult.index, tab);
+    void refresh();
+    if (!opened) return { ok: true, message: "Moved to Researching. Open it from Pipeline to review it. Nothing was sent." };
+    return { ok: true, message: tab === "application" ? "Opened Application prep. Nothing was sent." : "Opened the role. Nothing was sent." };
+  }
+
+  function skipPerson(item, skip) {
+    var skips = readSkips(item.sheetId);
+    if (skip) skips[item.id] = localDay(Date.now());
+    else delete skips[item.id];
+    if (!writeSkips(item.sheetId, skips)) return fail("This browser could not remember that. Nothing changed.");
+    build();
+    return { ok: true, message: skip ? "Hidden until tomorrow. Nothing was saved to your Sheet." : "Restored." };
+  }
+
+  async function markFollowUpDone(item, mark) {
+    var sw = sheetsWrite();
+    if (!sw || typeof sw.commitRow !== "function" || !item.jobRef) {
+      return fail("Couldn't save to your Sheet from here. Use the Pipeline board.");
+    }
+    var nowMs = Date.now();
+    var nextMs = addDays(nowMs, NEXT_FOLLOW_UP_DAYS);
+    var result = await sw.commitRow(item.jobRef, {
+      set: { R: localDay(nowMs), P: localDay(nextMs) },
+      /* The date the card showed: a change in the Sheet since refuses the save. */
+      expect: { P: mark.shownP || "" },
+      // RAW keeps stored values in the form the page shows, as Today's Done does.
+      valueInputOption: "RAW",
+    });
+    if (!result || !result.ok) return fail((result && result.message) || "That did not save. Nothing changed.");
+    var answer = { ok: true, message: "Saved. Next follow-up " + shortDay(nextMs) + "." };
+    settled.set(item.id + ":approve", answer);
+    var index = liveIndexOf(item.jobRef);
+    emit("jb:write:succeeded", { jobKey: index >= 0 ? index : null, kind: "heardBack", source: "inbox" });
+    emit("jb:write:succeeded", { jobKey: index >= 0 ? index : null, kind: "followupAt", source: "inbox" });
+    build();
+    return answer;
+  }
+
+  async function letGo(item) {
+    var sw = sheetsWrite();
+    var adapter = root.JobBoredPipelineTransitionAdapter;
+    if (!sw || typeof sw.checkRow !== "function" || !adapter || typeof adapter.move !== "function" || !item.jobRef) {
+      return fail("Couldn't move this role here. Use the Pipeline board.");
+    }
+    /* The Sheet, not the page's copy, decides: still Applied, still no
+       follow-up date. */
+    var check = await sw.checkRow(item.jobRef, { P: "" });
+    if (!check || !check.ok) {
+      return fail(check && check.code === "changed"
+        ? "It has a follow-up date in your Sheet now, so nothing changed."
+        : (check && check.message) || "Couldn't read your Sheet. Nothing changed.");
+    }
+    var stage = stageKey(check.cells && check.cells[12]);
+    if (stage !== "applied") return fail("It is no longer Applied in your Sheet, so nothing changed.");
+    var index = liveIndexOf(item.jobRef);
+    if (index < 0) return fail("This role is not in your Pipeline right now. Refresh, then try again.");
+    var result = await adapter.move({
+      jobKey: String(index),
+      jobRef: item.jobRef,
+      fromStage: "applied",
+      toStage: "passed",
+      source: "inbox",
+      announce: false,
+      handOff: false,
+    });
+    if (!result || !result.ok) return fail((result && result.message) || "Couldn't move it to Passed. Nothing changed.");
+    var answer = { ok: true, message: "Moved to Passed. Nothing was sent." };
+    if (typeof result.undo === "function") answer.undo = undoLetGo(item, result.undo);
+    settled.set(item.id + ":approve", answer);
+    build();
+    return answer;
+  }
+
+  /** Undo puts the role back only while the Sheet still shows it as Passed. */
+  function undoLetGo(item, undo) {
+    var used = null;
+    return function () {
+      if (used) return used;
+      used = (async function () {
+        var check = await sheetsWrite().checkRow(item.jobRef, {});
+        if (!check || !check.ok || stageKey(check.cells && check.cells[12]) !== "passed") {
+          used = null;
+          return fail("It changed in your Sheet since, so nothing was undone.");
+        }
+        var res = await undo();
+        if (!res || !res.ok) {
+          used = null;
+          return fail("Couldn't undo. The Sheet did not accept the change.");
+        }
+        settled.delete(item.id + ":approve");
+        build();
+        return { ok: true };
+      })();
+      return used;
+    };
+  }
+
+  /* ---------------- run controls (drawn by inbox-controls.js) ---------------- */
+
+  async function prepareNow() {
+    var sid = currentSheetId();
+    if (!sid) return fail("Connect your Sheet first.");
+    try {
+      if (serverStatus !== "ok") await loadServer(sid);
+      var sent = await sendCandidates(sid, true);
+      if (!sent.ok) return fail(sent.reason || serverReason || HELPER_DOWN);
+      var answer = await api("POST", "/autopilot/runs", { trigger: "manual", sheetId: sid });
+      await refresh();
+      if (answer && answer.skipped) return { ok: false, reason: text(answer.reason, "Nothing needed preparing.") };
+      return { ok: true, message: (answer && answer.run && answer.run.message) || "Started." };
+    } catch (err) {
+      return fail(err.message);
+    }
+  }
+
+  async function getRunLog(runId) {
+    try {
+      var path = runId ? "/autopilot/runs/" + encodeURIComponent(runId) : "/autopilot/runs?limit=1";
+      var answer = await api("GET", path);
+      if (!runId) {
+        var last = answer && answer.runs && answer.runs[0];
+        if (!last) return { ok: true, run: null, events: [] };
+        answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id));
+      }
+      return { ok: true, run: answer.run, roles: answer.roles || [], events: answer.events || [] };
+    } catch (err) {
+      return fail(err.message);
+    }
+  }
+
+  async function getSettings() {
+    try {
+      var answer = await api("GET", "/autopilot/settings");
+      return { ok: true, settings: answer.settings };
+    } catch (err) {
+      return fail(err.message);
+    }
+  }
+
+  async function setNightly(on) {
+    try {
+      var answer = await api("PUT", "/autopilot/settings", { nightly: !!on });
+      emit(EVENT, { status: state.status, count: state.items.length, settings: true });
+      return { ok: true, settings: answer.settings };
+    } catch (err) {
+      return fail(err.message);
+    }
+  }
+
+  /* ---------------- wiring ---------------- */
+
+  function onRowsLoaded() {
+    rowsLoaded = true;
+    moved.clear();
+    settled.clear();
+    void refresh();
+  }
+
+  var doc = root.document;
+  if (doc && typeof doc.addEventListener === "function") {
+    doc.addEventListener("jb:data:loaded", onRowsLoaded);
+    /* A move, a save or an undo anywhere can add or close a follow-up or a
+       let-go; rebuilding from the held answer costs no request. */
+    doc.addEventListener("jb:write:succeeded", function () { build(); });
+    doc.addEventListener("jb:workflow:changed", function () { void refresh(); });
+  }
+
+  root.JobBoredInbox = {
+    version: 1,
+    getState: function () { return state; },
+    refresh: refresh,
+    act: act,
+    /* Not part of the card contract: what inbox-controls.js needs. */
+    runs: {
+      available: function () { return serverStatus === "ok"; },
+      unavailableReason: function () { return serverStatus === "ok" ? "" : serverReason || HELPER_DOWN; },
+      prepareNow: prepareNow,
+      getRunLog: getRunLog,
+      getSettings: getSettings,
+      setNightly: setNightly,
+    },
+  };
+})(typeof window !== "undefined" ? window : globalThis);
