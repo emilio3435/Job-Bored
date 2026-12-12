@@ -404,9 +404,11 @@
       }
       if (statusFor(live).uncertain) return { ok: false, code: "write_uncertain" };
       const current = getRole(job);
-      if (fixedId && readEntries(sid).some((e) => e.action.actionId === fixedId)) {
-        return { ok: true, queued: true, duplicate: true, role: current };
-      }
+      const same = fixedId ? readEntries(sid).find((e) => e.action.actionId === fixedId) : null;
+      /* A refused action under this id was never recorded by the API, so the
+         owner's new tap is a new try, not a duplicate of the refusal (W1 B8). */
+      if (same && same.status === "failed") remove(same);
+      else if (same) return { ok: true, queued: true, duplicate: true, role: current };
       const existing = readEntries(sid).find((e) =>
         e.action.roleId === roleId && e.action.type === type && e.status === "ready" &&
         JSON.stringify(e.action.input || {}) === JSON.stringify(input || {}));
@@ -426,6 +428,16 @@
       void sync(sid);
       return { ok: true, queued: true, role: current };
     });
+  }
+
+  /** Where one action stands in this browser's outbox: "ready" (waiting to
+   *  be sent), "verifying", "failed" with the API's reason, or null once the
+   *  API took it (or it was never queued). */
+  function actionState(actionId) {
+    const sid = sheetId();
+    if (!sid || !actionId) return null;
+    const entry = readEntries(sid).find((e) => e.action.actionId === actionId);
+    return entry ? { status: entry.status, error: entry.error || "" } : null;
   }
 
   async function recordReceipt(value, receiptId) {
@@ -475,7 +487,7 @@
   }
 
   root.JBRoleWorkflow = {
-    enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, clearFailures, roleIdFor, projectStage,
+    enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, actionState, clearFailures, roleIdFor, projectStage,
     stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id,
   };
 })(window);

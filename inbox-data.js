@@ -362,7 +362,11 @@
       item.approveLabel = "Approve";
       item.editTab = "drafts";
       item.approveEffect = APPROVE_EFFECT + " It also moves this role to Researching in your Sheet if it is still New. " + NOTHING_SENT;
-      mark.approve = { version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String) };
+      mark.approve = {
+        version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String),
+        attemptId: typeof s.handoff.attemptId === "string" ? s.handoff.attemptId : "",
+      };
+      approvalStatus(item, row);
     } else if (s.readiness === "application") {
       /* The form has open questions (or no current handoff): only the
          owner can answer them, so Review opens Application prep and
@@ -383,6 +387,22 @@
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, mark);
     return item;
+  }
+
+  /** What happened to this role's last approval in this browser (W1 B8):
+   *  still waiting for the helper reads "Saving"; a refusal is shown, and
+   *  Approve stays so the owner can try again. */
+  function approvalStatus(item, row) {
+    var wf = workflow();
+    if (!wf || typeof wf.statusFor !== "function") return;
+    var status;
+    try { status = wf.statusFor(row.job); } catch (_) { return; }
+    if (!status) return;
+    if (status.error && String(status.errorId || "").indexOf(APPROVAL_PREFIX) === 0) {
+      item.failure = "The approval was not recorded: " + status.error;
+    } else if (status.pendingType === "approval") {
+      item.summary = "Saving your approval. It shows as approved once JobBored records it.";
+    }
   }
 
   /** A prepared role whose posting link is on more than one row: JobBored
@@ -690,9 +710,11 @@
   function act(itemId, verb, payload) {
     var item = findItem(String(itemId || ""));
     if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
-    if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
+    /* A repeated tap on something already done gets the same answer, even
+       after the card changed to show it done. */
     var done = settled.get(item.id + ":" + verb);
     if (done) return Promise.resolve(done);
+    if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
     var key = item.sheetId + ":" + item.roleId;
     var flight = flights.get(key);
     if (flight) {
@@ -817,8 +839,10 @@
 
   /* The fixed id makes a repeated tap, or the same tap after a reload, a
      duplicate the outbox and the helper both refuse to count twice. */
-  async function approvalActionId(sid, roleId, version) {
-    var input = [sid, roleId, version].join("\n");
+  async function approvalActionId(sid, roleId, version, attemptId) {
+    /* Bound to the Applying attempt too: after a cancel, a new attempt with
+       an identical handoff is a new approval, not a duplicate (W1 B8). */
+    var input = [sid, roleId, version].concat(attemptId ? [attemptId] : []).join("\n");
     var subtle = root.crypto && root.crypto.subtle;
     if (subtle && typeof subtle.digest === "function" && typeof root.TextEncoder === "function") {
       try {
@@ -859,15 +883,46 @@
         (typeof wf.roleIdFor === "function" && wf.roleIdFor(job) !== item.roleId)) {
       return fail("This role changed in your Sheet. Refresh, then try again. Nothing was recorded.");
     }
-    var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version);
+    var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version, approve.attemptId);
     var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
     if (!result || !result.ok) {
       return fail(REQUEST_REASONS[result && result.code] || "The approval was not recorded. Open the role to see why.");
     }
-    var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
-    settled.set(item.id + ":approve", answer);
+    return confirmApproval(item, approve, actionId);
+  }
+
+  /** "Approved" only once the helper has recorded this approval (W1 B8). A
+   *  request the outbox queued is still "Saving"; a refusal is the answer. */
+  async function confirmApproval(item, approve, actionId) {
+    var wf = workflow();
+    if (wf && typeof wf.sync === "function") {
+      var timer = null;
+      await Promise.race([
+        Promise.resolve(wf.sync(item.sheetId)).catch(function () {}),
+        new Promise(function (resolve) { timer = root.setTimeout(resolve, SYNC_WAIT_MS); }),
+      ]);
+      if (timer !== null && typeof root.clearTimeout === "function") root.clearTimeout(timer);
+    }
+    var queued = wf && typeof wf.actionState === "function" ? wf.actionState(actionId) : null;
+    if (queued && queued.status === "failed") {
+      void refresh();
+      return fail("The approval was not recorded: " + text(queued.error, "the helper refused it.") + " Nothing was sent.");
+    }
+    if (!queued) {
+      await loadServer(item.sheetId);
+      build();
+      var items = (server && serverFor === item.sheetId && server.items) || [];
+      var recorded = items.some(function (s) {
+        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version;
+      });
+      if (recorded) {
+        var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
+        settled.set(item.id + ":approve", answer);
+        return answer;
+      }
+    }
     void refresh();
-    return answer;
+    return { ok: true, pending: true, message: "Saving your approval. It shows as approved once JobBored records it. Nothing was sent." };
   }
 
   function skipPerson(item, skip) {

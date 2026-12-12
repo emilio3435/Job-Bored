@@ -127,7 +127,20 @@ function harness({ helper = "up", serverItems = null } = {}) {
       if (path === "/inbox/decisions") { net.decisions.push(body); return json(200, { decision: body.decision === "restored" ? null : body }); }
       if (path === "/actions") {
         net.posted.push(body);
+        if (net.actionReply) {
+          const custom = await net.actionReply(body);
+          if (custom) return custom;
+        }
         net.actions.set(body.actionId, body);
+        /* Like the helper: a recorded approval shows on the inbox item. */
+        if (body.type === "approval") {
+          for (const entry of net.items || []) {
+            if (entry.roleId === body.roleId && entry.handoff?.version === body.input?.version) {
+              entry.state = "approved";
+              entry.approval = { version: body.input.version, approvedAt: "2026-12-11T09:30:00.000Z" };
+            }
+          }
+        }
         return json(200, { role: { roleId: body.roleId, jobs: {} } });
       }
       if (path.startsWith("/roles")) return json(200, { roles: [] });
@@ -641,5 +654,63 @@ describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is 
     assert.equal(approval.role.title, "Growth Analyst");
     assert.equal(approval.role.company, "Northwind Studio");
     assert.equal(approval.input.version, "h-1");
+  });
+});
+
+describe("autopilot-w1-train-B8 · Approved only once the approval is recorded", () => {
+  const approvals = (h) => h.net.posted.filter((a) => a.type === "approval");
+
+  it("a queued approval reads Saving, not Approved; a later refusal replaces it with the failure, and a new tap is a new try", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    /* The helper cannot be reached for the approval: it stays queued in this browser. */
+    h.net.actionReply = async (body) => {
+      if (body.type === "approval") throw new TypeError("Failed to fetch");
+      return null;
+    };
+    const answer = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(answer.ok, true, answer.reason);
+    assert.doesNotMatch(answer.message, /^Approved/, `not confirmed yet: ${answer.message}`);
+    assert.match(answer.message, /Saving/);
+    assert.equal(answer.pending, true);
+    /* The helper refuses it. */
+    h.net.actionReply = async (body) => (body.type === "approval"
+      ? { ok: false, status: 409, json: async () => ({ error: "Review the current form and materials before approving.", code: "workflow_approval_blocked" }) }
+      : null);
+    await h.window.JBRoleWorkflow.sync();
+    h.net.actionReply = null;
+    await h.window.JBRoleWorkflow.sync();
+    await h.inbox().refresh();
+    const after = h.item("application:");
+    assert.match(after.failure || "", /Review the current form and materials before approving/, "the refusal is shown");
+    assert.ok(after.verbs.includes("approve"), "the owner can try again");
+    const again = await settles(h.inbox().act(after.id, "approve"), 4000, "the second Approve");
+    assert.equal(again.ok, true, again.reason);
+    assert.match(again.message, /^Approved/, "the second try was recorded");
+    assert.equal(approvals(h).length, 3, "the second tap posted again (the first try was posted twice: unreachable, then refused)");
+  });
+
+  it("an approval for a new Applying attempt gets a new action id, even with the same handoff version", async () => {
+    let attempt = "attempt-1";
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const first = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve");
+    assert.equal(first.ok, true, first.reason);
+    const [one] = approvals(h);
+    /* The owner cancelled Applying; a new attempt composed the same handoff. */
+    attempt = "attempt-2";
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve again");
+    assert.equal(second.ok, true, second.reason);
+    const ids = approvals(h).map((a) => a.actionId);
+    assert.equal(ids.length, 2, "the new attempt's approval was posted");
+    assert.notEqual(ids[1], one.actionId, "bound to the attempt, not only the handoff");
   });
 });
