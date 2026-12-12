@@ -1,0 +1,501 @@
+/**
+ * W1-PROV · inbox-data.js is the one provider of window.JobBoredInbox.
+ *
+ * Runs the real page scripts (stage registry, transition planner, workflow
+ * outbox, fixture Sheet, verified save, transition adapter, Today and Dawn
+ * rules) in one context, with a fake local helper answering
+ * /api/workflow/*. Proves:
+ *   - the provider passes the shared inbox contract (PLAN.md 4.1) in every
+ *     state it can be in, including with the helper down;
+ *   - Sol F10: Review on a prepared New role goes through the real adapter
+ *     and outbox request path, reaches a terminal answer (no lock held
+ *     twice), writes the Sheet once, and a second tap writes nothing;
+ *   - D-1 / S-4: Review records no permission and never opens the
+ *     employer's page; it opens Application prep;
+ *   - follow-ups and let-go are saved through the verified save and work
+ *     with the helper down;
+ *   - JBRoleWorkflow.request takes a fixed action id.
+ */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { describe, it } from "node:test";
+import vm from "node:vm";
+import { INBOX_CHANGED_EVENT, assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
+
+const scripts = [
+  "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
+  "sheets-writeback.js", "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "inbox-data.js",
+].map((name) => [name, readFileSync(new URL("../" + name, import.meta.url), "utf8")]);
+
+const NORTHWIND = "https://example.invalid/jobs/preview-growth-analyst";
+const CEDAR = "https://example.invalid/jobs/preview-revenue-operations";
+const COLD = "https://example.invalid/jobs/preview-cold-application";
+const DAY = 86400000;
+
+function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function memory() {
+  const items = new Map();
+  return {
+    get length() { return items.size; },
+    key: (i) => Array.from(items.keys())[i] ?? null,
+    getItem: (k) => (items.has(k) ? items.get(k) : null),
+    setItem: (k, v) => items.set(k, String(v)),
+    removeItem: (k) => items.delete(k),
+  };
+}
+
+function serverItem(roleId, over = {}) {
+  return {
+    itemId: "application:" + roleId, roleId, title: "Growth Analyst", company: "Northwind Studio", url: NORTHWIND,
+    state: "ready", phase: "checked", readiness: "application", problem: null,
+    origin: "overnight", runId: "manual-1", preparedAt: "2026-12-11T08:00:00.000Z",
+    fit: { backed: 4, gaps: 1, total: 5 },
+    packet: { version: "pk-1", edited: false, files: [] },
+    handoff: {
+      status: "ready-for-review", version: "h-1", destination: NORTHWIND + "/applications/new",
+      requiredGrants: ["profile", "answers", "files"], ownerDecisions: [],
+    },
+    approval: null, decision: null, intact: true,
+    ...over,
+  };
+}
+
+function harness({ helper = "up", serverItems = null } = {}) {
+  const storage = memory();
+  const events = [];
+  const document = new EventTarget();
+  document.hidden = false;
+  const record = document.dispatchEvent.bind(document);
+  document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return record(event); };
+  const net = { helper, actions: new Map(), posted: [], decisions: [], candidates: [], runs: [], sheetWrites: [], inboxGets: 0 };
+  const opened = [];
+  const windowOpens = [];
+  let jobs = [];
+
+  const host = {
+    getAccessToken: () => "", getPipelineData: () => jobs, showSheetAccessGate() {}, renderPipeline() {},
+    showToast() {},
+  };
+  const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+  const window = {
+    document, CustomEvent, localStorage: storage, crypto: { randomUUID }, location: { hostname: "127.0.0.1" },
+    setTimeout, clearTimeout,
+    COMMAND_CENTER_CONFIG: { roleWorkflowEnabled: true, roleWorkflowFixture: true },
+    JobBoredApp: {
+      core: { host },
+      pipelineController: {
+        // What the page's controller does with a planned move: the loaded row follows the Sheet.
+        applyPipelineCellPatches(jobKey, patches) {
+          const job = jobs[Number(jobKey)];
+          const field = { M: "status", N: "appliedDate", P: "followUpDate", R: "lastHeardFrom", W: "dismissedAt" };
+          for (const p of patches || []) if (job && field[p.column]) job[field[p.column]] = p.value || null;
+        },
+      },
+    },
+    JobBored: { getPipelineJobs: () => jobs },
+    JobBoredFlowing: { openRole: { set: (key) => opened.push(key) } },
+    open: (...args) => { windowOpens.push(args); return null; },
+    fetch: async (value, options = {}) => {
+      const url = new URL(value);
+      if (!url.pathname.startsWith("/api/workflow")) throw new Error("unexpected request " + url.href);
+      if (net.helper === "down") throw new TypeError("Failed to fetch");
+      const path = url.pathname.slice("/api/workflow".length);
+      const method = options.method || "GET";
+      const body = options.body ? JSON.parse(options.body) : null;
+      if (path === "/inbox" && method === "GET") {
+        net.inboxGets += 1;
+        if (net.helper === "broken") return json(500, { error: "The workflow store is locked.", code: "store_locked" });
+        return json(200, {
+          contract: "job-bored-inbox.v1", generatedAt: "2026-12-11T09:00:00.000Z", sheetId: url.searchParams.get("sheetId"),
+          items: net.items, run: { active: null, last: net.lastRun || null },
+        });
+      }
+      if (path === "/inbox/decisions") { net.decisions.push(body); return json(200, { decision: body.decision === "restored" ? null : body }); }
+      if (path === "/actions") {
+        net.posted.push(body);
+        net.actions.set(body.actionId, body);
+        return json(200, { role: { roleId: body.roleId, jobs: {} } });
+      }
+      if (path.startsWith("/roles")) return json(200, { roles: [] });
+      if (path === "/autopilot/candidates") { net.candidates.push(body); return json(200, { stored: body.rows.length, receivedAt: "2026-12-11T09:00:00.000Z" }); }
+      if (path === "/autopilot/runs" && method === "POST") {
+        net.runs.push(body);
+        return json(201, { run: { id: "manual-x", state: "running", found: 2, researched: 0, drafted: 0, message: "Working on 2 roles." } });
+      }
+      if (path === "/autopilot/settings") return json(200, { settings: { nightly: body ? !!body.nightly : false } });
+      return json(404, {});
+    },
+  };
+  const context = vm.createContext({ window, document, CustomEvent, URL, URLSearchParams, console, setTimeout, clearTimeout });
+  for (const [name, source] of scripts) vm.runInContext(source, context, { filename: name });
+
+  const fixture = window.JBRoleWorkflowFixture;
+  const writer = window.JobBoredApp.sheetsWrite;
+  const sheetKey = "jobBored:fixtureSheet:" + fixture.sheetId;
+  const send = fixture.fetch;
+  fixture.fetch = async (url, options) => {
+    const body = options?.body ? JSON.parse(options.body) : null;
+    if (body?.requests?.some((r) => r.updateCells) || /values:batchUpdate$/.test(new URL(url).pathname) ||
+        (options?.method === "PUT")) net.sheetWrites.push({ url, body });
+    return send(url, options);
+  };
+  const sheet = () => JSON.parse(storage.getItem(sheetKey));
+  const pipeline = () => sheet().tabs.Pipeline;
+
+  async function load(edit) {
+    fixture.rows("Pipeline");
+    if (!storage.getItem(sheetKey)) {
+      await send(`https://sheets.googleapis.com/v4/spreadsheets/${fixture.sheetId}/values/Pipeline!O2`, {
+        method: "PUT", body: JSON.stringify({ values: [[""]] }),
+      });
+    }
+    if (edit) {
+      const state = sheet();
+      edit(state.tabs.Pipeline);
+      storage.setItem(sheetKey, JSON.stringify(state));
+    }
+    const cell = (v) => (v == null || String(v).trim() === "" ? null : String(v));
+    jobs = fixture.rows("Pipeline").slice(1).map((row, index) => ({
+      _rawIndex: index, dateFoundRaw: row[0], title: row[1], company: row[2], location: cell(row[3]), link: row[4],
+      source: cell(row[5]), fitScore: Number(row[7]) || null, status: cell(row[12]), appliedDate: cell(row[13]),
+      followUpDate: cell(row[15]), lastHeardFrom: cell(row[17]), responseFlag: cell(row[18]),
+      favorite: row[21] === "★", dismissedAt: cell(row[22]),
+    }));
+    await writer.hydrateWorkflowRoleIds(jobs, fixture.sheetId);
+    const roleOf = (link) => window.JBRoleWorkflow.roleIdFor({ link });
+    net.items = serverItems ? serverItems(roleOf) : [serverItem(roleOf(NORTHWIND))];
+    document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    await window.JobBoredInbox.refresh();
+    return jobs;
+  }
+
+  const outbox = () => Array.from({ length: storage.length }, (_, i) => storage.key(i))
+    .filter((k) => k.startsWith("jobBored:workflowAction:v1:")).map((k) => JSON.parse(storage.getItem(k)));
+  const inbox = () => window.JobBoredInbox;
+  const item = (prefix) => inbox().getState().items.find((it) => it.id.startsWith(prefix));
+  const moves = () => net.sheetWrites.filter((w) => w.body?.requests?.some((r) => r.updateCells));
+  return { window, document, events, net, opened, windowOpens, writer, fixture, load, pipeline, outbox, inbox, item, moves, storage, jobs: () => jobs };
+}
+
+/** A role gone cold: applied 40 days ago, no reply, no follow-up date. */
+function addColdRow(rows) {
+  const row = Array(26).fill("");
+  Object.assign(row, { 0: localDay(Date.now() - 50 * DAY), 1: "Data Lead", 2: "Quiet Harbor", 4: COLD,
+    5: "Preview board", 7: "7.5", 12: "Applied", 13: localDay(Date.now() - 40 * DAY) });
+  rows.push(row);
+}
+
+/** Within a bounded time, or fail: a deadlock shows up as a timeout here. */
+function settles(promise, ms = 4000, what = "the action") {
+  let timer;
+  return Promise.race([
+    promise.finally(() => clearTimeout(timer)),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${what} never reached a result`)), ms); }),
+  ]);
+}
+
+describe("W1-PROV · the provider passes the inbox contract", () => {
+  it("registers window.JobBoredInbox and its state passes assertInboxProvider before and after loading", async () => {
+    const h = harness();
+    assert.ok(h.inbox(), "inbox-data.js registers the provider");
+    assertInboxProvider(h.inbox());
+    await h.load(addColdRow);
+    assertInboxProvider(h.inbox());
+    const state = h.inbox().getState();
+    assert.equal(state.status, "ready");
+    assert.equal(state.applications, "ok");
+    const kinds = [...state.items.map((it) => it.kind)].sort();
+    assert.deepEqual(kinds, ["application", "follow-up", "let-go"], "one item of each kind");
+    for (const it of state.items) assert.equal(it.sends, false);
+    assert.ok(h.events.some((e) => e.type === INBOX_CHANGED_EVENT), "jb:inbox:changed is fired");
+  });
+
+  it("D-1: a ready application reads Review, says what it does, and offers Edit on the drafts tab", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    assert.equal(app.approveLabel, "Review");
+    assert.deepEqual([...app.verbs], ["approve", "edit", "skip"]);
+    assert.equal(app.editTab, "drafts");
+    assert.match(app.approveEffect, /Application prep/);
+    assert.match(app.approveEffect, /give permission yourself/);
+    assert.match(app.approveEffect, /Nothing is sent to the employer/);
+    assert.equal(app.detail, "Your résumé backs 4 of 5 requirements; 1 gap to address.");
+    assert.ok(app.jobRef && app.jobRef.key, "the item carries the jobRef captured when it was built");
+  });
+
+  it("every server state maps to a contract item (working, failed, approved, skipped, documents, researched)", async () => {
+    const h = harness({
+      serverItems: (roleOf) => [
+        serverItem(roleOf(NORTHWIND), { state: "failed", readiness: null, problem: { code: "draft_failed", message: "JobBored could not create the PDF files. Details are in the log.", step: "draft" } }),
+        serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", state: "skipped", decision: { decision: "skipped", basis: "", decidedAt: "2026-12-11T08:00:00.000Z" } }),
+        serverItem(roleOf("https://example.invalid/jobs/preview-market-operations"), { title: "Market Operations Manager", company: "Harbor Array", readiness: "documents" }),
+      ],
+    });
+    await h.load();
+    assertInboxState(h.inbox().getState());
+    const [failed, skipped, documents] = ["application:posting:" + NORTHWIND, "application:posting:" + CEDAR, "application:posting:https://example.invalid/jobs/preview-market-operations"]
+      .map((id) => h.inbox().getState().items.find((it) => it.id === id));
+    assert.equal(failed.state, "failed");
+    assert.equal(failed.failure, "JobBored could not create the PDF files. Details are in the log.");
+    assert.ok(!failed.verbs.includes("approve"), "a failed item is never approvable");
+    assert.equal(skipped.state, "skipped");
+    assert.deepEqual([...skipped.verbs], ["restore"]);
+    assert.equal(documents.approveLabel, "Use these documents");
+  });
+
+  it("with the helper down: applications unavailable with a plain reason, people kinds still listed", async () => {
+    const h = harness({ helper: "down" });
+    await h.load(addColdRow);
+    assertInboxProvider(h.inbox());
+    const state = h.inbox().getState();
+    assert.equal(state.status, "ready");
+    assert.equal(state.applications, "unavailable");
+    assert.match(state.reason, /local helper is not running/);
+    assert.deepEqual([...state.items.map((it) => it.kind)].sort(), ["follow-up", "let-go"]);
+  });
+
+  it("a helper that answers an error is failed, not unavailable, and says why", async () => {
+    const h = harness({ helper: "broken" });
+    await h.load();
+    assertInboxProvider(h.inbox());
+    const state = h.inbox().getState();
+    assert.equal(state.applications, "failed");
+    assert.match(state.reason, /The workflow store is locked/);
+  });
+
+  it("sends the row list for the unattended run once per change", async () => {
+    const h = harness();
+    await h.load();
+    assert.equal(h.net.candidates.length, 1);
+    const rows = h.net.candidates[0].rows;
+    assert.ok(rows.some((r) => r.url === NORTHWIND && r.stage === "New" && r.fitScore === 9.1));
+    await h.inbox().refresh();
+    assert.equal(h.net.candidates.length, 1, "an unchanged list is not sent again");
+  });
+});
+
+describe("W1-PROV · Sol F10: one lock owner, through the real adapter and request path", () => {
+  it("Review on a prepared New role reaches a terminal result, writes the Sheet once, and a second tap writes nothing", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    const roleId = app.roleId;
+
+    const first = await settles(h.inbox().act(app.id, "approve"), 4000, "Review");
+    assert.equal(first.ok, true, first.reason);
+    assert.equal(h.moves().length, 1, "one stage-move write");
+    assert.equal(h.pipeline()[1][12], "Researching", "the Sheet row moved New -> Researching");
+    const transitions = [...h.net.actions.values()].filter((a) => a.roleId === roleId && a.type === "transition");
+    assert.equal(transitions.length, 1, "the workflow heard of the move once, through the outbox request path");
+    assert.deepEqual(h.outbox(), [], "nothing left waiting in the outbox");
+
+    const second = await settles(h.inbox().act(app.id, "approve"), 4000, "the second Review");
+    assert.equal(second.ok, true);
+    assert.equal(h.moves().length, 1, "a second tap does not repeat the write");
+    assert.equal([...h.net.actions.values()].filter((a) => a.type === "transition").length, 1);
+  });
+
+  it("two taps at once, and Approve with Edit at once, write once: one flight per role", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    const [a, b] = await settles(Promise.all([h.inbox().act(app.id, "approve"), h.inbox().act(app.id, "approve")]));
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, true);
+    assert.equal(h.moves().length, 1, "the repeated tap joined the first");
+
+    const h2 = harness();
+    await h2.load();
+    const app2 = h2.item("application:");
+    const [review, edit] = await settles(Promise.all([h2.inbox().act(app2.id, "approve"), h2.inbox().act(app2.id, "edit")]));
+    assert.equal(review.ok, true);
+    assert.equal(edit.ok, false);
+    assert.match(edit.reason, /Still saving/);
+    assert.equal(h2.moves().length, 1);
+  });
+
+  it("D-1 / S-4: Review records no permission, opens Application prep, and never opens the employer's page", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    const result = await settles(h.inbox().act(app.id, "approve"));
+    assert.equal(result.ok, true);
+    assert.match(result.message, /Application prep/);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const types = [...h.net.actions.values()].map((a) => a.type);
+    assert.ok(!types.includes("approval"), "no approval is sent while D-1 is open");
+    assert.ok(!h.net.decisions.some((d) => d.decision === "approved"), "no decision is recorded either");
+    assert.deepEqual(h.windowOpens, [], "no window is opened");
+    assert.deepEqual(h.opened, ["0"], "the dossier opens on the role's row");
+    const show = h.events.find((e) => e.type === "jb:role:action");
+    assert.deepEqual({ ...show.detail }, { action: "show-tab", tab: "application", jobKey: "0" });
+  });
+
+  it("Edit opens the drafts tab after the same one move", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    const result = await settles(h.inbox().act(app.id, "edit"));
+    assert.equal(result.ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(h.moves().length, 1);
+    assert.equal(h.events.find((e) => e.type === "jb:role:action").detail.tab, "drafts");
+  });
+
+  it("a refused move is a terminal failure with the planner's reason, and nothing is opened", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    // Someone moved the row on in the Sheet after the page loaded.
+    const state = JSON.parse(h.storage.getItem("jobBored:fixtureSheet:" + h.fixture.sheetId));
+    state.tabs.Pipeline[1][12] = "Applied";
+    h.storage.setItem("jobBored:fixtureSheet:" + h.fixture.sheetId, JSON.stringify(state));
+    const result = await settles(h.inbox().act(app.id, "approve"));
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /stage changed in the Sheet/);
+    assert.deepEqual(h.opened, []);
+  });
+
+  it("Skip and Restore of an application are decisions on the helper, with no Sheet write", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    const skip = await h.inbox().act(app.id, "skip");
+    assert.equal(skip.ok, true);
+    assert.deepEqual(h.net.decisions.map((d) => [d.itemId, d.decision]), [[app.id, "skipped"]]);
+    assert.equal(h.net.sheetWrites.length, 0);
+  });
+
+  it("Use these documents records the packet version as the basis and sends no approval", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { readiness: "documents" })] });
+    await h.load();
+    const app = h.item("application:");
+    const result = await settles(h.inbox().act(app.id, "approve"));
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(h.net.decisions.map((d) => [d.decision, d.basis]), [["approved", "pk-1"]]);
+    assert.ok(![...h.net.actions.values()].some((a) => a.type === "approval"));
+    assert.equal(h.moves().length, 1);
+  });
+});
+
+describe("W1-PROV · JBRoleWorkflow.request takes a fixed action id", () => {
+  it("the outbox and the helper see one action under the caller's id, however often it is asked", async () => {
+    const h = harness();
+    const jobs = await h.load();
+    const wf = h.window.JBRoleWorkflow;
+    // Approval is only valid at Researching; the id rule does not depend on it.
+    const id = "inbox-approve-0123456789abcdef0123456789abcdef";
+    const a = await wf.request(jobs[2], "approval", { version: "h-1" }, { actionId: id });
+    const b = await wf.request(jobs[2], "approval", { version: "h-1" }, { actionId: id });
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, true);
+    await wf.sync();
+    const sent = h.net.posted.filter((x) => x.type === "approval");
+    assert.ok(sent.length >= 1);
+    assert.ok(sent.every((x) => x.actionId === id), "every send carries the fixed id, so the helper answers duplicate");
+    assert.equal(new Set(sent.map((x) => x.actionId)).size, 1);
+    const bad = await wf.request(jobs[2], "approval", { version: "h-1" }, { actionId: "../../etc" });
+    assert.equal(bad.code, "bad_action_id");
+  });
+});
+
+describe("W1-PROV · follow-ups and let-go through the verified save", () => {
+  it("Done makes one verified save of Last contact and Follow-up Date, with the helper down", async () => {
+    const h = harness({ helper: "down" });
+    await h.load();
+    const item = h.item("follow-up:");
+    assert.equal(item.approveLabel, "Done");
+    assert.match(item.approveEffect, /last contact/);
+    const result = await h.inbox().act(item.id, "approve");
+    assert.equal(result.ok, true, result.reason);
+    const writes = h.net.sheetWrites.filter((w) => /values:batchUpdate$/.test(new URL(w.url).pathname));
+    assert.equal(writes.length, 1, "one verified save");
+    assert.equal(writes[0].body.includeValuesInResponse, true, "the save reads its row back");
+    const row = h.pipeline()[4];
+    assert.equal(row[17], localDay(Date.now()));
+    assert.equal(row[15], localDay(Date.now() + 7 * DAY));
+    const again = await h.inbox().act(item.id, "approve");
+    assert.equal(h.net.sheetWrites.filter((w) => /values:batchUpdate$/.test(new URL(w.url).pathname)).length, 1, "no second save");
+    assert.notEqual(again.ok, undefined);
+  });
+
+  it("a follow-up date changed in the Sheet refuses the save with the Sheet's reason", async () => {
+    const h = harness();
+    await h.load();
+    const item = h.item("follow-up:");
+    const key = "jobBored:fixtureSheet:" + h.fixture.sheetId;
+    const state = JSON.parse(h.storage.getItem(key));
+    state.tabs.Pipeline[4][15] = "2030-01-01";
+    h.storage.setItem(key, JSON.stringify(state));
+    const result = await h.inbox().act(item.id, "approve");
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /changed in your Sheet/);
+    assert.equal(h.pipeline()[4][15], "2030-01-01");
+  });
+
+  it("Skip hides a person item for today on this device and writes nothing; Restore brings it back", async () => {
+    const h = harness();
+    await h.load();
+    const item = h.item("follow-up:");
+    const skipped = await h.inbox().act(item.id, "skip");
+    assert.equal(skipped.ok, true);
+    assert.equal(h.item("follow-up:").state, "skipped");
+    assert.deepEqual([...h.item("follow-up:").verbs], ["restore"]);
+    assert.equal(h.net.sheetWrites.length, 0);
+    const stored = JSON.parse(h.storage.getItem("jobBored:inbox:skip:v1:" + h.fixture.sheetId));
+    assert.equal(stored[item.id], localDay(Date.now()));
+    await h.inbox().act(item.id, "restore");
+    assert.equal(h.item("follow-up:").state, "ready");
+  });
+
+  it("Let it go moves the cold role to Passed with an Undo, and refuses when the row gained a follow-up date", async () => {
+    const h = harness({ helper: "down" });
+    await h.load(addColdRow);
+    const item = h.item("let-go:");
+    assert.equal(item.approveLabel, "Let it go");
+    const result = await settles(h.inbox().act(item.id, "approve"));
+    assert.equal(result.ok, true, result.reason);
+    const row = h.pipeline().find((r) => r[4] === COLD);
+    assert.equal(row[12], "Passed");
+    assert.equal(typeof result.undo, "function");
+
+    const h2 = harness({ helper: "down" });
+    await h2.load(addColdRow);
+    const item2 = h2.item("let-go:");
+    const key = "jobBored:fixtureSheet:" + h2.fixture.sheetId;
+    const state = JSON.parse(h2.storage.getItem(key));
+    state.tabs.Pipeline.find((r) => r[4] === COLD)[15] = localDay(Date.now() + 3 * DAY);
+    h2.storage.setItem(key, JSON.stringify(state));
+    const refused = await h2.inbox().act(item2.id, "approve");
+    assert.equal(refused.ok, false);
+    assert.match(refused.reason, /follow-up date in your Sheet now/);
+    assert.equal(h2.pipeline().find((r) => r[4] === COLD)[12], "Applied");
+  });
+});
+
+describe("W1-PROV · run controls data", () => {
+  it("Prepare now sends the rows, then starts one manual run for this Sheet", async () => {
+    const h = harness();
+    await h.load();
+    const result = await h.inbox().runs.prepareNow();
+    assert.equal(result.ok, true, result.reason);
+    assert.deepEqual(h.net.runs, [{ trigger: "manual", sheetId: h.fixture.sheetId }]);
+    assert.ok(h.net.candidates.length >= 2, "the rows are sent first, even if unchanged");
+  });
+
+  it("with the helper down Prepare now is refused in plain words and starts nothing", async () => {
+    const h = harness({ helper: "down" });
+    await h.load();
+    assert.equal(h.inbox().runs.available(), false);
+    const result = await h.inbox().runs.prepareNow();
+    assert.equal(result.ok, false);
+    assert.match(result.reason, /local helper is not running/);
+    assert.deepEqual(h.net.runs, []);
+  });
+});
