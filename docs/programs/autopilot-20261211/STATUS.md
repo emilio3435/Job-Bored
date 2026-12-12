@@ -1,4 +1,4 @@
-# Autopilot program: status after wave 8 (2026-12-12)
+# Autopilot program: status after wave 9 and the merge of main (2026-12-12)
 
 Written by the program host. The wave files hold the history; this file is the current state.
 
@@ -90,3 +90,41 @@ Six conflict hunks in four files, all keep-both; `index.html` and `pipeline.js` 
 
 Undo: `undoOf` carries the `moveId` of the move being undone, read from that move's `jb:write:succeeded` detail (`detail.moveId`).
 When the original move had no `moveId`, leave `undoOf` out.
+
+## After wave 9 (2026-12-12): CI fixes, main merged, worker on main
+
+Draft PR #188 head: `feat/autopilot-w1-approvals-inbox` @ `6d80cfb7`. It contains main through `b62a6a49` (the repaint's STEP, PR #189, and
+the nightly search worker, PR #191). Trains 1 to 3 were last extended at wave 9 (main `0d44a6e1`) and do not carry the later merges of main;
+the pull request is the top branch only.
+
+### What wave 9 changed (orders in WAVE9.md)
+
+- **Hosted PDF check:** `POST /health/probe` on the hosted server (token gate, any `Origin` refused, rate limited, one shared
+  single-flight gate in `server/probe-gate.mjs`); health GETs still launch nothing. The CI Docker smoke uses it.
+- **Fact check reads its own PDFs:** `server/workflow-office-pdf.mjs` replaces Poppler (`pdftotext`, `pdfinfo`), which a fresh Mac and the
+  CI runners do not have, so every document there "needed you". It refuses any file it cannot fully read. About 550 lines, no new
+  dependency. **Not reviewed by Sol.**
+- **Dossier:** Escape on the Download menu no longer closes the dossier (a real bug since the morning-page train).
+- **Today journey tests:** three tests predated the inbox (a slipped follow-up now shows once, under "Ready for your approval"); updated.
+- **Nightly caller:** the timer hands over `uncertainRows`; the app checks an attached worker's launch proof under the worker's own label
+  (contract r5, r5.1). The r6 fields (sign-in code, unconfirmed-save marker) are being built on `feat/autopilot-w1-worker-r6`.
+- **STEP wired in:** the four agreed resolutions, plus `moveFields` at every stage-move emit (adapter success and undo, the Status-only
+  fallback, the Passed cell write). One change to the agreed text: `withMoveHistory` leaves a detail that already has a `moveId` alone, so
+  one move is recorded once.
+
+### Proof on `6d80cfb7`
+
+- `npm test`: 9,682 tests, 0 failing (one expected-fail marker). Desktop 313/313. Lint, typecheck, contracts green.
+- The worker contract test runs its strict path against the real worker now on main, and passes.
+- On `9226a7c2` (before the merge of the worker, which touched only the worker folder and two docs): e2e-smoke 33, e2e-journey 155,
+  e2e-visual 146 (two Leads pixel baselines at 375 fail on this Mac only); release check RC-1 to RC-8, packaged RC-1 to RC-9, canaries.
+
+### Open after wave 9
+
+- Sol has not seen: the PDF reader, the hosted probe route, the worker launch proof and `uncertainRows` handling, the STEP wiring. All
+  four review scopes are at their two-round cap or blocked (hardware key); a further round is the owner's decision.
+- A Passed written through the Status cell (workflow off) emits `kind: "passed"`, which STEP's history ignores. Raised with the repaint session.
+- `jb-history:<sheetId>` (STEP) is kept at sign-out and carried to the desktop app: a hash of the role key, stage keys, times; no role
+  text. Listed in the storage audit; carry versus skip is the owner's call.
+- The hosted Docker images have no Poppler; before wave 9 the hosted fact check could not read PDFs at all (inferred, not exercised).
+- Desktop app 0.1.4 (repaint only, from main `0e52c9a7`) was built as a draft release at the owner's request; it does not use the new release check.
