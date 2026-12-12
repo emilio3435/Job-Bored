@@ -62,3 +62,31 @@ key for train 2's round 2.
    the stop dialog, a timer run, update from 0.1.x).
 8. **Owner-only steps:** the Google "Desktop app" sign-in client id; the `desktop-release` GitHub environment restricted to `main` with
    the signing secrets moved into it.
+
+## Integration with the repaint session's STEP branch (`feat/step-integration`)
+
+Draft PR #188 is open from the top of this stack into main. The repaint session's STEP branch is opening its own draft against main.
+Files both changed: `flowing-writes.js`, `pipeline-transition-adapter.js`, `sheets-writeback.js`, `index.html`. Whoever lands second
+merges main and wires the other in. This program's side when STEP is on main:
+
+- At every stage-move emit, spread `window.JobBoredHistory.moveFields({ sheetId, roleKey, fromStage, toStage, undoOf })` into the
+  event detail, inside its own try/catch so a failure never suppresses the event; always dispatch the original detail.
+- `roleKey` is `sheetsWrite.historyKeyOf(row)`, not `jobKeyOf`. STEP listens to `jb:write:succeeded` only.
+- When a write promotes a role to a new identity (`manual:` id), emit the post-write identity and the pinned Sheet.
+- This program's operation id and STEP's move id are independent and ride in the same detail.
+- `index.html`: keep both sets of script tags (`jb-history.js` before `jb-momentum.js`; `owner-records.js` before `stage-registry.js`).
+
+### Agreed with the repaint session (PR #189, head `388d321c`, trial merge 2026-12-12)
+
+Six conflict hunks in four files, all keep-both; `index.html` and `pipeline.js` merge cleanly. Whoever merges main second applies them:
+
+1. `flowing-writes.js`, moveStage fallback success emit: keep this program's live-row re-read and `tagged(withMoveHistory(...))`
+   wrapper, and spread STEP's `moveContract(...)` fields into the same detail.
+2. `pipeline-transition-adapter.js`, `settleSuccess`: keep STEP's `promotedPin` and `contractFields` lines, and dispatch
+   `withOpId(Object.assign({...}, contract), payload)`.
+3. `sheets-writeback.js`, export object: export `jobKeyOf` and `historyKeyOf`; keep `getWorkflowSheetId: workflowSheetId` (the
+   signed-out gate) and `endWorkflowSession`.
+4. `package.json`: union of the two `typecheck:repo` file lists; keep the four release-check scripts.
+
+Undo: `undoOf` carries the `moveId` of the move being undone, read from that move's `jb:write:succeeded` detail (`detail.moveId`).
+When the original move had no `moveId`, leave `undoOf` out.

@@ -91,6 +91,9 @@ function loadStatus(trackerState, hostOverrides = {}) {
   const status = window.JobBoredDiscovery.status;
   const TERMINAL = ["completed", "empty", "partial", "failed", "write_failed"];
   window.JobBoredDiscovery.runTracker = {
+    // Run privacy: this test is about copy, so the viewer owns the run
+    // (the gate itself is pinned in find-jobs-run-privacy.test.mjs).
+    canPresentRun: () => true,
     discoveryRunTracker: {
       getState: () => ({ ...trackerState }),
       isActive: () =>

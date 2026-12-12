@@ -76,7 +76,7 @@ The worker holds **no** Google credential of its own on a Mac install, and this 
 
 - Only a request with **no `Origin` header** and a valid **`X-JobBored-Autopilot-Token`** header may `POST /runs` with `trigger: "nightly"`. A browser page always sends an Origin on POST, so a web page can never start a night.
 - The token is `JOBBORED_AUTOPILOT_TOKEN` in the worker's environment. The Mac app generates it per launch and passes it to its own children (this program adds the worker child in wave 4). When the variable is unset, nightly `POST /runs` answers `401`.
-- `GET /runs/:id` and `GET /health` follow the worker's existing rules.
+- `GET /runs/:id` and `GET /health` follow the worker's existing rules (superseded by r5 below: the contract fields and rows go only to a direct loopback caller with the app token).
 
 ## Rules both sides keep
 
@@ -133,3 +133,48 @@ Reason: the app's prepare run only knows the rows the page last sent, so the sam
   `writtenRows`. They are in the Sheet, so the prepare run should see them the same night.
 - **Caller follow-up (this program, after wave 5):** the timer posts `writtenRows` to `candidates/append` whenever the field is non-empty,
   on `done` and on `failed`, and the run log says which.
+
+## r5 as built by the worker (`a2ae775e`, 2026-12-12): its Sol round-1 fixes
+
+Reported by the discovery session; this program's proof branch re-runs against it.
+
+- **Refusals:** a request with an `Origin` and a tunnel or unlisted `Host` gets `403 origin_not_allowed`; with no `Origin`, those hosts
+  get `403 loopback_only`. `/webhook` rejects idempotency keys starting with `nightly_` or `nightly:` with `400`.
+- **Run ids:** nightly runs are `nightly_<sha256(sheetId, night)>`, a server-only namespace. The caller takes `runId` from the `POST
+  /runs` answer and never computes it.
+- **`GET /runs/:id`:** the contract fields (`state`, `found`, `written`, `finishedAt`, `kind`, `night`), `writtenRows` and
+  `uncertainRows` go only to a direct loopback caller with a valid `X-JobBored-Autopilot-Token`. Anyone else gets the plain run status.
+- **`uncertainRows`** (new): same row shape as `writtenRows`; rows from an append whose answer was lost and that a re-read found in the
+  Sheet. Not counted in `written`, not listed in `writtenRows`. For nightly runs `written = max(appended, writtenRows.length)`.
+- A zero-lead night whose DiscoveryRuns write got a 401 ends `failed` with the sign-in message.
+- **Launch proof:** `/health` with `x-jobbored-launch-challenge: <nonce>` answers `launchProof`, base64url, nonce
+  `^[A-Za-z0-9_-]{22,128}$`, token trimmed, only to a direct loopback caller. The label is the worker's own; see r5.1.
+
+### Caller follow-ups (this program)
+
+- The timer posts `uncertainRows` to `candidates/append` together with `writtenRows` (they are in the Sheet), and the run log says how
+  many of each.
+- The supervisor checks the worker's launch proof (`proofKey.worker`), so a worker left by an earlier launch that still holds this
+  launch's token can be attached as this app's own; a worker that cannot prove it stays "not this app's" for the nightly path.
+
+### r5.1 (2026-12-12): the worker's launch proof has its own label
+
+A security review found that the API and the worker answering the same proof (same key, same label) makes each an oracle for the
+other: a foreign local process on one port can relay the app's challenge to the real service on the other port and be accepted,
+and an accepted worker receives the Google access token.
+
+- The worker answers `launchProof = HMAC-SHA256(JOBBORED_AUTOPILOT_TOKEN, "jobbored-worker-launch-proof:" + nonce)`, base64url.
+  The API keeps `"jobbored-launch-proof:"`. Nothing else changes.
+- The app checks an attached worker only with the worker label, and the API only with the API label. A worker that answers with the
+  API label (as `a2ae775e` does) is not accepted. Asked of the discovery session; until its branch changes, an attached worker is
+  never treated as this app's own.
+
+### r5.1 as built (worker `ba6f0602`, app branch `feat/autopilot-w1-worker-r5` @ `846c0721`)
+
+- The worker signs with `"jobbored-worker-launch-proof:"`; a worker test asserts its answer never equals the API-label proof.
+- The app checks the worker only with that label. Proven on the evidence branch (`feat/autopilot-nightly-proof` @ `c4b678a2`) against
+  the real worker `/health`: accepted with the right token; not accepted with another token; a relayed API-label answer is not accepted.
+- `uncertainRows` is capped at 200 by the worker; the timer posts written and uncertain rows together, de-duplicated by the append
+  route's identity, in chunks of at most 200.
+- Same evidence branch: strict contract test, search-to-prepare, the r4.1 failed-run case and an `uncertainRows` case through the real
+  worker all pass; no token in any log line or stored record.
