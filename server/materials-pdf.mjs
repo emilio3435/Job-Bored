@@ -2,7 +2,7 @@
 /* global document, NodeFilter, Image */
 import { existsSync, readdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 
 const PDF_TIMEOUT_MS = 30_000;
 
@@ -65,7 +65,11 @@ function launchOptions() {
  * @param {NodeJS.ProcessEnv} [env]
  */
 function browsersRoot(env = process.env) {
-  if (env.PLAYWRIGHT_BROWSERS_PATH) return env.PLAYWRIGHT_BROWSERS_PATH;
+  const configured = env.PLAYWRIGHT_BROWSERS_PATH;
+  /* "0" keeps browsers inside the Playwright package; there is no shared
+     cache to fall back to. Relative paths resolve the way Playwright does. */
+  if (configured === "0") return "";
+  if (configured) return isAbsolute(configured) ? configured : resolve(env.INIT_CWD || process.cwd(), configured);
   let home = "";
   try {
     home = userInfo().homedir;
@@ -78,13 +82,28 @@ function browsersRoot(env = process.env) {
 }
 
 /**
- * The newest fully installed Playwright headless shell under `root`, or "".
+ * The folder suffix Playwright gives a headless shell built for this host,
+ * or "" when there is no known build for it.
+ * @param {string} [platform] @param {string} [arch]
+ */
+export function headlessShellPlatform(platform = process.platform, arch = process.arch) {
+  if (platform === "darwin") return arch === "arm64" ? "mac-arm64" : "mac-x64";
+  if (platform === "win32") return arch === "x64" ? "win64" : "";
+  if (platform === "linux") return arch === "x64" ? "linux64" : arch === "arm64" ? "linux-arm64" : "";
+  return "";
+}
+
+/**
+ * The newest fully installed Playwright headless shell for this host's OS
+ * and CPU under `root`, or "".
  * A desktop build pins one browser revision; when a newer Playwright on the
  * same machine has replaced the cache with a later build, that later build
  * still prints, so the renderer uses it instead of failing the draft.
  * @param {string} [root]
  */
 export function findInstalledHeadlessShell(root = browsersRoot()) {
+  const platform = headlessShellPlatform();
+  if (!root || !platform) return "";
   /** @type {string[]} */
   let entries = [];
   try {
@@ -100,16 +119,8 @@ export function findInstalledHeadlessShell(root = browsersRoot()) {
   for (const { name } of revisions) {
     const dir = join(root, name);
     if (!existsSync(join(dir, "INSTALLATION_COMPLETE"))) continue;
-    let platforms = [];
-    try {
-      platforms = readdirSync(dir).filter((entry) => entry.startsWith("chrome-headless-shell-"));
-    } catch {
-      continue;
-    }
-    for (const platform of platforms) {
-      const path = join(dir, platform, binary);
-      if (existsSync(path)) return path;
-    }
+    const path = join(dir, `chrome-headless-shell-${platform}`, binary);
+    if (existsSync(path)) return path;
   }
   return "";
 }
@@ -352,9 +363,12 @@ export async function openPdfSession(options = {}) {
     reportLaunchFailure(options.onFailure, "Playwright is not installed", error);
     return null;
   }
+  const launching = launchChromium(/** @type {{ launch: Function }} */ (chromium));
   try {
-    browser = await withTimeout(launchChromium(/** @type {{ launch: Function }} */ (chromium)), timeoutMs);
+    browser = await withTimeout(launching, timeoutMs);
   } catch (error) {
+    /* A browser that comes up after the timeout is closed, not leaked. */
+    launching.then((late) => late.close(), () => {}).catch(() => {});
     reportLaunchFailure(options.onFailure, "the PDF browser did not launch", error);
     return null;
   }

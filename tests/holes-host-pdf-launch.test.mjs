@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { findInstalledHeadlessShell, importPlaywright, openPdfSession, renderPdfIfPossible } from "../server/materials-pdf.mjs";
+import { findInstalledHeadlessShell, headlessShellPlatform, importPlaywright, openPdfSession, renderPdfIfPossible } from "../server/materials-pdf.mjs";
 
 const serverDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
 
@@ -144,9 +144,9 @@ describe("PDF browser fallback and launch failures", () => {
     rmSync(scratch, { recursive: true, force: true });
   });
 
-  /** @param {number} revision @param {{ complete?: boolean }} [options] */
-  function installShell(revision, { complete = true } = {}) {
-    const dir = join(scratch, `chromium_headless_shell-${revision}`, "chrome-headless-shell-test");
+  /** @param {number} revision @param {{ complete?: boolean, platform?: string }} [options] */
+  function installShell(revision, { complete = true, platform = headlessShellPlatform() } = {}) {
+    const dir = join(scratch, `chromium_headless_shell-${revision}`, `chrome-headless-shell-${platform}`);
     mkdirSync(dir, { recursive: true });
     const binary = join(dir, process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell");
     writeFileSync(binary, "");
@@ -174,7 +174,8 @@ describe("PDF browser fallback and launch failures", () => {
     installShell(1200);
     const newest = installShell(1255);
     installShell(1300, { complete: false });
-    assert.equal(findInstalledHeadlessShell(scratch), newest);
+    installShell(1400, { platform: headlessShellPlatform() === "linux64" ? "mac-arm64" : "linux64" });
+    assert.equal(findInstalledHeadlessShell(scratch), newest, "another OS or CPU's newer build is never picked");
     assert.equal(findInstalledHeadlessShell(join(scratch, "missing")), "");
   });
 
@@ -191,12 +192,37 @@ describe("PDF browser fallback and launch failures", () => {
   it("does not override a configured JOBBORED_CHROMIUM_PATH", async () => {
     installShell(1255);
     process.env.JOBBORED_CHROMIUM_PATH = "/missing/chromium";
-    const chromium = { launch: async () => { throw new Error("browserType.launch: Executable doesn't exist at /missing/chromium"); } };
+    /** @type {any[]} */
+    const launches = [];
+    const chromium = {
+      launch: async (/** @type {any} */ options) => {
+        launches.push(options);
+        throw new Error("browserType.launch: Executable doesn't exist at /missing/chromium");
+      },
+    };
     /** @type {string[]} */
     const failures = [];
     const session = await openPdfSession({ playwrightImport: async () => ({ chromium }), onFailure: (detail) => failures.push(detail) });
     assert.equal(session, null);
     assert.deepEqual(failures, ["the PDF browser did not launch: browserType.launch: Executable doesn't exist at /missing/chromium"]);
+    assert.equal(launches.length, 1, "a configured browser is never swapped for a cached one");
+    assert.equal(launches[0].executablePath, "/missing/chromium");
+  });
+
+  it("has no shared cache to fall back to when Playwright keeps browsers in its package", () => {
+    process.env.PLAYWRIGHT_BROWSERS_PATH = "0";
+    installShell(1255);
+    assert.equal(findInstalledHeadlessShell(), "");
+  });
+
+  it("closes a browser that comes up after the launch timeout", async () => {
+    let closed = 0;
+    const chromium = {
+      launch: () => new Promise((done) => setTimeout(() => done({ newPage: async () => ({}), close: async () => { closed += 1; } }), 40)),
+    };
+    assert.equal(await openPdfSession({ playwrightImport: async () => ({ chromium }), timeoutMs: 5 }), null);
+    await new Promise((done) => setTimeout(done, 80));
+    assert.equal(closed, 1);
   });
 
   it("reports why no session opened instead of failing silently", async () => {
