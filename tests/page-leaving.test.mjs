@@ -58,6 +58,7 @@ const HELPER_USERS = [
   "sheets-read-load.js",
   "discovery-wizard-relay.js",
   "posting-enrichment.js",
+  "role-workflow.js",
 ];
 
 function loadHelper() {
