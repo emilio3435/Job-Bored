@@ -52,3 +52,16 @@ Order: the browser JobBored starts to print a PDF must not be able to reach anyt
 flags: the proof must show attempts failing closed, not just none being observed. Prove it with evidence that does not depend on a proxy
 the browser may ignore (Chrome's own network log is one such source). The sample test keeps its "no subprocess sent a request outside"
 assertion unchanged. Printing a PDF, the hosted images' PDF check and the fact check keep working.
+
+## C5 (added after the third CI run, head `f204cd96`): the wall on the Linux runners, branch `feat/autopilot-ci-fix-wall-linux`
+
+Run `49003265803`: 19 jobs pass, two fail.
+
+1. `release-check-source`: the new canary break `pdf-wall-off` was not caught the way the canary expects. RC-8 failed with `[RC-8:fence]`
+   (the refusing proxy saw the attempt), not `[RC-8:pdf-egress]`. On this Mac it is caught by `[RC-8:pdf-egress]`. The check must not
+   depend on which browser prints or on a browser's background chatter: RC-8 should prove positively that the PDF browser ran with the
+   wall (from the browser's own network log), and the canary must be caught for that reason on macOS and Linux.
+2. `e2e-visual (3/3)`: `tests/e2e-visual/scribe-v2.spec.mjs:564` (cover letter, 375, Chat compare) failed twice and seven other scribe-v2
+   tests failed once and passed on retry. They passed on the two runs before the wall. Find out whether the wall slows or breaks the
+   PDF browser on Linux (reproduce in a Linux container with the browser the CI job installs), fix the cause, and do not add retries
+   or longer timeouts.
