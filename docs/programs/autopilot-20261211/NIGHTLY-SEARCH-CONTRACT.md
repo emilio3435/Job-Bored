@@ -110,3 +110,26 @@ What the caller (slice W1-S6) must handle:
 - `startedAt` is absent (not null) on a queued run. `POST` normally answers `running`.
 - `maxLeads` is optional, a whole number from 1 to 1000.
 - `kind` and `night` survive a worker restart.
+
+## r4 (2026-12-12): the run reports the rows it wrote
+
+Reason: the app's prepare run only knows the rows the page last sent, so the same night's run would not see what the search just added
+(reviewer finding `autopilot-w1-train-B7`).
+
+- A finished run's `GET /runs/:id` includes `"writtenRows"`: at most 200 rows, each
+  `{ "title", "company", "link", "location", "source", "salary", "fitScore", "status", "dateFound", "summary" }` with the values exactly
+  as written to the Sheet (strings; `fitScore` a number or null; missing values as empty strings). Order: as appended.
+  Absent or empty when nothing was written.
+- The caller posts those rows to its own API (`POST /api/workflow/autopilot/candidates/append`) before starting the prepare run.
+- No Google token, no Sheet id beyond what the run already carries, and no other personal data in the response.
+- Worker test owed: a run that appended N rows returns exactly those N in `writtenRows`; a failed run returns none.
+
+### r4 as built (worker `eed39254`) and one extension (r4.1)
+
+- Built: only a finished nightly run (`state: "done"`) carries `writtenRows`: what Google accepted for the append, in append order,
+  capped at 200; `fitScore` a number or null; `summary` without the writer's leading apostrophe. Manual runs carry none; runs recorded
+  before this commit report `[]`.
+- **r4.1 (asked of the worker 2026-12-12):** a nightly run that ends `failed` after some rows were accepted also carries those rows in
+  `writtenRows`. They are in the Sheet, so the prepare run should see them the same night.
+- **Caller follow-up (this program, after wave 5):** the timer posts `writtenRows` to `candidates/append` whenever the field is non-empty,
+  on `done` and on `failed`, and the run log says which.
