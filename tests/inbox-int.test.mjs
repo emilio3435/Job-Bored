@@ -258,14 +258,16 @@ describe("W1-INT · Sol F2: Today's Done saves the role it was drawn for", () =>
     const [header, , beta] = sheet;
     sheet.splice(0, sheet.length, header, beta);
     t.state.data = t.w.JobBoredApp.sheetsRead.parsePipelineCSV(sheet.map((r) => r.slice()));
-    const failed = [];
-    t.env.document.addEventListener("jb:write:failed", (e) => failed.push(e.detail.kind));
+    /* Since W2 Sol B3 the page refuses at click time, before any intent:
+       the drawn role's ref no longer resolves, so nothing reaches the writer. */
+    const seen = [];
+    t.w.addEventListener("jb:role:writeback", (e) => seen.push(e.detail));
     const betaBefore = rowByLink(t.fake, B).slice();
     button.click();
     await settle(t.env);
+    assert.equal(seen.length, 0, "no write intent for a role that left the Sheet");
     assert.equal(writeRequests(t.fake).length, 0, "nothing written");
     assert.deepEqual(rowByLink(t.fake, B), betaBefore);
-    assert.deepEqual(failed.sort(), ["followupAt", "heardBack"]);
   });
 });
 
