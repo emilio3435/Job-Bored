@@ -766,3 +766,82 @@ test("Sol B1, B7: without a launch secret (source-mode drivers, older callers) t
   assert.equal(sup.snapshot().worker.state, "attached");
   await sup.stop();
 });
+
+// ---- WAVE7 item 7: whose worker the nightly search may use ----------------------------
+// The timer asks the worker to search only when `snapshot().worker.own === true`, and the request carries a
+// fresh Google access token. The worker cannot answer a launch challenge (another session's code), so only a
+// child this launch spawned may count as ours; a same-build worker left by an earlier launch is attached and
+// left alone, but it is not ours to hand a token to.
+
+test("WAVE7 item 7: a worker child this app spawned is own: true, so the nightly search runs", async () => {
+  const w = world();
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const spawnedWorker = w.spawned.find((x) => x.args[0] === "--experimental-strip-types");
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "running");
+  assert.equal(worker.pid, spawnedWorker?.child.pid);
+  assert.equal(worker.own, true, "the timer's gate (own === true) lets the search run");
+  assert.equal(spawnedWorker?.opts.env.JOBBORED_AUTOPILOT_TOKEN, THIS_LAUNCH_TOKEN, "it holds this launch's token");
+  await sup.stop();
+  assert.equal(sup.snapshot().worker.own, false, "a stopped worker is not ours to use");
+});
+
+test("WAVE7 item 7: a worker child that crashed and was respawned by this app is still own: true", async () => {
+  const w = world();
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const first = w.spawned.find((x) => x.args[0] === "--experimental-strip-types");
+  first?.child.exit(1, null);
+  for (let i = 0; i < 100; i += 1) {
+    const snap = sup.snapshot().worker;
+    if (snap.state === "running" && snap.pid !== first?.child.pid) break;
+    await tick(5);
+  }
+  const workers = w.spawned.filter((x) => x.args[0] === "--experimental-strip-types");
+  assert.equal(workers.length, 2, "the crash was answered with a new child");
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "running");
+  assert.equal(worker.pid, workers[1].child.pid);
+  assert.equal(worker.own, true);
+  await sup.stop();
+});
+
+test("WAVE7 item 7: a same-build worker left by an earlier launch is attached, never own", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 4300, command: "node", cwd: "/", build: OURS });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const worker = sup.snapshot().worker;
+  assert.equal(worker.state, "attached", "it is still not double-spawned");
+  assert.equal(worker.pid, 4300);
+  assert.equal(worker.own, false, "the nightly search is not sent to it");
+  assert.equal(w.spawned.filter((x) => x.args[0] === "--experimental-strip-types").length, 0);
+  assert.equal(sup.snapshot().api.own, true, "the API this launch spawned is still ours");
+  await sup.stop();
+  assert.ok(!w.kills.some((k) => k.pid === 4300), "the leftover is never signalled");
+});
+
+test("WAVE7 item 7: without launch secrets (source mode) an attached worker is not own either", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
+  const sup = supervisorFor(w);
+  await sup.start();
+  assert.equal(sup.snapshot().worker.state, "attached");
+  assert.equal(sup.snapshot().worker.own, false);
+  await sup.stop();
+});
+
+test("WAVE7 item 7: our worker replaced by another same-build worker after a signal is attached, not own", async () => {
+  const w = world();
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  assert.equal(sup.snapshot().worker.own, true);
+  const first = w.spawned.find((x) => x.args[0] === "--experimental-strip-types");
+  first?.child.exit(null, "SIGTERM");
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 777, command: "JobBored", build: OURS });
+  for (let i = 0; i < 100 && sup.snapshot().worker.state !== "attached"; i += 1) await tick(5);
+  assert.equal(sup.snapshot().worker.state, "attached");
+  assert.equal(sup.snapshot().worker.own, false, "a process this launch did not start gets no Google token");
+  await sup.stop();
+});

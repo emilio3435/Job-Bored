@@ -52,8 +52,11 @@ export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker:
  */
 /**
  * `own` is true only for this build's server: our running child, or an
- * attached server that echoed this build's fingerprint. Callers that act on
- * the API (the nightly timer) check it rather than `state`.
+ * attached server that echoed this build's fingerprint (and proved this
+ * launch's secret when one is asked). An attached worker is never own: it
+ * cannot prove which launch started it, and the nightly search hands it a
+ * Google access token (WAVE7 item 7). Callers that act on a service (the
+ * nightly timer) check it rather than `state`.
  * @typedef {{ state: ServiceState, detail: string, port: number, pid: number | null, restarts: number, own: boolean, conflict?: ServiceConflict }} ServiceSnapshot
  */
 
@@ -408,12 +411,18 @@ export function createSupervisor({
     }
   }
 
-  /** Only ever called for a holder that classified as "own". @param {Service} s */
+  /**
+   * Only ever called for a holder that classified as "own". The worker cannot
+   * answer a launch challenge, so a same-build worker may be an earlier
+   * launch's leftover: it is attached (never double-spawned, never signalled)
+   * but not own, and the nightly search is not sent to it (WAVE7 item 7).
+   * @param {Service} s
+   */
   async function attach(s) {
     const [owner] = await owners(s);
     s.attachedPid = owner?.pid ?? null;
     const where = owner ? `${tildify(owner.cwd) || owner.command} (pid ${owner.pid})` : "this JobBored";
-    setState(s, "attached", `Running from ${where}`, true);
+    setState(s, "attached", `Running from ${where}`, s.name !== "worker");
   }
 
   /**
