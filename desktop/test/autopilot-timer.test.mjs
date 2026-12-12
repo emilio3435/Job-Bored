@@ -1408,6 +1408,23 @@ test("r6: a failed search with the sign-in code says the timer's own sign-in sen
   w.timer.stop();
 });
 
+test("r6: a failed search with the Sheet-forbidden code says the Sheet cannot be written, not to sign in again", async () => {
+  /* The worker words a 403 as a sign-in problem in its message; the code wins, whatever the message says. */
+  for (const message of [undefined, EXPIRED, NOISY_MESSAGE]) {
+    const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+    w.state.search.final = { state: "failed", found: 2, written: 0, errorCode: "google_sheet_forbidden", ...(message === undefined ? {} : { message }) };
+    w.timer.start();
+    await settle();
+    await w.advance(SEARCH_POLL_MS);
+    await settle();
+    assert.equal(searchSaid(w), "Nightly search did not finish: JobBored cannot write to this Sheet. Check that this Google account can edit it.", String(message));
+    assert.equal(w.posts().length, 1, "the prepare run starts");
+    assert.equal(w.workerPosts().length, 1, "not searched again");
+    assert.ok(!everythingWritten(w).includes(MARKER) && !everythingWritten(w).includes(FAKE_LEAKED));
+    w.timer.stop();
+  }
+});
+
 test("r6: with the sign-in code the sentence is the same whatever the worker's message says, or with none", async () => {
   for (const message of [undefined, "", "Something else entirely.", NOISY_MESSAGE]) {
     const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });

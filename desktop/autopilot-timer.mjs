@@ -106,6 +106,10 @@ export const SIGN_IN_EXPIRED = "Nightly search did not finish: Google sign-in ex
 const WORKER_SIGN_IN_MESSAGE = "Google sign-in expired. Open JobBored and sign in again.";
 /** The worker's stable code for a sign-in Google refused (r6). Any other code is ignored. */
 const GOOGLE_SIGNIN_EXPIRED_CODE = "google_signin_expired";
+/* Google refused the write to this Sheet (HTTP 403): signing in again does not help, sharing does. The worker sends
+   this code once its 403 fix is on main; until then a 403 arrives as the sign-in code above. */
+const GOOGLE_SHEET_FORBIDDEN_CODE = "google_sheet_forbidden";
+export const SHEET_FORBIDDEN = "Nightly search did not finish: JobBored cannot write to this Sheet. Check that this Google account can edit it.";
 /**
  * The one sentence the run log adds when the search could not confirm some of its saves (r6 `writeUnconfirmed`,
  * with `unconfirmedRowCount` capped at 200 by the worker). The rows are handed over as usual and the night is not
@@ -624,6 +628,7 @@ export function createAutopilotTimer({
     if (run.state === "failed") {
       const signInRefused = run.errorCode === GOOGLE_SIGNIN_EXPIRED_CODE
         || (typeof run.message === "string" && run.message.trim() === WORKER_SIGN_IN_MESSAGE);
+      if (run.errorCode === GOOGLE_SHEET_FORBIDDEN_CODE) return SHEET_FORBIDDEN;
       if (signInRefused) return SIGN_IN_EXPIRED;
       if (failedAtStart) return "Nightly search could not start. Fix your search settings, then use Find jobs to search now; tonight will not search again.";
       return "Nightly search did not finish.";
