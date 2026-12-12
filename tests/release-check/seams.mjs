@@ -11,7 +11,8 @@ export const SEAMS = Object.freeze({
   viewAttr: "data-jb-view", // on <body>
   morningView: "today",
   viewsNav: "Views", // accessible name of the top-bar view switcher
-  viewNames: Object.freeze(["Today", "Pipeline", "Leads", "Dossier"]),
+  // W2-S3 dropped the Dossier tab: the dossier opens from a role (openDossier).
+  viewNames: Object.freeze(["Today", "Pipeline", "Leads"]),
   today: '[data-region="today"]',
   todayBand: "[data-today-band]",
   brief: '[data-region="dawn"]',
