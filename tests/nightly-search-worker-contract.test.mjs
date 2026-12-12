@@ -55,9 +55,10 @@ const WORKER_PORTS_VAR = "JOBBORED_TEST_WORKER_PORTS";
 function listedWorkerPorts(env) {
   const raw = String(env[WORKER_PORTS_VAR] ?? "").trim();
   if (!raw) return [];
-  return raw.split(",").map((part) => {
-    const port = Number(part.trim());
-    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`${WORKER_PORTS_VAR}: "${part.trim()}" is not a port`);
+  return raw.split(",").map((part) => part.trim()).filter(Boolean).map((part) => {
+    // Decimal digits only: Number() would also take "0x4DB8" or "19912.0" as a port.
+    const port = /^\d+$/.test(part) ? Number(part) : NaN;
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error(`${WORKER_PORTS_VAR}: "${part}" is not a port`);
     return port;
   });
 }
@@ -379,4 +380,8 @@ test("WAVE7 item 8: a listed port that is busy fails by name and never takes ano
   await assert.rejects(serveWorker(t, hello, [], env), new RegExp(`JOBBORED_TEST_WORKER_PORTS names port ${holder.port}, and it is busy`));
   assert.throws(() => listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "19910,abc" }), /"abc" is not a port/);
   assert.deepEqual(listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "" }), []);
+  // Adversary nits: a trailing comma is no port to refuse, and a port is written in decimal digits only.
+  assert.deepEqual(listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "19912," }), [19912]);
+  assert.throws(() => listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "0x4DB8" }), /"0x4DB8" is not a port/);
+  assert.throws(() => listedWorkerPorts({ JOBBORED_TEST_WORKER_PORTS: "19912.0" }), /"19912.0" is not a port/);
 });
