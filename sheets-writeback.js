@@ -316,10 +316,16 @@ function sameIdentity(cells, expected) {
   );
 }
 
-function expectMismatch(cells, expect) {
+/** The cell exactly as the Sheet returned it: spaces and line breaks are part of a value Put back restores. */
+function exactCell(value) {
+  return value == null ? "" : String(value);
+}
+
+function expectMismatch(cells, expect, exact) {
+  const read = exact ? exactCell : cellText;
   for (const column of Object.keys(expect || {})) {
     const i = columnIndexOf(column);
-    if (i < 0 || cellText((cells || [])[i]) !== cellText(expect[column])) return column;
+    if (i < 0 || read((cells || [])[i]) !== read(expect[column])) return column;
   }
   return "";
 }
@@ -436,6 +442,9 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRo
     cells: columns.map((column) => ({
       column,
       wrote: cellText(entry.set[column]),
+      /* What the row showed right after the bad save, exactly: Put back restores a cell only while it
+         still shows this, so even a whitespace-only edit since then counts as newer. */
+      shown: exactCell(cells[columnIndexOf(column)]),
       lastSeen: lastSeenValue(other, column),
     })),
     status: "open",
@@ -445,7 +454,9 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRo
      bound to the role it landed on. The page's loaded copy can be older
      than the Sheet, so it is never what Put back writes; without the exact
      earlier values the owner is sent to the Sheet instead of a guess. */
-  incident.before = prior ? Object.fromEntries(columns.map((column) => [column, cellText(prior[columnIndexOf(column)])])) : null;
+  /* Untrimmed (Sol round 2): a note's leading spaces and line breaks are the owner's text. */
+  incident.before = prior ? Object.fromEntries(columns.map((column) => [column, exactCell(prior[columnIndexOf(column)])])) : null;
+  incident.beforeExact = !!incident.before;
   incident.canPutBack = !!incident.before;
   saveWriteIncidents(readWriteIncidents().concat(incident));
   console.error("[JobBored] Sheet save landed on another role", incident);
@@ -548,7 +559,7 @@ async function commitRows(entries, opts) {
 
   // 2. Compare: a caller that showed the owner a value can insist on it.
   for (const e of entries) {
-    if (expectMismatch(e.target.found.cells, e.expect)) {
+    if (expectMismatch(e.target.found.cells, e.expect, !!o.exactExpect)) {
       return fail("changed", SAVE_MESSAGES.changed, () =>
         host().showToast(SAVE_MESSAGES.changed, "error", true, { label: "Refresh", onClick: refreshFromSheet }));
     }
@@ -798,10 +809,29 @@ async function checkRow(ref, expect) {
 
 /* An incident names titles, companies and values: only a signed-in page for
    the same Sheet reads it (W1 B5). The record itself stays for the owner. */
+/** Put back needs the exact earlier values. An incident kept before they were held exactly (its copy was
+ *  trimmed), or one whose Put back the Sheet did not reproduce, offers the Sheet link instead. */
+function exactPutBack(incident) {
+  return !!(incident && incident.canPutBack && incident.before && incident.beforeExact === true &&
+    (incident.cells || []).every((c) => typeof c.shown === "string"));
+}
+
 function listWriteIncidents() {
   if (!hasWriteAccess()) return [];
   const sid = sheetId();
-  return readWriteIncidents().filter((incident) => incident.status === "open" && incident.sheetId === sid);
+  return readWriteIncidents()
+    .filter((incident) => incident.status === "open" && incident.sheetId === sid)
+    .map((incident) => Object.assign({}, incident, { canPutBack: exactPutBack(incident) }));
+}
+
+/** Leave the incident open but stop offering Put back: the owner fixes the row in the Sheet. */
+function withdrawPutBack(id) {
+  const list = readWriteIncidents();
+  const incident = list.find((item) => item.id === id);
+  if (!incident) return;
+  incident.canPutBack = false;
+  saveWriteIncidents(list);
+  emitIncidents(incident);
 }
 
 function settleWriteIncident(id, status) {
@@ -819,17 +849,40 @@ function dismissWriteIncident(id) {
   return !!settleWriteIncident(id, "dismissed");
 }
 
+/** Sign-out (auth-session.js endSessionLocally): an incident names roles and
+ *  the values written to them, so a signed-out browser keeps none (W1 B5). */
+function clearWriteIncidents() {
+  try {
+    incidentStorage().removeItem(WRITE_INCIDENT_KEY);
+  } catch (_) {}
+}
+
 /** The owner's "Put back": write the values the row held before the save
  *  onto the role the save landed on. A cell is restored only while it still
  *  holds what the save wrote; a cell changed since then keeps the newer value,
  *  and the answer names both (W1 B3). */
+/* One Put back per incident at a time: a second tap while the first is writing would write twice. */
+const putBacksInFlight = new Set();
+
 async function putBackWriteIncident(id) {
+  if (putBacksInFlight.has(id)) {
+    return { ok: false, code: "busy", message: "Already putting that row back." };
+  }
+  putBacksInFlight.add(id);
+  try {
+    return await putBackOnce(id);
+  } finally {
+    putBacksInFlight.delete(id);
+  }
+}
+
+async function putBackOnce(id) {
   const incident = readWriteIncidents().find((item) => item.id === id);
   if (!incident || incident.status !== "open") {
     return { ok: false, code: "gone", message: "That problem was already handled." };
   }
-  if (!incident.canPutBack || !incident.before) {
-    return { ok: false, code: "unknown_values", message: "JobBored does not know the earlier values. Open the Sheet to fix the row." };
+  if (!exactPutBack(incident)) {
+    return { ok: false, code: "unknown_values", message: "JobBored does not know the earlier values exactly. Open the Sheet to fix the row." };
   }
   if (incident.sheetId !== sheetId()) {
     return { ok: false, code: "sheet_changed", message: "Open the Sheet this happened in, then try again." };
@@ -843,21 +896,23 @@ async function putBackWriteIncident(id) {
   }
   const now = await checkRow(ref, {});
   if (!now.ok) return now;
+  /* Rows can move between the incident and the tap; name the row the role is on now, not the one it was on then. */
+  const rowNow = (row) => describeLanded({ ...incident.landed, row: row || now.row || incident.landed.row });
   const set = {};
   const expect = {};
   const kept = [];
   for (const c of incident.cells) {
-    const current = cellText(now.cells[columnIndexOf(c.column)]);
-    if (current === c.wrote) {
+    const current = exactCell(now.cells[columnIndexOf(c.column)]);
+    if (current === c.shown) {
       set[c.column] = incident.before[c.column];
-      expect[c.column] = c.wrote;
+      expect[c.column] = c.shown;
     } else {
-      kept.push(`${COLUMN_NAMES[c.column] || "column " + c.column} “${current}” (the save had written “${c.wrote}”)`);
+      kept.push(`${COLUMN_NAMES[c.column] || "column " + c.column} “${cellText(current)}” (the save had written “${c.wrote}”)`);
     }
   }
   const keptText = kept.length ? ` Kept the newer ${kept.join(", ")}.` : "";
   if (!Object.keys(set).length) {
-    const message = `Nothing was put back: ${describeLanded(incident.landed)} changed again since the save.${keptText}`;
+    const message = `Nothing was put back: ${rowNow()} changed again since the save.${keptText}`;
     host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
     return { ok: false, code: "changed", message };
   }
@@ -865,12 +920,27 @@ async function putBackWriteIncident(id) {
     sid: ref.sid,
     valueInputOption: incident.valueInputOption,
     mergeNotes: false,
+    exactExpect: true,
   });
   if (!result.ok) return result;
   applySavedCells(ref, set, result.results[0].cells);
+  /* Success means the Sheet now shows exactly the earlier values. Google re-reads typed text, so a value
+     can come back different (spaces dropped, a date reformatted): then say so and send the owner to the
+     Sheet rather than report a put back that did not happen. */
+  const landedCells = result.results[0].cells || [];
+  const differs = Object.keys(set).filter((column) => exactCell(landedCells[columnIndexOf(column)]) !== set[column]);
+  if (differs.length) {
+    withdrawPutBack(id);
+    const which = differs.map((column) =>
+      `${COLUMN_NAMES[column] || "column " + column} shows “${cellText(landedCells[columnIndexOf(column)])}”, not “${cellText(set[column])}”`).join(", ");
+    const message = `Put back did not restore ${rowNow(result.results[0].row)} exactly: ${which}. Open the Sheet to fix that row.`;
+    host().renderPipeline();
+    host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
+    return { ok: false, code: "put_back_unverified", message };
+  }
   settleWriteIncident(id, "put-back");
   host().renderPipeline();
-  const message = `Put back ${describeLanded(incident.landed)}.${keptText}`;
+  const message = `Put back ${rowNow(result.results[0].row)}.${keptText}`;
   host().showToast(message);
   return { ok: true, message, kept: kept.length };
 }
@@ -2629,6 +2699,7 @@ async function updateJobResponseFlag(dataIndex, value) {
     listWriteIncidents,
     putBackWriteIncident,
     dismissWriteIncident,
+    clearWriteIncidents,
     todayStr,
     futureDateStr,
     getStatusSideEffects,

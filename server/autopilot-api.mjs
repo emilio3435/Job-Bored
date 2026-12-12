@@ -215,9 +215,10 @@ export function registerAutopilotApi(app, {
   }));
 
   /**
-   * The health answer. Launching the PDF browser happens only through `POST .../health/probe` (or a
-   * request carrying the app's timer token): a cross-site page can fire a no-cors GET with no Origin
-   * from an <img> or <script> tag, but its form POST carries an Origin and the route refuses it.
+   * The health answer. Launching the PDF browser happens only through `POST .../health/probe`: a
+   * cross-site page can fire a no-cors GET with no Origin from an <img> or <script> tag, but its form
+   * POST carries an Origin and the route refuses it. No header on a GET opens the launch path, so a
+   * GET can never start a browser, whoever sends it (W1 B1, Sol round 2).
    * @param {{ probe?: boolean }} [options]
    */
   async function health({ probe = false } = {}) {
@@ -234,10 +235,9 @@ export function registerAutopilotApi(app, {
     };
   }
 
-  /* A plain GET reports the last check and launches nothing; `?probe=1` is honoured only with the app's
-     timer token (a header a cross-site tag cannot add). */
-  app.get(`${AUTOPILOT_PATH}/health`, route(async (req, res) => {
-    res.json(await health({ probe: req.query.probe === "1" && hasTimerToken(req) }));
+  /* Every GET, token or not, `?probe=1` or not, reports the last check and launches nothing. */
+  app.get(`${AUTOPILOT_PATH}/health`, route(async (_req, res) => {
+    res.json(await health());
   }));
 
   /* Launch and close the PDF browser now (a second or two). One check at a time; an answer less than

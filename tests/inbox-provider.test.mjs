@@ -74,11 +74,31 @@ function openQuestions(roleOf) {
   })];
 }
 
-function harness({ helper = "up", serverItems = null } = {}) {
+/** inbox-controls.js's slot: keeps the markup it writes, so a test can read what the page shows. */
+function controlsSlot() {
+  const listeners = {};
+  return {
+    innerHTML: "",
+    addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+    contains: () => false,
+    querySelector: () => null,
+    fire(type, target) { for (const fn of listeners[type] || []) fn({ target }); },
+  };
+}
+
+function harness({ helper = "up", serverItems = null, controls = false } = {}) {
   const storage = memory();
   const events = [];
   const document = new EventTarget();
   document.hidden = false;
+  /* The Google session: a token while signed in, "" after sign-out (auth-session.js clearSessionAuthState). */
+  const auth = { token: "" };
+  const slot = controls ? controlsSlot() : null;
+  if (slot) {
+    document.readyState = "complete";
+    document.activeElement = null;
+    document.querySelectorAll = (sel) => (sel === '[data-morning-slot="inbox-controls"]' ? [slot] : []);
+  }
   const record = document.dispatchEvent.bind(document);
   document.dispatchEvent = (event) => { events.push({ type: event.type, detail: event.detail }); return record(event); };
   const net = { helper, actions: new Map(), posted: [], decisions: [], candidates: [], runs: [], sheetWrites: [], inboxGets: 0 };
@@ -87,7 +107,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
   let jobs = [];
 
   const host = {
-    getAccessToken: () => "", getPipelineData: () => jobs, showSheetAccessGate() {}, renderPipeline() {},
+    getAccessToken: () => auth.token, getPipelineData: () => jobs, showSheetAccessGate() {}, renderPipeline() {},
     showToast() {},
   };
   const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -145,6 +165,14 @@ function harness({ helper = "up", serverItems = null } = {}) {
         return json(200, { role: { roleId: body.roleId, jobs: {} } });
       }
       if (path.startsWith("/roles")) return json(200, { roles: [] });
+      if (path === "/autopilot/runs" && method === "GET") {
+        net.runReads = (net.runReads || 0) + 1;
+        return json(200, { runs: net.lastRun ? [{ id: net.lastRun.id }] : [] });
+      }
+      if (path.startsWith("/autopilot/runs/") && method === "GET") {
+        net.runReads = (net.runReads || 0) + 1;
+        return json(200, { run: net.lastRun, roles: [], events: net.runEvents || [] });
+      }
       if (path === "/autopilot/candidates") { net.candidates.push(body); return json(200, { stored: body.rows.length, receivedAt: "2026-12-11T09:00:00.000Z" }); }
       if (path === "/autopilot/runs" && method === "POST") {
         net.runs.push(body);
@@ -156,6 +184,7 @@ function harness({ helper = "up", serverItems = null } = {}) {
   };
   const context = vm.createContext({ window, document, CustomEvent, URL, URLSearchParams, console, setTimeout, clearTimeout });
   for (const [name, source] of scripts) vm.runInContext(source, context, { filename: name });
+  if (slot) vm.runInContext(readFileSync(new URL("../inbox-controls.js", import.meta.url), "utf8"), context, { filename: "inbox-controls.js" });
 
   const fixture = window.JBRoleWorkflowFixture;
   const writer = window.JobBoredApp.sheetsWrite;
@@ -202,7 +231,17 @@ function harness({ helper = "up", serverItems = null } = {}) {
   const inbox = () => window.JobBoredInbox;
   const item = (prefix) => inbox().getState().items.find((it) => it.id.startsWith(prefix));
   const moves = () => net.sheetWrites.filter((w) => w.body?.requests?.some((r) => r.updateCells));
-  return { window, document, events, net, opened, windowOpens, writer, fixture, load, pipeline, outbox, inbox, item, moves, storage, jobs: () => jobs };
+  return {
+    window, document, events, net, opened, windowOpens, writer, fixture, load, pipeline, outbox, inbox, item, moves, storage, auth, slot,
+    jobs: () => jobs,
+    /** What endSessionLocally (auth-session.js) does, in its order: the token goes, the rows go, the inbox resets. */
+    signOut() {
+      auth.token = "";
+      jobs = [];
+      window.JobBoredInbox.clearPrivateState();
+      window.JobBoredApp.sheetsWrite.clearWriteIncidents();
+    },
+  };
 }
 
 /** A role gone cold: applied 40 days ago, no reply, no follow-up date. */
@@ -579,7 +618,9 @@ describe("W1-N · decision D-1: one-tap Approve on a form with no open questions
     assert.ok(sent.length >= 1, "the approval reached the helper");
     assert.equal(new Set(sent.map((a) => a.actionId)).size, 1, "one action id");
     assert.match(sent[0].actionId, /^inbox-approve-[0-9a-f]{32}$/);
-    assert.deepEqual({ ...sent[0].input }, { version: "h-1", grants: ["profile", "answers", "files"] });
+    assert.deepEqual({ version: sent[0].input.version, grants: [...sent[0].input.grants] }, { version: "h-1", grants: ["profile", "answers", "files"] });
+    /* W1 B4: the role the card showed travels with the approval. */
+    assert.deepEqual({ ...sent[0].input.identity }, { title: "Growth Analyst", company: "Northwind Studio", url: NORTHWIND });
 
     const second = await settles(h.inbox().act(app.id, "approve"), 4000, "the second Approve");
     assert.equal(second.ok, true);
@@ -641,12 +682,44 @@ describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is 
     assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
   });
 
-  it("a unique row shows its own Sheet identity, and Approve posts that row's snapshot with the shown handoff", async () => {
-    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { title: "Old Title", company: "Old Company" })] });
+  /* Sol round 2: with ONE row left on the shared link, the card paired by posting id alone: it showed Alpha
+     and posted Alpha's snapshot with the handoff prepared for Beta, and answered Approved. */
+  it("Sol's case: one row left on the link reads Alpha while Beta's handoff is prepared: no Approve, nothing posted", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      title: "Beta Analyst", company: "Beta Company",
+      handoff: { status: "ready-for-review", version: "h-beta", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load((rows) => { rows[1][1] = "Alpha Analyst"; rows[1][12] = "Researching"; });
+    assertInboxState(h.inbox().getState());
+    const app = h.item("application:");
+    assert.ok(app, "the prepared role is still listed");
+    assert.ok(!app.verbs.includes("approve"), `no Approve for a card whose row is another role: ${app.verbs.join(", ")}`);
+    assert.equal(app.jobRef, undefined, "the card holds no row");
+    assert.match(app.failure, /Alpha Analyst/);
+    assert.match(app.failure, /Beta Analyst/);
+    const result = await h.inbox().act(app.id, "approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval"), [], "no approval reached the helper");
+    assert.equal(h.moves().length, 0, "nothing was written to the Sheet");
+  });
+
+  it("a prepared role whose company differs from the row is not paired either (Link and Title alone are not enough)", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), { company: "Another Studio" })] });
+    await h.load();
+    const app = h.item("application:");
+    assert.ok(!app.verbs.includes("approve"));
+    assert.match(app.failure, /Another Studio/);
+  });
+
+  it("a matching row (case and edge spaces aside) carries its captured identity and the shown handoff in the approval", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      title: " growth analyst", company: "NORTHWIND STUDIO ",
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "attempt-7", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
     await h.load();
     const app = h.item("application:");
     assert.equal(app.title, "Growth Analyst", "the card names the row it acts on");
-    assert.equal(app.company, "Northwind Studio");
     const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
     assert.equal(result.ok, true, result.reason);
     await h.window.JBRoleWorkflow.sync();
@@ -654,7 +727,21 @@ describe("autopilot-w1-train-B4 · a card is one Sheet row, and its approval is 
     assert.ok(approval, "the approval reached the helper");
     assert.equal(approval.role.title, "Growth Analyst");
     assert.equal(approval.role.company, "Northwind Studio");
+    assert.deepEqual({ ...approval.input.identity }, { title: "Growth Analyst", company: "Northwind Studio", url: NORTHWIND });
     assert.equal(approval.input.version, "h-1");
+    assert.equal(approval.input.attemptId, "attempt-7");
+  });
+
+  it("the row is renamed between drawing the card and the tap: nothing is posted for the old card", async () => {
+    const h = harness();
+    await h.load();
+    const app = h.item("application:");
+    // The Sheet changed under the card (another tab saved a new title); the inbox has not refreshed yet.
+    h.jobs()[0].title = "Beta Analyst";
+    const result = await settles(h.inbox().act(app.id, "approve"), 4000, "Approve");
+    assert.equal(result.ok, false);
+    await h.window.JBRoleWorkflow.sync();
+    assert.deepEqual(h.net.posted.filter((a) => a.type === "approval"), []);
   });
 });
 
@@ -706,13 +793,76 @@ describe("autopilot-w1-train-B8 · Approved only once the approval is recorded",
     h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
       handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
     })];
-    h.document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    /* Sol round 2: a plain workflow refresh (no Sheet reload, which used to clear the cache and hide this). */
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
     await h.inbox().refresh();
+    assert.equal(h.item("application:").state, "ready", "the new attempt is waiting for approval");
     const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve again");
     assert.equal(second.ok, true, second.reason);
     const ids = approvals(h).map((a) => a.actionId);
-    assert.equal(ids.length, 2, "the new attempt's approval was posted");
+    assert.equal(ids.length, 2, "the new attempt's approval was posted, not answered from the old success");
     assert.notEqual(ids[1], one.actionId, "bound to the attempt, not only the handoff");
+    assert.equal(h.net.items[0].state, "approved", "the new attempt is recorded");
+  });
+
+  it("a new handoff version on the same attempt after a workflow refresh is a new approval too", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const first = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve");
+    assert.match(first.message, /^Approved/);
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-2", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve h-2");
+    assert.equal(second.ok, true, second.reason);
+    assert.deepEqual(approvals(h).map((a) => a.input.version), ["h-1", "h-2"]);
+  });
+
+  it("a repeated tap on the same recorded approval, after a workflow refresh, answers Approved without posting again", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const id = h.item("application:").id;
+    const first = await settles(h.inbox().act(id, "approve"), 15000, "Approve");
+    assert.match(first.message, /^Approved/);
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    assert.equal(h.item("application:").state, "approved");
+    const again = await settles(h.inbox().act(id, "approve"), 15000, "the repeated tap");
+    assert.match(again.message, /^Approved/);
+    assert.equal(approvals(h).length, 1, "no second approval");
+  });
+
+  it("two taps in flight across a restart: the second attempt's tap is not answered by the first's success", async () => {
+    let release;
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const id = h.item("application:").id;
+    // The first approval is slow to reach the helper.
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.type === "approval" && body.input.attemptId === "a-1") await gate; return null; };
+    const first = h.inbox().act(id, "approve");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await settles(first, 15000, "the first Approve");
+    // The owner cancelled Applying and restarted; the helper shows the new attempt.
+    h.net.actionReply = null;
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-2", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(id, "approve"), 15000, "the second Approve");
+    assert.equal(second.ok, true, second.reason);
+    assert.deepEqual(approvals(h).map((a) => a.input.attemptId).filter((v, i, all) => all.indexOf(v) === i), ["a-1", "a-2"]);
+    assert.equal(h.net.items[0].state, "approved");
   });
 });
 
@@ -740,9 +890,169 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     assert.equal(h.inbox().getState().lastRun, undefined);
   });
 
+  const ROLE_TEXT = [/Growth Analyst/i, /Northwind/i, /Revenue Operations/i, /Cedar/i, /Data Lead/i, /Quiet Harbor/i,
+    /preview-growth-analyst/, /preview-cold-application/, /secret run line/i];
+  /** Every key this program writes in this browser: the inbox's own skips, the Sheet-save incidents, and an
+   *  Approve tap the outbox is still holding (its action carries the row's Title and Company). */
+  const ownedStorage = (h) => Array.from({ length: h.storage.length }, (_, i) => h.storage.key(i))
+    .filter((k) => k.startsWith("jobBored:inbox:") || k.startsWith("jobBored:writeIncident:") ||
+      k.startsWith("jobBored:workflowAction:v1:inbox-approve-"))
+    .map((k) => k + "=" + h.storage.getItem(k)).join("\n");
+
+  /* WAVE6 section 3: sign out with everything loaded, then fire every refresh path. */
+  it("WAVE6: signed out with everything loaded, every refresh event and a late answer leave no role text on the page or in storage", async () => {
+    const h = harness({ controls: true });
+    h.auth.token = "signed-in-token";
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "Prepared Growth Analyst at Northwind Studio (secret run line)." };
+    h.net.runEvents = [{ at: "2026-12-11T08:00:00.000Z", message: "Chose Growth Analyst at Northwind Studio (secret run line)." }];
+    await h.load(addColdRow);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(h.item("application:"), "a card before sign-out");
+    const letGo = h.item("let-go:");
+    assert.ok(letGo, "a let-go item before sign-out");
+    assert.equal((await h.inbox().act(letGo.id, "skip")).ok, true, "a skip is stored for today");
+    assert.match(ownedStorage(h), /preview-cold-application/, "the skip holds the role's link before sign-out");
+    // A save that landed on the wrong row, as the writer keeps it.
+    h.storage.setItem("jobBored:writeIncident:v1", JSON.stringify([{ id: "wi-1", status: "open", sheetId: h.fixture.sheetId,
+      intended: { title: "Growth Analyst", company: "Northwind Studio" }, landed: { row: 3, title: "Revenue Operations Lead", company: "Cedar Relay" },
+      cells: [{ column: "O", wrote: "Call Friday" }] }]));
+    // The owner opens the run log.
+    h.slot.fire("click", { disabled: false, closest: () => ({ disabled: false, hasAttribute: (n) => n === "data-inbox-log-toggle", getAttribute: () => "" }) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.match(h.slot.innerHTML, /secret run line/, "the log and the run line show before sign-out");
+
+    // A fetch is on its way when the owner signs out.
+    let release;
+    h.net.holdInbox = new Promise((resolve) => { release = resolve; });
+    const late = h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    h.signOut();
+    const gets = h.net.inboxGets;
+    const runReads = h.net.runReads || 0;
+    for (const name of ["jb:inbox:changed", "jb:workflow:changed", "jb:data:loaded", "jb:write:succeeded"]) {
+      h.document.dispatchEvent(new CustomEvent(name, { detail: {} }));
+    }
+    h.net.holdInbox = null;
+    release();
+    await late;
+    await h.inbox().refresh();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const state = h.inbox().getState();
+    assertInboxState(state);
+    const shown = JSON.stringify(state) + "\n" + h.slot.innerHTML;
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(shown, pattern, "the page shows no role text after sign-out");
+    assert.equal(state.lastRun, undefined, "no run summary");
+    const stored = ownedStorage(h);
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(stored, pattern, "storage this program writes holds no role text");
+    assert.equal(h.net.inboxGets, gets, "no inbox read while signed out");
+    assert.equal(h.net.runReads || 0, runReads, "no run read while signed out");
+    const after = h.events.slice(h.events.findIndex((e) => e.type === "jb:inbox:reset"));
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(JSON.stringify(after.map((e) => e.detail)), pattern, "no event after sign-out carries role text");
+  });
+
+  /* Sol round 2's reproduction: zero loaded jobs, the configured Sheet still set, then a workflow refresh. */
+  it("a jb:workflow:changed refresh after sign-out does not bring the run summary back, and run controls ask nothing", async () => {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready for your approval." };
+    await h.load();
+    assert.ok(h.inbox().getState().lastRun);
+    h.signOut();
+    const gets = h.net.inboxGets;
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await h.inbox().refresh();
+    assert.equal(h.inbox().getState().lastRun, undefined, "the private run summary stays gone");
+    assert.equal(h.inbox().getState().items.length, 0);
+    assert.equal(h.net.inboxGets, gets, "the configured Sheet id was not used for a read");
+    const runs = h.net.runs.length;
+    assert.equal((await h.inbox().runs.prepareNow()).ok, false);
+    assert.equal((await h.inbox().runs.getRunLog()).ok, false);
+    assert.equal((await h.inbox().runs.getSettings()).ok, false);
+    assert.equal(h.net.runs.length, runs, "no run started");
+    assert.equal(h.net.inboxGets, gets);
+    assert.equal(h.net.runReads || 0, 0);
+  });
+
+  it("an approval answered after sign-out is not cached or shown, and signing in again loads the inbox afresh", async () => {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    await h.load();
+    const id = h.item("application:").id;
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.type === "approval") await gate; return null; };
+    const pending = h.inbox().act(id, "approve");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    h.signOut();
+    release();
+    await settles(pending, 15000, "the approval in flight");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(h.inbox().getState().items.length, 0, "nothing came back after sign-out");
+    // Signed in again: the next load shows the inbox, read fresh.
+    h.auth.token = "new-session-token";
+    h.net.actionReply = null;
+    const before = h.net.inboxGets;
+    await h.load();
+    assert.ok(h.net.inboxGets > before, "the new session reads the inbox again");
+    assert.ok(h.item("application:"), "and shows it");
+  });
+
+  /* Verify round: an Approve the helper could not take stays queued in the outbox with the row's Title and
+     Company, and the next session's outbox delivered it. A tap from an ended session is dropped instead. */
+  async function queuedApproval() {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    await h.load();
+    h.net.actionReply = async (body) => { if (body.type === "approval") throw new TypeError("Failed to fetch"); return null; };
+    const answer = await settles(h.inbox().act(h.item("application:").id, "approve"), 4000, "Approve");
+    assert.equal(answer.pending, true, "the approval is queued in this browser");
+    assert.match(ownedStorage(h), /Growth Analyst/, "the queued approval holds the row's Title before sign-out");
+    return h;
+  }
+  const approvalsPosted = (h) => h.net.posted.filter((a) => a.type === "approval").length;
+
+  it("a queued Approve is gone after sign-out and is never sent in the next session", async () => {
+    const h = await queuedApproval();
+    h.signOut();
+    const stored = ownedStorage(h);
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(stored, pattern, "no queued approval keeps role text");
+    assert.equal(h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-")).length, 0);
+    const before = approvalsPosted(h);
+    h.auth.token = "new-session-token";
+    h.net.actionReply = null;
+    await h.load();
+    await h.window.JBRoleWorkflow.sync();
+    assert.equal(approvalsPosted(h), before, "the ended session's Approve was not delivered");
+    assert.notEqual(h.item("application:")?.state, "approved", "nothing reads Approved without a new tap");
+  });
+
+  it("sign-out while the outbox is delivering an earlier action: the queued Approve behind it is not sent", async () => {
+    const h = await queuedApproval();
+    const [queued] = h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-"));
+    // An earlier action for another role sits ahead of it, and its POST is slow.
+    const ahead = { ...queued.action, actionId: "outbox-ahead-1", type: "decision", roleId: "posting:https://example.invalid/other", input: { decision: "hold" } };
+    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0 }));
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.actionId === ahead.actionId) await gate; return null; };
+    const before = approvalsPosted(h);
+    const delivering = h.window.JBRoleWorkflow.sync();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(h.net.posted.some((a) => a.actionId === ahead.actionId), "the earlier action is on its way");
+    h.signOut();
+    release();
+    await settles(delivering, 4000, "the delivery");
+    assert.equal(approvalsPosted(h), before, "the Approve queued behind it was not sent after sign-out");
+  });
+
   it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {
     const source = readFileSync(new URL("../auth-session.js", import.meta.url), "utf8");
     const body = source.slice(source.indexOf("function endSessionLocally("), source.indexOf("showToast(message", source.indexOf("function endSessionLocally(")));
     assert.match(body, /JobBoredInbox[\s\S]*clearPrivateState\(\)/, "endSessionLocally clears the inbox");
+    assert.match(body, /sheetsWrite\?\.clearWriteIncidents\?\.\(\)/, "and the Sheet-save incidents");
+    assert.ok(body.indexOf("clearSessionAuthState()") < body.indexOf("clearPrivateState()"),
+      "the token goes first, so nothing the inbox does on reset can read with it");
   });
 });

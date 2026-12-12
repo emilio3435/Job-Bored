@@ -43,6 +43,7 @@
 
   var HELPER_DOWN = "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.";
   var HELPER_OFF = "Prepared applications show in the JobBored app on this Mac. Follow-ups and let-go still work here.";
+  var SIGNED_OUT = "Sign in to see what is ready.";
   var NOTHING_SENT = "Nothing is sent to the employer.";
   var APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
   var APPROVAL_PREFIX = "inbox-approve-";
@@ -56,7 +57,7 @@
   var rowsLoaded = false;
   var meta = new Map();       // item id -> private facts the contract has no field for
   var firstSeen = new Map();  // item id -> createdAt, stable across rebuilds
-  var settled = new Map();    // item id -> result of a write that already succeeded
+  var settled = new Map();    // item id + verb (+ attempt and handoff for an approval) -> result of a write that already succeeded
   var moved = new Set();      // sheetId:roleId the inbox already moved to Researching
   var flights = new Map();    // sheetId:roleId -> { itemId, verb, promise }
   var refreshing = null;
@@ -67,6 +68,9 @@
      it belongs to the earlier session and is dropped. */
   var session = 0;
   var lastSheet = "";
+  /* Set by sign-out. The preview Sheet (role-workflow-fixture.js) needs no
+     Google token, so without this flag a signed-out preview would read again. */
+  var signedOut = false;
 
   /* ---------------- page modules, read at call time ---------------- */
 
@@ -90,7 +94,29 @@
     }
   }
 
+  /** Signed in to Google (the page holds a token), or the preview Sheet that
+   *  needs none and has not been signed out of. While signed out the inbox
+   *  reads nothing, keeps nothing and shows nothing (W1 B5). */
+  function signedIn() {
+    var app = root.JobBoredApp;
+    var host = app && app.core && app.core.host;
+    try {
+      if (host && typeof host.getAccessToken === "function" && host.getAccessToken()) return true;
+    } catch (_) {}
+    var fixture = root.JBRoleWorkflowFixture;
+    var preview = false;
+    try { preview = !!(fixture && typeof fixture.enabled === "function" && fixture.enabled()); } catch (_) {}
+    return preview && !signedOut;
+  }
+
+  function signedOutState() {
+    return { status: "unavailable", reason: SIGNED_OUT, applications: "unavailable", items: [] };
+  }
+
+  /* The configured Sheet id outlives a sign-out; it is not used for a read
+     until someone is signed in again. */
   function currentSheetId() {
+    if (!signedIn()) return "";
     var sw = sheetsWrite();
     try {
       if (sw && typeof sw.getWorkflowSheetId === "function") return String(sw.getWorkflowSheetId() || "");
@@ -324,6 +350,26 @@
       (fit.gaps ? "; " + fit.gaps + (fit.gaps === 1 ? " gap" : " gaps") + " to address." : ".");
   }
 
+  /** Title and Company as the Sheet shows them, ignoring case and edge spaces
+   *  (the writer's identityText). */
+  function identityText(value) {
+    return String(value == null ? "" : value).trim().toLowerCase();
+  }
+
+  /** The prepared role is this Sheet row: same link (the role id), same Title,
+   *  same Company (W1 B4). A role id comes from the link alone, so a row that
+   *  shares the link but names another role is not the role JobBored prepared. */
+  function sameRole(s, row) {
+    return identityText(s.title) === identityText(row.job.title) && identityText(s.company) === identityText(row.job.company);
+  }
+
+  /** The identity the card captured when it was drawn, sent with the approval
+   *  so the helper can refuse it if the stored role is someone else's. */
+  function capturedIdentity(s, row) {
+    var url = String(s.roleId || "").indexOf("posting:") === 0 ? String(s.roleId).slice("posting:".length) : "";
+    return { title: String(row.job.title || ""), company: String(row.job.company || ""), url: url };
+  }
+
   function applicationItem(s, row, sid) {
     /* The card names the Sheet row it acts on (W1 B4): its title and company
        are that row's, so what the owner approves is what the request posts. */
@@ -349,6 +395,7 @@
       else if (step && step !== "research") item.editTab = "drafts";
       item.approveEffect = "Nothing to approve until this is fixed. " + NOTHING_SENT;
     } else if (s.state === "approved") {
+      mark.approval = approvalKey(s.handoff && s.handoff.attemptId, s.approval && s.approval.version);
       item.summary = "Approved. Submitting it stays with you in Application prep.";
       item.verbs = ["edit"];
       item.editTab = "application";
@@ -369,7 +416,9 @@
       mark.approve = {
         version: String(s.handoff.version), grants: s.handoff.requiredGrants.map(String),
         attemptId: typeof s.handoff.attemptId === "string" ? s.handoff.attemptId : "",
+        identity: capturedIdentity(s, row),
       };
+      mark.approval = approvalKey(mark.approve.attemptId, mark.approve.version);
       approvalStatus(item, row);
     } else if (s.readiness === "application") {
       /* The form has open questions (or no current handoff): only the
@@ -425,6 +474,42 @@
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, { kind: "application", server: s, ambiguous: true });
     return item;
+  }
+
+  /** The only row on this link names another role than the one JobBored
+   *  prepared (Sol round 2 on W1 B4): its handoff is that other role's, so the
+   *  card holds no row and offers nothing that acts on one. */
+  function mismatchItem(s, row, sid) {
+    var item = base(s.itemId, "application", row, sid, s.roleId);
+    delete item.jobRef;
+    item.title = text(s.title, item.title);
+    item.company = text(s.company, item.company);
+    item.state = "failed";
+    item.summary = "This role needs you before it can be approved.";
+    item.failure = "Your Sheet row for this posting now reads " + text(row.job.title, "Untitled role") + " at " +
+      text(row.job.company, "Unknown company") + ", but JobBored prepared " + text(s.title, "Untitled role") + " at " +
+      text(s.company, "Unknown company") + ". Nothing can be approved until they match. Check the row in your Sheet, then refresh.";
+    item.verbs = s.state === "skipped" ? ["restore"] : ["skip"];
+    item.approveEffect = "Nothing to approve until the row matches the prepared role. " + NOTHING_SENT;
+    item.createdAt = stamp(item.id, s.preparedAt);
+    meta.set(item.id, { kind: "application", server: s, mismatch: true });
+    return item;
+  }
+
+  /** Which approval a card shows: its Applying attempt and handoff version.
+   *  A remembered "Approved" answers a repeated tap only for this same pair
+   *  (W1 B8): after Applying is cancelled and restarted, the new attempt is a
+   *  new approval even when its handoff version is the same. */
+  function approvalKey(attemptId, version) {
+    return String(attemptId || "") + "\n" + String(version || "");
+  }
+
+  function settledKey(item, verb) {
+    var mark = meta.get(item.id);
+    if (item.kind === "application" && verb === "approve" && mark && typeof mark.approval === "string") {
+      return item.id + ":approve:" + mark.approval;
+    }
+    return item.id + ":" + verb;
   }
 
   /** One tap may record the permissions only with a current handoff and
@@ -501,6 +586,10 @@
   }
 
   function build() {
+    if (!signedIn()) {
+      publish(signedOutState());
+      return;
+    }
     var sid = currentSheetId();
     var nowMs = Date.now();
     var index = rowIndex();
@@ -525,7 +614,7 @@
         if (stage !== "new" && stage !== "researching") return;
         if (claimed.has(row.index)) return;
         claimed.add(row.index);
-        items.push(applicationItem(s, row, sid));
+        items.push(sameRole(s, row) ? applicationItem(s, row, sid) : mismatchItem(s, row, sid));
       });
     }
 
@@ -546,6 +635,18 @@
         : letGoItem(row, sid, nowMs, skips));
     });
     items = items.concat(people);
+
+    /* A remembered approval stays only while the helper still shows that
+       attempt and handoff for the card; a workflow refresh that shows another
+       one forgets it (W1 B8). */
+    var current = new Set();
+    items.forEach(function (it) {
+      var m = meta.get(it.id);
+      if (m && typeof m.approval === "string") current.add(it.id + ":approve:" + m.approval);
+    });
+    Array.from(settled.keys()).forEach(function (key) {
+      if (key.indexOf(":approve:") > 0 && !current.has(key)) settled.delete(key);
+    });
 
     var next = { status: "ready", applications: serverStatus, items: items };
     if (!sid) {
@@ -606,6 +707,13 @@
 
   async function loadServer(sid) {
     var mine = session;
+    if (!signedIn()) {
+      server = null;
+      serverFor = "";
+      serverStatus = "unavailable";
+      serverReason = SIGNED_OUT;
+      return;
+    }
     var wf = workflow();
     if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
       server = null;
@@ -616,13 +724,13 @@
     }
     try {
       var answer = await api("GET", "/inbox?sheetId=" + encodeURIComponent(sid));
-      if (mine !== session || sid !== currentSheetId()) return;
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return;
       server = answer && Array.isArray(answer.items) ? answer : { items: [], run: null };
       serverFor = sid;
       serverStatus = "ok";
       serverReason = "";
     } catch (err) {
-      if (mine !== session || sid !== currentSheetId()) return;
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return;
       /* Keep nothing from another moment: a stale "ready" card is worse than none. */
       server = null;
       serverFor = sid;
@@ -642,6 +750,12 @@
     refreshing = (async function () {
       do {
         again = false;
+        /* Every refresh path (a Sheet load, jb:workflow:changed, the poll,
+           a tap) stops here while signed out (W1 B5). */
+        if (!signedIn()) {
+          publish(signedOutState());
+          return;
+        }
         var sid = currentSheetId();
         /* Another Sheet: nothing this page learned about the last one applies. */
         if (sid !== lastSheet) {
@@ -650,7 +764,7 @@
           mine = session;
         }
         await loadServer(sid);
-        if (mine !== session) return;
+        if (mine !== session || !signedIn()) return;
         build();
         await sendCandidates(sid);
       } while (again && mine === session);
@@ -686,13 +800,33 @@
   /** Sign-out (auth-session.js): the inbox keeps no card, run or log, and
    *  answers still on their way are dropped (W1 B5). */
   function clearPrivateState() {
+    signedOut = true;
     forget();
     refreshing = null;
     rowsLoaded = false;
     lastSheet = "";
     signature = "";
-    publish({ status: "unavailable", reason: "Sign in to see what is ready.", applications: "unavailable", items: [] });
+    serverReason = SIGNED_OUT;
+    forgetSkips();
+    var wf = root.JBRoleWorkflow;
+    if (wf && typeof wf.forgetActions === "function") wf.forgetActions(APPROVAL_PREFIX);
+    publish(signedOutState());
     emit("jb:inbox:reset", {});
+  }
+
+  /* Today's skips name roles (their link, or Title and Company); a signed-out
+     browser keeps none. */
+  function forgetSkips() {
+    var store = root.localStorage;
+    if (!store) return;
+    try {
+      var keys = [];
+      for (var i = 0; i < store.length; i++) {
+        var key = store.key(i);
+        if (key && key.indexOf(SKIP_PREFIX) === 0) keys.push(key);
+      }
+      keys.forEach(function (key) { store.removeItem(key); });
+    } catch (_) {}
   }
 
   function schedulePoll() {
@@ -729,7 +863,7 @@
   }
 
   async function sendCandidates(sid, force) {
-    if (!sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
+    if (!signedIn() || !sid || serverStatus !== "ok" || (!rowsLoaded && !jobs().length)) return { ok: false };
     var rows = candidateRows();
     var sig = sid + "\n" + JSON.stringify(rows);
     if (!force && sig === candidatesSent) return { ok: true };
@@ -752,11 +886,12 @@
   }
 
   function act(itemId, verb, payload) {
+    if (!signedIn()) return Promise.resolve(fail(SIGNED_OUT));
     var item = findItem(String(itemId || ""));
     if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
     /* A repeated tap on something already done gets the same answer, even
        after the card changed to show it done. */
-    var done = settled.get(item.id + ":" + verb);
+    var done = settled.get(settledKey(item, verb));
     if (done) return Promise.resolve(done);
     if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
     var key = item.sheetId + ":" + item.roleId;
@@ -766,12 +901,18 @@
         ? flight.promise
         : Promise.resolve(fail("Still saving the last change for this role."));
     }
+    var mine = session;
     var promise = perform(item, verb, payload || {})
       .catch(function (err) {
         try { console.warn("[JobBoredInbox] " + verb + " failed", err); } catch (_) {}
         return fail("That did not save. Nothing changed.");
       })
       .then(function (result) {
+        if (mine !== session) {
+          /* Answered after a sign-out or a Sheet change: remember nothing of it. */
+          Array.from(settled.keys()).forEach(function (k) { if (k.indexOf(item.id + ":") === 0) settled.delete(k); });
+          return fail("You signed out or changed Sheets before this finished. Check the role in your Sheet.");
+        }
         flights.delete(key);
         return result;
       });
@@ -848,6 +989,9 @@
     if (mark.ambiguous && verb !== "skip" && verb !== "restore") {
       return fail("Two rows in your Sheet share this posting link. Fix that in your Sheet, then refresh.");
     }
+    if (mark.mismatch && verb !== "skip" && verb !== "restore") {
+      return fail("Your Sheet row for this posting names another role. Check it in your Sheet, then refresh. Nothing was recorded.");
+    }
     if (verb === "skip" || verb === "restore") {
       await api("POST", "/inbox/decisions", {
         sheetId: item.sheetId,
@@ -921,14 +1065,22 @@
     var wf = workflow();
     if (!wf || !wf.enabled() || typeof wf.request !== "function") return fail(HELPER_OFF);
     /* The request posts the snapshot of the row at `index`: it must be the
-       role this card showed, whose handoff version it carries (W1 B4). */
+       role this card showed, whose handoff it carries (W1 B4). The identity
+       captured when the card was drawn and the attempt it showed go with it,
+       so the helper refuses the approval if its stored role is another one. */
     var job = jobs()[index];
-    if (!job || text(job.title, "Untitled role") !== item.title || text(job.company, "Unknown company") !== item.company ||
+    var shown = approve.identity;
+    if (!job || identityText(job.title) !== identityText(shown.title) || identityText(job.company) !== identityText(shown.company) ||
         (typeof wf.roleIdFor === "function" && wf.roleIdFor(job) !== item.roleId)) {
       return fail("This role changed in your Sheet. Refresh, then try again. Nothing was recorded.");
     }
     var actionId = await approvalActionId(item.sheetId, item.roleId, approve.version, approve.attemptId);
-    var result = await wf.request(index, "approval", { version: approve.version, grants: approve.grants.slice() }, { actionId: actionId });
+    var input = {
+      version: approve.version, grants: approve.grants.slice(),
+      identity: { title: shown.title, company: shown.company, url: shown.url },
+    };
+    if (approve.attemptId) input.attemptId = approve.attemptId;
+    var result = await wf.request(index, "approval", input, { actionId: actionId });
     if (!result || !result.ok) {
       return fail(REQUEST_REASONS[result && result.code] || "The approval was not recorded. Open the role to see why.");
     }
@@ -957,11 +1109,12 @@
       build();
       var items = (server && serverFor === item.sheetId && server.items) || [];
       var recorded = items.some(function (s) {
-        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version;
+        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version &&
+          (!approve.attemptId || (s.handoff && s.handoff.attemptId === approve.attemptId));
       });
       if (recorded) {
         var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
-        settled.set(item.id + ":approve", answer);
+        settled.set(item.id + ":approve:" + approvalKey(approve.attemptId, approve.version), answer);
         return answer;
       }
     }
@@ -1065,6 +1218,7 @@
   /* ---------------- run controls (drawn by inbox-controls.js) ---------------- */
 
   async function prepareNow() {
+    if (!signedIn()) return fail(SIGNED_OUT);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     try {
@@ -1083,6 +1237,7 @@
   async function getRunLog(runId) {
     /* Only this Sheet's log, and only for this session (W1 B5). */
     var mine = session;
+    if (!signedIn()) return fail(SIGNED_OUT);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     var scope = "sheetId=" + encodeURIComponent(sid);
@@ -1094,7 +1249,7 @@
         if (!last) return mine === session ? { ok: true, run: null, events: [] } : fail("Signed out.");
         answer = await api("GET", "/autopilot/runs/" + encodeURIComponent(last.id) + "?" + scope);
       }
-      if (mine !== session || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
+      if (mine !== session || !signedIn() || sid !== currentSheetId()) return fail("The Sheet or sign-in changed. Open the log again.");
       return { ok: true, run: answer.run, roles: answer.roles || [], events: answer.events || [] };
     } catch (err) {
       return fail(err.message);
@@ -1102,6 +1257,7 @@
   }
 
   async function getSettings() {
+    if (!signedIn()) return fail(SIGNED_OUT);
     try {
       var answer = await api("GET", "/autopilot/settings");
       return { ok: true, settings: answer.settings };
@@ -1111,6 +1267,7 @@
   }
 
   async function setNightly(on) {
+    if (!signedIn()) return fail(SIGNED_OUT);
     try {
       var answer = await api("PUT", "/autopilot/settings", { nightly: !!on });
       emit(EVENT, { status: state.status, count: state.items.length, settings: true });
@@ -1146,8 +1303,11 @@
     clearPrivateState: clearPrivateState,
     /* Not part of the card contract: what inbox-controls.js needs. */
     runs: {
-      available: function () { return serverStatus === "ok"; },
-      unavailableReason: function () { return serverStatus === "ok" ? "" : serverReason || HELPER_DOWN; },
+      available: function () { return signedIn() && serverStatus === "ok"; },
+      unavailableReason: function () {
+        if (!signedIn()) return SIGNED_OUT;
+        return serverStatus === "ok" ? "" : serverReason || HELPER_DOWN;
+      },
       prepareNow: prepareNow,
       getRunLog: getRunLog,
       getSettings: getSettings,

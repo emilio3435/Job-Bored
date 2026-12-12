@@ -416,6 +416,127 @@ function workflowHarness() {
   return { window, writer, runtime: window.JBRoleWorkflow, fixture, store, toasts, net, load, sheet, outbox };
 }
 
+/* Sol round 2 on W1 B3: Put back trimmed the earlier values ("  Contact prefers email.\n" came back as
+   "Contact prefers email.") and reported success without comparing. These run the real writer against the
+   fake Sheets network only. */
+describe("autopilot-w1-train-B3 · Put back restores the exact earlier values or says it could not", () => {
+  const NOTE = "  Contact prefers email.\n";
+  function setupWithNote(wrapFetch) {
+    const fake = seed();
+    fake.rows("Pipeline")[2][COL.notes] = NOTE; // Beta, row 3
+    const net = wrapFetch ? { ...fake, fetch: wrapFetch(fake) } : fake;
+    const env = loadWriteback(net);
+    env.load();
+    return { fake, env, ref: (link) => env.sw.jobRefAt(env.indexOf(link)) };
+  }
+  const swapUnderTheSave = (fake) => fake.beforeNextWrite(() => swapRows(fake, 2, 3));
+
+  it("Sol's case: a wrong-row Notes save is put back with its spaces and line break intact", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    const result = await env.sw.commitRow(ref(A), { set: { O: "Call Friday", R: "2026-12-11" } });
+    assert.equal(result.code, "wrong_row");
+    assert.equal(rowByLink(fake, B)[COL.notes], "Call Friday", "the bad save landed on Beta");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.canPutBack, true);
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true, back.message);
+    assert.equal(rowByLink(fake, B)[COL.notes], NOTE, "the exact earlier note, untrimmed");
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+    assert.deepEqual(env.sw.listWriteIncidents(), []);
+  });
+
+  it("a row inserted above the role before Put back: the message names the row the role is on now", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    const result = await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
+    assert.equal(result.code, "wrong_row");
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.landed.row, 2);
+    fake.rows("Pipeline").splice(1, 0, pipelineRow({ title: "Delta Engineer", company: "Umbrella", link: "https://jobs.example.invalid/d-404", status: "New" }));
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true, back.message);
+    assert.equal(rowByLink(fake, B)[COL.notes], NOTE);
+    assert.match(back.message, /^Put back row 3 \(Globex, Beta Engineer\)/, back.message);
+  });
+
+  it("the Sheet keeps a different value than the one put back: no success, the incident stays with the Sheet link", async () => {
+    let normalise = false;
+    // Google re-reads typed text (USER_ENTERED) and can drop the edge spaces: the put-back write is trimmed here.
+    const { fake, env, ref } = setupWithNote((inner) => async (url, init) => {
+      if (normalise && init && init.method === "POST" && /values:batchUpdate/.test(String(url))) {
+        const body = JSON.parse(init.body);
+        for (const d of body.data) d.values = d.values.map((row) => row.map((v) => (typeof v === "string" ? v.trim() : v)));
+        return inner.fetch(url, { ...init, body: JSON.stringify(body) });
+      }
+      return inner.fetch(url, init);
+    });
+    swapUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
+    const [incident] = env.sw.listWriteIncidents();
+    normalise = true;
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, false, "the Sheet does not hold the exact earlier value, so Put back did not work");
+    assert.equal(back.code, "put_back_unverified");
+    assert.match(back.message, /Notes/);
+    assert.match(back.message, /Open the Sheet/);
+    const [still] = env.sw.listWriteIncidents();
+    assert.ok(still, "the incident is still shown");
+    assert.equal(still.id, incident.id);
+    assert.equal(still.canPutBack, false, "no second Put back over a value it cannot reproduce: the Sheet link instead");
+    assert.ok(!env.toasts.some((x) => /^Put back row/.test(x.message)), "no success toast");
+  });
+
+  it("an incident kept before exact values were held (trimmed copy) offers the Sheet, not Put back", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
+    const key = "jobBored:writeIncident:v1";
+    const stored = JSON.parse(env.context.localStorage.getItem(key));
+    // What the round-1 build stored: trimmed earlier values and no exactness mark.
+    stored[0].before = { O: "Contact prefers email." };
+    delete stored[0].beforeExact;
+    for (const c of stored[0].cells) delete c.shown;
+    env.context.localStorage.setItem(key, JSON.stringify(stored));
+    const [incident] = env.sw.listWriteIncidents();
+    assert.equal(incident.canPutBack, false);
+    const writesBefore = writes(fake).length;
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, false);
+    assert.equal(back.code, "unknown_values");
+    assert.equal(writes(fake).length, writesBefore, "nothing written");
+    assert.equal(rowByLink(fake, B)[COL.notes], "Call Friday");
+  });
+
+  it("two Put back taps in flight write once", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { O: "Call Friday" } });
+    const [incident] = env.sw.listWriteIncidents();
+    const writesBefore = writes(fake).length;
+    const [first, second] = await Promise.all([
+      env.sw.putBackWriteIncident(incident.id),
+      env.sw.putBackWriteIncident(incident.id),
+    ]);
+    assert.deepEqual([first.ok, second.ok].sort(), [false, true]);
+    assert.equal(writes(fake).length, writesBefore + 1, "one write");
+    assert.equal(rowByLink(fake, B)[COL.notes], NOTE);
+  });
+
+  it("a whitespace-only edit after the bad save counts as a newer value and is kept", async () => {
+    const { fake, env, ref } = setupWithNote();
+    swapUnderTheSave(fake);
+    await env.sw.commitRow(ref(A), { set: { O: "Call Friday", R: "2026-12-11" } });
+    const [incident] = env.sw.listWriteIncidents();
+    fake.rows("Pipeline")[1][COL.notes] = "Call Friday "; // Beta, now row 2: someone added a space
+    const back = await env.sw.putBackWriteIncident(incident.id);
+    assert.equal(back.ok, true, back.message);
+    assert.equal(rowByLink(fake, B)[COL.notes], "Call Friday ", "the owner's newer text stays");
+    assert.equal(rowByLink(fake, B)[COL.lastHeardFrom], "");
+    assert.match(back.message, /Kept the newer Notes/);
+  });
+});
+
 describe("W1-S0 · a stage move proves its row too", () => {
   it("a move that lands on another role: outbox entry rejected, markers removed, incident kept", async () => {
     const h = workflowHarness();
@@ -440,7 +561,7 @@ describe("W1-S0 · a stage move proves its row too", () => {
     const [incident] = h.writer.listWriteIncidents();
     assert.equal(incident.intended.company, "Northwind Studio");
     assert.equal(incident.landed.company, "Cedar Relay");
-    assert.deepEqual({ ...incident.cells.find((c) => c.column === "M") }, { column: "M", wrote: "Researching", lastSeen: "New" });
+    assert.deepEqual({ ...incident.cells.find((c) => c.column === "M") }, { column: "M", wrote: "Researching", shown: "Researching", lastSeen: "New" });
   });
 
   it("a move on the right row asks Google for the row in the same request and commits", async () => {

@@ -303,22 +303,30 @@ export function createAutopilotTimer({
   /**
    * The rows the search just wrote go to this app's API before the prepare run is asked for, so the same
    * night's run can choose them (W1 B7): the API knows only the rows the page last sent, and the page
-   * does not refresh them while it is closed or hidden. Never throws; returns the search's log sentence.
-   * @param {ApiSnapshot} api @param {string} sheetId @param {{ line: string, rows: unknown[] }} search
+   * does not refresh them while it is closed or hidden. A search that failed after some rows landed
+   * lists those too (contract r4.1): they are in the Sheet, so they are handed over the same way, and
+   * the run log says the search stopped. Never throws; returns the search's log sentence.
+   * @param {ApiSnapshot} api @param {string} sheetId @param {{ line: string, rows: unknown[], state?: string }} search
    */
   async function handOver(api, sheetId, search) {
+    const failed = search.state === "failed";
+    const n = search.rows.length;
+    const stopped = failed ? ` It added ${n} role${n === 1 ? "" : "s"} to your Sheet before it stopped` : "";
     try {
       const res = await request(`${baseUrl(api)}/candidates/append`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ sheetId, rows: search.rows }),
       });
-      if (res.ok) return search.line;
+      if (res.ok) {
+        log(`autopilot timer: handed ${n} row${n === 1 ? "" : "s"} from the ${failed ? "failed" : "finished"} search to tonight's prepare run`);
+        return failed ? `${search.line}${stopped}; JobBored is preparing ${n === 1 ? "it" : "them"} tonight.` : search.line;
+      }
       log(`autopilot timer: the API did not take the search's new rows (${res.status})`);
     } catch (err) {
       log(`autopilot timer: the search's new rows could not be handed over (${/** @type {Error} */ (err).message})`);
     }
-    return `${search.line} ${PREPARED_LATER}`;
+    return failed ? `${search.line}${stopped}. ${PREPARED_LATER}` : `${search.line} ${PREPARED_LATER}`;
   }
 
   /** @param {ApiSnapshot} api @param {string} night @param {string} why @param {string} [sheetId] */
@@ -389,7 +397,7 @@ export function createAutopilotTimer({
    * whatever happens, the prepare run is asked for next. `rows` are the rows a finished search wrote
    * (NIGHTLY-SEARCH-CONTRACT r4), empty when it listed none.
    * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
-   * @returns {Promise<{ line: string, rows: unknown[] }>}
+   * @returns {Promise<{ line: string, rows: unknown[], state?: string }>}
    */
   async function searchFirst(api, night, sheetId) {
     const line = await searchStep(api, night, sheetId);
@@ -398,7 +406,7 @@ export function createAutopilotTimer({
 
   /**
    * @param {ApiSnapshot} api @param {string} night @param {string} sheetId
-   * @returns {Promise<string | { line: string, rows: unknown[] }>}
+   * @returns {Promise<string | { line: string, rows: unknown[], state?: string }>}
    */
   async function searchStep(api, night, sheetId) {
     if (!isWeekdayNight(night)) return "No nightly search on Saturday or Sunday mornings.";
@@ -439,7 +447,7 @@ export function createAutopilotTimer({
    * same 40 minutes; the token minted once is the one sent each time, and
    * only a request the worker accepts uses it.
    * @param {NonNullable<ApiSnapshot>} worker @param {string} night @param {string} sheetId @param {string} googleAccessToken
-   * @returns {Promise<string | { line: string, rows: unknown[] }>}
+   * @returns {Promise<string | { line: string, rows: unknown[], state?: string }>}
    */
   async function runSearch(worker, night, sheetId, googleAccessToken) {
     const base = `http://127.0.0.1:${Number.isInteger(worker.port) ? worker.port : workerPort}`;
@@ -484,9 +492,11 @@ export function createAutopilotTimer({
         // The worker may be busy; the next read tries again.
       }
       if (run && (run.state === "done" || run.state === "failed")) {
-        const line = searchSentence(run, failedAtStart);
-        const rows = run.state === "done" && Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
-        if (rows.length) return { line, rows };
+        /* r4.1: done or failed, whatever rows landed are listed and handed over. A run that wrote rows
+           started, however soon it failed (even before the POST answered). */
+        const rows = Array.isArray(run.writtenRows) ? run.writtenRows.slice(0, MAX_WRITTEN_ROWS) : [];
+        const line = searchSentence(run, failedAtStart && !rows.length);
+        if (rows.length) return { line, rows, state: run.state };
         /* An older worker lists no rows: whatever it added waits for the next night or the page's next send. */
         return Number.isInteger(run.written) && run.written > 0 ? `${line} ${PREPARED_LATER}` : line;
       }

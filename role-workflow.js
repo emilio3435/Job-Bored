@@ -147,6 +147,26 @@
     try { root.localStorage.removeItem(OUTBOX + entry.action.actionId); } catch (_) {}
   }
 
+  function stillQueued(actionId) {
+    try { return root.localStorage.getItem(OUTBOX + actionId) !== null; } catch (_) { return false; }
+  }
+
+  /* Drops every queued action whose id starts with the prefix, on every Sheet. Sign-out uses it for the
+     inbox's Approve taps: a tap from an ended session must not be sent in the next one, and its action
+     holds the row's Title and Company. */
+  function forgetActions(prefix) {
+    if (!prefix) return;
+    try {
+      const storage = root.localStorage;
+      const keys = [];
+      for (let i = 0; i < storage.length; i += 1) {
+        const key = storage.key(i);
+        if (key && key.startsWith(OUTBOX + prefix)) keys.push(key);
+      }
+      keys.forEach((key) => storage.removeItem(key));
+    } catch (_) {}
+  }
+
   function nextActionTime(sid) {
     const last = readEntries(sid).at(-1);
     return Math.max(Date.now(), last ? last.createdAt + 1 : 0);
@@ -252,6 +272,9 @@
         if (typeof writer.refreshWorkflowSheet === "function") writer.refreshWorkflowSheet();
       }
       if (sheetId() !== sid) return;
+      /* The list was read before earlier deliveries awaited; an entry forgotten since (sign-out drops a
+         queued Approve) is not sent. */
+      if (!stillQueued(item.actionId)) continue;
       try {
         const result = await api("/actions", item);
         if (result.role) cache(sid).roles.set(item.roleId, result.role);
@@ -488,6 +511,6 @@
 
   root.JBRoleWorkflow = {
     enabled, apiBase, start, getRole, refresh, sync, request, recordReceipt, statusFor, actionState, clearFailures, roleIdFor, projectStage,
-    stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id,
+    stageOf, snapshot, withLock, prepareSheetAction, settleSheetAction, captureCommittedAction, id, forgetActions,
   };
 })(window);
