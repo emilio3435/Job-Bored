@@ -9,7 +9,6 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -24,7 +23,7 @@ import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { buildRoleDossier } from "../server/role-dossier.mjs";
 import { fetchWorkflowPreview } from "../server/workflow-preview-fixture.mjs";
 import { RUN_ACTION_TYPES, assertRunAction } from "../server/autopilot-plan.mjs";
-import { CEDAR, GROWTH, SHEET, pdfOk, row, runToEnd, setupRun } from "./autopilot-fixtures.mjs";
+import { CEDAR, GROWTH, SHEET, pdfOk, row, runToEnd, setupRun, listenOnFreePort } from "./autopilot-fixtures.mjs";
 
 const SAMPLE_EMPLOYER = "example.invalid";
 const BLOCKED_PATH = "/jobs/blocked-role";
@@ -33,25 +32,6 @@ const PAID_AND_THIRD_PARTY_KEYS = {
   GEMINI_API_KEY: "test-not-a-key", ATS_GEMINI_API_KEY: "test-not-a-key", SERPAPI_API_KEY: "test-not-a-key",
   OPENAI_API_KEY: "test-not-a-key", ANTHROPIC_API_KEY: "test-not-a-key",
 };
-
-/** @param {number} port */
-function portIsFree(port) {
-  return new Promise((resolve) => {
-    const probe = createServer();
-    probe.once("error", () => resolve(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => resolve(true)));
-  });
-}
-
-/* W1-B's private port band (19510-19519), first half; tests/autopilot-honesty.test.mjs takes the second half so
-   the two files never race for one port. A busy port belongs to another lane: wait, never take it. */
-async function pickPort() {
-  for (let round = 0; round < 40; round += 1) {
-    for (let port = 19510; port <= 19514; port += 1) if (await portIsFree(port)) return port;
-    await sleep(500);
-  }
-  throw new Error("no free port in 19510-19514");
-}
 
 /**
  * Replace the global fetch: the sample employer answers from the offline fixture; any other host is recorded
@@ -126,13 +106,12 @@ test("a full fake night through the real API and real research reaches only the 
   const env = {
     JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: join(directory, "workflow"), JOBBORED_HOME: join(directory, "home"),
   };
-  const port = await pickPort();
   const app = express();
   app.use(express.json({ limit: "2mb" }));
+  /* Listen first on a port the system picks, then mount the API with it (WAVE7 item 6: no probe-then-listen race). */
+  const { server, port } = await listenOnFreePort(app);
   const service = await registerWorkflowApi(app, { env, host: "127.0.0.1", port, autopilot: { intervalMs: 15, log: () => {} } });
   assert.ok(service);
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
     service.close();
@@ -247,16 +226,15 @@ test("Sol F12: a night with the real research, draft, form and audit produces a 
     JOBBORED_EDITORIAL_CONTENT_PATH: join(FIXTURE, "content.json"), JOBBORED_EDITORIAL_LEDGER_PATH: join(FIXTURE, "ledger.json"),
     JOBBORED_EDITORIAL_STYLE_PATH: join(FIXTURE, "style.md"),
   };
-  const port = await pickPort();
   const app = express();
   app.use(express.json({ limit: "2mb" }));
+  /* Listen first on a port the system picks, then mount the API with it (WAVE7 item 6: no probe-then-listen race). */
+  const { server, port } = await listenOnFreePort(app);
   /** @type {string[]} */
   const lines = [];
   /* No operations are passed: these are the real ones, and the real PDF browser check. */
   const service = await registerWorkflowApi(app, { env, host: "127.0.0.1", port, autopilot: { intervalMs: 25, log: (line) => lines.push(line) } });
   assert.ok(service);
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((resolve) => server.once("listening", resolve));
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
     service.close();
