@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "cheerio";
 import { evidenceText, isCleanEditorialText } from "./workflow-office-evidence.mjs";
+import { readPdf } from "./workflow-office-pdf.mjs";
 import { workflowSha256 } from "./workflow-office-style.mjs";
 
 /** @typedef {import("./workflow-office-editorial.mjs").EditorialSpan} EditorialSpan */
@@ -27,25 +28,6 @@ export function textTokens(text) {
 /** @param {string} text */
 function tokenString(text) { return textTokens(text).join(" "); }
 
-/* pdftotext's plain output joins a word broken across lines at a hyphen
-   ("emerging-" + "search" becomes "emergingsearch"), so it can't tell a
-   wrapped "10-12" from a printed "1012". Its word-box output keeps every
-   word as printed, the line-end hyphen included, in the same reading
-   order, so the PDF is read line by line from there. The documents set no
-   automatic hyphenation, so every printed hyphen is part of the text.
-   The documents print no page numbers either, so every line is checked:
-   a number anywhere on the page must be approved text. */
-/** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
-export function pdfBoxLines(xml) {
-  const $ = load(String(xml), { xml: true });
-  /** @type {string[]} */
-  const lines = [];
-  $("line").each((_index, line) => {
-    lines.push($(line).find("word").map((_at, word) => $(word).text()).get().join(" "));
-  });
-  return lines;
-}
-
 /** @param {string} name */
 function plainFileName(name) { return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name) && !name.includes(".."); }
 
@@ -60,13 +42,11 @@ export async function readWorkflowFile(directory, name) {
   return body;
 }
 
-/* The readers are programs installed on this computer, not part of JobBored:
-   a Mac or a CI runner without Poppler has no pdftotext. Without a reader
-   nothing was checked, so the owner is told what to install rather than that
-   the wording failed. Still never verified. */
+/* Word files are read with Python 3, a program on this computer rather than
+   part of JobBored. Without it nothing was read, so the owner is told what to
+   install rather than that the wording failed. Still never verified. PDFs
+   are read by JobBored itself (workflow-office-pdf.mjs). */
 const READER_MISSING = {
-  pdftotext: "This computer is missing the PDF reader the fact check uses (pdftotext, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again.",
-  pdfinfo: "This computer is missing the PDF reader the fact check uses (pdfinfo, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again.",
   python3: "This computer is missing Python 3, which the fact check uses to read Word files, so the Word files were not checked. Install Python 3, then check the documents again.",
 };
 
@@ -99,15 +79,9 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
     return JSON.parse(String(await extractWith("python3", [DOCX_CHECKER], bytes, signal)));
   }
   if (format === "pdf") {
-    if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("Invalid PDF.");
-    const [boxes, linkTable] = await Promise.all([
-      extractWith("pdftotext", ["-bbox-layout", "-enc", "UTF-8", "-", "-"], bytes, signal),
-      extractWith("pdfinfo", ["-url", "-"], bytes, signal),
-    ]);
-    const lines = pdfBoxLines(String(boxes));
+    const { lines, links, issues } = readPdf(bytes);
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
-    const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [], folios: "none" };
+    return { lines, links, issues, folios: "none" };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();

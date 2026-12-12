@@ -112,8 +112,8 @@ test("failed: audit not verified, or no checks yet", () => {
   assert.equal(audit.state, "failed");
   assert.equal(audit.problem.code, "audit_not_passed");
   assert.equal(audit.problem.message, "The fact check found wording it could not back up.");
-  // CI's RC-8 (wave 9 C2): a runner without Poppler read nothing, which is not a wording failure; still failed.
-  const unread = { code: "reader_missing", message: "This computer is missing the PDF reader the fact check uses (pdftotext, from Poppler), so the PDF files were not checked. Install Poppler, then check the documents again." };
+  // Wave 9 C2: a computer without a reader read nothing, which is not a wording failure; still failed.
+  const unread = { code: "reader_missing", message: "This computer is missing Python 3, which the fact check uses to read Word files, so the Word files were not checked. Install Python 3, then check the documents again." };
   const noReader = one(role({ applying: { status: "blocked", form: { status: "verified" }, audit: { status: "needs-evidence", ownerWording: 0, issues: [unread, { ...unread }] }, handoff: { ...handoff, status: "blocked" }, approval: null } }));
   assert.equal(noReader.state, "failed");
   assert.equal(noReader.problem.code, "audit_not_passed");
