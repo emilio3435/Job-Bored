@@ -15,7 +15,7 @@
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
  */
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, safeStorage, screen, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { buildMenuTemplate } from "./app-menu.mjs";
+import { createAutopilotTimer, runFinishedNotice } from "./autopilot-timer.mjs";
 import {
   WINDOW_PROBE,
   childBaseEnv,
@@ -107,6 +108,10 @@ let lockLost = false;
 const autopilotToken = randomBytes(32).toString("base64url");
 /** The installed Google "Desktop app" client's ID, read at startup and after Choose file. */
 let googleClientId = /** @type {string | null} */ (null);
+/** @type {ReturnType<typeof createAutopilotTimer> | null} */
+let autopilotTimer = null;
+/** @type {Notification | null} */
+let runNotification = null;
 
 const log = (/** @type {string} */ line) => logs?.event(line);
 
@@ -828,6 +833,26 @@ async function runApp() {
   supervisorReady = supervisor.start().catch((err) => log(`supervisor start failed: ${err.message}`));
   ready = true;
   await supervisorReady;
+  /* The nightly run (W1-S5): asks only this app's own API, only when the
+     owner turned nightly work on. It never wakes the Mac. Not in smoke runs. */
+  autopilotTimer = createAutopilotTimer({
+    fetch: globalThis.fetch,
+    power: powerMonitor,
+    apiState: () => supervisor?.snapshot().api,
+    apiPort: DEFAULT_PORTS.api,
+    token: autopilotToken,
+    onRunFinished: (finished) => {
+      const notice = runFinishedNotice(finished);
+      app.setBadgeCount(notice.badge);
+      if (!Notification.isSupported()) return;
+      // Held so the click handler outlives garbage collection.
+      runNotification = new Notification({ title: notice.title, body: notice.body });
+      runNotification.on("click", () => showWindow("request"));
+      runNotification.show();
+    },
+    log,
+  });
+  autopilotTimer.start();
   /* Startup loads exactly one target: a deep link that arrived meanwhile,
      else the dashboard. A quiet start loads it too, hidden, so a later Dock
      click shows a ready page. A blocker is named either way: JobBored
@@ -1075,6 +1100,7 @@ app.on("before-quit", (event) => {
   endHandoff();
   log("quitting: stopping the services this app started");
   updater?.stop();
+  autopilotTimer?.stop();
   supervisor.stop().finally(() => app.exit(0));
 });
 

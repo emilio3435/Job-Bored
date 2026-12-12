@@ -2,7 +2,7 @@
 
 Contracts `job-bored-inbox.v1` and `job-bored-autopilot.v1`. Local API only (`server/index.mjs`, loopback), mounted from inside `registerWorkflowApi` (`server/workflow-api.mjs`), so they exist only when `JOBBORED_WORKFLOW=1` and `JOBBORED_WORKFLOW_DIR` is an absolute folder.
 
-Built in slices W1-SRV-A (inbox, run, research) and W1-SRV-B (drafting, checks, PDF browser lookup) of program autopilot-20261211. The nightly timer comes in W1-S5.
+Built in slices W1-SRV-A (inbox, run, research), W1-SRV-B (drafting, checks, PDF browser lookup) and W1-S5 (the nightly timer in the Mac app) of program autopilot-20261211.
 
 ## Paths
 
@@ -32,6 +32,18 @@ Errors use the workflow shape `{ error, code }` (plus the API's shared envelope)
 - On top of those, these routes answer a browser page only when its `Origin` is `http(s)://localhost`, `127.0.0.1` or `[::1]` on any port. A configured remote origin, `*`, `null` or a malformed origin gets `403 { code: "origin_not_allowed" }` with no `Access-Control-Allow-Origin`. A request with no `Origin` (the Mac app's main process, curl) is not a page and is let in.
 - The PDF browser check launches a process, so a GET never starts it: a cross-site `<img>` or `<script>` tag sends a no-cors GET with no `Origin`, which the rule above lets in. The check runs only on `POST .../health/probe` (a cross-site form POST carries its `Origin` and is refused) or on a GET carrying the app's timer token.
 - `trigger: "nightly"` is refused (`403 autopilot_nightly_refused`) whenever an `Origin` is present: only the app's timer claims a night. When `JOBBORED_AUTOPILOT_TOKEN` is set in the API's environment, the claim must also carry it in `X-JobBored-Autopilot-Token`. The desktop app (W3, `scripts/lib/runtime-env.mjs`) has to pass the same value to the API child and the timer for this to bind; until then the no-Origin rule is the only check.
+
+## Nightly timer (Mac app)
+
+`desktop/autopilot-timer.mjs`, wired in `desktop/main.mjs` after the supervisor is ready; never in a smoke run.
+
+- Checks at startup, every 60 seconds while the app is open, and on macOS `resume` and `unlock-screen`. It never wakes the Mac: no power assertion, no launchd job. App closed or Mac asleep: nothing runs.
+- Asks only when `supervisor.snapshot().api.own === true` (this build's own API child, or a same-build server it attached to); never another copy or another app on the port.
+- Reads `GET .../autopilot/settings` each check. With `nightly: false` it posts nothing.
+- The night is read from the local wall clock: before `hour` (default 2) it is still the previous date's night. So the night starts at 02:00 on both daylight-saving nights (03:00 on the spring night, when 02:00 does not exist), and a Mac that slept through 02:00 runs once at its first check after waking.
+- Posts `{ trigger: "nightly", slotKey }` with `X-JobBored-Autopilot-Token` (the per-launch token the API child was given). Any answer with a run, or `skipped` `older_night`, `no_rows`, `stale_rows`, `nothing_to_do`, settles that night: no further asks until the next one. `skipped: "off"` is asked again after 15 minutes; `already_running`, a network error or a non-2xx answer claim nothing and are asked again at the next check.
+- A run it saw working is read every 15 seconds. When it ends, the app sets the Dock badge to the roles waiting for approval (ready plus documents ready; 0 clears it) and shows one notification; clicking it shows the window. A night that had already ended before this launch is not announced again.
+- No nightly search (decision D-2): the run prepares roles already in the Sheet.
 
 ## Settings
 
