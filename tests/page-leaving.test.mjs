@@ -57,6 +57,7 @@ const HELPER_USERS = [
   "settings-profile-tab.js",
   "sheets-read-load.js",
   "discovery-wizard-relay.js",
+  "posting-enrichment.js",
 ];
 
 function loadHelper() {
@@ -248,5 +249,80 @@ describe("discovery-wizard-relay.js on a page that is leaving", () => {
     const res = await call;
     assert.equal(res.ok, true);
     assert.deepEqual(r.sent, [`${RELAY}/runs`]);
+  });
+});
+
+/* ---------------- posting enrichment (posting-enrichment.js) ---------------- */
+
+/** posting-enrichment.js with the helper; the local scrape is held open. */
+function enrichmentWithHeldScrape() {
+  const jobs = [{ title: "Senior Media Strategist", company: "Acme Media", location: "Remote", link: "https://jobs.example/roles/123" }];
+  const modelCalls = [];
+  let rejectScrape = null;
+  const listeners = {};
+  const host = {
+    getJobPostingScrapeUrl: () => "http://127.0.0.1:3999",
+    isScraperUrlBlockedOnThisPage: () => false,
+    getUserContent: () => null,
+    refreshDrawerIfOpen() {},
+    renderPipeline() {},
+    showToast() {},
+  };
+  const win = {
+    listeners,
+    addEventListener(type, fn) { (listeners[type] || (listeners[type] = [])).push(fn); },
+    dispatchEvent() {},
+    setTimeout,
+    clearTimeout,
+    JobBoredApp: { core: { getPipelineData: () => jobs, host } },
+    CommandCenterJobPostingInsights: {
+      canEnrichWithLLM: () => true,
+      fetchViaGeminiUrlContext: async (url) => { modelCalls.push(`gemini url context ${url}`); return null; },
+      enrichFromScrape: async () => { modelCalls.push("model enrich"); return {}; },
+    },
+  };
+  const storage = new Map();
+  const ctx = {
+    window: win,
+    document: { dispatchEvent() {} },
+    navigator: { onLine: true },
+    localStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    AbortController,
+    URL,
+    setTimeout,
+    clearTimeout,
+    console: { log() {}, warn() {}, error() {} },
+    fetch: () => new Promise((_, reject) => { rejectScrape = reject; }),
+  };
+  vm.createContext(ctx);
+  for (const file of ["page-leaving.js", "llm-output-budget.js", "posting-enrichment.js"]) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+  return { win, jobs, modelCalls, api: win.JobBoredApp.postingEnrichment, cancelScrape: () => rejectScrape(new TypeError("Failed to fetch")) };
+}
+
+describe("posting-enrichment.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`calls no model when a reload cancels the local scrape${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = enrichmentWithHeldScrape();
+      if (earlier) addEarlierListener(r.win);
+      const run = r.api.fetchJobPostingEnrichment(0);
+      await drainMicrotasks();
+      await leavePage(r.win, r.cancelScrape);
+      await settle();
+      await run;
+      assert.deepEqual(r.modelCalls, [], "a leaving page went on to the model lanes");
+      assert.equal(r.jobs[0]._enrichmentLoading, undefined);
+    });
+  }
+
+  it("still falls through to the model lanes when the scrape fails on a page that stays", async () => {
+    const r = enrichmentWithHeldScrape();
+    const run = r.api.fetchJobPostingEnrichment(0);
+    await drainMicrotasks();
+    r.cancelScrape();
+    await run;
+    assert.deepEqual(r.modelCalls, ["gemini url context https://jobs.example/roles/123", "model enrich"]);
   });
 });
