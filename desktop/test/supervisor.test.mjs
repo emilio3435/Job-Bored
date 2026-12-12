@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
 import { createSupervisor, decideSupervisorExit, parseLsofFields } from "../supervisor.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../../scripts/lib/launch-proof.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HOME = "/Users/tester";
@@ -28,8 +29,11 @@ const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "-
 
 /**
  * `build` is the fingerprint the server echoes (none: an older or source
- * JobBored); `workflow` is the API's dossier service.
- * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string }} Listener
+ * JobBored); `workflow` is the API's dossier service; `secret` is the
+ * launch secret it holds and proves on a challenge, as the real servers do
+ * (scripts/lib/launch-proof.mjs): the dashboard's launch key, the API's
+ * timer token.
+ * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string }} Listener
  */
 function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true } = {}) {
   /** @type {Map<number, Listener>} */
@@ -55,11 +59,13 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     } else {
       assert.equal(u.pathname, "/health");
     }
+    const proof = launchProof(l.secret, init.headers?.[LAUNCH_CHALLENGE_HEADER]);
     const body = {
       ...HEALTHY[service],
       ...(l.build ? { desktopBuild: l.build } : {}),
       ...(l.version ? { desktopVersion: l.version } : {}),
       ...(service === "api" && l.workflow !== undefined ? { workflow: l.workflow } : {}),
+      ...(proof ? { launchProof: proof } : {}),
     };
     return new Response(JSON.stringify(body), { status: 200 });
   };
@@ -111,6 +117,7 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
             // report the dossier service the env mounted.
             build: opts.env.JOBBORED_DESKTOP_BUILD,
             workflow: opts.env.JOBBORED_WORKFLOW === "1" && apiWorkflow,
+            secret: service === "dashboard" ? opts.env.JOBBORED_DESKTOP_LAUNCH_KEY : service === "api" ? opts.env.JOBBORED_AUTOPILOT_TOKEN : undefined,
           });
         }
       }, spawnHealthyAfterMs);
@@ -688,4 +695,74 @@ test("Sol B2: responderOf picks the socket a 127.0.0.1 connection reaches, and n
   assert.equal(responderOf([own(1, "127.0.0.1:8080"), own(2, "127.0.0.1:8080")], 8080), null);
   assert.equal(responderOf([own(1, "[::1]:8080")], 8080), null, "an IPv6-only listener never answered the IPv4 probe");
   assert.equal(responderOf([{ pid: 5, command: "x" }], 8080), null, "no addresses, no identity");
+});
+
+// ---- Sol B1, B7: a same-build server must prove it belongs to THIS launch ---
+
+const THIS_LAUNCH_TOKEN = "this-launch-timer-token-0123456789abcdef";
+const EARLIER_TOKEN = "earlier-launch-timer-token-0123456789abc";
+const THIS_LAUNCH_KEY = "this-launch-dashboard-key-0123456789abcd";
+const EARLIER_KEY = "earlier-launch-dashboard-key-0123456789a";
+
+test("Sol B7: after a crash, a same-build API holding the earlier launch's token is not ours; closing it on the click brings up one that takes tonight's claim", async () => {
+  const w = world();
+  // The crashed launch's API: this very build, healthy, dossier mounted, but its token is the old one.
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 4100, command: "JobBored", cwd: "/", build: OURS, workflow: true, secret: EARLIER_TOKEN });
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY, signalProcess: sig.signalProcess });
+  await sup.start();
+  const api = sup.snapshot().api;
+  assert.notEqual(api.state, "attached", "the orphan is never attached as this launch's API");
+  assert.equal(api.own, false, "the nightly timer must not treat it as usable");
+  assert.equal(api.conflict?.kind, "other-jobbored");
+  assert.equal(api.conflict?.stale, true, "named as an earlier launch of this JobBored");
+  assert.equal(api.conflict?.stoppable, true, "it names this build, so the owner may close it");
+  assert.match(api.detail, /An earlier launch of this JobBored is still running/);
+  assert.equal(await sup.proveOwn("api"), false);
+  // The owner clicks "Close the other copy": the app replaces it with a child of this launch.
+  const result = await sup.stopForeign("api", api.conflict?.responder);
+  assert.equal(result.ok, true);
+  assert.deepEqual(sig.sent, [{ pid: 4100, signal: "SIGTERM" }]);
+  const now = sup.snapshot().api;
+  assert.equal(now.state, "running");
+  assert.equal(now.own, true);
+  assert.equal(await sup.proveOwn("api"), true, "the API on the port now holds this launch's token");
+  const child = w.spawned.find((x) => x.args[0] === "index.mjs");
+  assert.equal(child?.opts.env.JOBBORED_AUTOPILOT_TOKEN, THIS_LAUNCH_TOKEN, "the replacement takes this launch's nightly claim");
+  await sup.stop();
+});
+
+test("Sol B1: a same-build dashboard that cannot prove this launch's key is another copy, never the window's dashboard", async () => {
+  const w = world();
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 4200, command: "JobBored", build: OURS, secret: EARLIER_KEY });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const dash = sup.snapshot().dashboard;
+  assert.equal(dash.own, false);
+  assert.equal(dash.conflict?.stale, true);
+  assert.equal(await sup.proveOwn("dashboard"), false, "main's last check before a load says no");
+  await sup.stop();
+  // The dashboard this launch started proves it, and only it gets the key.
+  const w2 = world();
+  const sup2 = supervisorFor(w2, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup2.start();
+  assert.equal(sup2.snapshot().dashboard.state, "running");
+  assert.equal(await sup2.proveOwn("dashboard"), true);
+  for (const { args, opts } of w2.spawned) {
+    assert.equal(opts.env.JOBBORED_DESKTOP_LAUNCH_KEY, args[0] === "dev-server.mjs" ? THIS_LAUNCH_KEY : undefined, `${args[0]}: only the dashboard holds the launch key`);
+  }
+  // A stranger that echoes the build but answers with no proof at all is not ours either.
+  w2.ports.get(PORTS.dashboard).secret = undefined;
+  assert.equal(await sup2.proveOwn("dashboard"), false);
+  await sup2.stop();
+});
+
+test("Sol B1, B7: without a launch secret (source-mode drivers, older callers) the fingerprint alone still decides", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  // The worker cannot answer a challenge yet; it is still attached by fingerprint.
+  assert.equal(sup.snapshot().worker.state, "attached");
+  await sup.stop();
 });

@@ -5,8 +5,10 @@
  *
  * For each server:
  *   1. Probe its port. A healthy JobBored that echoes THIS build's
- *      fingerprint (a same-build orphan after a crash, the dashboard's own
- *      worker respawn) is ATTACHED to, never doubled (identity.mjs).
+ *      fingerprint is ATTACHED to, never doubled (identity.mjs). The
+ *      dashboard and the API must also prove this launch's secret (Sol B1,
+ *      B7): a same-build orphan of a crashed launch cannot, and is another
+ *      copy for the owner to close, never attached as ours.
  *   2. Anything else holding the port is a CONFLICT: another JobBored (a
  *      source checkout, an older app, an old LaunchAgent) or another app,
  *      named through lsof, never signalled on its own. The owner decides
@@ -22,6 +24,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { classifyHolder, isHealthyBody, readBuildFingerprint, reportedVersion } from "./identity.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProofMatches, newLaunchChallenge } from "./launch-proof.mjs";
 import { runFile } from "./run-file.mjs";
 
 export { isHealthyBody };
@@ -43,7 +46,9 @@ export const DEFAULT_PORTS = Object.freeze({ dashboard: 8080, api: 3847, worker:
  * when that process is known and answered with a JobBored build fingerprint
  * (Sol B2): only then may the dialog offer to close it.
  * @typedef {{ pid: number, command: string, cwd?: string, address: string, started?: string }} Responder
- * @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string, responder?: Responder | null, stoppable?: boolean }} ServiceConflict
+ * `stale` is true for a server of this very build that could not prove this
+ * launch's secret: an orphan of an earlier launch.
+ * @typedef {{ kind: "other-jobbored" | "other-app", owners: PortOwner[], version?: string, runtime?: string, responder?: Responder | null, stoppable?: boolean, stale?: boolean }} ServiceConflict
  */
 /**
  * `own` is true only for this build's server: our running child, or an
@@ -196,7 +201,11 @@ function defaultKillChild(child, signal) {
  *   its own window; the ping answers `desktopWindow: true`, so the hosted
  *   doorway stops handing the browser tab to localhost.
  * @param {string} [options.autopilotToken] Secret the API child requires
- *   on the app timer's nightly claim (X-JobBored-Autopilot-Token).
+ *   on the app timer's nightly claim (X-JobBored-Autopilot-Token). Given,
+ *   the API must also prove it holds it before it counts as ours (Sol B7).
+ * @param {string} [options.launchKey] This launch's secret for the dashboard
+ *   child. Given, the dashboard must prove it holds it before it counts as
+ *   ours, so the window and its bridge only ever meet that child (Sol B1).
  * @param {{ dashboard: number, api: number, worker: number }} [options.ports]
  * @param {Record<string, (opts: object) => { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} options.runtimeEnv
  *   scripts/lib/runtime-env.mjs (the frozen contract), loaded from the bundle.
@@ -221,6 +230,7 @@ export function createSupervisor({
   desktopBuild,
   desktopWindow,
   autopilotToken,
+  launchKey,
   ports = DEFAULT_PORTS,
   runtimeEnv,
   baseEnv,
@@ -249,9 +259,17 @@ export function createSupervisor({
     desktopBuild: ourBuild,
     ...(desktopWindow === true ? { desktopWindow: true } : {}),
     ...(autopilotToken ? { autopilotToken } : {}),
+    ...(launchKey ? { launchKey } : {}),
     ports,
     baseEnv,
   };
+  /** The secret each server must prove it holds, or "" when this launch asks none. */
+  const proofKey = /** @type {Record<ServiceName, string>} */ ({
+    dashboard: launchKey || "",
+    api: autopilotToken || "",
+    // The discovery worker cannot answer a challenge yet (another session's code).
+    worker: "",
+  });
   // Resolve every spec now: runtime-env throws TypeError on bad input, so a
   // misconfigured app fails before anything is spawned.
   /** @type {Record<ServiceName, { cmd: string, args: string[], env: Record<string, string>, cwd: string }>} */
@@ -362,6 +380,9 @@ export function createSupervisor({
       s.name === "dashboard" ? `http://127.0.0.1:${s.port}/__proxy/ping` : `http://127.0.0.1:${s.port}/health`;
     /** @type {Record<string, string>} */
     const headers = s.name === "dashboard" ? { origin: `http://localhost:${s.port}` } : {};
+    const secret = proofKey[/** @type {ServiceName} */ (s.name)];
+    const challenge = secret ? newLaunchChallenge() : "";
+    if (challenge) headers[LAUNCH_CHALLENGE_HEADER] = challenge;
     try {
       const res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timing.probeTimeoutMs), redirect: "manual" });
       const text = await res.text();
@@ -371,7 +392,8 @@ export function createSupervisor({
       } catch {
         body = null;
       }
-      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild), body };
+      const proof = { required: Boolean(secret), ok: Boolean(secret) && launchProofMatches(secret, challenge, body && body.launchProof) };
+      return { kind: classifyHolder(/** @type {ServiceName} */ (s.name), res.status, body, ourBuild, proof), body };
     } catch {
       return { kind: /** @type {const} */ ("none"), body: null };
     }
@@ -414,7 +436,11 @@ export function createSupervisor({
       info.stoppable = Boolean(responder && hasBuildFingerprint(body));
       const first = responder || found[0];
       const where = first ? tildify(first.cwd) || first.command : "";
-      detail = `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
+      // This build, but not this launch: left running by an earlier one (Sol B7).
+      if (body && body.desktopBuild === ourBuild) info.stale = true;
+      detail = info.stale
+        ? `An earlier launch of this JobBored is still running${where ? ` from ${where}` : ""}`
+        : `Another copy of JobBored is running${where ? ` from ${where}` : ""} (version ${version || "unknown"})`;
     } else {
       const who = found.length
         ? found.map((o) => `${o.command} (pid ${o.pid})`).join(", ")
@@ -738,6 +764,18 @@ export function createSupervisor({
     return { ok: true, stopped };
   }
 
+  /**
+   * Asks the server on a port, right now, to prove it is this launch's own
+   * (fingerprint and launch proof). main checks the dashboard this way
+   * before every load and on every navigation of the window (Sol B1).
+   * @param {ServiceName} name
+   */
+  async function proveOwn(name) {
+    const s = services[name];
+    if (!s) throw new TypeError(`supervisor: unknown service ${name}`);
+    return (await probe(s)).kind === "own";
+  }
+
   /** PIDs of the children this supervisor started and still owns. */
   function ownedPids() {
     return SERVICE_NAMES.map((name) => services[name].child?.pid).filter((pid) => Number.isInteger(pid));
@@ -751,6 +789,7 @@ export function createSupervisor({
     checkNow,
     ownedPids,
     stopForeign,
+    proveOwn,
     desktopBuild: ourBuild,
     label: (/** @type {ServiceName} */ n) => LABEL[n],
   };

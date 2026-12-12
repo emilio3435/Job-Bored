@@ -97,10 +97,13 @@ export function conflictDialog(problem, { home = "" } = {}) {
       defaultId: 0,
       cancelId: STOP_ACTIONS.indexOf("quit"),
       message: "Another JobBored is open. Close it and use this one?",
-      detail:
-        `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
-        "JobBored can't show you the right screens while that copy is using its ports. " +
-        "Closing it does not delete anything.",
+      detail: snap.conflict?.stale
+        ? `An earlier launch of JobBored is still running from ${where}. ` +
+          "This launch can't use it: its overnight work stays paused until that copy is closed. " +
+          "Closing it does not delete anything."
+        : `It is running from ${where} (version ${snap.conflict?.version || "unknown"}). ` +
+          "JobBored can't show you the right screens while that copy is using its ports. " +
+          "Closing it does not delete anything.",
     };
   }
   if (problem.kind === "other-app") {

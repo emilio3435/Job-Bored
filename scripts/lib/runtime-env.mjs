@@ -34,6 +34,10 @@
  *   NIGHTLY-SEARCH-CONTRACT), as JOBBORED_AUTOPILOT_TOKEN; the dashboard
  *   never sees it. 16-400
  *   characters of A-Z, a-z, 0-9, `-` and `_` (base64url).
+ * @property {string} [launchKey] Desktop mode: this launch's secret for the
+ *   dashboard child only, as JOBBORED_DESKTOP_LAUNCH_KEY. The dashboard
+ *   answers the app's ping challenge with an HMAC of it, so the app shows
+ *   only the dashboard it started (Sol B1). Same pattern as autopilotToken.
  * @property {RuntimePorts} [ports] Port overrides; distinct, 1-65535.
  * @property {Record<string, string | undefined>} [baseEnv] Environment the
  *   child inherits. Default `process.env`.
@@ -60,6 +64,8 @@
  * (COMMAND_CENTER_ALLOWED_ORIGINS) unless the environment already names some.
  * JOBBORED_AUTOPILOT_TOKEN reaches the API and worker children only when
  * `autopilotToken` is given; in desktop mode an inherited value is dropped from every child.
+ * JOBBORED_DESKTOP_LAUNCH_KEY reaches the dashboard child only, only when
+ * `launchKey` is given; an inherited value is dropped from every child.
  * Invalid options throw TypeError: nothing is spawned on a guess.
  */
 
@@ -151,11 +157,16 @@ function normalizeOptions(opts) {
     throw new TypeError("runtime-env: autopilotToken must be 16-400 base64url characters");
   }
   const autopilotToken = typeof opts.autopilotToken === "string" ? opts.autopilotToken : "";
+  if (opts.launchKey !== undefined && opts.launchKey !== null
+      && (typeof opts.launchKey !== "string" || !AUTOPILOT_TOKEN_PATTERN.test(opts.launchKey))) {
+    throw new TypeError("runtime-env: launchKey must be 16-400 base64url characters");
+  }
+  const launchKey = typeof opts.launchKey === "string" ? opts.launchKey : "";
 
   if (!desktop) {
     const home = opts.home ? requireAbsolutePath("home", opts.home) : "";
     const execPath = opts.execPath ? requireAbsolutePath("execPath", opts.execPath) : "";
-    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "", desktopBuild: "", desktopWindow: false, autopilotToken };
+    return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion: "", desktopBuild: "", desktopWindow: false, autopilotToken, launchKey: "" };
   }
 
   const home = requireAbsolutePath("home", opts.home);
@@ -174,7 +185,7 @@ function normalizeOptions(opts) {
     throw new TypeError("runtime-env: desktopWindow must be true or false");
   }
   const desktopWindow = opts.desktopWindow === true;
-  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion, desktopBuild, desktopWindow, autopilotToken };
+  return { desktop, appRoot, home, execPath, ports, baseEnv, warn, desktopVersion, desktopBuild, desktopWindow, autopilotToken, launchKey };
 }
 
 /** @param {Record<string, unknown>} env */
@@ -219,6 +230,8 @@ function desktopBaseEnv(o) {
     // Only the API and worker children get the timer's secret, and only the
     // app's own value (resolveScraperEnv, resolveWorkerEnv).
     JOBBORED_AUTOPILOT_TOKEN: undefined,
+    // Only the dashboard child gets this launch's key (resolveDevServerEnv).
+    JOBBORED_DESKTOP_LAUNCH_KEY: undefined,
     JOBBORED_REPO: o.appRoot,
     JOBBORED_HOME: jobBoredHome,
     JOBBORED_BOOTSTRAP_STATE_PATH: join(jobBoredHome, BOOTSTRAP_STATE_FILENAME),
@@ -297,6 +310,7 @@ export function resolveDevServerEnv(opts) {
     JOBBORED_API_PORT: "api",
     BROWSER_USE_DISCOVERY_PORT: "worker",
   });
+  if (o.desktop && o.launchKey) env.JOBBORED_DESKTOP_LAUNCH_KEY = o.launchKey;
   return {
     cmd: o.execPath || "node",
     args: ["dev-server.mjs"],
