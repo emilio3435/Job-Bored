@@ -37,6 +37,8 @@
   var wired = false;
   var bodyObserver = null;
   var showAllReady = false;
+  /* The Skipped disclosure as the owner left it; a repaint rebuilds it. */
+  var skippedOpen = false;
   var retrying = false;
   var lastModel = null;
   /* Per item id: a tap in flight or its answer, kept until the provider
@@ -411,7 +413,7 @@
       }
     }
     if (r.skipped.length) {
-      kids.push(el("details", { class: "morning-ready__skipped" }, [
+      kids.push(el("details", { class: "morning-ready__skipped", open: skippedOpen }, [
         el("summary", { text: "Skipped (" + r.skipped.length + ")" }),
         el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(function (c) {
           return c.elsewhere ? elsewhereLine(c) : inboxCard(c);
@@ -461,6 +463,12 @@
     return null;
   }
 
+  function sectionOfFocus(region) {
+    var ae = document.activeElement;
+    var section = ae && ae.closest ? ae.closest("[data-morning-section]") : null;
+    return section && region.contains(section) ? section.getAttribute("data-morning-section") : null;
+  }
+
   /* The Sheet's sync bar ("Synced … / Blocked / Refresh", sheets-read-load.js)
      inserts itself before the Today region, which put it between Ready and
      Needs. Its place is the head of the home page, above the date: moved
@@ -498,6 +506,12 @@
     if (!data()) return;
     placeSyncBar(region);
     var focusSel = captureFocus(region);
+    var focusSection = focusSel ? sectionOfFocus(region) : null;
+    /* W1's run controls are moved, not rebuilt: the very node keeps focus. */
+    var ae = document.activeElement;
+    var slotFocus = controlsSlot && ae && controlsSlot !== ae && controlsSlot.contains && controlsSlot.contains(ae) ? ae : null;
+    var skipped = region.querySelector("details.morning-ready__skipped");
+    if (skipped) skippedOpen = skipped.hasAttribute("open");
     var model = buildModel();
     lastModel = model;
     pruneActs(model.ready);
@@ -509,9 +523,16 @@
     region.appendChild(changedSection(model));
     region.appendChild(readySection(model));
     bind(region);
-    if (focusSel) {
+    if (slotFocus && typeof slotFocus.focus === "function" && document.contains && document.contains(slotFocus)) {
+      slotFocus.focus();
+    } else if (focusSel) {
       var next = region.querySelector(focusSel);
       if (next && typeof next.focus === "function" && !next.disabled) next.focus();
+      /* The control left with its card: the section's heading, never body. */
+      if (document.activeElement !== next && focusSection) {
+        var heading = document.getElementById("morning-section-" + focusSection + "-title");
+        if (heading && !heading.closest("[hidden]") && typeof heading.focus === "function") heading.focus();
+      }
     }
     dispatch("jb:morning:rendered", { pageState: model.pageState, totals: model.totals });
   }
@@ -853,6 +874,7 @@
     lastUndo = null;
     lastModel = null;
     showAllReady = false;
+    skippedOpen = false;
     retrying = false;
     matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
     var region = getRegion();

@@ -552,6 +552,7 @@
      (pipeline-transition-adapter.js); Undo replays that transition's own
      rollback, and only while the role is still Passed. */
   var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var letGoShowAll = false;           // "Show N more" under Let these go
   var drawnJobs = Object.create(null); // rendered lead / let-go key -> row object
   var letGoEntries = [];              // { id, ref, company, status, planned, error }
   var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
@@ -561,15 +562,19 @@
     return (ref && ref.key) || ("idx:" + fallback);
   }
 
+  function letGoAll(letGo) {
+    return ((letGo && letGo.items) || []).concat((letGo && letGo.more) || []);
+  }
+
   function captureRowRefs(vm) {
     var rows = loadedRows();
     var jobs = Object.create(null);
-    (((vm && vm.letGo && vm.letGo.items) || []).concat((vm && vm.leads) || [])).forEach(function (it) {
+    letGoAll(vm && vm.letGo).concat((vm && vm.leads) || []).forEach(function (it) {
       jobs[String(it.key)] = rows[Number(it.key)] || null;
     });
     drawnJobs = jobs;
     var next = Object.create(null);
-    var items = (vm && vm.letGo && vm.letGo.items) || [];
+    var items = letGoAll(vm && vm.letGo);
     items.forEach(function (it) {
       if (!it.duplicate) next[String(it.key)] = refAt(it.key);
     });
@@ -813,7 +818,7 @@
   }
 
   function letGoHtml(letGo) {
-    var all = (letGo && letGo.items) || [];
+    var all = letGoShowAll ? letGoAll(letGo) : (letGo && letGo.items) || [];
     var inInbox = inboxLetGos();
     var hidden = Object.create(null);
     letGoEntries.forEach(function (e) { hidden[e.id] = true; });
@@ -821,7 +826,8 @@
       var ref = rowRefs[String(it.key)];
       return !(ref && hidden[refId(ref, it.key)]);
     });
-    var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
+    var rest = ((letGo && letGo.more) || []).length;
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - ((letGo && letGo.items) || []).length - rest);
     var body;
     if (!items.length && !letGoEntries.length && inInbox) {
       body = readyPointerHtml(inInbox);
@@ -838,6 +844,8 @@
       '  <h2', sectionTitleAttrs("letgo", "brief-stats-card__eyebrow"), '>Let these go</h2>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
+      rest > 0 ? '<p class="brief-letgo__more"><button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-more aria-expanded="' + (letGoShowAll ? 'true' : 'false') + '">' +
+        (letGoShowAll ? 'Show fewer' : 'Show ' + rest + ' more') + '</button></p>' : '',
       more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
       '</div>',
     ].join("");
@@ -1150,6 +1158,12 @@
         scheduleRender();
         return;
       }
+      if (e.target.closest('[data-letgo-more]')) {
+        e.preventDefault();
+        letGoShowAll = !letGoShowAll;
+        scheduleRender();
+        return;
+      }
       var letGoBtn = e.target.closest('[data-letgo-id]');
       if (letGoBtn) {
         e.preventDefault();
@@ -1207,7 +1221,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more", "data-morning-jump"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-letgo-more", "data-brief-open", "data-morning-more", "data-morning-jump"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;

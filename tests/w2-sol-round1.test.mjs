@@ -548,3 +548,113 @@ describe("Sol autopilot-w2-train-B6 · a broken inbox never looks empty or actio
     assert.equal(countText(t, "Couldn't load what's ready"), 1);
   });
 });
+
+/* ------------------------------ S1 ------------------------------ */
+
+describe("Sol autopilot-w2-train-S1 · a repaint keeps the Skipped list open and focus in place", () => {
+  function rows(w) {
+    return [
+      { status: "New", title: "Growth Analyst", company: "Northwind", link: "https://x.test/growth", fitScore: 9, dateFoundRaw: dayAgo(w, 0) },
+      { status: "New", title: "Ops Lead", company: "Fabrikam", link: "https://x.test/ops", fitScore: 6, dateFoundRaw: dayAgo(w, 1) },
+    ];
+  }
+  const open = () => inboxItem({ id: "app", roleId: "posting:https://x.test/growth" });
+  const skippedOne = () => inboxItem({ id: "two", roleId: "posting:https://x.test/ops", title: "Ops Lead", company: "Fabrikam", state: "skipped", verbs: ["restore"] });
+
+  it("should keep an open Skipped list open, with focus on its Restore, across a refresh", () => {
+    const inbox = createInboxProvider({ items: [open(), skippedOne()] });
+    const t = mountPage({ rows, inbox });
+    t.q("details.morning-ready__skipped").setAttribute("open", "");
+    t.q('[data-morning-action="restore"][data-morning-item="two"]').focus();
+    inbox.setItems([open(), skippedOne()], t.document);
+    t.flush();
+    assert.equal(t.q("details.morning-ready__skipped").hasAttribute("open"), true, "still open");
+    assert.ok(t.document.activeElement === t.q('[data-morning-action="restore"][data-morning-item="two"]'), "focus is on Restore");
+  });
+
+  it("should keep focus on a control inside W1's run-controls slot across a repaint", () => {
+    const inbox = createInboxProvider({ items: [open()] });
+    const t = mountPage({ rows, inbox });
+    const slot = t.q('[data-morning-slot="inbox-controls"]');
+    const btn = t.document.createElement("button");
+    btn.setAttribute("data-inbox-prepare-now", "");
+    btn.textContent = "Prepare now";
+    slot.appendChild(btn);
+    btn.focus();
+    inbox.setItems([open()], t.document);
+    t.flush();
+    assert.ok(t.document.activeElement === btn, "the same button keeps focus");
+  });
+
+  it("should put focus on the Ready heading when the focused card has left", () => {
+    const inbox = createInboxProvider({ items: [open()] });
+    const t = mountPage({ rows, inbox });
+    t.q('[data-morning-action="approve"][data-morning-item="app"]').focus();
+    inbox.setItems([], t.document);
+    t.flush();
+    assert.ok(t.document.activeElement === t.q("#morning-section-ready-title"), "focus is never left on body");
+  });
+});
+
+/* ------------------------------ S2 ------------------------------ */
+
+describe("Sol autopilot-w2-train-S2 · every cold role can be reached from Let these go", () => {
+  function sixCold(w) {
+    return Array.from({ length: 6 }, (_, i) => ({
+      status: "Applied", title: `Cold Role ${i + 1}`, company: `Cold Co ${i + 1}`, link: `https://x.test/cold-${i}`, appliedDate: dayAgo(w, 60 + i),
+    }));
+  }
+
+  it("should count six, draw five and open the sixth from its section", () => {
+    const t = mountPage({ rows: sixCold, writer: true });
+    const section = t.q('[data-region="dawn"] [data-morning-section="letgo"]');
+    assert.equal(section.getAttribute("data-morning-count"), "6");
+    assert.equal(section.querySelectorAll(".brief-letgo__row[data-morning-card]").length, 5);
+    const more = section.querySelector("[data-letgo-more]");
+    assert.ok(more, "a control, not plain text");
+    assert.equal(more.textContent, "Show 1 more");
+    assert.equal(more.getAttribute("aria-expanded"), "false");
+    more.click();
+    t.flush();
+    const after = t.q('[data-region="dawn"] [data-morning-section="letgo"]');
+    assert.equal(after.querySelectorAll(".brief-letgo__row[data-morning-card]").length, 6);
+    assert.equal(after.querySelector("[data-letgo-more]").getAttribute("aria-expanded"), "true");
+    const sixth = after.querySelectorAll(".brief-letgo__row[data-morning-card]")[5];
+    sixth.querySelector("[data-brief-open]").click();
+    assert.equal(t.opened.length, 1);
+    assert.match(t.box.rows[Number(t.opened[0])].title, /Cold Role/);
+  });
+});
+
+/* ------------------------------ S3 ------------------------------ */
+
+describe("Sol autopilot-w2-train-S3 · the new-reply jump goes where the reply is drawn", () => {
+  it("should jump to Ready when the inbox owns the replied role", () => {
+    const data = (() => {
+      const env = createBoardEnv({ html: "" });
+      vm.runInNewContext(read("morning-data.js"), env.window, { filename: "morning-data.js" });
+      return env.window.JobBoredMorning.data;
+    })();
+    const recap = { sinceLabel: "since yesterday", newCount: 0, strongCount: 0, newKeys: [], replyCount: 1, replyKeys: ["3"] };
+    const toReady = data.changedOf({ recap, byKey: { 3: "ready" }, inbox: null, readyShown: true });
+    assert.equal(toReady.lines.find((l) => l.id === "replies").jump, "ready");
+    const toNeeds = data.changedOf({ recap, byKey: { 3: "needs" }, inbox: null, readyShown: true });
+    assert.equal(toNeeds.lines.find((l) => l.id === "replies").jump, "needs");
+  });
+
+  it("should carry the replied rows' keys in the Brief's recap", () => {
+    const env = createBoardEnv({ html: "" });
+    const w = env.window;
+    vm.runInNewContext(read("dawn-data.js"), w, { filename: "dawn-data.js" });
+    const dd = w.JobBoredDawn.data;
+    const then = [
+      { key: "0", stage: "applied", title: "Quiet", company: "Quill", jobUrl: "https://x.test/q" },
+      { key: "1", stage: "applied", title: "Owed", company: "Orbit", jobUrl: "https://x.test/o" },
+    ];
+    const now = new w.Date();
+    const seen = dd.snapshotOf(then, new w.Date(now.getTime() - 86400000), "sheet-1");
+    const recap = dd.buildRecap([then[0], { ...then[1], responseFlag: "Yes" }], now, seen, "sheet-1");
+    assert.equal(recap.replyCount, 1);
+    assert.deepEqual(plain(recap.replyKeys), ["1"]);
+  });
+});

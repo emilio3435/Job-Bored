@@ -112,9 +112,9 @@
 
   /* The new roles may belong to any section; the line points at one that
      actually holds some of them, so following it never lands on nothing. */
-  function newRolesTarget(keys, byKey) {
+  function newRolesTarget(keys, byKey, order) {
     var owners = byKey || {};
-    var order = ["fresh", "ready", "needs"];
+    order = order || ["fresh", "ready", "needs"];
     for (var i = 0; i < order.length; i++) {
       for (var j = 0; j < keys.length; j++) {
         if (owners[String(keys[j])] === order[i]) return order[i];
@@ -149,7 +149,14 @@
     }
     var replies = count(recap.replyCount);
     if (replies > 0) {
-      lines.push({ id: "replies", text: plural(replies, "new reply", "new replies"), jump: "needs" });
+      /* A reply is drawn in Needs, or on its Ready card when the inbox
+         holds the role: jump to where the replied rows are (Sol S3). */
+      var replyKeys = Array.isArray(recap.replyKeys) ? recap.replyKeys : null;
+      lines.push({
+        id: "replies",
+        text: plural(replies, "new reply", "new replies"),
+        jump: replyKeys ? newRolesTarget(replyKeys, o.byKey, ["needs", "ready"]) || "needs" : "needs",
+      });
     }
     var inbox = o.inbox;
     var lastRun = inbox && inbox.lastRun;
