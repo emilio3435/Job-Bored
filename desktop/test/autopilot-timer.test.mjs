@@ -1213,6 +1213,11 @@ for (const [label, counts, said] of [
   ["all already in the Sheet", { found: 5, written: 0 }, "Nightly search looked at 5 roles and added no new ones to your Sheet."],
   ["one looked at, one added", { found: 1, written: 1 }, "Nightly search looked at 1 role and added 1 new one to your Sheet."],
   ["nothing at all", { found: 0, written: 0 }, "Nightly search looked at no roles and added nothing to your Sheet."],
+  /* Adversary: counts off the contract (written above found, a text or fractional found) never make a
+     sentence that looks at fewer roles than it adds. */
+  ["written above found", { found: 2, written: 7 }, "Nightly search looked at 7 roles and added 7 new ones to your Sheet."],
+  ["found as text", { found: "3", written: 2 }, "Nightly search looked at 2 roles and added 2 new ones to your Sheet."],
+  ["a fractional found", { found: 2.5, written: 2 }, "Nightly search looked at 2 roles and added 2 new ones to your Sheet."],
 ]) {
   test(`WAVE7 item 5: a done search with ${label} says what it looked at and what it added`, async () => {
     const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
