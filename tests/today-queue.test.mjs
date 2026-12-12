@@ -186,7 +186,7 @@ describe("F3C-UX01-TODAY — default Today queue membership", () => {
     // bridge (Pipeline!R), which is the only sanctioned writer.
     const followUp = model.items.find((i) => i.reason === "follow-up");
     assert.equal(followUp.action.event, "jb:role:writeback");
-    assert.equal(followUp.action.detail.field, "heardBack");
+    assert.equal(typeof followUp.action.detail.fields.heardBack, "string", "Last contact rides the one combined intent (Sol F2)");
   });
 
   it("no longer ships a second Today engine", () => {

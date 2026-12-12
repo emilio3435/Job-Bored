@@ -406,19 +406,41 @@
 
   /** "I did it": stamp Last contact (R) today and push Follow-up Date (P)
    *  a week out through the existing bridge, so the row leaves its band
-   *  (TR-12). The first write is the action's own detail; `also` carries
-   *  the second so the primary stays a single contracted intent. */
+   *  (TR-12). Both cells travel in ONE `fields` intent (Sol F2): the bridge
+   *  saves them as one verified save, so the role can never end up with
+   *  one cell written and the other refused. getTodayQueue adds the jobRef
+   *  captured when the card is drawn. */
   function doneAction(item, nowMs, id, label) {
-    var first = writeback(item, "heardBack", isoDay(nowMs));
-    var next = writeback(item, "followupAt", addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS));
+    var heard = isoDay(nowMs);
+    var next = addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS);
     return {
       id: id,
       label: label,
-      event: first.event,
-      detail: first.detail,
-      also: [next],
-      patch: { lastHeardFrom: isoDay(nowMs), followUpDate: addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS) },
+      event: "jb:role:writeback",
+      detail: { jobKey: item.jobKey, fields: { heardBack: heard, followupAt: next } },
+      patch: { lastHeardFrom: heard, followUpDate: next },
     };
+  }
+
+  /** The job ref for row `index`, only when the writer's row is this very
+   *  job object: a caller's own `jobs` list must not borrow another row's. */
+  function jobRefFor(index, job) {
+    var writer = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    if (!writer || typeof writer.jobRefAt !== "function") return null;
+    var ref = null;
+    try { ref = writer.jobRefAt(index); } catch (_) { ref = null; }
+    return ref && ref.job === job ? ref : null;
+  }
+
+  /* An index names whatever row sits there when the tap lands; a reload in
+     between makes it another role (Sol F2). Every write this card starts
+     carries the role it was drawn for. */
+  function pinWrites(item, ref) {
+    var acts = [item.action].concat(item.more || []);
+    for (var i = 0; i < acts.length; i++) {
+      var a = acts[i];
+      if (a && a.event === "jb:role:writeback" && a.detail && a.detail.fields) a.detail.jobRef = ref;
+    }
   }
 
   function snoozeAction(item) {
@@ -665,6 +687,8 @@
         if (writer?.jobRefAt) item.action.detail.jobRef = writer.jobRefAt(i);
       }
       item.more = moreActionsFor(item, nowMs, item.dueMs);
+      var pinned = jobRefFor(i, job);
+      if (pinned) pinWrites(item, pinned);
       counts[verdict.reason] += 1;
       items.push(item);
     }

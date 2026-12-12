@@ -95,6 +95,9 @@
      local row matches the Sheet and the item leaves its band (TR-12). */
   var pending = Object.create(null);
 
+  /* The needs items of the last render (see findItem). */
+  var drawnItems = null;
+
   /* jb:data:* (lane F). "unknown" until the first signal: then the surface
      behaves exactly as it did before the contract existed. */
   var dataState = "unknown";
@@ -348,6 +351,7 @@
     }
 
     var model = needsModel(api);
+    drawnItems = model.items;
     region.innerHTML = "";
 
     /* The date is the morning region's h1 now; this section is named by
@@ -455,13 +459,34 @@
 
   function markPending(jobKey, writes) {
     var key = String(jobKey);
-    var entry = pending[key] || { kinds: Object.create(null) };
+    var entry = pending[key] || { kinds: Object.create(null), jobRef: null };
     for (var i = 0; i < writes.length; i++) {
       var d = writes[i].detail;
-      if (writes[i].event !== "jb:role:writeback" || !d || !KIND_TO_FIELD[d.field]) continue;
-      entry.kinds[d.field] = fieldValue(d.field, d.value);
+      if (writes[i].event !== "jb:role:writeback" || !d) continue;
+      if (d.jobRef) entry.jobRef = d.jobRef;
+      if (d.fields && typeof d.fields === "object") {
+        for (var f in d.fields) {
+          if (Object.prototype.hasOwnProperty.call(d.fields, f) && KIND_TO_FIELD[f]) entry.kinds[f] = fieldValue(f, d.fields[f]);
+        }
+        continue;
+      }
+      if (KIND_TO_FIELD[d.field]) entry.kinds[d.field] = fieldValue(d.field, d.value);
     }
     pending[key] = entry;
+  }
+
+  /** The loaded row a pending write is for: its captured role, else the index. */
+  function pendingRow(key, entry) {
+    var api = root.JobBored;
+    var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
+    if (!jobs) return null;
+    var writer = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    if (entry.jobRef && writer && typeof writer.indexOfJobRef === "function") {
+      var at = -1;
+      try { at = writer.indexOfJobRef(entry.jobRef); } catch (_) { at = -1; }
+      return at >= 0 ? jobs[at] : null;
+    }
+    return jobs[Number(key)];
   }
 
   function runWrites(jobKey, writes) {
@@ -521,13 +546,20 @@
     }, 0);
   }
 
-  /* Searches the full needs list: a row past "Show more" is still actionable. */
+  /* The item a button was drawn for, from the model of the last render, so
+     its writes carry the role captured then (Sol F2). Rebuilding the model
+     at click time would read the index again after a reload and could hand
+     the tap to the role that now sits there. Searches the full needs list:
+     a row past "Show more" is still actionable. */
   function findItem(key) {
-    var api = data();
-    if (!api) return null;
-    var model = needsModel(api);
-    for (var i = 0; i < model.items.length; i++) {
-      if (String(model.items[i].jobKey) === String(key)) return model.items[i];
+    var items = drawnItems;
+    if (!items) {
+      var api = data();
+      if (!api) return null;
+      items = needsModel(api).items;
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (String(items[i].jobKey) === String(key)) return items[i];
     }
     return null;
   }
@@ -638,9 +670,7 @@
     if (entry && Object.prototype.hasOwnProperty.call(entry.kinds, d.kind)) {
       var value = entry.kinds[d.kind];
       delete entry.kinds[d.kind];
-      var api = root.JobBored;
-      var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      var row = jobs && jobs[Number(key)];
+      var row = pendingRow(key, entry);
       if (row && value != null) row[KIND_TO_FIELD[d.kind]] = value;
       if (!Object.keys(entry.kinds).length) delete pending[key];
     }

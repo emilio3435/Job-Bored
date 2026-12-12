@@ -267,6 +267,72 @@
   }
 
   /**
+   * STEP history contract (REPAINT-CONTRACT.md, WAVE3 contract change 6):
+   * a stage-move success carries jb-history.js's fields when that script is
+   * on the page. It is optional and read at call time, so a missing or
+   * throwing history script never breaks a save. The detail's own fromStage
+   * and toStage keep their values.
+   * @param {object} detail the jb:write:succeeded detail
+   * @param {{jobKey:any, jobRef?:object, fromStage?:string, toStage:string, undoOf?:string}} move
+   */
+  function withMoveHistory(detail, move) {
+    var H = window.JobBoredHistory;
+    if (!H || typeof H.moveFields !== "function") return detail;
+    var extra = null;
+    try {
+      extra = H.moveFields({
+        sheetId: (move.jobRef && move.jobRef.sid) || getSheetId(),
+        roleKey: roleKeyOf(move.jobKey, move.jobRef),
+        fromStage: move.fromStage,
+        toStage: move.toStage,
+        undoOf: move.undoOf,
+      });
+    } catch (_) {
+      extra = null;
+    }
+    if (!extra || typeof extra !== "object") return detail;
+    var out = {};
+    for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) out[k] = extra[k];
+    for (var d in detail) if (Object.prototype.hasOwnProperty.call(detail, d)) out[d] = detail[d];
+    return out;
+  }
+
+  /** The role's history key: a job ref's `key` (sheetsWrite jobKeyOf). */
+  function roleKeyOf(jobKey, jobRef) {
+    if (jobRef && jobRef.key) return String(jobRef.key);
+    var app = window.JobBoredApp;
+    var writer = app && app.sheetsWrite;
+    var text = String(jobKey == null ? "" : jobKey).trim();
+    if (!writer || typeof writer.jobRefAt !== "function" || !/^\d+$/.test(text)) return "";
+    try {
+      var ref = writer.jobRefAt(Number(text));
+      return ref && ref.key ? String(ref.key) : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  /** The stage the loaded row shows now, as a slug ("" when unknown). */
+  function loadedStageOf(jobKey, jobRef) {
+    var job = jobRef && jobRef.job;
+    if (!job) {
+      var jb = window.JobBored;
+      var idx = Number(jobKey);
+      try {
+        job = jb && typeof jb.getPipelineJobs === "function" && Number.isInteger(idx) && idx >= 0
+          ? (jb.getPipelineJobs() || [])[idx] : null;
+      } catch (_) {
+        job = null;
+      }
+    }
+    var status = job && job.status != null ? String(job.status).trim() : "";
+    if (!status) return "";
+    var reg = window.JobBoredStages;
+    if (reg && typeof reg.toKey === "function") return reg.toKey(status) || "";
+    return status.toLowerCase().replace(/\s+/g, "-");
+  }
+
+  /**
    * Same call shape as app.js `sheetsValuesUpdate`:
    *   PUT /v4/spreadsheets/{id}/values/{range}?valueInputOption=RAW
    *   body: { values: [[ ... ]] }
@@ -548,17 +614,19 @@
         });
         return;
       }
+      // Read before the write: syncStageToApp below overwrites it.
+      var priorStage = detail.fromStage || loadedStageOf(jobKey, detail.jobRef);
       var row = await resolveSheetRow(jobKey);
       var range = "Pipeline!" + STATUS_COLUMN + row;
       await sheetsValuesUpdate(range, [[label]]);
       syncStageToApp(jobKey, label);
-      emitResult("succeeded", {
+      emitResult("succeeded", withMoveHistory({
         jobKey: jobKey,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      });
+      }, { jobKey: jobKey, jobRef: detail.jobRef, fromStage: priorStage, toStage: detail.toStage }));
     } catch (err) {
       var msg = (err && err.message) || String(err);
       emitResult("failed", { jobKey: jobKey, kind: "pipeline:move", error: msg });
@@ -658,6 +726,18 @@
    * @param {string} label
    */
   async function writeColumn(jobKey, column, value, kind, label, jobRef, expect) {
+    /* A Status cell is a stage move: read the stage it leaves before the
+       write lands, so the success can say where the role came from. */
+    var move = column === STATUS_COLUMN
+      ? { jobKey: jobKey, jobRef: jobRef, fromStage: loadedStageOf(jobKey, jobRef), toStage: String(value || "").trim().toLowerCase() }
+      : null;
+    function succeeded() {
+      var detail = { jobKey: jobKey, kind: kind };
+      if (!move) return detail;
+      detail.fromStage = move.fromStage;
+      detail.toStage = move.toStage;
+      return withMoveHistory(detail, move);
+    }
     var writer = verifiedWriter();
     if (writer) {
       var set = {};
@@ -669,7 +749,7 @@
         result = { ok: false, message: (err && err.message) || String(err) };
       }
       if (!result.legacy) {
-        if (result.ok) emitResult("succeeded", { jobKey: jobKey, kind: kind });
+        if (result.ok) emitResult("succeeded", succeeded());
         else reportFailure(jobKey, [kind], result, label);
         return;
       }
@@ -678,7 +758,7 @@
       var row = await resolveSheetRow(jobKey);
       var range = "Pipeline!" + column + row;
       await sheetsValuesUpdate(range, [[value]]);
-      emitResult("succeeded", { jobKey: jobKey, kind: kind });
+      emitResult("succeeded", succeeded());
     } catch (err) {
       var msg = (err && err.message) || String(err);
       emitResult("failed", { jobKey: jobKey, kind: kind, error: msg });

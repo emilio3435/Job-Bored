@@ -266,12 +266,12 @@ describe("Today attention queue — renderer", () => {
     const btn = region.querySelector('[data-today-action="log-follow-up"]');
     assert.ok(!!btn, "the overdue follow-up row should offer a log-follow-up action");
     btn.dispatchEvent({ type: "click", target: btn, preventDefault() {}, stopPropagation() {} });
-    /* TR-12: logging a follow-up is two writes, each dispatched once —
-       Last contact today, then the next Follow-up Date — so the row leaves
-       the band. The key travels as a string ("0" resolves; 0 is dropped). */
-    assert.equal(seen.length, 2);
-    assert.equal(seen[0].detail.field, "heardBack");
-    assert.equal(seen[1].detail.field, "followupAt");
+    /* TR-12 + Sol F2: logging a follow-up writes Last contact today and
+       the next Follow-up Date, so the row leaves the band, as ONE intent
+       the bridge saves in one verified save. The key travels as a string
+       ("0" resolves; 0 is dropped). */
+    assert.equal(seen.length, 1);
+    assert.deepEqual(Object.keys(seen[0].detail.fields).sort(), ["followupAt", "heardBack"]);
     assert.equal(typeof seen[0].detail.jobKey, "string");
   });
 

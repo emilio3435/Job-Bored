@@ -94,11 +94,10 @@ describe("C20 — rows can be cleared in place (TR-12, TR-13, MP-07)", () => {
     ]).items[0];
     assert.equal(item.action.id, "done");
     assert.equal(item.action.event, "jb:role:writeback");
-    assert.equal(item.action.detail.field, "heardBack");
-    assert.equal(item.action.detail.value, localIso(0));
-    assert.equal(item.action.also.length, 1);
-    assert.equal(item.action.also[0].detail.field, "followupAt");
-    assert.equal(item.action.also[0].detail.value, localIso(7));
+    // Sol F2: both cells in ONE intent, so they are one verified save.
+    assert.deepEqual({ ...item.action.detail.fields }, { heardBack: localIso(0), followupAt: localIso(7) });
+    assert.equal(item.action.detail.field, undefined);
+    assert.equal(item.action.also, undefined, "no second intent");
   });
 
   it("should drop the row once Done's two writes land on it", () => {
@@ -122,8 +121,8 @@ describe("C20 — rows can be cleared in place (TR-12, TR-13, MP-07)", () => {
     assert.equal(item.reason, "reply");
     const answered = item.more.find((a) => a.id === "mark-answered");
     assert.ok(answered, "a reply row offers Mark answered");
-    assert.equal(answered.detail.field, "heardBack");
-    assert.equal(answered.also[0].detail.field, "followupAt");
+    assert.deepEqual(Object.keys(answered.detail.fields).sort(), ["followupAt", "heardBack"]);
+    assert.equal(answered.also, undefined, "one combined intent (Sol F2)");
     Object.assign(row, answered.patch);
     const after = queue([row]).items;
     assert.equal(after.filter((i) => i.reason === "reply").length, 0, "no longer owed");
