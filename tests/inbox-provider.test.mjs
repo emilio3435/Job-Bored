@@ -892,9 +892,11 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
 
   const ROLE_TEXT = [/Growth Analyst/i, /Northwind/i, /Revenue Operations/i, /Cedar/i, /Data Lead/i, /Quiet Harbor/i,
     /preview-growth-analyst/, /preview-cold-application/, /secret run line/i];
-  /** Every key this program writes in this browser: the inbox's own skips, and the Sheet-save incidents. */
+  /** Every key this program writes in this browser: the inbox's own skips, the Sheet-save incidents, and an
+   *  Approve tap the outbox is still holding (its action carries the row's Title and Company). */
   const ownedStorage = (h) => Array.from({ length: h.storage.length }, (_, i) => h.storage.key(i))
-    .filter((k) => k.startsWith("jobBored:inbox:") || k.startsWith("jobBored:writeIncident:"))
+    .filter((k) => k.startsWith("jobBored:inbox:") || k.startsWith("jobBored:writeIncident:") ||
+      k.startsWith("jobBored:workflowAction:v1:inbox-approve-"))
     .map((k) => k + "=" + h.storage.getItem(k)).join("\n");
 
   /* WAVE6 section 3: sign out with everything loaded, then fire every refresh path. */
@@ -995,6 +997,54 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
     await h.load();
     assert.ok(h.net.inboxGets > before, "the new session reads the inbox again");
     assert.ok(h.item("application:"), "and shows it");
+  });
+
+  /* Verify round: an Approve the helper could not take stays queued in the outbox with the row's Title and
+     Company, and the next session's outbox delivered it. A tap from an ended session is dropped instead. */
+  async function queuedApproval() {
+    const h = harness();
+    h.auth.token = "signed-in-token";
+    await h.load();
+    h.net.actionReply = async (body) => { if (body.type === "approval") throw new TypeError("Failed to fetch"); return null; };
+    const answer = await settles(h.inbox().act(h.item("application:").id, "approve"), 4000, "Approve");
+    assert.equal(answer.pending, true, "the approval is queued in this browser");
+    assert.match(ownedStorage(h), /Growth Analyst/, "the queued approval holds the row's Title before sign-out");
+    return h;
+  }
+  const approvalsPosted = (h) => h.net.posted.filter((a) => a.type === "approval").length;
+
+  it("a queued Approve is gone after sign-out and is never sent in the next session", async () => {
+    const h = await queuedApproval();
+    h.signOut();
+    const stored = ownedStorage(h);
+    for (const pattern of ROLE_TEXT) assert.doesNotMatch(stored, pattern, "no queued approval keeps role text");
+    assert.equal(h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-")).length, 0);
+    const before = approvalsPosted(h);
+    h.auth.token = "new-session-token";
+    h.net.actionReply = null;
+    await h.load();
+    await h.window.JBRoleWorkflow.sync();
+    assert.equal(approvalsPosted(h), before, "the ended session's Approve was not delivered");
+    assert.notEqual(h.item("application:")?.state, "approved", "nothing reads Approved without a new tap");
+  });
+
+  it("sign-out while the outbox is delivering an earlier action: the queued Approve behind it is not sent", async () => {
+    const h = await queuedApproval();
+    const [queued] = h.outbox().filter((e) => e.action.actionId.startsWith("inbox-approve-"));
+    // An earlier action for another role sits ahead of it, and its POST is slow.
+    const ahead = { ...queued.action, actionId: "outbox-ahead-1", type: "decision", roleId: "posting:https://example.invalid/other", input: { decision: "hold" } };
+    h.storage.setItem("jobBored:workflowAction:v1:" + ahead.actionId, JSON.stringify({ action: ahead, status: "ready", createdAt: 0 }));
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.actionId === ahead.actionId) await gate; return null; };
+    const before = approvalsPosted(h);
+    const delivering = h.window.JBRoleWorkflow.sync();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.ok(h.net.posted.some((a) => a.actionId === ahead.actionId), "the earlier action is on its way");
+    h.signOut();
+    release();
+    await settles(delivering, 4000, "the delivery");
+    assert.equal(approvalsPosted(h), before, "the Approve queued behind it was not sent after sign-out");
   });
 
   it("sign-out clears the inbox: auth-session's local sign-out calls it", () => {

@@ -808,6 +808,8 @@
     signature = "";
     serverReason = SIGNED_OUT;
     forgetSkips();
+    var wf = root.JBRoleWorkflow;
+    if (wf && typeof wf.forgetActions === "function") wf.forgetActions(APPROVAL_PREFIX);
     publish(signedOutState());
     emit("jb:inbox:reset", {});
   }
