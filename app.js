@@ -275,6 +275,12 @@ function registerBridgeHosts() {
     },
     setSHEET_ID(value) {
       SHEET_ID = value;
+      // Run privacy: a Sheet switch hides any run started on another Sheet.
+      try {
+        window.JobBoredDiscovery?.runTracker?.noteRunViewerChanged?.();
+      } catch (_) {
+        /* best-effort: the tracker may not be on this page */
+      }
     },
     getDashboardDataHydrated() {
       return dashboardDataHydrated;
