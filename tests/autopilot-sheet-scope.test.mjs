@@ -1,48 +1,28 @@
 /* autopilot-w1-train-B5 (server half): a page reads runs, logs and inbox items only for the Sheet it names.
    Another Sheet never receives the previous Sheet's run summary or log. The API runs in this process on F1's
-   private ports with fake operations and a stand-in PDF check: no browser, no Sheet, no model. */
+   own loopback port (picked by the system) with fake operations and a stand-in PDF check: no browser, no Sheet, no model. */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
-import { GROWTH, SHEET, fakeOperations, row, waitFor } from "./autopilot-fixtures.mjs";
+import { GROWTH, SHEET, fakeOperations, row, waitFor, listenOnFreePort } from "./autopilot-fixtures.mjs";
 
 const OTHER = "autopilot-other-sheet";
 
-/** @param {number} port */
-function portIsFree(port) {
-  return new Promise((done) => {
-    const probe = createServer();
-    probe.once("error", () => done(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
-  });
-}
-
-async function pickPort() {
-  for (let round = 0; round < 40; round += 1) {
-    for (let port = 19524; port <= 19527; port += 1) if (await portIsFree(port)) return port;
-    await sleep(500);
-  }
-  throw new Error("no free port in 19524-19527");
-}
-
 test("autopilot-w1-train-B5: runs, logs and the inbox's run are scoped to the Sheet a page names", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "jobbored-sheet-scope-"));
-  const port = await pickPort();
   const app = express();
   app.use(express.json());
+  /* Listen first on a port the system picks (WAVE7 item 6), then mount the API with that port. */
+  const { server, port } = await listenOnFreePort(app);
   const service = /** @type {any} */ (await registerWorkflowApi(app, {
     env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory }, host: "127.0.0.1", port,
     operations: /** @type {any} */ (fakeOperations()),
     autopilot: { intervalMs: 10, log: () => {}, probePdf: async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } }) },
   }));
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((done) => server.once("listening", done));
   t.after(async () => {
     await new Promise((done) => server.close(done));
     service?.close();

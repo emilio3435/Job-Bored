@@ -2,52 +2,32 @@
    The Mac app's timer posts the worker's `writtenRows` to POST /api/workflow/autopilot/candidates/append
    (no Origin, timer token required, at most 200 rows), merged into the stored rows by role identity (the
    posting link), never duplicating or overwriting a row already there. The API runs in this process on F1's
-   private ports with fake operations and a stand-in PDF check: no browser, no Sheet, no model. */
+   own loopback port (picked by the system) with fake operations and a stand-in PDF check: no browser, no Sheet, no model. */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { setTimeout as sleep } from "node:timers/promises";
 import express from "../server/node_modules/express/index.js";
 import { registerWorkflowApi } from "../server/workflow-api.mjs";
 import { createAutopilotStore } from "../server/autopilot-store.mjs";
-import { CEDAR, GROWTH, SHEET, fakeOperations, row } from "./autopilot-fixtures.mjs";
+import { CEDAR, GROWTH, SHEET, fakeOperations, row, listenOnFreePort } from "./autopilot-fixtures.mjs";
 
 const TIMER = "timer-secret-for-append";
 const NIGHT = "night-2026-12-14";
 
-/** @param {number} port */
-function portIsFree(port) {
-  return new Promise((done) => {
-    const probe = createServer();
-    probe.once("error", () => done(false));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
-  });
-}
-
-async function pickPort() {
-  for (let round = 0; round < 40; round += 1) {
-    for (let port = 19524; port <= 19527; port += 1) if (await portIsFree(port)) return port;
-    await sleep(500);
-  }
-  throw new Error("no free port in 19524-19527");
-}
-
 /** @param {import("node:test").TestContext} t */
 async function startApi(t) {
   const directory = await mkdtemp(join(tmpdir(), "jobbored-append-"));
-  const port = await pickPort();
   const app = express();
   app.use(express.json());
+  /* Listen first on a port the system picks (WAVE7 item 6), then mount the API with that port. */
+  const { server, port } = await listenOnFreePort(app);
   const service = await registerWorkflowApi(app, {
     env: { JOBBORED_WORKFLOW: "1", JOBBORED_WORKFLOW_DIR: directory, JOBBORED_AUTOPILOT_TOKEN: TIMER }, host: "127.0.0.1", port,
     operations: /** @type {any} */ (fakeOperations()),
     autopilot: { intervalMs: 0, log: () => {}, probePdf: async () => ({ ok: true, browser: { name: "Test Chromium", source: "playwright" } }) },
   });
-  const server = app.listen(port, "127.0.0.1");
-  await new Promise((done) => server.once("listening", done));
   t.after(async () => {
     await new Promise((done) => server.close(done));
     service?.close();
