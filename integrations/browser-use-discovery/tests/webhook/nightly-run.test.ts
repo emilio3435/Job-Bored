@@ -1685,12 +1685,14 @@ test("#10: a manual run's record keeps no appended row copies; a nightly run's d
 test("launch proof: /health answers the app's challenge with the HMAC of the app token", async () => {
   const { createHmac } = await import("node:crypto");
   const nonce = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFi";
-  const expected = createHmac("sha256", APP_TOKEN).update(`jobbored-launch-proof:${nonce}`).digest("base64url");
+  const expected = createHmac("sha256", APP_TOKEN).update(`jobbored-worker-launch-proof:${nonce}`).digest("base64url");
   const rig = await boot({ allowedHosts: ["*.ts.net"] });
   try {
     const answer = await rig.send("/health", { headers: { "x-jobbored-launch-challenge": nonce } });
     assert.equal(answer.status, 200);
     assert.equal(answer.body.launchProof, expected);
+    const apiProof = createHmac("sha256", APP_TOKEN).update(`jobbored-launch-proof:${nonce}`).digest("base64url");
+    assert.notEqual(answer.body.launchProof, apiProof, "the worker is not a proof oracle for the app's API label");
     assert.equal(answer.body.status, "ok", "the health payload is unchanged");
     const none = await rig.send("/health");
     assert.equal("launchProof" in none.body, false, "no challenge, no proof");

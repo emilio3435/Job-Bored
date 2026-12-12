@@ -63,7 +63,7 @@ export const GOOGLE_SIGN_IN_EXPIRED_MESSAGE =
 export const NIGHTLY_RUN_ID_PREFIX = "nightly_";
 /** The Mac app's launch challenge (desktop/launch-proof.mjs, server/launch-proof.mjs). */
 export const LAUNCH_CHALLENGE_HEADER = "x-jobbored-launch-challenge";
-export const LAUNCH_PROOF_LABEL = "jobbored-launch-proof:";
+export const LAUNCH_PROOF_LABEL = "jobbored-worker-launch-proof:";
 const LAUNCH_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{22,128}$/;
 
 const NIGHT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -146,7 +146,7 @@ export type NightlyRunHandler = ((request: NightlyRunHttpRequest) => Promise<Nig
   mayReadRunRows?(caller: NightlyRunCaller): boolean;
   /**
    * The answer to the app's launch challenge on `GET /health`:
-   * base64url HMAC-SHA256(key = app token, "jobbored-launch-proof:" + nonce),
+   * base64url HMAC-SHA256(key = app token, "jobbored-worker-launch-proof:" + nonce),
    * or "" (no token, no or malformed nonce, or not a direct loopback caller).
    */
   launchProof?(caller: NightlyRunCaller): string;
