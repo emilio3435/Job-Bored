@@ -120,7 +120,10 @@ Use an unsigned local build (`npm run dist:unsigned --prefix desktop`) or the si
 4. In a text field, Cmd-C and Cmd-V work. A Copy button works. A `.ics` download shows a save dialog. Printing a resume shows the print dialog.
 5. The View menu has no developer tools item.
 6. Cmd-Q: the three servers stop (`lsof -nP -iTCP:8080 -iTCP:3847 -iTCP:8644 -sTCP:LISTEN` prints nothing).
-7. Another copy: start a source checkout's dashboard on 8080 while the app is running (quit the app's dashboard child first). Within 20 s the window goes back to "Starting JobBored…" and a dialog names the other copy, with Try again and Quit only (decision D-5 is off; see `OFFER_STOP_OTHER_COPY` in `desktop/conflict-flow.mjs`).
+7. Another copy: start a source checkout's dashboard on 8080 while the app is running (quit the app's dashboard child first). Within 20 s the window goes back to "Starting JobBored…" and a dialog asks "Another JobBored is open. Close it and use this one?", naming the other copy's folder and version, with **Close the other copy**, **Try again** and **Quit JobBored** (decision D-5).
+8. Decline first: press Escape. JobBored quits and the source checkout's dashboard is still answering on 8080. Open the app again and choose Try again: the dialog comes back and the other copy is still running.
+9. Choose **Close the other copy**: the source checkout's dashboard stops (its terminal shows it exit), and within about 5 s the window shows this app's own dashboard. `~/.jobbored/logs/desktop.log` names the pid, command and folder that were signalled.
+10. Another app on the port: run `python3 -m http.server 8080` with the app's dashboard child quit. The dialog says "Something else is using a port JobBored needs" with Try again and Quit only; nothing offers to close it, and the Python server is still running after either choice.
 
 ### Sign-in
 
@@ -128,9 +131,12 @@ Needs the owner's Google "Desktop app" client (decision D-3) and the owner at th
 
 1. On the sign-in step, choose "Choose file…" and pick the client file downloaded from Google Cloud Console. The window reloads with the client in place.
 2. Sign in: the system browser opens Google's page; after you allow access, the window updates by itself.
-3. Quit and reopen the app. With the default memory store (`SIGN_IN_STORE = "memory"`) you sign in again; with the keychain store you are still signed in with no browser round trip.
-4. Sign out: the sign-in gate returns, and `~/.jobbored/desktop/google-session.json` is gone.
-5. `stat -f %Lp ~/.jobbored/desktop/google-oauth-client.json` prints `600` (and so does `google-session.json` with the keychain store). `grep -c "ya29\|1//" ~/.jobbored/logs/desktop.log` prints `0`.
+3. The first time the sign-in is saved, macOS may ask to let JobBored use "JobBored Safe Storage" in your login keychain. Choose Always Allow. The Google step then says "Your sign-in is kept on this Mac, locked with your login keychain." (decision D-4).
+4. Quit and reopen the app: you are still signed in, with no browser round trip and no second keychain prompt. `~/.jobbored/desktop/google-session.json` exists and contains no `ya29` or `1//`.
+5. Keychain refused: sign out, sign in again and choose Deny at the keychain prompt (or try on a build whose keychain item was deleted). Sign-in still works for this run, and the Google step says "Your Mac's keychain was not available, so your sign-in lasts until you quit JobBored." Quit and reopen: you are asked to sign in again, and the app opens normally.
+6. Corrupted file: quit the app, open `~/.jobbored/desktop/google-session.json` in a text editor, replace its contents with a few random characters and save. Reopen: the app opens normally and shows you as signed out; the file is gone.
+7. Sign out: the sign-in gate returns, and `~/.jobbored/desktop/google-session.json` is gone.
+8. `stat -f %Lp ~/.jobbored/desktop/google-oauth-client.json` prints `600` (and so does `google-session.json` while signed in). `grep -c "ya29\|1//" ~/.jobbored/logs/desktop.log` prints `0`.
 
 ### Copying the setup from the browser
 

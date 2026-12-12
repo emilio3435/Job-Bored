@@ -486,6 +486,27 @@
     return box;
   }
 
+  /**
+   * Decision D-4: in the app the owner is told where the sign-in is kept
+   * (the login keychain, or memory until they quit when the keychain was
+   * not available). The app's answer arrives after render, so the line
+   * fills itself in and stays hidden when there is nothing to say.
+   */
+  function renderKeptNote(google) {
+    const note = el("p", "oneflow-google__kept jb-desktop-kept-note");
+    note.hidden = true;
+    Promise.resolve()
+      .then(() => google.status())
+      .catch(() => null)
+      .then((status) => {
+        const text = status && typeof status.keptNote === "string" ? status.keptNote : "";
+        if (!text) return;
+        note.textContent = text;
+        note.hidden = false;
+      });
+    return note;
+  }
+
   function renderDetour(ctx) {
     const desktop = desktopGoogle();
     if (desktop) {
@@ -814,6 +835,8 @@
           : "Signed in · Sheet connected ✓",
       );
       body.appendChild(connected);
+      const desktop = desktopGoogle();
+      if (desktop) body.appendChild(renderKeptNote(desktop));
       const link = sheetLink(ctx);
       if (link) body.appendChild(link);
     } else {

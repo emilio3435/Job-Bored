@@ -482,7 +482,7 @@ test("B5: a worker respawn re-resolves its env, so a secret saved by setup takes
   await sup.stop();
 });
 
-test("W3-S2: a windowed app tells its servers so, and only the API child gets the timer's secret", async () => {
+test("W3-S2/W3-F: a windowed app tells its servers so, and only the API and worker children get the timer's secret", async () => {
   const w = world();
   const token = "tok_0123456789abcdefABCDEF-_xyz";
   const sup = supervisorFor(w, { desktopWindow: true, autopilotToken: token });
@@ -491,7 +491,7 @@ test("W3-S2: a windowed app tells its servers so, and only the API child gets th
   for (const env of Object.values(byEntry)) assert.equal(env.JOBBORED_DESKTOP_WINDOW, "1");
   assert.equal(byEntry["index.mjs"].JOBBORED_AUTOPILOT_TOKEN, token);
   assert.equal(byEntry["dev-server.mjs"].JOBBORED_AUTOPILOT_TOKEN, undefined);
-  assert.equal(byEntry["--experimental-strip-types"].JOBBORED_AUTOPILOT_TOKEN, undefined);
+  assert.equal(byEntry["--experimental-strip-types"].JOBBORED_AUTOPILOT_TOKEN, token);
   await sup.stop();
 });
 
