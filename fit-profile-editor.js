@@ -40,6 +40,11 @@
     return node;
   }
 
+  /** The kit's empty/waiting-state bean (decorative, small). */
+  function emptyBean(mood) {
+    return el("jb-bean", { class: "jb-empty__bean", mood: mood, size: "sm", decorative: true });
+  }
+
   function clearChildren(node) {
     while (node && node.firstChild) node.removeChild(node.firstChild);
   }
@@ -354,8 +359,8 @@
       list.appendChild(
         el(
           "p",
-          { class: "fp-brand-logos__empty" },
-          "No experience or project logos yet. Add a company below to resolve its logo automatically.",
+          { class: "fp-brand-logos__empty jb-empty" },
+          [emptyBean("curious"), "No experience or project logos yet. Add a company below to resolve its logo automatically."],
         ),
       );
       list.appendChild(renderAddBrandForm(panel));
@@ -429,7 +434,7 @@
 
   function renderBrandLogosPanel() {
     var list = el("div", { class: "fp-brand-logos__list", "data-logo-list": true }, [
-      el("p", { class: "fp-brand-logos__empty" }, "Loading logo marks…"),
+      el("p", { class: "fp-brand-logos__empty jb-empty" }, [emptyBean("sleepy"), "Loading logo marks…"]),
     ]);
     var panel = el("section", { class: "fp-settings__bucket fp-brand-logos" }, [
       el("div", { class: "fp-brand-logos__head" }, [
@@ -469,7 +474,7 @@
       .catch(function (err) {
         clearChildren(list);
         list.appendChild(
-          el("p", { class: "fp-brand-logos__empty" }, "Logo status is unavailable while the local server is offline."),
+          el("p", { class: "fp-brand-logos__empty jb-empty" }, [emptyBean("curious"), "Logo status is unavailable while the local server is offline."]),
         );
         var offlineActions = el("div", { class: "fp-brand-logos__add-row fp-brand-logos__offline-actions" }, [
           el(

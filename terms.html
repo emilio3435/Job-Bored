@@ -9,18 +9,55 @@
       name="description"
       content="Terms of service for the JobBored app at jobbored.elioai.app."
     />
+    <link rel="icon" href="assets/brand/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="assets/brand/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="icon" href="assets/brand/favicon-16.png" sizes="16x16" type="image/png" />
+    <link rel="apple-touch-icon" href="assets/brand/apple-touch-icon.png" />
+    <link rel="manifest" href="assets/brand/site.webmanifest" />
+    <meta name="theme-color" content="#FFFDF6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0E2A38" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="JobBored" />
+    <meta property="og:title" content="Terms of Service — JobBored" />
+    <meta property="og:description" content="Terms of service for the JobBored app at jobbored.elioai.app." />
+    <meta property="og:url" content="https://jobbored.elioai.app/terms.html" />
+    <meta property="og:image" content="https://jobbored.elioai.app/assets/brand/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="The JobBored bean beside the JobBored wordmark: Your job search, run from your own Google Sheet." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:image" content="https://jobbored.elioai.app/assets/brand/og-image.png" />
+    <!-- PAINT theme pre-paint (SPEC §3.1): apply the stored theme before
+         the first stylesheet paints, so Night shift never flashes Paper.
+         Same rule as JobBoredTheme.resolved() in jb-theme.js. -->
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem("jb-theme");
+          var dark = t === "night" || (t === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          if (dark) document.documentElement.setAttribute("data-theme", "night");
+        } catch (e) { /* storage blocked: Paper */ }
+      })();
+    </script>
     <link rel="stylesheet" href="vendor/fonts/fonts.css" />
     <link rel="stylesheet" href="tokens-v2.css" />
+    <link rel="stylesheet" href="jb-ui.css" />
     <link rel="stylesheet" href="css/legal.css" />
+    <script src="jb-theme.js" defer></script>
+    <script src="jb-bean.js" defer></script>
   </head>
   <body class="legal">
     <header class="legal__bar">
-      <a class="legal__brand" href="https://jobbored.elioai.app">JobBored</a>
+      <a class="legal__brand" href="https://jobbored.elioai.app">
+        <jb-bean mood="curious" size="30" decorative></jb-bean>
+        <span class="jb-wordmark"><span class="jb-wordmark__job">Job</span><span class="jb-wordmark__bored">Bored</span></span>
+      </a>
       <nav class="legal__nav" aria-label="Legal">
         <a href="privacy.html">Privacy</a>
         <a href="terms.html" aria-current="page">Terms</a>
         <a href="https://jobbored.elioai.app">App</a>
       </nav>
+      <jb-theme-switch class="legal__theme" compact></jb-theme-switch>
     </header>
     <main class="legal__main">
       <p class="legal__kicker">JobBored</p>

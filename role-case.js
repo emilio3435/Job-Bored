@@ -16,6 +16,12 @@
   var SRC_WORDS = { sheet: "from your sheet", scrape: "from the posting", ai: "written by AI", derived: "matched here", files: "your files" };
   function srcWords(kind) { return SRC_WORDS[kind] || kind; }
   function src(kind, extra) { return '<span class="case__src case__src--' + esc(kind) + '" aria-hidden="true">' + esc(extra || srcWords(kind)) + "</span>"; }
+  /* PAINT D: the bean that sits in every empty, waiting and error state
+     (.jb-empty, JB-UI.md). Decorative: the state's own words carry it. */
+  function stateBean(mood, size) { return '<jb-bean class="jb-empty__bean" mood="' + mood + '" size="' + (size || "md") + '" decorative></jb-bean>'; }
+  /* The fit plate's waiting cell keeps its words first (they are what the
+     live region announces); the bean floats to the start of the line. */
+  function fitWait(mood) { return '<span class="jb-empty case__fit-wait">' + stateBean(mood, "sm") + "</span>"; }
   function safeHref(h) { var s = String(h || "").trim(); return /^https?:|^mailto:/i.test(s) ? s : ""; }
   function previewFixture() {
     return root.JBRoleWorkflowFixture && root.JBRoleWorkflowFixture.enabled();
@@ -418,14 +424,14 @@
     if (!g.requirements && !g.keywords && !m.stage.terminal) {
       var span = g.reasons ? "span" : "full";
       if (g.state === "loading") {
-        ro.push('<li class="case__fit-cta ' + span + '" role="status" aria-live="polite">Reading the posting…<span class="case__shimmer"></span><span class="case__shimmer case__shimmer--short"></span></li>');
+        ro.push('<li class="case__fit-cta ' + span + '" role="status" aria-live="polite">Reading the posting…' + fitWait("sleepy") + '<span class="case__shimmer"></span><span class="case__shimmer case__shimmer--short"></span></li>');
       } else if (g.state === "no-resume") {
         var n = g.requirementsTotal;
-        ro.push('<li class="case__fit-cta ' + span + '">' +
+        ro.push('<li class="case__fit-cta ' + span + '">' + fitWait("curious") +
           (n ? "Add your resume to see which of the " + fitPlural(n, "requirement") + " you meet." : "Add your resume to see which requirements you meet.") +
           '<br><button type="button" data-action="open-resume">Add your resume</button></li>');
       } else if (g.state === "matching") {
-        ro.push('<li class="case__fit-cta ' + span + '" role="status" aria-live="polite">Matching against your resume…<span class="case__shimmer"></span><span class="case__shimmer case__shimmer--short"></span></li>');
+        ro.push('<li class="case__fit-cta ' + span + '" role="status" aria-live="polite">Matching against your resume…' + fitWait("sleepy") + '<span class="case__shimmer"></span><span class="case__shimmer case__shimmer--short"></span></li>');
       }
     }
     if (!hasDial && !ro.length) return "";
@@ -598,7 +604,9 @@
       status = "Sample posting available";
       reason = "Load the sample posting to build this dossier and unlock drafting.";
     } else if (!source.text && !status) reason = m.workflow && m.stage.current === "new" ? "Move to Researching to read the employer’s source." : "Posting text has yet to be captured.";
-    if (status || reason) html += '<p class="case__workflow-state" role="status">' + (status ? '<strong>' + esc(status) + '</strong>' : "") + (status && reason ? " · " : "") + esc(reason) + "</p>";
+    var stateLine = '<p class="case__workflow-state" role="status">' + (status ? '<strong>' + esc(status) + '</strong>' : "") + (status && reason ? " · " : "") + esc(reason) + "</p>";
+    if (!source.text && (status || reason)) html += '<div class="case__empty jb-empty">' + stateBean(working || researchPending || !status ? "sleepy" : "curious") + stateLine + "</div>";
+    else if (status || reason) html += stateLine;
     if (m.health.stale) html += '<p class="case__hint">Recheck the employer’s source to confirm current availability.</p>';
     if (m.workflow && active && !working && !researchPending) {
       var recover = dossier.status === "blocked";
@@ -983,7 +991,7 @@
     var read = s.hasText
       ? '<div class="case__posting-body">' + postingBody(s.source.text) + "</div>" +
         (s.source.excerpt ? '<p class="case__source-line">This is the captured excerpt; the full posting may be longer.</p>' : "")
-      : '<div class="case__empty"><p class="case__empty-h">' + esc(status || "No posting text yet") + "</p><p>" +
+      : '<div class="case__empty jb-empty">' + stateBean(s.researching ? "sleepy" : "curious") + '<p class="case__empty-h jb-empty__title">' + esc(status || "No posting text yet") + '</p><p class="jb-empty__body">' +
         esc(reason || (m.stage.current === "new" ? "Start research to read the employer’s posting." : "Check the employer’s posting or paste the description.")) + "</p></div>";
     var actions = "";
     if (m.workflow && (s.active || s.backfill) && !s.researching) {
@@ -1026,9 +1034,9 @@
   function wfFit(m, s) {
     var html = '<section class="case__section case__section--evidence" aria-labelledby="case-fit-title">';
     if (!s.ready) {
-      return html + '<h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3><div class="case__empty"><p class="case__empty-h">Waiting for the posting</p>' +
-        "<p>Requirements are paired with your approved evidence once the dossier is built.</p>" +
-        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div>' + decisionBlock(m, s) + "</section>";
+      return html + '<h3 class="case__section-title" id="case-fit-title">Fit &amp; evidence</h3><div class="case__empty jb-empty">' + stateBean("sleepy") + '<p class="case__empty-h jb-empty__title">Waiting for the posting</p>' +
+        '<p class="jb-empty__body">Requirements are paired with your approved evidence once the dossier is built.</p>' +
+        '<button type="button" class="case__btn jb-empty__action" data-case-tab="posting">Go to posting</button></div>' + decisionBlock(m, s) + "</section>";
     }
     var rows = fitRows(s);
     var evidence = s.dossier.evidence || {};
@@ -1269,8 +1277,8 @@
     }
     if (draft.error) html += '<p class="case__notice">' + esc(draft.error.message || draft.error) + "</p>";
     if (!s.ready && !s.drafting && !m.stage.terminal) {
-      html += '<div class="case__empty"><p class="case__empty-h">Drafting starts from the posting</p><p>Once the dossier has the job description, one action creates both documents.</p>' +
-        '<button type="button" class="case__btn" data-case-tab="posting">Go to posting</button></div>';
+      html += '<div class="case__empty jb-empty">' + stateBean("curious") + '<p class="case__empty-h jb-empty__title">Drafting starts from the posting</p><p class="jb-empty__body">Once the dossier has the job description, one action creates both documents.</p>' +
+        '<button type="button" class="case__btn jb-empty__action" data-case-tab="posting">Go to posting</button></div>';
     }
     if (packet.version) {
       var files = Array.isArray(packet.files) ? packet.files : Object.values(packet.files || {});
@@ -1316,10 +1324,10 @@
         '<p class="case__hint" data-workflow-message role="status"></p></div>' : "") + "</div>";
     }
     return '<section class="case__section" aria-labelledby="case-app-title"><h3 class="case__section-title" id="case-app-title">Application prep</h3>' +
-      '<div class="case__empty"><p class="case__empty-h">' + (s.current ? "Ready when you are" : "Documents first") + "</p><p>" +
+      '<div class="case__empty jb-empty">' + stateBean("curious") + '<p class="case__empty-h jb-empty__title">' + (s.current ? "Ready when you are" : "Documents first") + '</p><p class="jb-empty__body">' +
       (s.current ? "Prepare the application from the Résumé &amp; letter view. JobBored checks the form and audits both documents before anything is entered." :
         "Review the résumé and cover letter before preparing the application.") + "</p>" +
-      '<button type="button" class="case__btn" data-case-tab="drafts">Open résumé and cover letter</button></div></section>';
+      '<button type="button" class="case__btn jb-empty__action" data-case-tab="drafts">Open résumé and cover letter</button></div></section>';
   }
 
   function wfNotes(m) {
@@ -1657,8 +1665,9 @@
      greps this file for that exact pair. */
   function skeletonRows(n, status) {
     var s = status ? '<span class="case__skeleton-status">' + esc(status) + "</span>" : "";
-    for (var i = 0; i < n; i++) s += '<span class="case__shimmer' + (i === n - 1 ? " case__shimmer--short" : "") + '"></span>';
-    return '<div class="case__skeleton" aria-busy="true" role="status" aria-live="polite">' + s + "</div>";
+    var rows = "";
+    for (var i = 0; i < n; i++) rows += '<span class="case__shimmer' + (i === n - 1 ? " case__shimmer--short" : "") + '"></span>';
+    return '<div class="case__skeleton" aria-busy="true" role="status" aria-live="polite"><span class="jb-empty case__skeleton-head">' + stateBean("sleepy", "sm") + s + "</span>" + rows + "</div>";
   }
 
   /* The verdict button from materials-score.js, or "" when it isn't loaded

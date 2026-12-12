@@ -2302,7 +2302,7 @@ async function renderDiscoverySetupWizard(options = {}) {
     // the profile wizard's visual language (one flow, not a different app).
     journeyStage: "discovery",
     mascotSrc:
-      "assets/jobbored-brand-mascot-kit/exports/04-mascot-poses/pose-01-laptop-thinking.webp",
+      "assets/brand/bean-curious.svg",
     snapshot: runtime.snapshot,
     state: runtime.state,
     steps: buildDiscoveryWizardSteps(runtime),

@@ -1,5 +1,7 @@
 # JobBored Brand Mascot Kit
 
+> **Superseded.** `assets/brand/` is the source of truth for the mark: one vector bean, its four moods, the wordmark lockups, favicons and share image, with the rules in `assets/brand/README.md`. This raster kit stays for reference; do not use it for new work.
+
 Clean expanded mascot/logo pack built around one mascot lane: mint bean body, navy hand-drawn outline, simple job-search props, and warm paper background.
 
 ## Contents

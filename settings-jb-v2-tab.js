@@ -30,6 +30,7 @@
   var FLOW_TOGGLE_ID = "settingsJbV2FlowingToggle";
   var FLOW_ROW_ID = "settingsJbV2FlowingRow";
   var FLOW_KEY = "jb-flowing-flag";
+  var APPEARANCE_ID = "settingsAppearanceRow";
   var bound = false;
 
   function getApi() {
@@ -219,6 +220,35 @@
     applyFlowingClass();
   }
 
+  // ----- Appearance row (PAINT X) ---------------------------------------
+  // Settings carries the full three-way <jb-theme-switch> (Paper, Night
+  // shift, Match system). jb-theme.js owns the behaviour and keeps it in
+  // step with the compact top-bar control through "jb:themechange"; this
+  // only places it, in its own setup block right before the v2 block.
+  function ensureAppearanceRow() {
+    if (document.getElementById(APPEARANCE_ID)) return;
+    var v2Input = document.getElementById(TOGGLE_ID);
+    var v2Row = v2Input && v2Input.closest(".jb-v2-toggle-row");
+    var v2Block = v2Row && v2Row.closest(".settings-setup-block");
+    if (!v2Block || !v2Block.parentNode) return;
+
+    var block = document.createElement("div");
+    block.id = APPEARANCE_ID;
+    block.className = "settings-setup-block settings-appearance";
+
+    var title = document.createElement("p");
+    title.className = "settings-setup-block__title";
+    title.id = APPEARANCE_ID + "Title";
+    title.textContent = "Appearance";
+
+    var sw = document.createElement("jb-theme-switch");
+    sw.setAttribute("label", "Appearance");
+
+    block.appendChild(title);
+    block.appendChild(sw);
+    v2Block.parentNode.insertBefore(block, v2Block);
+  }
+
   // ----- v2 toggle plumbing (existing) --------------------------------
   function syncCheckbox(input) {
     if (!input) return;
@@ -287,6 +317,7 @@
     var input = document.getElementById(TOGGLE_ID);
     if (!input) return;
     bound = true;
+    ensureAppearanceRow();
     syncCheckbox(input);
     input.addEventListener("change", onChange);
     // Build / wire flowing sub-toggle.
@@ -324,5 +355,6 @@
       syncFlowingCheckbox(document.getElementById(FLOW_TOGGLE_ID));
     },
     isFlowingDesired: isFlowingDesired,
+    ensureAppearanceRow: ensureAppearanceRow,
   };
 })();

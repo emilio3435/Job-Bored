@@ -297,7 +297,7 @@ describe("the v2 rail tells the truth about what is saved (from scribe-state)", 
   it("should say so plainly when the document has no saved versions", async () => {
     const host = bootDesk(() => Promise.resolve({ currentRunId: null, versions: [] }));
     await settle();
-    assert.equal(host.querySelector(".scribe__ver-empty").textContent, "No saved versions yet.");
+    assert.equal(host.querySelector(".scribe__ver-empty .jb-empty__title").textContent, "No saved versions yet.");
     assert.equal(host.querySelectorAll(".scribe__ver").length, 0);
   });
 });

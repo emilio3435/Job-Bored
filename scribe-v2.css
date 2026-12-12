@@ -2,7 +2,8 @@
    scribe-v2.css — Scribe v2, the materials edit desk (EDITOR F1)
    ------------------------------------------------------------
    Layout per docs/programs/editor-20260927/mockup/index.html;
-   rules per SPEC §4. Light only (SPEC §0 D6).
+   rules per SPEC §4. Paper and Night shift (PAINT M, Fresh ink): the
+   chrome is on tokens; the document preview stays a light sheet.
 
    - Tokens only: `npm run lint:tokens` fails on a colour literal.
    - Every rule sits under `jb-scribe.scribe` (0,1,1), so a class
@@ -46,9 +47,10 @@ jb-scribe.scribe .scribe__sheet {
   position: absolute; left: 0; right: 0; bottom: 0;
   height: 92vh; height: 92dvh;
   display: grid; grid-template-rows: auto 1fr; overflow: hidden;
-  background: var(--jb-paper-3);
+  background: var(--jb-paper-2);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-bottom: 0;
   border-radius: var(--jb-radius-lg) var(--jb-radius-lg) 0 0;
-  box-shadow: var(--jb-shadow-strong);
+  box-shadow: var(--jb-shadow-float);
   transform: translateY(8%); opacity: 0;
   transition: transform var(--jb-transition-slow), opacity var(--jb-transition-base);
 }
@@ -62,26 +64,61 @@ jb-scribe.scribe.is-open .scribe__sheet { transform: none; opacity: 1; }
 /* ---------- Buttons and pills ---------- */
 jb-scribe.scribe .scribe__btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--jb-space-2);
-  min-height: 36px; padding: 0 14px; border-radius: var(--jb-radius-md);
-  border: 1px solid var(--jb-line); background: var(--jb-paper); color: var(--jb-ink);
-  font-size: var(--jb-type-small); font-weight: 500; white-space: nowrap;
-  transition: background var(--jb-transition-fast), border-color var(--jb-transition-fast);
+  min-height: 36px; padding: 0 14px; border-radius: var(--jb-radius-sm);
+  border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-paper); color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
+  font-size: var(--jb-type-small); font-weight: 600; white-space: nowrap;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast), color var(--jb-transition-fast);
 }
-jb-scribe.scribe .scribe__btn:hover { border-color: var(--jb-ink-3); }
-jb-scribe.scribe .scribe__btn--primary { background: var(--jb-action); border-color: var(--jb-action); color: var(--jb-on-action); }
-jb-scribe.scribe .scribe__btn--primary:hover { background: var(--jb-navy-soft); border-color: var(--jb-navy-soft); }
-jb-scribe.scribe .scribe__btn--ghost { border-color: transparent; background: transparent; color: var(--jb-ink-2); }
-jb-scribe.scribe .scribe__btn--ghost:hover { background: var(--jb-paper-2); border-color: transparent; }
+/* Shadow hierarchy (SPEC §2.3 + integrator note): the dark pop shadow is
+   for the one main action; secondary buttons rest; chips, pills, tabs and
+   the clear-scope control wear the ink edge only. Main actions lift on
+   hover; every button pushes into its shadow on press. */
+jb-scribe.scribe .scribe__btn:hover { background: var(--jb-paper-2); }
+jb-scribe.scribe .scribe__btn:active:not([aria-disabled="true"]) {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+jb-scribe.scribe .scribe__btn--primary,
+jb-scribe.scribe .scribe__recover [data-action="review-request"],
+jb-scribe.scribe .scribe__recover [data-action="continue-request"],
+jb-scribe.scribe .scribe__status-action { background: var(--jb-action); border-color: var(--jb-edge); color: var(--jb-on-action); box-shadow: var(--jb-shadow-pop); }
+jb-scribe.scribe .scribe__btn--primary:hover:not([aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-lift);
+}
+jb-scribe.scribe .scribe__btn--primary:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+jb-scribe.scribe .scribe__btn--ghost { border-color: transparent; background: transparent; color: var(--jb-ink-2); box-shadow: none; }
+jb-scribe.scribe .scribe__btn--ghost:hover:not([aria-disabled="true"]),
+jb-scribe.scribe .scribe__btn--ghost:active:not([aria-disabled="true"]) { background: var(--jb-paper-3); transform: none; box-shadow: none; }
 jb-scribe.scribe .scribe__btn--small { min-height: 36px; padding: 0 var(--jb-space-3); }
 jb-scribe.scribe [aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+jb-scribe.scribe .scribe__btn[aria-disabled="true"] { box-shadow: none; }
+/* Focus ring wins over every resting, pop and edge-only shadow above. Those
+   rules out-rank the sheet-wide :focus-visible, so the ring is restated here
+   for each button family (lane U). */
+jb-scribe.scribe .scribe__btn:focus-visible,
+jb-scribe.scribe .scribe__btn[aria-disabled="true"]:focus-visible,
+jb-scribe.scribe .scribe__recover [data-action]:focus-visible,
+jb-scribe.scribe .scribe__status-action:focus-visible { box-shadow: var(--jb-shadow-focus); }
+jb-scribe.scribe .scribe__btn--primary:not([aria-disabled="true"]):focus-visible,
+jb-scribe.scribe .scribe__recover [data-action="review-request"]:focus-visible,
+jb-scribe.scribe .scribe__recover [data-action="continue-request"]:focus-visible,
+jb-scribe.scribe .scribe__status-action:focus-visible { box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus); }
+@media (prefers-reduced-motion: reduce) {
+  jb-scribe.scribe .scribe__btn { transition: none; }
+  jb-scribe.scribe .scribe__btn:is(:hover, :active) { transform: none; }
+}
 
 jb-scribe.scribe .scribe__pill {
   display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px;
-  border-radius: var(--jb-radius-pill); border: 1px solid var(--jb-line-soft); background: var(--jb-paper);
+  border-radius: var(--jb-radius-pill); border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-paper);
   font-size: var(--jb-type-small); color: var(--jb-ink-2); white-space: nowrap;
 }
 jb-scribe.scribe .scribe__pill--pages { font-family: var(--jb-font-mono); color: var(--jb-ink); }
-jb-scribe.scribe .scribe__pill--lock { color: var(--jb-accent-ink); border-color: var(--jb-line); }
+jb-scribe.scribe .scribe__pill--lock { color: var(--jb-accent-ink); background: var(--jb-mint-tint); }
 jb-scribe.scribe .scribe__lock-icon { width: 13px; height: 13px; flex: none; }
 
 /* ---------- Header ---------- */
@@ -97,15 +134,15 @@ jb-scribe.scribe .scribe__title h2 {
 jb-scribe.scribe .scribe__role { color: var(--jb-ink-3); font-size: var(--jb-type-small); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 jb-scribe.scribe .scribe__group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 jb-scribe.scribe .scribe__tabs {
-  display: inline-flex; background: var(--jb-paper-2); border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-md); padding: 2px;
+  display: inline-flex; background: var(--jb-paper-2); border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm); padding: 2px; box-shadow: var(--jb-shadow-inset);
 }
 jb-scribe.scribe .scribe__tabs [role="tab"] {
-  border: 0; background: transparent; border-radius: 8px; padding: 0 12px; min-height: 32px;
+  border: 0; background: transparent; border-radius: var(--jb-radius-xs); padding: 0 12px; min-height: 32px;
   font-size: var(--jb-type-small); color: var(--jb-ink-2);
 }
 jb-scribe.scribe .scribe__tabs [role="tab"][aria-selected="true"] {
-  background: var(--jb-paper); color: var(--jb-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--jb-line-soft);
+  background: var(--jb-action); color: var(--jb-on-action); font-weight: 600;
 }
 jb-scribe.scribe .scribe__seg { display: none; }
 
@@ -136,20 +173,27 @@ jb-scribe.scribe .scribe__stage .scribe__btn { margin-left: auto; }
 jb-scribe.scribe .scribe__docscroll { overflow: auto; min-height: 0; padding: var(--jb-space-6) var(--jb-space-4) var(--jb-space-8); }
 jb-scribe.scribe .scribe__docscroll[aria-busy="true"] .scribe__page { opacity: 0.6; }
 jb-scribe.scribe .scribe__page {
-  margin: 0 auto; overflow: hidden; background: var(--jb-paper);
-  border-radius: 3px; box-shadow: var(--jb-shadow-soft);
+  /* The preview is a generated document with its own design: it stays a
+     light sheet in Night shift, an object on the desk (ink edge, rest shadow). */
+  color-scheme: light;
+  margin: 0 auto; overflow: hidden; background: var(--jb-doc-sheet);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-xs); box-shadow: var(--jb-shadow-rest);
   transition: opacity var(--jb-transition-base);
 }
 jb-scribe.scribe .scribe__frame {
-  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-paper);
+  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-doc-sheet);
   transform-origin: 0 0;
 }
 jb-scribe.scribe .scribe__docnote {
-  max-width: 52ch; margin: var(--jb-space-8) auto; padding: var(--jb-space-3) var(--jb-space-4);
-  font-size: var(--jb-type-small); line-height: 1.5; color: var(--jb-ink-2);
-  background: var(--jb-paper); border: 1px solid var(--jb-line-soft); border-radius: var(--jb-radius-md);
+  max-width: 52ch; margin: var(--jb-space-8) auto; padding: var(--jb-space-6) var(--jb-space-4);
+  font-size: var(--jb-type-small); line-height: 1.5; color: var(--jb-ink-2); text-align: center;
 }
-jb-scribe.scribe .scribe__docnote[data-tone="error"] { border-left: 3px solid var(--jb-err); background: var(--jb-err-tint); color: var(--jb-ink); }
+jb-scribe.scribe .scribe__docnote .jb-empty__title,
+jb-scribe.scribe .scribe__docnote .jb-empty__body,
+jb-scribe.scribe .scribe__ver-empty .jb-empty__title,
+jb-scribe.scribe .scribe__ver-empty .jb-empty__body { display: block; }
+jb-scribe.scribe .scribe__docnote[data-tone="error"] .jb-empty__title { color: var(--jb-err); }
 
 jb-scribe.scribe .scribe__reviewbar {
   display: flex; flex-wrap: wrap; gap: var(--jb-space-2) var(--jb-space-3); align-items: center; justify-content: space-between;
@@ -218,19 +262,21 @@ jb-scribe.scribe .scribe__composer {
 }
 jb-scribe.scribe .scribe__scope { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: var(--jb-type-small); color: var(--jb-ink-2); }
 jb-scribe.scribe .scribe__scope .scribe__pill { min-height: 28px; }
-jb-scribe.scribe .scribe__chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+jb-scribe.scribe .scribe__chips { display: flex; gap: var(--jb-space-2); overflow-x: auto; padding: 2px 6px 6px 2px; scrollbar-width: thin; }
 jb-scribe.scribe .scribe__chip {
   flex: none; display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px;
-  border-radius: var(--jb-radius-pill); border: 1px solid var(--jb-line); background: var(--jb-paper-2);
-  color: var(--jb-ink); font-size: var(--jb-type-small);
+  border-radius: var(--jb-radius-pill); border: var(--jb-edge-w) solid var(--jb-edge); background: var(--jb-paper);
+  color: var(--jb-navy); font-size: var(--jb-type-small); font-weight: 500;
+  transition: background-color var(--jb-transition-fast);
 }
-jb-scribe.scribe .scribe__chip:hover { border-color: var(--jb-ink-3); }
+jb-scribe.scribe .scribe__chip:hover { background: var(--jb-paper-2); }
 jb-scribe.scribe .scribe__compose-box {
   display: flex; gap: var(--jb-space-2); align-items: flex-end;
-  border: 1px solid var(--jb-line); border-radius: var(--jb-radius-md); background: var(--jb-paper-2);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm); background: var(--jb-paper-2);
+  box-shadow: var(--jb-shadow-inset);
   padding: 6px 6px 6px var(--jb-space-3);
 }
-jb-scribe.scribe .scribe__compose-box:focus-within { border-color: var(--jb-action); }
+jb-scribe.scribe .scribe__compose-box:focus-within { box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus); }
 jb-scribe.scribe .scribe__compose-box textarea {
   flex: 1; min-width: 0; min-height: 24px; max-height: 144px; padding: 6px 0;
   border: 0; background: transparent; resize: none; outline: none;
@@ -268,14 +314,15 @@ jb-scribe.scribe .scribe__hint kbd {
   jb-scribe.scribe .scribe__pill { min-height: 36px; }
   jb-scribe.scribe .scribe__seg {
     display: flex; margin: var(--jb-space-2) var(--jb-space-3) 0; padding: 2px;
-    background: var(--jb-paper-2); border: 1px solid var(--jb-line-soft); border-radius: var(--jb-radius-md);
+    background: var(--jb-paper-2); border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm);
+    box-shadow: var(--jb-shadow-inset);
   }
   jb-scribe.scribe .scribe__seg button {
-    flex: 1; min-height: 44px; border: 0; background: transparent; border-radius: 8px;
+    flex: 1; min-height: 44px; border: 0; background: transparent; border-radius: var(--jb-radius-xs);
     font-size: var(--jb-type-small); color: var(--jb-ink-2);
   }
   jb-scribe.scribe .scribe__seg button[aria-selected="true"] {
-    background: var(--jb-paper); color: var(--jb-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--jb-line-soft);
+    background: var(--jb-action); color: var(--jb-on-action); font-weight: 600;
   }
   jb-scribe.scribe .scribe__body { grid-template-columns: minmax(0, 1fr); }
   jb-scribe.scribe .scribe__docpane { border-right: 0; }
@@ -323,19 +370,19 @@ jb-scribe.scribe .scribe__compare-pick { display: flex; flex-wrap: wrap; gap: va
 jb-scribe.scribe .scribe__compare-field { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; color: var(--jb-ink); }
 jb-scribe.scribe .scribe__compare-arrow { color: var(--jb-ink-3); }
 jb-scribe.scribe .scribe__compare-select {
-  min-height: 32px; padding: 0 var(--jb-space-2); border: 1px solid var(--jb-line); border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper); color: var(--jb-ink); font: inherit; font-weight: 400; font-size: var(--jb-type-small);
+  min-height: 32px; padding: 0 var(--jb-space-2); border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-sm);
+  background: var(--jb-paper-2); box-shadow: var(--jb-shadow-inset); color: var(--jb-ink); font: inherit; font-weight: 400; font-size: var(--jb-type-small);
 }
 jb-scribe.scribe .scribe__compare-ab {
-  display: none; background: var(--jb-paper-2); border: 1px solid var(--jb-line-soft);
-  border-radius: var(--jb-radius-md); padding: 2px;
+  display: none; background: var(--jb-paper-2); border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm); padding: 2px; box-shadow: var(--jb-shadow-inset);
 }
 jb-scribe.scribe .scribe__compare-ab [role="tab"] {
-  border: 0; background: transparent; border-radius: 8px; padding: 0 12px; min-height: 32px;
+  border: 0; background: transparent; border-radius: var(--jb-radius-xs); padding: 0 12px; min-height: 32px;
   font-size: var(--jb-type-small); color: var(--jb-ink-2);
 }
 jb-scribe.scribe .scribe__compare-ab [role="tab"][aria-selected="true"] {
-  background: var(--jb-paper); color: var(--jb-ink); font-weight: 600; box-shadow: 0 0 0 1px var(--jb-line-soft);
+  background: var(--jb-action); color: var(--jb-on-action); font-weight: 600;
 }
 
 jb-scribe.scribe .scribe__compare-pages { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--jb-space-4); align-items: start; }
@@ -343,13 +390,17 @@ jb-scribe.scribe .scribe__compare[data-mode="view"] .scribe__compare-pages { gri
 jb-scribe.scribe .scribe__compare-fig { margin: 0; min-width: 0; }
 jb-scribe.scribe .scribe__compare-cap { margin: 0 0 6px; font-size: var(--jb-type-small); color: var(--jb-ink-3); }
 jb-scribe.scribe .scribe__compare-sheet {
-  margin: 0 auto; overflow: hidden; background: var(--jb-paper);
-  border-radius: 3px; box-shadow: var(--jb-shadow-soft);
+  /* The preview is a generated document with its own design: it stays a
+     light sheet in Night shift, an object on the desk (ink edge, rest shadow). */
+  color-scheme: light;
+  margin: 0 auto; overflow: hidden; background: var(--jb-doc-sheet);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-xs); box-shadow: var(--jb-shadow-rest);
 }
 jb-scribe.scribe .scribe__compare-sheet[aria-busy="true"] { opacity: 0.6; }
-jb-scribe.scribe .scribe__compare-fig--b .scribe__compare-sheet { box-shadow: var(--jb-shadow-soft), 0 0 0 1px var(--jb-accent-ink); }
+jb-scribe.scribe .scribe__compare-fig--b .scribe__compare-sheet { border-color: var(--jb-accent-ink); }
 jb-scribe.scribe .scribe__compare-frame {
-  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-paper); transform-origin: 0 0;
+  display: block; width: 816px; height: 1056px; border: 0; background: var(--jb-doc-sheet); transform-origin: 0 0;
 }
 
 jb-scribe.scribe .scribe__compare-changes { max-width: 72ch; margin: 0 auto var(--jb-space-6); }
@@ -527,7 +578,7 @@ jb-scribe.scribe .scribe__status-action {
 /* Once review is open, Accept/Save owns the primary weight. */
 jb-scribe.scribe:has(.scribe__reviewbar [data-review="accept-all"][aria-disabled="false"]) .scribe__recover [data-action="review-request"],
 jb-scribe.scribe:has(.scribe__reviewbar [data-review="save"][aria-disabled="false"]) .scribe__recover [data-action="review-request"] {
-  background: var(--jb-paper); border-color: var(--jb-line); color: var(--jb-ink);
+  background: var(--jb-paper); border-color: var(--jb-edge); color: var(--jb-ink); box-shadow: var(--jb-shadow-rest);
 }
 jb-scribe.scribe .scribe__recover p,
 jb-scribe.scribe .scribe__unsaved p,
@@ -564,11 +615,12 @@ jb-scribe.scribe .scribe__scope .scribe__pill {
   min-width: 0; max-width: 100%; min-height: var(--jb-space-8);
   white-space: normal; overflow-wrap: anywhere;
 }
+jb-scribe.scribe [data-action="clear-scope"]:hover { background: var(--jb-paper-2); }
 jb-scribe.scribe [data-action="clear-scope"] {
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   min-width: 44px; min-height: 44px; padding: 0 var(--jb-space-2);
-  border: 1px solid var(--jb-line); border-radius: var(--jb-radius-pill);
-  background: var(--jb-paper); color: var(--jb-ink); font-size: var(--jb-type-body);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-pill);
+  background: var(--jb-paper); color: var(--jb-navy); font-size: var(--jb-type-body);
 }
 /* A selected scope is visible in Chat after leaving the document. */
 jb-scribe.scribe .scribe__scope:has([data-action="clear-scope"]:not([hidden])) .scribe__pill {
@@ -580,8 +632,8 @@ jb-scribe.scribe .scribe__selection-actions {
   display: flex; flex-wrap: wrap; gap: var(--jb-space-2);
   width: max-content; max-width: calc(100% - var(--jb-space-4));
   padding: var(--jb-space-2); background: var(--jb-paper);
-  border: 1px solid var(--jb-line); border-radius: var(--jb-radius-md);
-  box-shadow: var(--jb-shadow-md);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-md);
+  box-shadow: var(--jb-shadow-float);
 }
 /* FE supplies the exact hint through title. Make it visible on touch as
    well as hover, preserving the focusable aria-disabled control. */
@@ -616,8 +668,8 @@ jb-scribe.scribe .scribe__unsaved {
   position: absolute; left: 50%; bottom: var(--jb-space-6); transform: translateX(-50%);
   z-index: var(--jb-z-modal); display: flex; flex-wrap: wrap; gap: var(--jb-space-2);
   width: min(28rem, calc(100% - var(--jb-space-6))); padding: var(--jb-space-4);
-  border: 1px solid var(--jb-line); border-radius: var(--jb-radius-md);
-  background: var(--jb-paper); box-shadow: var(--jb-shadow-strong);
+  border: var(--jb-edge-w) solid var(--jb-edge); border-radius: var(--jb-radius-md);
+  background: var(--jb-paper); box-shadow: var(--jb-shadow-float);
 }
 
 /* Wrap long summaries and keep actions on the theme’s 8px spacing step. */
@@ -634,3 +686,11 @@ jb-scribe.scribe .scribe__compare-acts { gap: var(--jb-space-2); }
   jb-scribe.scribe .scribe__selection-actions .scribe__btn { flex: 1 1 auto; }
   jb-scribe.scribe .scribe__unsaved .scribe__btn { flex: 1; }
 }
+
+/* PAINT M: the filled recovery and status actions keep their fill on hover
+   (the secondary hover would put cream text on paper). */
+jb-scribe.scribe .scribe__recover [data-action="review-request"]:hover,
+jb-scribe.scribe .scribe__recover [data-action="continue-request"]:hover,
+jb-scribe.scribe .scribe__status-action:hover { background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink)); }
+jb-scribe.scribe:has(.scribe__reviewbar [data-review="accept-all"][aria-disabled="false"]) .scribe__recover [data-action="review-request"]:hover,
+jb-scribe.scribe:has(.scribe__reviewbar [data-review="save"][aria-disabled="false"]) .scribe__recover [data-action="review-request"]:hover { background: var(--jb-paper-2); }

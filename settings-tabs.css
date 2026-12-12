@@ -16,7 +16,7 @@
   flex-shrink: 0;
   gap: var(--space-1);
   padding: var(--space-3) var(--space-3) var(--space-3) 0;
-  border-right: 1px solid var(--divider);
+  border-right: 1px solid var(--jb-line);
   min-width: 130px;
   max-width: 160px;
   overflow-y: auto;
@@ -34,28 +34,38 @@
   text-align: left;
   white-space: nowrap;
   background: transparent;
-  border: none;
-  border-radius: var(--radius-md);
+  border: var(--jb-edge-w) solid transparent;
+  border-radius: var(--jb-radius-sm);
   cursor: pointer;
   transition:
-    color var(--transition),
-    background var(--transition);
+    color var(--jb-transition-fast),
+    background-color var(--jb-transition-fast),
+    box-shadow var(--jb-transition-fast);
 }
 
 .settings-tablist__btn:hover {
-  color: var(--text);
-  background: var(--surface-hover);
+  color: var(--jb-ink);
+  background: var(--jb-paper-3);
 }
 
 .settings-tablist__btn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
 }
 
+/* PAINT X: the open tab is the one inked object in the rail: ink edge
+   and a fill change, no offset shadow (tabs are not actions), with a mint
+   tab mark so it reads as "you are here" in both themes. */
 .settings-tablist__btn[aria-selected="true"] {
-  color: var(--text);
-  background: var(--accent-dim);
+  color: var(--jb-ink);
+  background: var(--jb-paper);
+  border-color: var(--jb-edge);
+  box-shadow: inset 3px 0 0 var(--jb-mint);
   font-weight: 700;
+}
+
+.settings-tablist__btn[aria-selected="true"]:focus-visible {
+  box-shadow: inset 3px 0 0 var(--jb-mint), var(--jb-shadow-focus);
 }
 
 /* ── Tab panel area ─────────────────────────────────────────────────── */
@@ -91,17 +101,28 @@
 }
 
 /* ── Setup tab: utility & danger blocks ─────────────────────────────── */
+/* Nested groups inside the modal: hairline + desk fill, no edge or
+   shadow (SPEC §2.3 edge budget — the modal card is the one edged level). */
 .settings-setup-block {
   margin-bottom: var(--space-4);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--divider);
-  background: var(--surface-2);
+  border-radius: var(--jb-radius-sm);
+  border: 1px solid var(--jb-line);
+  background: var(--jb-paper-2);
 }
 
 .settings-setup-block--danger {
-  border-color: rgba(239, 68, 68, 0.25);
-  background: rgba(239, 68, 68, 0.04);
+  border-color: var(--jb-err);
+  background: var(--jb-err-tint);
+}
+
+/* Upgrades: small stroke icons in currentColor stand in for the old emoji. */
+.settings-setup-block__title .settings-setup-block__icon {
+  width: 1.05em;
+  height: 1.05em;
+  margin-inline-end: var(--jb-space-2);
+  vertical-align: -0.15em;
+  color: var(--jb-ink-2);
 }
 
 .settings-setup-block__title {
@@ -124,9 +145,9 @@
   flex-wrap: wrap;
   margin-bottom: var(--space-4);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--divider);
-  background: var(--surface-2);
+  border-radius: var(--jb-radius-sm);
+  border: 1px solid var(--jb-line);
+  background: var(--jb-paper-2);
 }
 
 .settings-receipt .settings-receipt__state {
@@ -157,7 +178,7 @@
   gap: var(--space-1, 4px);
   margin: calc(-1 * var(--space-2, 8px)) 0 var(--space-4, 16px);
   padding: 0 var(--space-4, 16px);
-  border-left: 2px solid var(--divider);
+  border-left: 2px solid var(--jb-line);
 }
 
 .settings-llm-status:empty {
@@ -188,9 +209,9 @@
   margin-top: var(--space-2, 8px);
   padding: var(--space-3, 12px);
   color: var(--jb-ink, var(--text));
-  background: var(--jb-warn-bg, Canvas);
-  border: 1px solid var(--jb-warn, currentColor);
-  border-radius: var(--radius-md);
+  background: var(--jb-warn-tint);
+  border: 1px solid var(--jb-warn);
+  border-radius: var(--jb-radius-sm);
 }
 
 .settings-llm-status .settings-llm-status__warn-text {
@@ -239,7 +260,7 @@
 
 .settings-modal--tabbed .settings-modal-actions {
   flex-shrink: 0;
-  border-top: 1px solid var(--divider);
+  border-top: 1px solid var(--jb-line);
   padding-top: var(--space-3);
   margin-top: var(--space-3);
 }
@@ -278,8 +299,10 @@
   width: 36px;
   height: 20px;
   flex-shrink: 0;
-  background: var(--jb-line-soft);
+  background: var(--jb-paper-3);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
+  box-shadow: var(--jb-shadow-inset);
   transition: background var(--jb-transition-base);
 }
 
@@ -289,9 +312,10 @@
   left: 2px;
   width: 16px;
   height: 16px;
+  box-sizing: border-box;
   background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-pill);
-  box-shadow: var(--jb-shadow-sticker);
   transition: transform var(--jb-transition-base);
 }
 
@@ -310,7 +334,14 @@
 .jb-v2-switch__label {
   font-size: var(--text-sm);
   font-weight: 600;
-  color: var(--text);
+  color: var(--jb-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jb-v2-switch__track,
+  .jb-v2-switch__thumb {
+    transition: none;
+  }
 }
 
 /* ── Mobile: horizontal scroll tab strip ────────────────────────────── */
@@ -324,7 +355,7 @@
     min-width: 0;
     max-width: none;
     border-right: none;
-    border-bottom: 1px solid var(--divider);
+    border-bottom: 1px solid var(--jb-line);
     padding: var(--space-2) 0;
     gap: var(--space-1);
     overflow-x: auto;
@@ -370,11 +401,14 @@
 .jb-sync {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 1200px;
-  margin: 8px auto 0;
-  padding: 0 16px;
-  font-family: var(--jb-font-body, inherit);
+  gap: var(--jb-space-2);
+  /* The same column as the regions below, so the strip lines up with
+     Today's headline instead of floating on its own 1200px grid. */
+  width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));
+  box-sizing: border-box;
+  margin: var(--jb-space-3) auto 0;
+  padding: 0;
+  font-family: var(--jb-font-body);
 }
 
 .jb-sync[hidden] {
@@ -385,30 +419,73 @@
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: var(--jb-space-2);
 }
 
+/* Status reads as a quiet line with a state dot (kit status colours),
+   not a pill. */
 .jb-sync .jb-sync__label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--jb-space-2);
   margin: 0;
-  font-size: 13px;
-  color: var(--jb-ink-2, currentColor);
+  font-size: var(--jb-type-small);
+  color: var(--jb-ink-2);
 }
 
+.jb-sync .jb-sync__label::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--jb-radius-pill);
+  background: var(--jb-ok);
+}
+
+.jb-sync[data-state="offline"] .jb-sync__label::before { background: var(--jb-warn); }
+.jb-sync[data-state="failed"] .jb-sync__label::before { background: var(--jb-err); }
+
+/* Blocked and Refresh are the kit's small secondary buttons: ink edge,
+   paper fill, the light rest shadow; neither is a main action. */
 .jb-sync .jb-sync__refresh,
 .jb-sync .jb-sync__btn {
   display: inline-flex;
   align-items: center;
-  min-height: 36px;
-  padding: 0 12px;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--jb-navy, currentColor);
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 var(--jb-space-3);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  color: var(--jb-navy);
   text-decoration: none;
-  background: var(--jb-paper, transparent);
-  border: 1px solid var(--jb-line-strong, currentColor);
-  border-radius: var(--jb-radius-pill, 999px);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
+  transition: transform var(--jb-transition-fast), box-shadow var(--jb-transition-fast),
+    background-color var(--jb-transition-fast);
+}
+
+.jb-sync .jb-sync__refresh:hover:not([disabled]),
+.jb-sync .jb-sync__btn:hover {
+  background: var(--jb-paper-2);
+  transform: translate(calc(var(--jb-press-shift) * -1), calc(var(--jb-press-shift) * -1));
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.jb-sync .jb-sync__refresh:active:not([disabled]),
+.jb-sync .jb-sync__btn:active {
+  transform: translate(var(--jb-press-shift), var(--jb-press-shift));
+  box-shadow: var(--jb-shadow-pressed);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jb-sync .jb-sync__refresh:hover:not([disabled]),
+  .jb-sync .jb-sync__refresh:active:not([disabled]),
+  .jb-sync .jb-sync__btn:hover,
+  .jb-sync .jb-sync__btn:active {
+    transform: none;
+  }
 }
 
 .jb-sync .jb-sync__refresh[disabled] {
@@ -418,14 +495,26 @@
 
 .jb-sync .jb-sync__refresh:focus-visible,
 .jb-sync .jb-sync__btn:focus-visible {
-  outline: 2px solid var(--jb-navy, currentColor);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
+/* A fill takes the action pair (navy in Paper, mint in Night), never
+   navy + ink-inverse, which turns cream-on-cream in Night. */
 .jb-sync .jb-sync__btn--primary {
-  color: var(--jb-ink-inverse, Canvas);
-  background: var(--jb-navy, CanvasText);
-  border-color: var(--jb-navy, CanvasText);
+  color: var(--jb-on-action);
+  background: var(--jb-action);
+  border-color: var(--jb-edge);
+  box-shadow: var(--jb-shadow-pop);
+}
+
+.jb-sync .jb-sync__btn--primary:hover {
+  background: color-mix(in srgb, var(--jb-action) 88%, var(--jb-ink));
+  box-shadow: var(--jb-shadow-lift);
+}
+
+.jb-sync .jb-sync__btn--primary:focus-visible {
+  box-shadow: var(--jb-shadow-pop), var(--jb-shadow-focus);
 }
 
 .jb-sync .jb-sync__banner {
@@ -435,10 +524,10 @@
   justify-content: space-between;
   gap: 12px;
   padding: 12px 16px;
-  color: var(--jb-ink, CanvasText);
-  background: var(--jb-err-bg, Canvas);
-  border: 1px solid var(--jb-err, currentColor);
-  border-radius: var(--jb-radius-md, 10px);
+  color: var(--jb-ink);
+  background: var(--jb-err-tint);
+  border: var(--jb-edge-w) solid var(--jb-err);
+  border-radius: var(--jb-radius-md);
 }
 
 .jb-sync .jb-sync__banner[hidden] {
@@ -446,8 +535,8 @@
 }
 
 .jb-sync[data-state="offline"] .jb-sync__banner {
-  background: var(--jb-warn-bg, Canvas);
-  border-color: var(--jb-warn, currentColor);
+  background: var(--jb-warn-tint);
+  border-color: var(--jb-warn);
 }
 
 .jb-sync .jb-sync__banner-text {
@@ -518,15 +607,15 @@
   width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 64px);
   padding: 0;
-  color: var(--jb-ink, CanvasText);
-  background: var(--jb-paper, Canvas);
-  border: 1px solid var(--jb-line-strong, currentColor);
-  border-radius: var(--jb-radius-lg, 14px);
-  box-shadow: var(--jb-shadow-card, none);
+  color: var(--jb-ink);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-lg);
+  box-shadow: var(--jb-shadow-float);
 }
 
 .jb-doctor-dialog::backdrop {
-  background: color-mix(in srgb, var(--jb-ink, CanvasText) 40%, transparent);
+  background: var(--jb-scrim-modal);
 }
 
 .jb-doctor-dialog .jb-doctor-dialog__head {
@@ -535,7 +624,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 16px 20px;
-  border-bottom: 1px solid var(--jb-line, currentColor);
+  border-bottom: 1px solid var(--jb-line);
 }
 
 .jb-doctor-dialog .jb-doctor-dialog__title {
@@ -547,12 +636,22 @@
 .jb-doctor-dialog .jb-doctor-dialog__close {
   min-height: 44px;
   padding: 0 12px;
-  font: inherit;
-  color: var(--jb-navy, currentColor);
-  background: transparent;
-  border: 1px solid var(--jb-line-strong, currentColor);
-  border-radius: var(--jb-radius-pill, 999px);
+  font: 600 var(--jb-type-small)/1 var(--jb-font-body);
+  color: var(--jb-navy);
+  background: var(--jb-paper);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  box-shadow: var(--jb-shadow-rest);
   cursor: pointer;
+}
+
+.jb-doctor-dialog .jb-doctor-dialog__close:hover {
+  background: var(--jb-paper-2);
+}
+
+.jb-doctor-dialog .jb-doctor-dialog__close:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-rest), var(--jb-shadow-focus);
 }
 
 .jb-doctor-dialog .jb-doctor-dialog__body {
@@ -667,10 +766,11 @@
   min-height: 44px;
   margin: 0;
   padding: 0 var(--jb-space-3);
-  border: 1px solid var(--jb-line-strong);
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--jb-radius-sm);
-  background: var(--jb-paper);
+  background: var(--jb-paper-2);
   color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-inset);
   font: inherit;
 }
 
@@ -703,6 +803,7 @@
 .oneflow-ai .jb-grading .jb-grading__chip {
   justify-self: start;
   padding: 2px var(--jb-space-2);
+  border: 1px solid var(--jb-line);
   border-radius: var(--jb-radius-pill);
   background: var(--jb-paper);
   color: var(--jb-ink-2);
@@ -760,10 +861,11 @@
   min-width: 88px;
   min-height: 44px;
   padding: 0 var(--jb-space-3);
-  border: 1px solid var(--jb-action);
-  border-radius: var(--jb-radius-pill);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
   background: var(--jb-action);
-  color: var(--jb-paper);
+  color: var(--jb-on-action);
+  box-shadow: var(--jb-shadow-pop);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -771,15 +873,16 @@
 
 #settingsModal .jb-grading .jb-grading__btn--ghost,
 .oneflow-ai .jb-grading .jb-grading__btn--ghost {
-  border-color: var(--jb-line-strong);
   background: var(--jb-paper);
-  color: var(--jb-ink-2);
+  color: var(--jb-navy);
+  box-shadow: var(--jb-shadow-rest);
 }
 
 #settingsModal .jb-grading .jb-grading__btn:disabled,
 .oneflow-ai .jb-grading .jb-grading__btn:disabled {
   cursor: not-allowed;
-  opacity: 0.6;
+  opacity: 0.5;
+  box-shadow: var(--jb-shadow-rest);
 }
 
 #settingsModal .jb-grading [hidden],
@@ -800,5 +903,49 @@
 @media (max-width: 480px) {
   #settingsModal .settings-judge {
     padding: var(--jb-space-3);
+  }
+}
+
+/* ── PAINT X: Settings fields follow the input recipe ───────────────
+   .status-select (style.css) and .modal-input (css/brief.css) inside
+   Settings: ink edge, desk fill, inset shadow; the focus ring stays the
+   shared --jb-shadow-focus. Scoped under #settingsModal so the board's
+   own .status-select is untouched. */
+#settingsModal .status-select {
+  min-height: 38px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-sm);
+  background-color: var(--jb-paper-2);
+  color: var(--jb-ink);
+  box-shadow: var(--jb-shadow-inset);
+}
+
+#settingsModal .status-select:focus,
+#settingsModal .status-select:focus-visible {
+  outline: none;
+  background-color: var(--jb-paper);
+  box-shadow: var(--jb-shadow-inset), var(--jb-shadow-focus);
+}
+
+/* The Appearance row (settings-jb-v2-tab.js) — the full three-way
+   <jb-theme-switch>, which jb-ui.css draws; here it only sits in the row. */
+#settingsModal .settings-appearance jb-theme-switch {
+  display: flex;
+  max-width: 100%;
+}
+
+#settingsModal .settings-appearance .jb-theme-switch__opt {
+  white-space: nowrap;
+}
+
+/* Phone width: the three labels fit on one line once the icons step
+   aside (the words carry the choice; the icons only echo them). */
+@media (max-width: 480px) {
+  #settingsModal .settings-appearance .jb-theme-switch__opt {
+    padding: 0 var(--jb-space-2);
+  }
+
+  #settingsModal .settings-appearance .jb-theme-switch__opt svg {
+    display: none;
   }
 }

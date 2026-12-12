@@ -738,6 +738,11 @@
       "</div></li>";
   }
 
+  /* PAINT: the bean in every empty state (.jb-empty). */
+  function EMPTY_BEAN(mood) {
+    return '<jb-bean class="jb-empty__bean" mood="' + mood + '" size="lg" decorative></jb-bean>';
+  }
+
   function renderRows(m, extra) {
     var reasons = (leadsCore() && leadsCore().REASONS) || {};
     if (m.status === "loading") {
@@ -746,13 +751,13 @@
       return sk;
     }
     if (m.status === "empty") {
-      return '<li class="jbl-empty"><h3 class="jbl-empty__title">No leads yet</h3>' +
+      return '<li class="jbl-empty jb-empty">' + EMPTY_BEAN("curious") + '<h3 class="jbl-empty__title jb-empty__title">No leads yet</h3>' +
         "<p>Run discovery to find roles that fit your targets, or add one from a job link.</p>" +
         '<div class="jbl-loosen"><button type="button" class="jbl-btn jbl-btn--primary" data-empty="discover">Run discovery</button>' +
         '<button type="button" class="jbl-btn" data-empty="add">Add a job link</button></div></li>';
     }
     if (m.status === "all-hidden") {
-      return '<li class="jbl-empty"><h3 class="jbl-empty__title">Your profile hides every lead here</h3>' +
+      return '<li class="jbl-empty jb-empty">' + EMPTY_BEAN("curious") + '<h3 class="jbl-empty__title jb-empty__title">Your profile hides every lead here</h3>' +
         "<p>" + m.hidden.length + " " + (m.hidden.length === 1 ? "lead matches" : "leads match") + " this view, but your salary floor, work mode or skip list hides " + (m.hidden.length === 1 ? "it" : "them") + ".</p>" +
         '<div class="jbl-loosen"><button type="button" class="jbl-btn" data-hidden="show">Show them</button>' +
         '<button type="button" class="jbl-btn" data-leads-mode="chat">Change in Chat</button></div></li>';
@@ -764,7 +769,7 @@
       }).join("");
       if (loosen.allRoles !== null) btns += '<button type="button" class="jbl-btn" data-lens="all">Search all roles (' + loosen.allRoles + ")</button>";
       if (m.chips.length) btns += '<button type="button" class="jbl-btn jbl-btn--quiet" data-chip="__all">Clear filters</button>';
-      return '<li class="jbl-empty"><h3 class="jbl-empty__title">No leads match</h3>' +
+      return '<li class="jbl-empty jb-empty">' + EMPTY_BEAN("sleepy") + '<h3 class="jbl-empty__title jb-empty__title">No leads match</h3>' +
         "<p>" + (m.view.q ? "Nothing " + esc(lensPhrase(m.view.lens)) + " matches “" + esc(m.view.q) + "”. " : "") + (btns ? "Loosen one of these to see more." : "") + "</p>" +
         (btns ? '<div class="jbl-loosen">' + btns + "</div>" : "") + "</li>";
     }

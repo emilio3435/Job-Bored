@@ -16,11 +16,21 @@
   --border-bright: var(--jb-line);
   --divider: var(--jb-line-soft);
 
+  /* PAINT F0 role audit (SPEC §2.2). Night flips primitives, so each
+     legacy name must point at the ROLE it plays:
+       foreground (text/icons, flips to cream): --accent-text, --navy,
+         --status-*-text, --text*
+       fill (stays a fill in Night): --jb-action / --jb-navy-fill
+       text on a fill: --text-inverse (on an ink/navy fill; flips with
+         it), --jb-on-accent (on mint, dark in both themes).
+     --navy (dossier) is used both ways in role.css / role-case.css; the
+     owning lane splits those uses (fills → --jb-action). */
+
   /* Accent — mint fill; text on it uses --jb-on-accent */
   --accent: var(--jb-mint);
   --accent-dim: var(--jb-mint-tint);
   --accent-hover: var(--jb-mint-hover);
-  --accent-text: var(--jb-navy);
+  --accent-text: var(--jb-navy);  /* foreground (links, labels on paper) */
 
   /* Ink */
   --text: var(--jb-ink);
@@ -79,7 +89,7 @@
   --toast-error: var(--jb-err);
   --toast-error-bg: var(--jb-err-tint);
   --toast-info: var(--jb-info);
-  --toast-info-bg: var(--jb-info-bg);
+  --toast-info-bg: var(--jb-info-tint);
 
   /* Run / task status */
   --status-ok: var(--jb-ok);
@@ -223,7 +233,7 @@ textarea {
 }
 
 ::selection {
-  background: rgba(89, 203, 137, 0.15);
+  background: color-mix(in srgb, var(--jb-mint) 15%, transparent);
   color: var(--text);
 }
 
@@ -547,7 +557,7 @@ textarea {
   align-items: center;
   justify-content: space-between;
   padding: var(--space-3) var(--space-5);
-  background: rgba(255, 255, 255, 0.88);
+  background: color-mix(in srgb, var(--jb-paper) 88%, transparent);
   backdrop-filter: blur(16px) saturate(1.15);
   -webkit-backdrop-filter: blur(16px) saturate(1.15);
   border-bottom: 1px solid var(--border);
@@ -842,7 +852,7 @@ textarea {
   color: var(--text);
   background: linear-gradient(
     145deg,
-    rgba(89, 203, 137, 0.2),
+    color-mix(in srgb, var(--jb-mint) 20%, transparent),
     var(--surface-2)
   );
 }
@@ -945,7 +955,7 @@ textarea {
 .filter-btn.active {
   color: var(--accent);
   background: var(--accent-dim);
-  border-color: rgba(89, 203, 137, 0.3);
+  border-color: color-mix(in srgb, var(--jb-mint) 30%, transparent);
 }
 
 .filter-controls {
@@ -964,10 +974,10 @@ textarea {
   padding: var(--space-4) var(--space-5);
   background: linear-gradient(
     135deg,
-    rgba(59, 130, 246, 0.06) 0%,
-    rgba(139, 92, 246, 0.04) 100%
+    color-mix(in srgb, var(--jb-navy) 6%, transparent) 0%,
+    color-mix(in srgb, var(--jb-violet) 4%, transparent) 100%
   );
-  border: 1px solid rgba(59, 130, 246, 0.22);
+  border: 1px solid color-mix(in srgb, var(--jb-navy) 22%, transparent);
   border-radius: var(--radius-lg);
   position: relative;
   overflow: hidden;
@@ -980,7 +990,7 @@ textarea {
   pointer-events: none;
   background: radial-gradient(
     circle at 0% 0%,
-    rgba(59, 130, 246, 0.08),
+    color-mix(in srgb, var(--jb-navy) 8%, transparent),
     transparent 60%
   );
 }
@@ -1062,7 +1072,7 @@ textarea {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 2px rgba(var(--jb-shade), 0.04);
   transition: border-color var(--transition), box-shadow var(--transition);
 }
 
@@ -1070,8 +1080,8 @@ textarea {
   outline: none;
   border-color: var(--accent);
   box-shadow:
-    0 0 0 3px rgba(59, 130, 246, 0.18),
-    0 1px 2px rgba(15, 23, 42, 0.04);
+    0 0 0 3px color-mix(in srgb, var(--jb-navy) 18%, transparent),
+    0 1px 2px rgba(var(--jb-shade), 0.04);
 }
 
 .ingest-url-hero__input::placeholder {
@@ -1089,14 +1099,14 @@ textarea {
   border-radius: var(--radius-md);
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
+  box-shadow: 0 1px 2px rgba(var(--jb-shade), 0.12);
   transition: transform var(--transition), box-shadow var(--transition),
     opacity var(--transition);
 }
 
 .ingest-url-hero__submit:hover:not([disabled]) {
   transform: translateY(-1px);
-  box-shadow: 0 3px 8px rgba(59, 130, 246, 0.28);
+  box-shadow: 0 3px 8px color-mix(in srgb, var(--jb-navy) 28%, transparent);
 }
 
 .ingest-url-hero__submit:active:not([disabled]) {
@@ -1184,7 +1194,7 @@ textarea {
 
 .search-input:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
   outline: none;
 }
 
@@ -1210,7 +1220,7 @@ textarea {
 
 .sort-select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
   outline: none;
 }
 
@@ -1261,7 +1271,7 @@ textarea {
   font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text);
-  background: rgba(255, 255, 255, 0.65);
+  background: color-mix(in srgb, var(--jb-paper) 65%, transparent);
   border: 1px solid var(--glass-stroke);
   border-radius: var(--radius-soft);
   cursor: pointer;
@@ -1280,7 +1290,7 @@ textarea {
 
 .status-select:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
   outline: none;
 }
 
@@ -1334,7 +1344,7 @@ textarea {
   padding: var(--space-2) var(--space-3);
   font-size: var(--text-xs);
   line-height: 1.5;
-  background: rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--jb-paper) 55%, transparent);
   border: 1px solid var(--glass-stroke);
   border-radius: var(--radius-soft);
   resize: vertical;
@@ -1348,7 +1358,7 @@ textarea {
 .notes-textarea:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
   background: var(--surface);
 }
 
@@ -1386,8 +1396,9 @@ textarea {
   padding: var(--space-3) var(--space-4);
   min-width: 240px;
   max-width: 420px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--jb-shadow-float);
   font-size: var(--text-sm);
   font-weight: 500;
   animation: toastIn 300ms var(--ease) both;
@@ -1452,41 +1463,38 @@ textarea {
 
 .toast-action-btn:hover {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, currentColor 12%, transparent);
 }
 
 /* Toast variants */
 .toast-success {
   background: var(--toast-success-bg);
   color: var(--toast-success);
-  border: 1px solid #bbf7d0;
 }
 
 .toast-success .toast-icon {
   background: var(--toast-success);
-  color: white;
+  color: var(--jb-ink-inverse);
 }
 
 .toast-error {
   background: var(--toast-error-bg);
   color: var(--toast-error);
-  border: 1px solid #fecaca;
 }
 
 .toast-error .toast-icon {
   background: var(--toast-error);
-  color: white;
+  color: var(--jb-ink-inverse);
 }
 
 .toast-info {
   background: var(--toast-info-bg);
   color: var(--toast-info);
-  border: 1px solid rgba(89, 203, 137, 0.3);
 }
 
 .toast-info .toast-icon {
   background: var(--toast-info);
-  color: white;
+  color: var(--jb-ink-inverse);
 }
 
 .card {
@@ -1608,7 +1616,7 @@ textarea {
 .error-btn-primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
-  color: var(--text-inverse);
+  color: var(--jb-on-accent);
 }
 
 /* ============================================
@@ -1802,7 +1810,7 @@ textarea {
   text-transform: uppercase;
   letter-spacing: 0.05em;
   color: var(--hot-orange);
-  background: rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--jb-paper) 55%, transparent);
   border: 1px solid var(--glass-stroke);
   padding: 2px 6px;
   border-radius: var(--radius-soft);
@@ -1814,7 +1822,7 @@ textarea {
   padding: 2px 6px;
   border: 1px solid var(--glass-stroke);
   border-radius: var(--radius-soft);
-  background: rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--jb-paper) 55%, transparent);
   color: var(--text);
   cursor: pointer;
 }
@@ -1822,7 +1830,7 @@ textarea {
 .followup-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--jb-mint) 10%, transparent);
 }
 
 .contact-status-row {
@@ -1851,14 +1859,14 @@ textarea {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--glass-stroke);
   border-radius: var(--radius-soft);
-  background: rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--jb-paper) 55%, transparent);
   color: var(--text);
 }
 
 .last-heard-input:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
 }
 
 .last-heard-input.saving {
@@ -1872,7 +1880,7 @@ textarea {
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--glass-stroke);
   border-radius: var(--radius-soft);
-  background: rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--jb-paper) 55%, transparent);
   color: var(--text);
   cursor: pointer;
 }
@@ -1880,7 +1888,7 @@ textarea {
 .response-select:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(89, 203, 137, 0.1);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--jb-mint) 10%, transparent);
 }
 
 .response-select:disabled {
@@ -1889,9 +1897,40 @@ textarea {
 }
 
 .meta-chip--heard {
-  border-color: rgba(89, 203, 137, 0.35);
+  border-color: color-mix(in srgb, var(--jb-mint) 35%, transparent);
 }
 
 .meta-chip--reply {
-  border-color: rgba(16, 185, 129, 0.4);
+  border-color: color-mix(in srgb, var(--jb-ok) 40%, transparent);
+}
+
+/* ============================================
+   PAINT HOSTS (SPEC §3.4) — F0 places them; each owning lane fills one.
+   Empty hosts take no space. The milestone host is a fixed layer at
+   toast height; only its children take pointer events.
+   ============================================ */
+
+[data-jb-host]:empty {
+  display: none;
+}
+
+[data-jb-host="theme"],
+[data-jb-host="momentum"],
+[data-jb-host="density"] {
+  display: inline-flex;
+  align-items: center;
+}
+
+[data-jb-host="milestone"] {
+  position: fixed;
+  inset-inline: var(--space-4);
+  bottom: var(--space-5);
+  z-index: var(--jb-z-toast);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-jb-host="milestone"] > * {
+  pointer-events: auto;
 }
