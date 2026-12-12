@@ -48,8 +48,8 @@ function emit(env, type, detail) {
  *   inbox     a provider to register as window.JobBoredInbox (optional)
  *   seen      a "since you last looked" snapshot to preload (optional)
  */
-function mountPage({ rows = [], config = {}, inbox = null, bodyClass = "jb-v2", load = "loaded", roleIdFor = null } = {}) {
-  const env = createBoardEnv({ bodyClass, html: REGIONS });
+function mountPage({ rows = [], config = {}, inbox = null, bodyClass = "jb-v2", load = "loaded", roleIdFor = null, html = REGIONS } = {}) {
+  const env = createBoardEnv({ bodyClass, html });
   const w = env.window;
   w.COMMAND_CENTER_CONFIG = config;
   w.JobBored = { getPipelineJobs: () => rows, getSheetId: () => "sheet-1" };
@@ -437,8 +437,10 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const jump = t.morning.querySelector('.morning-head [data-morning-jump="ready"]');
     assert.equal(jump.textContent, "1 ready for approval");
     assert.match(card.textContent, /Approve moves this role to Researching\. Nothing is sent\./);
-    t.q('[data-morning-action="open"][data-morning-item="item-1"]').click();
-    assert.deepEqual(t.opened, ["2"]);
+    /* W2-S5: the item lists edit, so the card offers Edit (through act(),
+       tests/morning-inbox.test.mjs) instead of a plain Open. */
+    assert.ok(t.q('[data-morning-action="edit"][data-morning-item="item-1"]'));
+    assert.equal(t.q('[data-morning-action="open"][data-morning-item="item-1"]'), null);
   });
 
   it("should refuse to open an item that matches no loaded row, and say why", () => {
@@ -447,7 +449,7 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const t = mountPage({ rows: seededRows(env.window), inbox: provider(state), roleIdFor });
     const card = t.q('[data-morning-item="gone"][data-morning-card]');
     assert.equal(card.getAttribute("data-morning-role"), "");
-    assert.equal(card.querySelector('[data-morning-action="open"]').disabled, true);
+    assert.equal(card.querySelector('[data-morning-action="edit"]').disabled, true);
     assert.match(card.textContent, /This role is not in your Pipeline right now\./);
     assert.deepEqual({ ...t.w.JobBoredMorning.readyKeys() }, {}, "an unmatched item owns no row");
   });
@@ -480,6 +482,140 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     emit(t, "jb:inbox:changed");
     assert.equal(t.q('[data-region="dawn"] [data-morning-role="2"]'), null);
     assert.ok(t.q('[data-region="morning"] [data-morning-role="2"]'));
+  });
+});
+
+describe("W2-S6 · page states, the sync bar, headings and one primary per group", () => {
+  /* sheets-read-load.js puts its bar before the Today region, which is
+     between Ready and Needs. */
+  const WITH_SYNC_BAR = '<section data-region="morning" id="region-morning" aria-label="This morning"></section>' +
+    '<div class="jb-sync" id="jbSyncBar"><span id="jbSyncLabel">Synced just now</span>' +
+    '<button type="button" id="jbSyncBlockedBtn">Blocked</button><button type="button" id="jbSyncRefreshBtn">Refresh</button></div>' +
+    '<section data-region="today" id="region-today" aria-label="Today"></section>' +
+    '<section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>';
+
+  function order(t) {
+    return t.document.body.childNodes.filter((n) => n.nodeType === 1).map((n) => n.getAttribute("id"));
+  }
+
+  it("should move the Synced / Blocked / Refresh bar to the head of the page, out from between Ready and Needs", () => {
+    const env = createBoardEnv({ html: "" });
+    const t = mountPage({ rows: seededRows(env.window), html: WITH_SYNC_BAR });
+    assert.deepEqual(order(t), ["jbSyncBar", "region-morning", "region-today", "region-dawn"]);
+    emit(t, "jb:write:succeeded", {});
+    assert.deepEqual(order(t), ["jbSyncBar", "region-morning", "region-today", "region-dawn"], "a re-render leaves it there");
+    assert.ok(t.q("#jbSyncRefreshBtn"), "the bar is moved, not rebuilt");
+  });
+
+  it("should not move the bar while focus is inside it", () => {
+    const env = createBoardEnv({ html: "" });
+    const t = mountPage({ rows: seededRows(env.window), html: WITH_SYNC_BAR, load: null });
+    /* Put it back where sheets-read-load.js draws it, focus Refresh, re-render. */
+    const bar = t.q("#jbSyncBar");
+    t.document.body.insertBefore(bar, t.q("#region-today"));
+    t.q("#jbSyncRefreshBtn").focus();
+    emit(t, "jb:data:loaded", { generation: 2 });
+    assert.deepEqual(order(t), ["region-morning", "jbSyncBar", "region-today", "region-dawn"]);
+    assert.equal(t.document.activeElement, t.q("#jbSyncRefreshBtn"));
+  });
+
+  it("should leave the bar alone when the v2 page is off", () => {
+    const t = mountPage({ rows: [], bodyClass: "", html: WITH_SYNC_BAR });
+    assert.deepEqual(order(t), ["region-morning", "jbSyncBar", "region-today", "region-dawn"]);
+  });
+
+  it("should title the Brief's goals card \"Your goals this week\", apart from the repaint's \"Your week\" recap", () => {
+    const env = createBoardEnv({ html: "" });
+    const t = mountPage({ rows: seededRows(env.window) });
+    const h2 = t.q("#morning-section-week-title");
+    assert.equal(h2.textContent, "Your goals this week");
+    assert.doesNotMatch(t.q('[data-region="dawn"]').textContent, /Your week(?! )/);
+  });
+
+  it("should draw the fresh card's role headline as an h3 under the section's h2", () => {
+    const env = createBoardEnv({ html: "" });
+    const t = mountPage({ rows: seededRows(env.window) });
+    const headline = t.q(".brief-lead__headline");
+    assert.ok(headline);
+    assert.equal(headline.tagName.toLowerCase(), "h3");
+  });
+
+  it("should skip no heading level and keep one h1, seeded and first-run", () => {
+    const env = createBoardEnv({ html: "" });
+    for (const rows of [seededRows(env.window), []]) {
+      const t = mountPage({ rows });
+      const levels = t.document.querySelectorAll("h1, h2, h3, h4, h5, h6")
+        .filter((h) => !h.closest("[hidden]"))
+        .map((h) => Number(h.tagName.slice(1)));
+      assert.equal(levels.filter((n) => n === 1).length, 1);
+      assert.equal(levels[0], 1);
+      for (let i = 1; i < levels.length; i++) {
+        assert.ok(levels[i] <= levels[i - 1] + 1, `h${levels[i - 1]} then h${levels[i]} (${rows.length} rows)`);
+      }
+    }
+  });
+
+  it("should make the needs section's three ways in the only first-run call to action", () => {
+    const t = mountPage({ rows: [] });
+    assert.equal(t.morning.getAttribute("data-morning-page-state"), "first-run");
+    const adds = t.document.querySelectorAll("[data-today-empty], [data-brief-empty]");
+    assert.deepEqual(adds.map((b) => b.getAttribute("data-today-empty")), ["url", "manual", "discovery"]);
+    for (const id of ["fresh", "week"]) {
+      const root = t.q(`[data-morning-section="${id}"]`);
+      assert.ok(root, `${id} keeps its root`);
+      assert.equal(root.hasAttribute("hidden"), true, `${id} is hidden`);
+      assert.equal(root.getAttribute("data-morning-state"), "empty");
+    }
+    assert.equal(t.q('[data-morning-section="letgo"]'), null);
+    assert.equal(t.q('[data-morning-section="changed"]').hasAttribute("hidden"), true);
+    assert.doesNotMatch(t.q('[data-region="dawn"]').textContent, /No untouched roles waiting/);
+    /* Today's own first-run card names the way in once each, as h3. */
+    assert.deepEqual(t.document.querySelectorAll(".today-way__title").map((h) => h.tagName.toLowerCase()), ["h3", "h3", "h3"]);
+  });
+
+  it("should not call a loading or failed pipeline first-run in the Brief", () => {
+    for (const load of ["loading", "failed"]) {
+      const t = mountPage({ rows: [], load });
+      const fresh = t.q('[data-morning-section="fresh"]');
+      assert.equal(fresh.hasAttribute("hidden"), false, load);
+      assert.equal(fresh.getAttribute("data-morning-state"), load);
+      assert.equal(t.document.querySelectorAll("[data-brief-empty]").length, 0, load);
+    }
+  });
+
+  it("should keep one solid primary button per group on a seeded page with Ready cards", () => {
+    const env = createBoardEnv({ html: "" });
+    const rows = seededRows(env.window);
+    const t = mountPage({
+      rows,
+      roleIdFor,
+      inbox: provider({
+        status: "ready", updatedAt: new Date().toISOString(),
+        items: [item(), item({ id: "f-1", kind: "follow-up", roleId: "posting:https://x.test/quiet", title: "Quiet", company: "Quill", verbs: ["approve", "skip", "retry"] })],
+      }),
+    });
+    const PRIMARY = ".jb-btn--primary, .brief-btn--primary, .today-item__action--primary, .morning-card__action--primary";
+    const groups = t.document.querySelectorAll(".morning-head, .morning-changed, .morning-card__acts, .today-item, .brief-lead__actions-primary, .brief-letgo__acts, .brief-leads-empty__acts, .today-empty__acts, .today-ways");
+    assert.ok(groups.length >= 5, `groups found: ${groups.length}`);
+    for (const g of groups) {
+      assert.ok(g.querySelectorAll(PRIMARY).length <= 1, `${g.className}: ${g.querySelectorAll(PRIMARY).map((b) => b.textContent).join(", ")}`);
+    }
+    for (const quiet of t.document.querySelectorAll(".morning-head, .morning-changed")) {
+      assert.equal(quiet.querySelectorAll(PRIMARY).length, 0, "the head's jumps are quiet");
+    }
+  });
+});
+
+describe("W2-S6 · static pins", () => {
+  it("should lift every home-page button to 44px at 600px and below, in morning.css only", () => {
+    const narrow = morningCss.slice(morningCss.lastIndexOf("@media (max-width: 600px)"));
+    assert.match(narrow, /\[data-region="today"\] button/);
+    assert.match(narrow, /\[data-region="dawn"\] button\.brief-btn/);
+    assert.match(narrow, /min-height: 44px/);
+  });
+
+  it("should keep the Brief's hidden first-run sections hidden over the dawn sheet's display rules", () => {
+    assert.match(morningCss, /\[data-region="dawn"\] \[data-morning-section\]\[hidden\] \{\s*display: none !important;/);
   });
 });
 

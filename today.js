@@ -226,7 +226,9 @@
   function firstRunCard() {
     function way(id, title, body, label, tone) {
       return el("div", { class: "today-way" }, [
-        el("h4", { class: "today-way__title", text: title }),
+        /* h3: these sit straight under the section's h2 (no band between),
+           and the outline must not skip a level (W2 3.12). */
+        el("h3", { class: "today-way__title", text: title }),
         el("p", { class: "today-way__body", text: body }),
         el("button", {
           type: "button",
@@ -245,7 +247,9 @@
     ]);
   }
 
-  function emptyCard() {
+  /* inboxFollowUps: follow-ups drawn in Ready instead; the hint then stops
+     claiming none are due. */
+  function emptyCard(inboxFollowUps) {
     return el("article", { class: "brief-card today-empty" }, [
       el("p", {
         class: "today-empty__line",
@@ -253,7 +257,9 @@
       }),
       el("p", {
         class: "today-empty__hint",
-        text: "No replies to answer, no follow-ups due in the next 48 hours, no offer open.",
+        text: inboxFollowUps
+          ? "No replies to answer and no offer open."
+          : "No replies to answer, no follow-ups due in the next 48 hours, no offer open.",
       }),
       el("div", { class: "today-empty__acts" }, [
         el("button", {
@@ -314,6 +320,30 @@
     return api.getTodayQueue({ bands: ["reply", "prep", "follow-up", "due", "offer", "stale"] });
   }
 
+  /* C-4: follow-ups the inbox holds are drawn in Ready, not here. Say how
+     many and point there, so "nothing is waiting" never sits above a
+     follow-up that is due. A jump, never a card: the role is not repeated. */
+  function inboxFollowUps() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.inboxCounts !== "function") return 0;
+    try {
+      var n = morning.inboxCounts()["follow-up"];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function readyPointer(n) {
+    var morning = root.JobBoredMorning;
+    var text = morning && typeof morning.pointerText === "function"
+      ? morning.pointerText("follow-up", n)
+      : n + " in Ready for your approval";
+    return el("p", { class: "today-pointer", "data-morning-pointer": "follow-up" }, [
+      el("button", { type: "button", class: "today-pointer__jump jb-btn jb-btn--ghost jb-btn--sm", "data-morning-jump": "ready" }, text),
+    ]);
+  }
+
   function moreButton(total) {
     var hiddenCount = total - MAX_ITEMS;
     return el("button", {
@@ -343,6 +373,7 @@
       var emp = ae.getAttribute("data-today-empty");
       var key = ae.getAttribute("data-today-key");
       if (ae.hasAttribute && ae.hasAttribute("data-morning-more")) focusSel = '[data-morning-more="needs"]';
+      else if (ae.hasAttribute && ae.hasAttribute("data-morning-jump")) focusSel = '[data-morning-pointer] [data-morning-jump]';
       else if (act) focusSel = '[data-today-action="' + act + '"]' + (key != null ? '[data-today-key="' + key + '"]' : "");
       else if (emp) focusSel = '[data-today-empty="' + emp + '"]';
     }
@@ -360,6 +391,7 @@
 
     var size = pipelineSize();
     var state = "ready";
+    var inboxFollowUpCount = inboxFollowUps();
     if (model.empty) {
       state = dataState === "loading" ? "loading"
         : (dataState === "failed" && !size) ? "failed"
@@ -374,7 +406,7 @@
       } else if (size === 0) {
         region.appendChild(firstRunCard());
       } else {
-        region.appendChild(emptyCard());
+        region.appendChild(emptyCard(inboxFollowUpCount));
       }
     } else {
       var byBand = {};
@@ -393,6 +425,7 @@
       }
       if (model.items.length > MAX_ITEMS) region.appendChild(moreButton(model.items.length));
     }
+    if (inboxFollowUpCount && size) region.appendChild(readyPointer(inboxFollowUpCount));
     /* Section contract (W2 3.3): the count is every card this section owns,
        not only the ones drawn, so a number elsewhere can point here. */
     region.setAttribute("data-morning-section", "needs");

@@ -549,6 +549,19 @@
         },
       };
     }
+    /* W2-S5: an inbox card's Edit, Open or Review (W1's Review opens the
+       dossier itself). Matched by action and item id, which the provider
+       keeps stable across refreshes, so the row's index does not matter. */
+    var inboxBtn = ae.closest("[data-morning-action][data-morning-item]");
+    if (inboxBtn) {
+      var inboxSel = '[data-morning-action="' + cssEscape(inboxBtn.getAttribute("data-morning-action")) +
+        '"][data-morning-item="' + cssEscape(inboxBtn.getAttribute("data-morning-item")) + '"]';
+      return {
+        view: "today",
+        key: inboxBtn.getAttribute("data-morning-item"),
+        selectorFor: function () { return inboxSel; },
+      };
+    }
     var leadBtn = ae.closest("[data-lead-action][data-key]");
     if (leadBtn) {
       var leadAct = leadBtn.getAttribute("data-lead-action");

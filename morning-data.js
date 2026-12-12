@@ -234,6 +234,122 @@
     return out;
   }
 
+  /* ---------------- Ready cards (W2-S5) ---------------- */
+
+  var KIND_ORDER = ["application", "follow-up", "let-go"];
+  var SUMMARY_MAX = 160;
+
+  function textOf(v) {
+    return typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "";
+  }
+
+  function sameText(a, b) {
+    return !!a && !!b && a.toLowerCase().replace(/[.\s]+$/, "") === b.toLowerCase().replace(/[.\s]+$/, "");
+  }
+
+  /** One line of the discovery worker's Summary (Pipeline column AD), cut at
+   *  a word so a long description never pushes the buttons off the card. */
+  function aboutLineOf(row) {
+    var s = textOf(row && row.summary);
+    if (!s) return "";
+    if (s.length <= SUMMARY_MAX) return s;
+    var cut = s.slice(0, SUMMARY_MAX);
+    var space = cut.lastIndexOf(" ");
+    if (space > SUMMARY_MAX / 2) cut = cut.slice(0, space);
+    return cut.replace(/[\s,;:.]+$/, "") + "…";
+  }
+
+  /* Cards by kind, then in the provider's own order within a kind (W1 ranks). */
+  function byKindOrder(cards) {
+    return cards
+      .map(function (c, i) { return { c: c, i: i, k: KIND_ORDER.indexOf(c.item.kind) }; })
+      .sort(function (a, b) {
+        var ka = a.k < 0 ? KIND_ORDER.length : a.k;
+        var kb = b.k < 0 ? KIND_ORDER.length : b.k;
+        return ka !== kb ? ka - kb : a.i - b.i;
+      })
+      .map(function (x) { return x.c; });
+  }
+
+  /**
+   * The buttons a card offers, in the order approve, edit, retry, skip,
+   * restore, from the verbs the item lists. Refusals, before any verb:
+   *   - an item that does not promise `sends: false`, or that has no
+   *     sentence saying what Approve does, gets no Approve (honesty rule 4);
+   *     the first also loses every verb but Open;
+   *   - a role listed twice in the Sheet gets no one-tap button at all;
+   *   - an item that matches no loaded row cannot be opened.
+   * Open (not an inbox verb, just the dossier) stands in for Edit when the
+   * item lists no edit verb, so every matched card can be looked at.
+   * Returns { buttons: [{ verb, label, primary, disabled }], note }.
+   */
+  function cardActionsOf(card) {
+    var it = (card && card.item) || {};
+    var verbs = Array.isArray(it.verbs) ? it.verbs : [];
+    var has = function (v) { return verbs.indexOf(v) !== -1; };
+    var canOpen = !!card.matched && !card.listedTwice;
+    var buttons = [];
+    var note = "";
+    if (card.listedTwice) {
+      return { buttons: [], note: "This role is listed twice in your Sheet. Open it from Pipeline." };
+    }
+    if (it.sends !== false) {
+      note = "Open it to review. This page never sends anything.";
+      buttons.push({ verb: "open", label: "Open", primary: false, disabled: !canOpen });
+      if (!canOpen) note += " This role is not in your Pipeline right now.";
+      return { buttons: buttons, note: note };
+    }
+    if (has("approve") && textOf(it.approveEffect)) {
+      buttons.push({ verb: "approve", label: textOf(it.approveLabel) || "Approve", primary: true, disabled: false });
+    }
+    var editLabel = it.state === "ready" ? "Edit" : "Open";
+    if (has("edit")) buttons.push({ verb: "edit", label: editLabel, primary: false, disabled: !canOpen });
+    else if (it.state !== "skipped" && card.matched) buttons.push({ verb: "open", label: "Open", primary: false, disabled: !canOpen });
+    if (has("retry")) buttons.push({ verb: "retry", label: "Try again", primary: !buttons.some(function (b) { return b.primary; }), disabled: false });
+    if (has("skip")) buttons.push({ verb: "skip", label: "Skip", primary: false, disabled: false });
+    if (has("restore")) buttons.push({ verb: "restore", label: "Restore", primary: false, disabled: false });
+    if (!card.matched) note = "This role is not in your Pipeline right now.";
+    return { buttons: buttons, note: note };
+  }
+
+  /** What the card's status line says once the provider has answered. */
+  function resultLineOf(verb, result) {
+    var r = result || {};
+    if (r.ok) {
+      var msg = textOf(r.message);
+      if (msg) return msg;
+      if (verb === "approve") return "Approved. Nothing was sent.";
+      if (verb === "skip") return "Skipped.";
+      if (verb === "restore") return "Restored.";
+      if (verb === "retry") return "Trying again.";
+      if (verb === "undo") return "Undone.";
+      return "";
+    }
+    return textOf(r.reason) || textOf(r.message) || "That did not save. Nothing changed.";
+  }
+
+  /**
+   * C-4: how many open cards of each kind Ready holds, so Today's follow-up
+   * band and the Brief's let-go list can say "N in Ready for your approval"
+   * instead of "nothing is due" above a role that is due.
+   */
+  function kindCountsOf(cards) {
+    var out = { application: 0, "follow-up": 0, "let-go": 0 };
+    (cards || []).forEach(function (c) {
+      var k = c && c.item && c.item.kind;
+      if (Object.prototype.hasOwnProperty.call(out, k)) out[k] += 1;
+    });
+    return out;
+  }
+
+  /** "2 follow-ups in Ready for your approval". */
+  function pointerTextOf(kind, n) {
+    var what = kind === "follow-up" ? plural(n, "follow-up", "follow-ups")
+      : kind === "let-go" ? plural(n, "role to let go", "roles to let go")
+      : plural(n, "application", "applications");
+    return what + " in Ready for your approval";
+  }
+
   /** { "<jobKey>": true | "skipped" } for getOwnership. Items that matched
    *  no row own nothing; their cards carry an empty role. */
   function readyKeysOf(matches) {
@@ -256,13 +372,14 @@
    *   byKey     getOwnership().byKey (a skipped item whose row needs the
    *             owner is drawn by Today, so its card here is not tagged)
    *   urgent    getOwnership().urgent
+   *   rows      the loaded rows, for the discovery Summary line
    *   required  inboxRequired(config)
    *   now       ms, for "Last checked"
    * Count is every open card the section holds, drawn or behind "Show more".
    */
   function readyOf(opts) {
     var o = opts || {};
-    var base = { hidden: false, state: "empty", count: 0, line: "", retry: false, cards: [], skipped: [], cap: READY_CAP, runLine: null, checked: "" };
+    var base = { hidden: false, state: "empty", count: 0, line: "", retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
     if (!o.provider) {
       if (o.required) {
         base.state = "failed";
@@ -301,19 +418,31 @@
     }
     var byKey = o.byKey || {};
     var urgent = o.urgent || {};
+    var rows = Array.isArray(o.rows) ? o.rows : [];
     (o.matches || []).forEach(function (m) {
       var owned = m.key != null && byKey[m.key] === "ready";
+      var it = m.item;
+      /* Sol F16: the reason the row also needs the owner is drawn once, on
+         this card, and not again when the item's own text already says it
+         (a follow-up item's summary is that same headline). */
+      var line = owned && urgent[m.key] ? textOf(urgent[m.key].headline) : "";
+      if (line && (sameText(line, textOf(it.summary)) || sameText(line, textOf(it.detail)))) line = "";
       var card = {
-        item: m.item,
+        item: it,
         key: m.key,
         role: owned ? m.key : "",
         matched: m.key != null,
         listedTwice: !!m.listedTwice,
-        urgent: owned && urgent[m.key] ? urgent[m.key].headline || "" : "",
+        urgent: line,
+        about: m.key != null ? aboutLineOf(rows[Number(m.key)]) : "",
       };
-      if (m.item.state === "skipped") base.skipped.push(card);
+      card.actions = cardActionsOf(card);
+      if (it.state === "skipped") base.skipped.push(card);
       else base.cards.push(card);
     });
+    base.cards = byKindOrder(base.cards);
+    base.skipped = byKindOrder(base.skipped);
+    base.byKind = kindCountsOf(base.cards);
     base.count = base.cards.length;
     base.state = base.cards.length ? "ready" : "empty";
     if (!base.cards.length) base.line = "Nothing is waiting for your approval.";
@@ -342,5 +471,11 @@
     matchItems: matchItems,
     readyKeysOf: readyKeysOf,
     readyOf: readyOf,
+    KIND_ORDER: KIND_ORDER.slice(),
+    aboutLineOf: aboutLineOf,
+    cardActionsOf: cardActionsOf,
+    resultLineOf: resultLineOf,
+    kindCountsOf: kindCountsOf,
+    pointerTextOf: pointerTextOf,
   };
 })(typeof window !== "undefined" ? window : globalThis);

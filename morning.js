@@ -9,9 +9,13 @@
        each pointing at a section, never at a role;
      - the host of "Ready for your approval", with its loading, empty,
        unavailable and failed states, the inbox cards the provider lists
-       (Open only; Approve, Edit and Skip arrive with W2-S5), and the
-       stable <div data-morning-slot="inbox-controls"> W1 draws its run
-       controls into.
+       (W2-S5: approve, edit, skip, retry and restore go through
+       JobBoredInbox.act; skipped items sit in a closed "Skipped (n)"
+       list), and the stable <div data-morning-slot="inbox-controls"> W1
+       draws its run controls into.
+
+   This page performs no inbox write itself and never removes a card on a
+   click: a card leaves when the provider stops listing it.
 
    Reads, never writes: JobBoredToday.data.getOwnership (who owns a row),
    JobBoredDawn.getLastViewModel (the recap; dawn.js keeps the "since you
@@ -25,6 +29,7 @@
   "use strict";
 
   var REGION_SELECTOR = '[data-region="morning"]';
+  var INBOX_VERBS = ["approve", "edit", "skip", "retry", "restore"];
 
   var dataState = "unknown";
   var dataGeneration = null;
@@ -34,6 +39,13 @@
   var showAllReady = false;
   var retrying = false;
   var lastModel = null;
+  /* Per item id: a tap in flight or its answer, kept until the provider
+     stops listing the item. { phase: "saving" | "done" | "failed", verb,
+     line, undo }. */
+  var acts = Object.create(null);
+  /* The last answer that offered Undo, for when its card has already left
+     the list (a let-go moves the role out of the inbox at once). */
+  var lastUndo = null;
   /* W1's run controls live in this node; it is moved, never rebuilt, so
      what inbox-controls.js drew survives every re-render. */
   var controlsSlot = null;
@@ -166,6 +178,7 @@
       matches: inboxMatches(state),
       byKey: own ? own.byKey : null,
       urgent: own ? own.urgent : null,
+      rows: rows || [],
       required: d.inboxRequired(),
       now: Date.now(),
     });
@@ -254,12 +267,34 @@
   function inboxCard(card) {
     var it = card.item;
     var id = String(it.id || "");
-    var note = "";
-    if (card.listedTwice) note = "This role is listed twice in your Sheet. Open it from Pipeline.";
-    else if (!card.matched) note = "This role is not in your Pipeline right now.";
-    var canOpen = card.matched && !card.listedTwice;
+    var tap = acts[id] || null;
+    var saving = !!tap && tap.phase === "saving";
+    var plan = card.actions || { buttons: [], note: "" };
+    var buttons = plan.buttons.map(function (b) {
+      /* aria-disabled, not disabled, while saving: a disabled button drops
+         focus to <body>, and the pressed button is where the dossier's
+         Close must bring focus back to. The click handler ignores it. */
+      return el("button", {
+        type: "button",
+        class: "morning-card__action jb-btn " + (b.primary ? "jb-btn--primary morning-card__action--primary" : "jb-btn--secondary"),
+        "data-morning-action": b.verb,
+        "data-morning-item": id,
+        "data-morning-role": b.verb === "open" && !b.disabled ? card.key : null,
+        disabled: b.disabled,
+        "aria-disabled": saving && !b.disabled ? "true" : null,
+      }, b.label);
+    });
+    if (tap && !saving && typeof tap.undo === "function") {
+      buttons.push(el("button", {
+        type: "button",
+        class: "morning-card__action jb-btn jb-btn--secondary",
+        "data-morning-action": "undo",
+        "data-morning-item": id,
+      }, "Undo"));
+    }
+    var status = saving ? "Saving…" : tap ? tap.line : "";
     return el("article", {
-      class: "morning-card",
+      class: "morning-card jb-card",
       role: "listitem",
       "data-morning-card": true,
       "data-morning-owner": "ready",
@@ -267,29 +302,42 @@
       "data-morning-item": id,
       "data-morning-kind": it.kind,
       "data-morning-item-state": it.state,
+      "data-morning-act": tap ? (tap.phase === "failed" ? "failed-action" : tap.phase) : null,
+      "aria-busy": saving ? "true" : null,
     }, [
       el("div", { class: "morning-card__lede" }, [
         el("span", { class: "morning-card__eyebrow", text: it.company || "" }),
         el("h3", { class: "morning-card__title", text: it.title || "Untitled role" }),
-        it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
+        card.about ? el("p", { class: "morning-card__about", "data-morning-about": true, text: card.about }) : null,
+        /* A card still being drafted says so once, in this page's words,
+           rather than beside the provider's sentence that says the same. */
+        it.state === "working"
+          ? el("p", { class: "morning-card__summary", text: "Still drafting. This card updates when it is ready." })
+          : it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
         it.detail ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
-        card.urgent ? el("p", { class: "morning-card__urgent", text: card.urgent }) : null,
-        it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + it.failure + "." }) : null,
-        it.state === "working" ? el("p", { class: "morning-card__detail", text: "Still drafting. This card updates when it is ready." }) : null,
+        card.urgent ? el("p", { class: "morning-card__urgent", "data-morning-urgent": true, text: card.urgent }) : null,
+        it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + String(it.failure).replace(/[.\s]+$/, "") + "." }) : null,
         it.approveEffect ? el("p", { class: "morning-card__effect", text: it.approveEffect }) : null,
-        note ? el("p", { class: "morning-card__note", text: note }) : null,
+        plan.note ? el("p", { class: "morning-card__note", text: plan.note }) : null,
       ]),
-      el("div", { class: "morning-card__acts" }, [
-        el("button", {
-          type: "button",
-          class: "morning-card__action jb-btn jb-btn--secondary",
-          "data-morning-action": "open",
-          "data-morning-item": id,
-          "data-morning-role": canOpen ? card.key : null,
-          disabled: !canOpen,
-        }, "Open"),
-      ]),
-      el("p", { class: "morning-card__status", "data-morning-status": true }),
+      buttons.length ? el("div", { class: "morning-card__acts" }, buttons) : null,
+      /* No live role: the one announcement goes through JobBoredA11y. */
+      el("p", { class: "morning-card__status", "data-morning-status": true, "data-tone": tap && tap.phase === "failed" ? "warn" : null, text: status }),
+    ]);
+  }
+
+  /* An Undo whose card has already left the list still needs a place. */
+  function undoLine() {
+    if (!lastUndo) return null;
+    return el("p", { class: "morning-ready__undo", "data-morning-undo-for": lastUndo.id }, [
+      el("span", { text: lastUndo.line + " " }),
+      el("button", {
+        type: "button",
+        class: "morning-card__action jb-btn jb-btn--secondary jb-btn--sm",
+        "data-morning-action": "undo",
+        "data-morning-item": lastUndo.id,
+        "aria-disabled": lastUndo.saving ? "true" : null,
+      }, lastUndo.saving ? "Undoing…" : "Undo"),
     ]);
   }
 
@@ -311,6 +359,8 @@
     }
     if (r.runLine) kids.push(el("p", { class: "morning-ready__run", "data-tone": r.runLine.tone, text: r.runLine.text }));
     if (r.checked) kids.push(el("p", { class: "morning-ready__checked", text: r.checked }));
+    var undo = undoLine();
+    if (undo) kids.push(undo);
     if (r.cards.length) {
       var shown = showAllReady ? r.cards : r.cards.slice(0, r.cap);
       kids.push(el("div", { class: "morning-ready__list", role: "list" }, shown.map(inboxCard)));
@@ -372,6 +422,31 @@
     return null;
   }
 
+  /* The Sheet's sync bar ("Synced … / Blocked / Refresh", sheets-read-load.js)
+     inserts itself before the Today region, which put it between Ready and
+     Needs. Its place is the head of the home page, above the date: moved
+     once, outside this region, so a re-render never rebuilds it and its
+     visibility in the other views is what it always was. */
+  function previousElementOf(node) {
+    var parent = node && node.parentNode;
+    if (!parent || !parent.childNodes) return null;
+    var kids = parent.childNodes;
+    var i = Array.prototype.indexOf.call(kids, node);
+    for (i -= 1; i >= 0; i--) if (kids[i] && kids[i].nodeType === 1) return kids[i];
+    return null;
+  }
+
+  function placeSyncBar(region) {
+    var bar = document.getElementById("jbSyncBar");
+    if (!bar || !region || !region.parentNode || bar === region) return;
+    if (previousElementOf(region) === bar) return;
+    /* Moving a node drops focus from inside it; leave a focused bar until
+       the next render rather than steal the owner's place. */
+    var ae = document.activeElement;
+    if (ae && bar.contains && bar.contains(ae)) return;
+    region.parentNode.insertBefore(bar, region);
+  }
+
   function render() {
     var region = getRegion();
     if (!region) return;
@@ -382,9 +457,11 @@
       return;
     }
     if (!data()) return;
+    placeSyncBar(region);
     var focusSel = captureFocus(region);
     var model = buildModel();
     lastModel = model;
+    pruneActs(model.ready);
     if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
     region.innerHTML = "";
     region.setAttribute("data-morning-page-state", model.pageState);
@@ -397,6 +474,23 @@
       if (next && typeof next.focus === "function" && !next.disabled) next.focus();
     }
     dispatch("jb:morning:rendered", { pageState: model.pageState, totals: model.totals });
+  }
+
+  /* An answer belongs to its card: once the provider stops listing the item,
+     the line goes with it. An Undo moves to the section's own line then. */
+  function pruneActs(ready) {
+    var listed = Object.create(null);
+    (ready.cards || []).concat(ready.skipped || []).forEach(function (c) { listed[String(c.item.id)] = true; });
+    Object.keys(acts).forEach(function (id) {
+      if (listed[id]) return;
+      var tap = acts[id];
+      if (tap.phase === "saving") return;
+      if (typeof tap.undo === "function") {
+        lastUndo = { id: id, line: tap.line || "Done.", undo: tap.undo, saving: false };
+      }
+      delete acts[id];
+    });
+    if (lastUndo && listed[lastUndo.id] && acts[lastUndo.id]) lastUndo = null;
   }
 
   function dispatch(name, detail) {
@@ -447,6 +541,95 @@
     else done();
   }
 
+  function announce(text) {
+    var a11y = root.JobBoredA11y;
+    if (!text || !a11y || !a11y.live || typeof a11y.live.announce !== "function") return;
+    try { a11y.live.announce(text); } catch (_) { /* */ }
+  }
+
+  function findCard(id) {
+    var r = lastModel && lastModel.ready;
+    if (!r) return null;
+    var all = (r.cards || []).concat(r.skipped || []);
+    for (var i = 0; i < all.length; i++) if (String(all[i].item.id) === id) return all[i];
+    return null;
+  }
+
+  /**
+   * One tap on an inbox verb. The card is busy until the provider answers;
+   * a second tap meanwhile does nothing. Success shows the provider's words
+   * and any Undo it offers; failure shows why and gives the buttons back.
+   * Nothing is removed here: the provider's next state decides that.
+   */
+  function runVerb(id, verb) {
+    var p = provider();
+    var card = findCard(id);
+    if (!p || typeof p.act !== "function" || !card) return;
+    if (acts[id] && acts[id].phase === "saving") return;
+    var payload;
+    if (verb === "edit") payload = { tab: card.item.editTab || "drafts" };
+    acts[id] = { phase: "saving", verb: verb, line: "", undo: null };
+    if (lastUndo && lastUndo.id === id) lastUndo = null;
+    render();
+    var settle = function (result) {
+      var r = result && typeof result === "object" ? result : { ok: false };
+      var line = data().resultLineOf(verb, r);
+      acts[id] = {
+        phase: r.ok ? "done" : "failed",
+        verb: verb,
+        line: line,
+        undo: r.ok && typeof r.undo === "function" ? r.undo : null,
+      };
+      announce(line);
+      scheduleRender();
+    };
+    var out;
+    try {
+      out = p.act(id, verb, payload);
+    } catch (err) {
+      settle({ ok: false, reason: "" });
+      return;
+    }
+    Promise.resolve(out).then(settle, function () { settle({ ok: false, reason: "" }); });
+  }
+
+  function runUndo(id) {
+    var tap = acts[id];
+    var holder = tap && tap.phase !== "saving" && typeof tap.undo === "function" ? tap
+      : lastUndo && lastUndo.id === id && !lastUndo.saving ? lastUndo : null;
+    if (!holder) return;
+    var undo = holder.undo;
+    var onCard = holder === tap;
+    if (onCard) acts[id] = { phase: "saving", verb: "undo", line: "", undo: null };
+    else lastUndo.saving = true;
+    render();
+    var settle = function (result) {
+      var r = result && typeof result === "object" ? result : { ok: false };
+      var line = data().resultLineOf("undo", r);
+      if (onCard) {
+        /* A failed Undo keeps its button, so it can be tried again. */
+        acts[id] = { phase: r.ok ? "done" : "failed", verb: "undo", line: line, undo: r.ok ? null : undo };
+      } else {
+        lastUndo = r.ok ? null : { id: id, line: line, undo: undo, saving: false };
+      }
+      announce(line);
+      scheduleRender();
+    };
+    var out;
+    try { out = undo(); } catch (_) { settle({ ok: false }); return; }
+    Promise.resolve(out).then(settle, function () { settle({ ok: false }); });
+  }
+
+  /* Open (no inbox verb): the dossier on the item's tab, the way W1's Edit
+     does it, so the two land in the same place. */
+  function openItem(key, tab) {
+    openRole(key);
+    if (!tab) return;
+    setTimeout(function () {
+      dispatch("jb:role:action", { action: "show-tab", tab: tab, jobKey: String(key) });
+    }, 0);
+  }
+
   function bind(region) {
     if (region.__morningBound) return;
     region.__morningBound = true;
@@ -467,8 +650,9 @@
         return;
       }
       var act = t.closest("[data-morning-action]");
-      if (!act || act.disabled) return;
+      if (!act || act.disabled || act.getAttribute("aria-disabled") === "true") return;
       var verb = act.getAttribute("data-morning-action");
+      var id = act.getAttribute("data-morning-item");
       if (verb === "inbox-retry") {
         e.preventDefault();
         retryInbox();
@@ -476,8 +660,15 @@
         var key = act.getAttribute("data-morning-role");
         if (key) {
           e.preventDefault();
-          openRole(key);
+          var card = id != null ? findCard(id) : null;
+          openItem(key, card && card.item.editTab ? card.item.editTab : null);
         }
+      } else if (verb === "undo" && id != null) {
+        e.preventDefault();
+        runUndo(id);
+      } else if (id != null && INBOX_VERBS.indexOf(verb) !== -1) {
+        e.preventDefault();
+        runVerb(id, verb);
       }
     });
   }
@@ -504,9 +695,23 @@
     "jb:brief:rendered",
   ];
 
+  /* Today and the Brief draw "N in Ready for your approval" pointers (C-4)
+     with the same data-morning-jump hook; one listener here follows them. */
+  function onPageJump(e) {
+    var t = e.target;
+    if (!t || typeof t.closest !== "function") return;
+    var jump = t.closest("[data-morning-jump]");
+    if (!jump) return;
+    var region = getRegion();
+    if (region && region.contains && region.contains(jump)) return;
+    e.preventDefault();
+    jumpTo(jump.getAttribute("data-morning-jump"));
+  }
+
   function wireLive() {
     if (wired) return;
     wired = true;
+    document.addEventListener("click", onPageJump);
     SIGNALS.forEach(function (name) { document.addEventListener(name, scheduleRender); });
     scheduleRender();
   }
@@ -545,6 +750,24 @@
   root.JobBoredMorning = root.JobBoredMorning || {};
   root.JobBoredMorning.version = 1;
   root.JobBoredMorning.readyKeys = readyKeys;
+  root.JobBoredMorning.jumpTo = jumpTo;
+  /** C-4: open cards per kind in Ready, read the same way readyKeys is, so
+   *  Today and the Brief can point at them instead of claiming "nothing". */
+  root.JobBoredMorning.inboxCounts = function () {
+    var d = data();
+    var empty = { application: 0, "follow-up": 0, "let-go": 0 };
+    if (!d) return empty;
+    var p = provider();
+    var state = inboxState(p);
+    if (!p || !state || state.status !== "ready") return empty;
+    var open = inboxMatches(state).filter(function (m) { return m.item.state !== "skipped"; })
+      .map(function (m) { return { item: m.item }; });
+    return d.kindCountsOf(open);
+  };
+  root.JobBoredMorning.pointerText = function (kind, n) {
+    var d = data();
+    return d ? d.pointerTextOf(kind, n) : "";
+  };
   root.JobBoredMorning.scheduleRender = scheduleRender;
   root.JobBoredMorning.pageState = function () {
     if (lastModel) return lastModel.pageState;

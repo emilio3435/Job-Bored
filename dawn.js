@@ -128,7 +128,9 @@
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
       freshChipHtml(lead.freshness),
       '  </div>',
-      '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
+      /* h3: the section's own title is the h2 above it (W2 3.12, no level
+         skipped and no role headline posing as a section). */
+      '  <h3 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h3>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
       '  <div class="brief-lead__actions">', leadCardActionsHtml(lead), '</div>',
       err ? '  <p class="brief-lead__status">' + escapeHtml(err) + '</p>' : '',
@@ -199,6 +201,7 @@
   }
 
   var FRESH_TITLE = 'Apply while it\u2019s fresh';
+  var WEEK_TITLE = 'Your goals this week';
 
   /* Pass and Start researching, keyed by lead key: { action, status } while
      the stage move is in flight; the card is busy and offers nothing else. */
@@ -401,7 +404,9 @@
 
   function momentumHtml(m) {
     if (!m) return "";
-    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>Your week</h2>';
+    /* The repaint's recap card below the Brief is titled "Your week"; this
+       card holds the owner's weekly goals, so its name says so. */
+    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>' + WEEK_TITLE + '</h2>';
     /* No measured zeroes before the pipeline has loaded. */
     if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
       return [
@@ -747,8 +752,32 @@
     return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
   }
 
+  /* C-4: cold applications the inbox holds are drawn in Ready, not here.
+     Point there instead of saying nothing is cold above a cold role. */
+  function inboxLetGos() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.inboxCounts !== "function") return 0;
+    try {
+      var n = morning.inboxCounts()["let-go"];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function readyPointerHtml(n) {
+    var morning = root.JobBoredMorning;
+    var text = morning && typeof morning.pointerText === "function"
+      ? morning.pointerText("let-go", n)
+      : n + " in Ready for your approval";
+    return '<p class="brief-letgo__pointer" data-morning-pointer="let-go">' +
+      '<button type="button" class="brief-letgo__jump jb-btn jb-btn--ghost jb-btn--sm" data-morning-jump="ready">' +
+      escapeHtml(text) + '</button></p>';
+  }
+
   function letGoHtml(letGo) {
     var all = (letGo && letGo.items) || [];
+    var inInbox = inboxLetGos();
     var hidden = Object.create(null);
     letGoEntries.forEach(function (e) { hidden[e.id] = true; });
     var items = all.filter(function (it) {
@@ -757,11 +786,14 @@
     });
     var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
     var body;
-    if (!items.length && !letGoEntries.length) {
+    if (!items.length && !letGoEntries.length && inInbox) {
+      body = readyPointerHtml(inInbox);
+    } else if (!items.length && !letGoEntries.length) {
       body = '<p class="brief-letgo__empty">Nothing to let go. No application has sat ' +
         escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + '+ days without a reply, a contact or a follow-up date.</p>';
     } else {
-      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
+      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("") +
+        (inInbox ? readyPointerHtml(inInbox) : "");
     }
     var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
     return [
@@ -806,6 +838,7 @@
    *  here repeats either. */
   function buildHtml(vm) {
     var leads = Array.isArray(vm.leads) ? vm.leads : [];
+    if (isFirstRun()) return firstRunHtml();
     return [
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
@@ -814,6 +847,38 @@
       '  <aside class="brief-main__right">',
       momentumHtml(vm.momentum),
       (vm.pipelineEmpty != null ? vm.pipelineEmpty : vm.isEmpty) ? '' : letGoHtml(vm.letGo),
+      '  </aside>',
+      '</div>',
+    ].join("");
+  }
+
+  /* W2 3.9 first-run: a loaded, empty pipeline. The needs section's three
+     ways in are the page's one call to action, so the Brief draws no
+     buttons of its own; fresh and week keep their roots (hidden) so the
+     section contract and the jump targets stay whole. Let-go has nothing
+     to hold and is not drawn, as before. */
+  function isFirstRun() {
+    var size = pipelineSize();
+    if (size !== 0) return false;
+    var md = root.JobBoredMorning && root.JobBoredMorning.data;
+    if (md && typeof md.pageStateOf === "function") {
+      return md.pageStateOf({ dataState: dataState, size: size }) === "first-run";
+    }
+    return dataState !== "loading" && dataState !== "failed";
+  }
+
+  function firstRunHtml() {
+    return [
+      '<div class="brief-main">',
+      '  <div class="brief-main__left">',
+      '    <section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), ' hidden>',
+      '      <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
+      '    </section>',
+      '  </div>',
+      '  <aside class="brief-main__right">',
+      '    <div class="brief-card brief-momentum-card"', sectionAttrs("week", "empty"), ' hidden>',
+      '      <h2', sectionTitleAttrs("week", "brief-stats-card__eyebrow"), '>', WEEK_TITLE, '</h2>',
+      '    </div>',
       '  </aside>',
       '</div>',
     ].join("");
@@ -1077,7 +1142,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more", "data-morning-jump"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
