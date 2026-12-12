@@ -197,3 +197,13 @@ All additive, and only on the token-gated nightly `GET /runs/:id`:
   run without the code, for older workers).
 - On `writeUnconfirmed` the timer still hands over `writtenRows` and `uncertainRows`, does not retry and does not fail the night; the
   run log adds one plain sentence with the count. It never copies the worker's message text into the owner's run log.
+
+### r6 as built on the caller side, and r6.1 (2026-12-12)
+
+- The timer never copies the worker's `message` into the owner's run log, a log line or a stored record, on any path. It writes its own
+  sentences. One exception for workers without the code: a message that is exactly the contract's sign-in sentence is recognised (not copied).
+- `writeUnconfirmed` only arrives on a failed run (the worker sets it on the throwing path). The run log then reads "Nightly search did
+  not finish. N roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet."
+- **r6.1, `errorCode: "google_sheet_forbidden"`** (worker branch `fix/nightly-sheet-forbidden` @ `09ef33f2`, not on main yet): an HTTP 403
+  from Google. The timer says "Nightly search did not finish: JobBored cannot write to this Sheet. Check that this Google account can
+  edit it." Until that worker change lands, a 403 arrives as `google_signin_expired`.
