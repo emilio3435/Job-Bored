@@ -11,10 +11,18 @@
 //     "pipeline:move" and detail.toStage (pipeline-transition-adapter.js
 //     settleSuccess, flowing-writes.js moveStage). Stage keys are the
 //     stage-registry ones: "phone-screen", "interviewing", "offer".
-//     Undo (detail.undo), same-stage and backward moves never show a card.
-//   - The toy only sees current statuses, so it never claims a "first".
-//     The sentence is built from what is visible now: the role, and how
-//     many roles in window.JobBored.getPipelineJobs() carry an appliedDate.
+//     Undo (detail.undo), same-stage and backward moves never show a card;
+//     an Undo naming the move the open card was shown for dismisses it.
+//     A move pinned to another Sheet (detail.sheetId) is ignored (STEP F).
+//   - The title never claims a "first". The sentence is built from what is
+//     visible now: the role, and how many roles in
+//     window.JobBored.getPipelineJobs() carry an appliedDate.
+//   - STEP A: one more line, "The first one recorded in this browser.", only
+//     when jb-history.js says this move (detail.moveId) is the earliest entry
+//     into that stage kind it has recorded for this Sheet, and no other row
+//     is now at or past that stage. Scoped to the browser on purpose: an
+//     earlier interview can be invisible (rejected, deleted, edited in the
+//     Sheet, or moved before the log existed).
 //   - Quiet check: if another role already sits in that stage, the kind is
 //     remembered silently and nothing shows.
 //   - Shown only while the app is signed in (body.jb-authed, kept by
@@ -38,6 +46,8 @@
     offer: "Offer in",
   };
   var RANK = { phone: 1, interview: 2, offer: 3 };
+  var HISTORY_KIND = { phone: "phone-screen", interview: "interviewing", offer: "offer" };
+  var FIRST_NOTE = "The first one recorded in this browser.";
 
   function warn(err) {
     try { root.console && root.console.warn("[jb-toys] milestones", err); } catch (_) { /* */ }
@@ -153,12 +163,28 @@
     return title || company;
   }
 
+  /** True when the history proves this move is the first recorded entry into
+   *  `kind` for this Sheet and no other row now sits at or past it. */
+  function provenFirst(history, detail, jobs, kind) {
+    if (!history || typeof history.firstInto !== "function" || !detail.moveId) return false;
+    var first = history.firstInto(HISTORY_KIND[kind]);
+    if (!first || first.moveId !== detail.moveId) return false;
+    var self = jobs[Number(detail.jobKey)];
+    for (var i = 0; i < jobs.length; i++) {
+      var j = jobs[i];
+      if (!j || j === self) continue;
+      var k = kindOf(j.status);
+      if (k && RANK[k] >= RANK[kind]) return false;
+    }
+    return true;
+  }
+
   /**
    * Decide what a write event means. Pure: takes the stored state, the
-   * event detail, the pipeline rows and the clock; returns
-   * { state, show: null | { kind, title, body } }.
+   * event detail, the pipeline rows, the clock and (optionally) the stage
+   * history; returns { state, show: null | { kind, title, body, note } }.
    */
-  function decide(state, detail, jobs, nowMs) {
+  function decide(state, detail, jobs, nowMs, history) {
     var seen = (state && state.seen) || {};
     var next = { v: 1, seen: Object.assign({}, seen) };
     if (!detail || detail.kind !== "pipeline:move" || detail.undo) return { state: next, show: null };
@@ -174,9 +200,11 @@
     // Another role already in this stage: not a first. Remember quietly.
     if (counts.inStage > 1) return { state: next, show: null };
     var job = jobs[Number(detail.jobKey)];
+    var note = "";
+    try { if (provenFirst(history, detail, jobs, kind)) note = FIRST_NOTE; } catch (_) { note = ""; }
     return {
       state: next,
-      show: { kind: kind, title: TITLES[kind], body: sentence(describe(job), counts) },
+      show: { kind: kind, title: TITLES[kind], body: sentence(describe(job), counts), note: note },
     };
   }
 
@@ -190,6 +218,7 @@
       '<div class="jb-milestone__copy">' +
       '<p class="jb-milestone__title">' + esc(show.title) + "</p>" +
       (show.body ? '<p class="jb-milestone__body">' + esc(show.body) + "</p>" : "") +
+      (show.note ? '<p class="jb-milestone__note">' + esc(show.note) + "</p>" : "") +
       "</div>" +
       '<button type="button" class="jb-btn jb-btn--ghost jb-btn--icon jb-btn--sm jb-milestone__close" data-jb-toy-action="dismiss" aria-label="Dismiss">' + CLOSE_SVG + "</button>" +
       "</div></div>";
@@ -202,6 +231,7 @@
   var hideTimer = null;
   var liveTimer = null;
   var shownFor = null; // the Sheet id the open card belongs to
+  var shownMove = null; // the moveId the open card was shown for
   /** Remove the card (and its live region) and cancel every pending timer. */
   var dismiss = safe(function () {
     var host = hostEl();
@@ -209,6 +239,7 @@
     if (liveTimer) { root.clearTimeout(liveTimer); liveTimer = null; }
     if (clearTimer) { root.clearInterval(clearTimer); clearTimer = null; }
     shownFor = null;
+    shownMove = null;
     if (host) host.innerHTML = "";
   });
 
@@ -255,7 +286,7 @@
     host.innerHTML = html(s);
     shownFor = sheetId();
     var live = host.querySelector(".jb-toy-sr");
-    var text = s.title + ". " + (s.body || "");
+    var text = s.title + ". " + (s.body || "") + (s.note ? " " + s.note : "");
     // Fill the live region after it exists so screen readers announce it.
     if (liveTimer) root.clearTimeout(liveTimer);
     liveTimer = root.setTimeout(function () { liveTimer = null; if (live && authed()) live.textContent = text.trim(); }, 50);
@@ -276,12 +307,20 @@
     if (!authed()) { dismiss(); return; }
     var id = sheetId();
     if (!id) return;
+    // STEP F: a late move pinned to another Sheet says nothing about this one.
+    var pinned = typeof detail.sheetId === "string" ? detail.sheetId.trim() : "";
+    if (pinned && pinned !== id) return;
     if (shownFor != null && shownFor !== id) dismiss();
+    // Undo of the move this card was shown for: the card is no longer true.
+    if (detail.undo && detail.undoOf && shownMove && String(detail.undoOf) === shownMove) { dismiss(); return; }
     var now = Date.now();
     var key = storeKey(id);
-    var out = decide(readJson(key), detail, jobsNow(), now);
+    var out = decide(readJson(key), detail, jobsNow(), now, root.JobBoredHistory || null);
     writeJson(key, out.state);
-    if (out.show) show(out.show);
+    if (out.show) {
+      show(out.show);
+      if (shownFor != null) shownMove = detail.moveId ? String(detail.moveId) : null;
+    }
   });
 
   /* Sign-out, account switch, session expiry or a different Sheet: nothing

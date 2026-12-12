@@ -7,7 +7,8 @@
 //                  detail { theme, resolved }
 //   resolved()   → "paper" | "night"              (what is on screen)
 // Night is <html data-theme="night">; Paper removes the attribute.
-// "system" follows prefers-color-scheme live.
+// "system" follows prefers-color-scheme live, and is the default when
+// nothing is stored (STEP B).
 //
 // <jb-theme-switch>          three real buttons: Paper, Night shift,
 //                            Match system (aria-pressed on the choice)
@@ -32,14 +33,17 @@
     return CHOICES.indexOf(value) >= 0 ? value : "paper";
   }
 
+  /* STEP B: with no choice stored (or one this build does not know) the
+     theme follows the system; a stored Paper or Night still wins. */
   function get() {
     try {
-      return normalize(root.localStorage.getItem(KEY));
+      var stored = root.localStorage.getItem(KEY);
+      return CHOICES.indexOf(stored) >= 0 ? stored : "system";
     } catch (e) {
       return memo;
     }
   }
-  var memo = "paper";
+  var memo = "system";
 
   function resolvedOf(choice) {
     if (choice === "system") return mq && mq.matches ? "night" : "paper";

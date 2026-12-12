@@ -102,6 +102,17 @@ function jobKeyOf(job) {
   return title || company ? `synthetic::${company}::${title}` : "";
 }
 
+/** STEP F: the key a role's stage history is kept under. jobKeyOf's, except
+ *  that a link-less role's synthetic key also carries its Date Found, so two
+ *  roles with the same title and company never share a history. The Sheet
+ *  row locator (jobKeyOf) is unchanged. */
+function historyKeyOf(job) {
+  const key = jobKeyOf(job);
+  if (!key.startsWith("synthetic::")) return key;
+  const found = identityText(job.dateFound);
+  return found ? `${key}::${found}` : key;
+}
+
 function targetForJob(job) {
   if (!job || job._rawIndex == null) return null;
   const notesBase = job._notesBase != null ? job._notesBase : job._rawNotes;
@@ -2512,6 +2523,22 @@ function emitPipelineMoveSucceeded(jobKey, fromStage, toStage) {
     return;
   }
   try {
+    // STEP A move contract: jobKey is the live index (liveIndex), whose Sheet
+    // liveJob already checked against the target pinned before the write.
+    // STEP F: the added fields are built on their own; a failure there never
+    // suppresses the success event the app already relies on.
+    let contract = {};
+    try {
+      const ref = writeTarget(jobKey);
+      const roleKey = ref ? (ref.job ? historyKeyOf(ref.job) : ref.key) : "";
+      const history = window.JobBoredHistory;
+      contract = (history && typeof history.moveFields === "function"
+        ? history.moveFields({ sheetId: ref ? ref.sid : "", roleKey, fromStage, toStage })
+        : {}) || {};
+    } catch (err) {
+      contract = {};
+      console.warn("[JobBored] move history fields failed", err);
+    }
     document.dispatchEvent(new CustomEvent("jb:write:succeeded", {
       detail: {
         jobKey,
@@ -2519,6 +2546,7 @@ function emitPipelineMoveSucceeded(jobKey, fromStage, toStage) {
         fromStage,
         toStage,
         status: toStage,
+        ...contract,
       },
     }));
   } catch (err) {
@@ -2745,6 +2773,9 @@ async function updateJobResponseFlag(dataIndex, value) {
     getSheetRow,
     jobRefAt: writeTarget,
     indexOfJobRef: liveIndex,
+    jobKeyOf, // STEP A: the Sheet row locator (read-only)
+    historyKeyOf, // STEP F: the roleKey every move event carries and history readers use (read-only)
+    // The workflow Sheet, or "" while signed out (W1 signed-out gate).
     getWorkflowSheetId: workflowSheetId,
     endWorkflowSession,
     applyWorkflowTransition,

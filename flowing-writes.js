@@ -304,17 +304,21 @@
    * on the page. It is optional and read at call time, so a missing or
    * throwing history script never breaks a save. The detail's own fromStage
    * and toStage keep their values.
+   * A detail that already carries a moveId (moveStage's pinned contract)
+   * is returned as it is, so one move never gets two ids. The Sheet and
+   * role key are the ones pinned before the write when the move names them.
    * @param {object} detail the jb:write:succeeded detail
-   * @param {{jobKey:any, jobRef?:object, fromStage?:string, toStage:string, undoOf?:string}} move
+   * @param {{jobKey:any, jobRef?:object, sheetId?:string, roleKey?:string, fromStage?:string, toStage:string, undoOf?:string}} move
    */
   function withMoveHistory(detail, move) {
+    if (detail && detail.moveId) return detail;
     var H = window.JobBoredHistory;
     if (!H || typeof H.moveFields !== "function") return detail;
     var extra = null;
     try {
       extra = H.moveFields({
-        sheetId: (move.jobRef && move.jobRef.sid) || getSheetId(),
-        roleKey: roleKeyOf(move.jobKey, move.jobRef),
+        sheetId: move.sheetId || (move.jobRef && move.jobRef.sid) || getSheetId(),
+        roleKey: move.roleKey || roleKeyOf(move.jobKey, move.jobRef),
         fromStage: move.fromStage,
         toStage: move.toStage,
         undoOf: move.undoOf,
@@ -329,15 +333,26 @@
     return out;
   }
 
-  /** The role's history key: a job ref's `key` (sheetsWrite jobKeyOf). */
+  /** The role's history key (sheetsWrite historyKeyOf, STEP F): the job the
+   *  ref holds, else the loaded row at the key. A ref without its job falls
+   *  back to the ref's own key (jobKeyOf), the best identity left. */
   function roleKeyOf(jobKey, jobRef) {
-    if (jobRef && jobRef.key) return String(jobRef.key);
     var app = window.JobBoredApp;
     var writer = app && app.sheetsWrite;
-    var text = String(jobKey == null ? "" : jobKey).trim();
-    if (!writer || typeof writer.jobRefAt !== "function" || !/^\d+$/.test(text)) return "";
+    var history = writer && typeof writer.historyKeyOf === "function" ? writer.historyKeyOf : null;
     try {
+      if (jobRef && jobRef.job && history) return String(history(jobRef.job) || "");
+      var text = String(jobKey == null ? "" : jobKey).trim();
+      if (!jobRef && history && /^\d+$/.test(text)) {
+        var jb = window.JobBored;
+        var jobs = jb && typeof jb.getPipelineJobs === "function" ? jb.getPipelineJobs() : null;
+        var job = jobs && jobs[Number(text)];
+        if (job) return String(history(job) || "");
+      }
+      if (jobRef && jobRef.key) return String(jobRef.key);
+      if (!writer || typeof writer.jobRefAt !== "function" || !/^\d+$/.test(text)) return "";
       var ref = writer.jobRefAt(Number(text));
+      if (ref && ref.job && history) return String(history(ref.job) || "");
       return ref && ref.key ? String(ref.key) : "";
     } catch (_) {
       return "";
@@ -595,6 +610,30 @@
   // Write actions
   // ---------------------------------------------------------------------------
 
+  /* STEP A move contract (see jb-history.js): the Sheet, the role key
+     (sheets-writeback.js historyKeyOf) and the stage it left, read before any
+     await so a reload mid-write cannot change them. */
+  function pinMove(jobKey) {
+    var pin = { sheetId: "", roleKey: "", status: undefined };
+    try {
+      var jb = window.JobBored;
+      if (jb && typeof jb.getSheetId === "function") pin.sheetId = String(jb.getSheetId() || "");
+      var jobs = jb && typeof jb.getPipelineJobs === "function" ? jb.getPipelineJobs() : null;
+      var job = jobs && !isMissingKey(jobKey) ? jobs[Number(jobKey)] : null;
+      var sw = window.JobBoredApp && window.JobBoredApp.sheetsWrite;
+      if (job && sw && typeof sw.historyKeyOf === "function") pin.roleKey = String(sw.historyKeyOf(job) || "");
+      else if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
+      if (job && job.status) pin.status = job.status;
+    } catch (_) { /* not recorded */ }
+    return pin;
+  }
+
+  function moveContract(pin, from, to) {
+    var h = window.JobBoredHistory;
+    if (!h || typeof h.moveFields !== "function") return {};
+    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to }) || {}; } catch (_) { return {}; }
+  }
+
   /**
    * Write a status (column M) for the given jobKey.
    * @param {{jobKey:any, fromStage:string, toStage:string}} payload
@@ -602,6 +641,7 @@
   async function moveStage(payload) {
     var detail = payload || {};
     var jobKey = detail.jobKey;
+    var pin = pinMove(jobKey);
     var workflow = window.JBRoleWorkflow;
     var useWorkflow = workflow && workflow.enabled();
     var label = stageLabel(detail.toStage) || (useWorkflow && workflow.stageOf(detail.toStage));
@@ -669,13 +709,17 @@
       /* Re-read after the await: the local row to sync is the role's, wherever it sits now. */
       var synced = liveKeyOf(jobKey, detail.jobRef);
       if (synced != null) syncStageToApp(synced, label);
-      emitResult("succeeded", tagged(withMoveHistory({
+      /* STEP A: the history fields come from the pin taken before the
+         write (moveContract); withMoveHistory adds them only when the pin
+         gave none, so one move carries one moveId. */
+      emitResult("succeeded", tagged(withMoveHistory(Object.assign({
         jobKey: synced == null ? key : synced,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      }, { jobKey: key, jobRef: detail.jobRef, fromStage: priorStage, toStage: detail.toStage }), jobKey, detail));
+      }, moveContract(pin, detail.fromStage != null ? detail.fromStage : pin.status, detail.toStage)),
+        { jobKey: key, jobRef: detail.jobRef, sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: priorStage, toStage: detail.toStage }), jobKey, detail));
     } catch (err) {
       var msg = (err && err.message) || String(err);
       emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", error: msg }, jobKey, detail));
@@ -782,7 +826,15 @@
     /* A Status cell is a stage move: read the stage it leaves before the
        write lands, so the success can say where the role came from. */
     var move = column === STATUS_COLUMN
-      ? { jobKey: jobKey, jobRef: jobRef, fromStage: loadedStageOf(jobKey, jobRef), toStage: String(value || "").trim().toLowerCase() }
+      ? {
+        jobKey: jobKey,
+        jobRef: jobRef,
+        /* STEP A: the Sheet and role key are pinned here, before any await. */
+        sheetId: (jobRef && jobRef.sid) || getSheetId(),
+        roleKey: roleKeyOf(jobKey, jobRef),
+        fromStage: loadedStageOf(jobKey, jobRef),
+        toStage: String(value || "").trim().toLowerCase(),
+      }
       : null;
     function succeeded(atKey) {
       var detail = { jobKey: atKey, kind: kind };

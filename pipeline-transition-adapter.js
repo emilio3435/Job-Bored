@@ -245,6 +245,52 @@
     try { return sw.jobRefAt(Number(jobKey)) || null; } catch (_) { return null; }
   }
 
+  /* STEP A: the move contract. Every confirmed move's event detail also
+     carries sheetId, roleKey (sheets-writeback.js historyKeyOf), canonical
+     fromStageKey / toStageKey, moveId and, on an Undo, undoOf
+     (jb-history.js moveFields). Pinned before any await. */
+  function pinFor(ref, jobKey) {
+    var pin = { sheetId: "", roleKey: "" };
+    try {
+      if (ref && ref.sid) pin.sheetId = String(ref.sid);
+      else if (root.JobBored && typeof root.JobBored.getSheetId === "function") pin.sheetId = String(root.JobBored.getSheetId() || "");
+    } catch (_) { /* no Sheet id: not recorded */ }
+    try {
+      var sw = sheetsWrite();
+      var job = ref && ref.job;
+      if (!job) {
+        var jobs = root.JobBored && typeof root.JobBored.getPipelineJobs === "function" ? root.JobBored.getPipelineJobs() : null;
+        job = jobs && jobs[Number(jobKey)];
+      }
+      if (job && sw && typeof sw.historyKeyOf === "function") pin.roleKey = String(sw.historyKeyOf(job) || "");
+      else if (ref && ref.key) pin.roleKey = String(ref.key);
+      else if (job && sw && typeof sw.jobKeyOf === "function") pin.roleKey = String(sw.jobKeyOf(job) || "");
+    } catch (_) { /* no role key: not recorded */ }
+    return pin;
+  }
+
+  function contractFields(pin, from, to, undoOf) {
+    var h = root.JobBoredHistory;
+    if (!h || typeof h.moveFields !== "function") return {};
+    try {
+      return h.moveFields({ sheetId: pin && pin.sheetId, roleKey: pin && pin.roleKey, rekeyFrom: pin && pin.rekeyFrom, fromStage: from, toStage: to, undoOf: undoOf }) || {};
+    } catch (_) { return {}; }
+  }
+
+  /* STEP F: a successful write can give a link-less role its Workflow ID
+     ("manual:…"). The move is then recorded under that live identity, still
+     on the Sheet pinned before the write, and the history re-keys the role's
+     earlier entries from the old key. */
+  function promotedPin(pin, roleId) {
+    try {
+      var id = typeof roleId === "string" ? roleId : "";
+      if (!pin || !/^manual:/.test(id) || pin.roleKey === id) return pin;
+      var next = { sheetId: pin.sheetId, roleKey: id };
+      if (pin.roleKey) next.rekeyFrom = pin.roleKey;
+      return next;
+    } catch (_) { return pin; }
+  }
+
   /** Where the job sits now: null when it is gone; the caller's key without a ref. */
   function currentKey(ref, jobKey) {
     var sw = sheetsWrite();
@@ -346,14 +392,14 @@
         if (res && res.ok) {
           var key = currentKey(ref, payload.jobKey);
           if (key != null) syncLocal(key, planned.rollback.patches);
-          dispatch(SUCCEEDED_EVENT, {
+          dispatch(SUCCEEDED_EVENT, Object.assign({
             jobKey: key == null ? payload.jobKey : key,
             kind: MOVE_KIND,
             fromStage: restored.fromStage,
             toStage: restored.toStage,
             undo: true,
             roleId: res.roleId || roleIdFor(ref),
-          });
+          }, contractFields(planned.pin || pinFor(ref, payload.jobKey), restored.fromStage, restored.toStage, planned.moveId)));
           if (payload.announce !== false || payload.announceUndo) {
             toast("Undone. " + (describeJob(key == null ? payload.jobKey : key) || "The role") + " is back in " + stageLabelFor(restored.toStage) + ".", "info");
           }
@@ -368,8 +414,9 @@
       });
   }
 
-  function settleSuccess(payload, planned, ref) {
+  function settleSuccess(payload, planned, ref, pin) {
     planned.jobRef = ref || null;
+    planned.pin = pin || pinFor(ref, payload.jobKey);
     var key = currentKey(planned.jobRef, payload.jobKey);
     var from = planned.fromStage || payload.fromStage;
     var to = planned.toStage || payload.toStage;
@@ -377,7 +424,11 @@
     if (key != null && Object.prototype.hasOwnProperty.call(planned, "currentStatus")) {
       syncLocal(key, [{ column: "M", value: planned.currentStatus }]);
     }
-    dispatch(SUCCEEDED_EVENT, withOpId({
+    var live = promotedPin(planned.pin, planned.roleId);
+    var contract = contractFields(live, from, to);
+    if (live && live !== planned.pin) planned.pin = { sheetId: live.sheetId, roleKey: live.roleKey };
+    if (contract.moveId) planned.moveId = contract.moveId;
+    dispatch(SUCCEEDED_EVENT, withOpId(Object.assign({
       jobKey: key == null ? payload.jobKey : key,
       originalJobKey: payload.originalJobKey,
       kind: MOVE_KIND,
@@ -387,7 +438,7 @@
       source: payload.source || "",
       roleId: planned.roleId || roleIdFor(ref),
       local: !!planned.local,
-    }, payload));
+    }, contract), payload));
     if (planned.rollback && planned.rollback.patches.length) planned.undo = function () { return undo(payload, planned); };
     if (payload.announce !== false && from && from !== to) {
       var who = describeJob(key == null ? payload.jobKey : key);
@@ -438,9 +489,10 @@
       if (key == null) return Promise.resolve(reportFailure(payload, "stale_role", "This role is no longer in the active Sheet."));
       payload = { ...payload, jobKey: key, jobRef: ref, originalJobKey: payload.originalJobKey ?? payload.jobKey };
     }
+    var pin = pinFor(ref, payload.jobKey);
     if (wf && (wf.stageOf(payload.toStage) === "Applying" ||
         (wf.stageOf(payload.fromStage) === "Applying" && wf.stageOf(payload.toStage) === "Researching"))) {
-      return moveApplying(payload, wf, sw, ref);
+      return moveApplying(payload, wf, sw, ref, pin);
     }
     var writer = root.JobBoredPipelineTransitions;
     if (!writer || typeof writer.applyTransition !== "function") {
@@ -473,7 +525,7 @@
         }
         if (result.ok) {
           result.handled = true;
-          return settleSuccess(payload, result, ref);
+          return settleSuccess(payload, result, ref, pin);
         }
         var code = result.code || "transition_failed";
         if (
@@ -501,7 +553,7 @@
       });
   }
 
-  async function moveApplying(payload, wf, sw, ref) {
+  async function moveApplying(payload, wf, sw, ref, pin) {
     var entering = wf.stageOf(payload.toStage) === "Applying";
     var type = entering ? "applying" : "cancelApplying";
     try {
@@ -512,7 +564,7 @@
       if (!result.ok) {
         return reportFailure(payload, result.code, "Could not save the local Applying change. Refresh the role or retry.");
       }
-      return settleSuccess(payload, { ok: true, handled: true, local: true, queued: result.queued }, ref);
+      return settleSuccess(payload, { ok: true, handled: true, local: true, queued: result.queued }, ref, pin);
     } catch (error) {
       return reportFailure(payload, "not_researching", "Could not verify this role’s Researching stage in the Sheet.");
     }

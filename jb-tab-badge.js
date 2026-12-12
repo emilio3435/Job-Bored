@@ -84,6 +84,18 @@
 
   var shown = null;
 
+  /** STEP F: a write pinned to another Sheet (detail.sheetId) is not the open Sheet's. */
+  function foreign(e) {
+    try {
+      var d = e && e.detail;
+      var pinned = d && typeof d.sheetId === "string" ? d.sheetId.trim() : "";
+      if (!pinned) return false;
+      var api = root.JobBored;
+      var id = api && typeof api.getSheetId === "function" ? api.getSheetId() : "";
+      return pinned !== (typeof id === "string" ? id.trim() : "");
+    } catch (_) { return false; }
+  }
+
   /** Draw the plain icon plus the count, then swap the link's href. */
   function paint(link, plain, n) {
     var img = new root.Image();
@@ -148,9 +160,10 @@
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
-    ["jb:data:loaded", "jb:pipeline:rendered", "jb:write:succeeded"].forEach(function (name) {
+    ["jb:data:loaded", "jb:pipeline:rendered"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
+    doc.addEventListener("jb:write:succeeded", function (e) { if (!foreign(e)) schedule(); });
     doc.addEventListener("visibilitychange", schedule);
     if (typeof root.MutationObserver === "function" && doc.body) {
       new root.MutationObserver(safe(function () { if (authed()) update(); else clear(); }))

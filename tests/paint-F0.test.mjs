@@ -249,7 +249,8 @@ describe("PAINT F0 · JobBoredTheme (jb-theme.js)", () => {
   it("set() persists the choice, applies data-theme and dispatches jb:themechange", () => {
     const dom = fakeDom();
     const w = load("jb-theme.js", dom);
-    assert.equal(w.JobBoredTheme.get(), "paper");
+    // STEP B: nothing stored follows the system (light here), not Paper.
+    assert.equal(w.JobBoredTheme.get(), "system");
     assert.equal(w.JobBoredTheme.resolved(), "paper");
 
     w.JobBoredTheme.set("night");
@@ -300,7 +301,7 @@ describe("PAINT F0 · JobBoredTheme (jb-theme.js)", () => {
       const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].filter((m) => m[1].includes('"jb-theme"'));
       assert.equal(scripts.length, 1, page + " needs one pre-paint snippet");
       assert.ok(scripts[0].index < firstSheet, "pre-paint must run before the first stylesheet");
-      for (const [stored, dark, want] of [["night", false, "night"], ["system", true, "night"], ["system", false, null], [null, true, null]]) {
+      for (const [stored, dark, want] of [["night", false, "night"], ["system", true, "night"], ["system", false, null], [null, true, "night"], [null, false, null]]) {
         const dom = fakeDom({ dark });
         if (stored) dom.store.set("jb-theme", stored);
         vm.runInNewContext(scripts[0][1], { ...dom.window, window: dom.window, localStorage: dom.window.localStorage, document: dom.window.document });

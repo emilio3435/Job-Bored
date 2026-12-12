@@ -476,10 +476,16 @@ describe("ASSET-1: deployed HTML cannot reference stale browser JavaScript", () 
       );
 
       const problems = verifySiteAssets(root);
+      // STEP B: a local rel="icon" is now stamped and verified like a
+      // stylesheet, so an unstamped one is reported too (no longer ignored).
       assert.equal(
         problems.length,
-        2,
-        `only the two unclassifiable local script/style references may be reported: ${problems.join("\n")}`,
+        3,
+        `the two unclassifiable local script/style references and the unstamped icon are reported: ${problems.join("\n")}`,
+      );
+      assert.ok(
+        problems.some((problem) => /favicon\.svg: reference carries no content digest/.test(problem)),
+        `an unstamped local icon must fail loud: ${problems.join("\n")}`,
       );
       assert.ok(
         problems.some((problem) => /a\.js/.test(problem)),
@@ -488,6 +494,18 @@ describe("ASSET-1: deployed HTML cannot reference stale browser JavaScript", () 
       assert.ok(
         problems.some((problem) => /b\.css/.test(problem)),
         `a hint shape the parser does not stamp must fail loud: ${problems.join("\n")}`,
+      );
+    });
+  });
+  it("STEP-F: an unquoted rel install link (rel=manifest, quoted href) is stamped and verified", () => {
+    withTempRoot((root) => {
+      writeFileSync(join(root, "m.webmanifest"), "{}\n");
+      const html = stampLocalAssetDigests('<link rel=manifest href="m.webmanifest">', root);
+      assert.match(html, /<link rel=manifest href="m\.webmanifest\?v=[0-9a-f]+">/, "the unquoted-rel manifest is stamped");
+      writeFileSync(join(root, "index.html"), '<link rel=manifest href="m.webmanifest">');
+      assert.ok(
+        verifySiteAssets(root).some((problem) => /m\.webmanifest: reference carries no content digest/.test(problem)),
+        "an unstamped unquoted-rel manifest is reported, not waved past",
       );
     });
   });

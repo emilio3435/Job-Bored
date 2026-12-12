@@ -686,7 +686,7 @@
   function whyCellHtml(status, error, actionHtml) {
     var text = whyText(status, error);
     return (
-      '<td class="runs-why-cell">' +
+      '<td class="runs-why-cell" data-label="Why">' +
         (text ? escapeHtml(text) : '<span class="runs-dash">—</span>') +
         (actionHtml || "") +
       "</td>"
@@ -724,19 +724,19 @@
     if (availability !== "unavailable" && n > 0) {
       var label = n === 1 ? "View 1 new role in Pipeline" : "View " + n + " new roles in Pipeline";
       return (
-        '<td class="runs-new-cell">' +
+        '<td class="runs-new-cell" data-label="New roles">' +
           '<button type="button" class="runs-view-pipeline" data-runs-view-pipeline="' + n + '"' +
           ' aria-label="' + escapeHtml(label) + '">' + n + "</button>" +
         "</td>"
       );
     }
-    return '<td class="runs-new-cell">' + formatMetricCell(count, availability) + "</td>";
+    return '<td class="runs-new-cell" data-label="New roles">' + formatMetricCell(count, availability) + "</td>";
   }
 
   function runAtToggleHtml(runAtIso, detailId, options) {
     var o = options || {};
     return (
-      '<td class="runs-at-cell">' +
+      '<td class="runs-at-cell" data-label="Run at">' +
         '<button type="button" class="runs-row-toggle" id="' + detailId + '-toggle"' +
         ' aria-expanded="' + (o.open ? "true" : "false") + '"' +
         ' aria-controls="' + detailId + '"' +
@@ -790,7 +790,7 @@
         parts.push(
           '<tr class="runs-row runs-row--' + escapeHtml(r.status) + '">' +
             runAtToggleHtml(r.runAt, detailId, { open: open, key: key }) +
-            "<td>" + statusBadge(r.status) + "</td>" +
+            '<td data-label="Status">' + statusBadge(r.status) + "</td>" +
             newRolesCellHtml(r.leadsWritten, r.leadsWrittenAvailability) +
             whyCellHtml(r.status, r.error, retryWriteButtonHtml(r) + saveHuntToggleHtml(r, detailId)) +
           "</tr>" +
@@ -807,13 +807,13 @@
     var runAtIso = runAt.toISOString();
     return (
       '<tr class="runs-row runs-row--in-progress" data-runs-ghost="1">' +
-        '<td class="runs-at-cell" title="' + escapeHtml(runAtIso) + '">' +
+        '<td class="runs-at-cell" data-label="Run at" title="' + escapeHtml(runAtIso) + '">' +
           escapeHtml(formatRunAtShort(runAtIso)) +
           '<span class="sr-only"> ' + escapeHtml(triggerLabel("manual")) + "</span>" +
         "</td>" +
-        "<td>" + statusBadge("in_progress") + "</td>" +
-        '<td class="runs-new-cell"><span class="runs-dash">—</span></td>' +
-        '<td class="runs-why-cell"><span class="runs-dash">—</span></td>' +
+        '<td data-label="Status">' + statusBadge("in_progress") + "</td>" +
+        '<td class="runs-new-cell" data-label="New roles"><span class="runs-dash">—</span></td>' +
+        '<td class="runs-why-cell" data-label="Why"><span class="runs-dash">—</span></td>' +
       "</tr>"
     );
   }
@@ -839,10 +839,10 @@
     return (
       '<tr class="runs-row runs-row--' + escapeHtml(terminal ? status : "in-progress") + '" data-runs-live="job-discovery">' +
         runAtToggleHtml(runAtIso, detailId) +
-        "<td>" + statusBadge(terminal ? status : "in_progress", jobDiscoveryStatusLabel(status)) + "</td>" +
+        '<td data-label="Status">' + statusBadge(terminal ? status : "in_progress", jobDiscoveryStatusLabel(status)) + "</td>" +
         (leadsWritten > 0
           ? newRolesCellHtml(leadsWritten, "")
-          : '<td class="runs-new-cell"><span class="runs-dash">—</span></td>') +
+          : '<td class="runs-new-cell" data-label="New roles"><span class="runs-dash">—</span></td>') +
         whyCellHtml(
           terminal ? status : "",
           errorText,
@@ -1558,6 +1558,15 @@
     );
   }
 
+  /* STEP F: at 600px and below the sort header row is visually hidden (it
+     stays for screen readers, css/runs-log.css), so its sort cells leave the
+     tab order there instead of being invisible Tab stops. */
+  function syncSortTabStops(scope, phone) {
+    if (!scope || typeof scope.querySelectorAll !== "function") return;
+    var cells = scope.querySelectorAll("th[data-runs-sort]");
+    for (var i = 0; i < cells.length; i++) cells[i].setAttribute("tabindex", phone ? "-1" : "0");
+  }
+
   function initRunsTab() {
     var modal = document.getElementById("runsModal");
     var openBtn = document.getElementById("runsBtn");
@@ -1571,6 +1580,11 @@
     // Stash the original wrap HTML so we can restore the table after the
     // empty state replaces its contents.
     var originalTableWrapHtml = tableWrap ? tableWrap.innerHTML : "";
+
+    var phoneQuery = typeof window.matchMedia === "function" ? window.matchMedia("(max-width: 600px)") : null;
+    function syncSortStops() { syncSortTabStops(modal, !!(phoneQuery && phoneQuery.matches)); }
+    syncSortStops();
+    if (phoneQuery && typeof phoneQuery.addEventListener === "function") phoneQuery.addEventListener("change", syncSortStops);
 
     var state = {
       rawRuns: [],
@@ -1666,6 +1680,7 @@
       if (!tableWrap.querySelector("#runsTable")) {
         tableWrap.innerHTML = originalTableWrapHtml;
         refreshTableRefs();
+        syncSortStops();
       }
     }
 
@@ -2233,6 +2248,7 @@
       triggerLabel: triggerLabel,
       filterHintText: filterHintText,
       describeRunsFailure: describeRunsFailure,
+      syncSortTabStops: syncSortTabStops,
     },
   };
 })();

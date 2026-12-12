@@ -212,8 +212,15 @@
     fitTimer = root.setTimeout(function () { fitTimer = null; fit(); }, 120);
   }
 
-  var onWrite = safe(function () {
-    if (!authed() || !sheetId()) return;
+  /** STEP F: a move pinned to another Sheet (detail.sheetId) is not the open Sheet's. */
+  function foreign(e) {
+    var d = e && e.detail;
+    var pinned = d && typeof d.sheetId === "string" ? d.sheetId.trim() : "";
+    return !!pinned && pinned !== sheetId();
+  }
+
+  var onWrite = safe(function (e) {
+    if (!authed() || !sheetId() || foreign(e)) return;
     var now = Date.now();
     var before = read();
     var k = dayKey(now);

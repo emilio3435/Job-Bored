@@ -247,7 +247,80 @@
     block.appendChild(title);
     block.appendChild(sw);
     v2Block.parentNode.insertBefore(block, v2Block);
+    syncInstallRow();
   }
+
+  // ----- Install row (STEP B) -------------------------------------------
+  // Shown only while the browser offers installation (beforeinstallprompt);
+  // gone after install, after the prompt is used, and wherever the browser
+  // never offers it. It lives inside the Appearance group so that group
+  // still sits right before the v2 block. preventDefault() holds back the
+  // browser's own mini-infobar: the only invitation is this quiet row.
+  var INSTALL_ID = "settingsInstallRow";
+  var installOffer = null;
+
+  function syncInstallRow() {
+    var existing = document.getElementById(INSTALL_ID);
+    if (!installOffer) {
+      if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+      return;
+    }
+    if (existing) return;
+    var appearance = document.getElementById(APPEARANCE_ID);
+    if (!appearance) return;
+
+    var row = document.createElement("div");
+    row.id = INSTALL_ID;
+    row.className = "settings-install-row";
+
+    var copy = document.createElement("div");
+    copy.className = "settings-install-row__copy";
+    var label = document.createElement("p");
+    label.className = "settings-install-row__label";
+    label.id = INSTALL_ID + "Label";
+    label.textContent = "Install JobBored";
+    var hint = document.createElement("p");
+    hint.className = "settings-install-row__hint";
+    hint.textContent = "Opens in its own window, from your dock or home screen.";
+    copy.appendChild(label);
+    copy.appendChild(hint);
+
+    var btn = document.createElement("button");
+    btn.setAttribute("type", "button");
+    btn.className = "jb-btn jb-btn--secondary jb-btn--sm settings-install-row__btn";
+    btn.setAttribute("aria-describedby", INSTALL_ID + "Label");
+    btn.textContent = "Install app";
+    btn.addEventListener("click", onInstallClick);
+
+    row.appendChild(copy);
+    row.appendChild(btn);
+    appearance.appendChild(row);
+  }
+
+  function onInstallClick() {
+    var offer = installOffer;
+    if (!offer || typeof offer.prompt !== "function") return;
+    // A prompt can be shown once; whatever the answer, this offer is spent.
+    installOffer = null;
+    try {
+      var shown = offer.prompt();
+      if (shown && typeof shown.then === "function") shown.then(syncInstallRow, syncInstallRow);
+      else syncInstallRow();
+    } catch (_) {
+      syncInstallRow();
+    }
+  }
+
+  window.addEventListener("beforeinstallprompt", function (event) {
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
+    installOffer = event;
+    syncInstallRow();
+  });
+
+  window.addEventListener("appinstalled", function () {
+    installOffer = null;
+    syncInstallRow();
+  });
 
   // ----- v2 toggle plumbing (existing) --------------------------------
   function syncCheckbox(input) {
