@@ -300,7 +300,7 @@ describe("Sol autopilot-w2-train-B2 · a stale Open acts on the role that was dr
 describe("Sol autopilot-w2-train-B3 · Snooze and Done carry the drawn role", () => {
   function writes(t) {
     const out = [];
-    t.document.addEventListener("jb:role:writeback", (e) => out.push({ jobKey: e.detail.jobKey, field: e.detail.field, value: e.detail.value, job: e.detail.jobRef ? e.detail.jobRef.job : null }));
+    t.document.addEventListener("jb:role:writeback", (e) => out.push({ jobKey: e.detail.jobKey, field: e.detail.field, value: e.detail.value, opId: e.detail.opId, job: e.detail.jobRef ? e.detail.jobRef.job : null }));
     return out;
   }
 
@@ -328,7 +328,8 @@ describe("Sol autopilot-w2-train-B3 · Snooze and Done carry the drawn role", ()
     emit(t, "jb:pipeline:rendered");
     assert.equal(t.q('[data-region="today"] article[data-today-key="0"]').getAttribute("aria-busy") === null, true, "B, now first, is not marked saving");
     assert.equal(t.q('[data-region="today"] article[data-today-key="1"]').getAttribute("aria-busy"), "true", "A is still saving");
-    emit(t, "jb:write:succeeded", { jobKey: "0", kind: "followupAt" });
+    /* The writer echoes the write's operation id (Sol round 2, WAVE6). */
+    emit(t, "jb:write:succeeded", { jobKey: "0", kind: "followupAt", opId: sent[0].opId });
     assert.equal(b.followUpDate, bDate, "B's follow-up date is unchanged");
     assert.equal(a.followUpDate, sent[0].value, "A took the snoozed date");
     assert.equal(t.q('[data-region="today"] [aria-busy="true"]') === null, true, "nothing is left saving");

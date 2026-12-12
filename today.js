@@ -90,13 +90,19 @@
     "stale": "Gone quiet",
   };
 
-  /* Writes Today started. Each entry is one tap: the key its writes were
-     sent with (what jb:write:* answers carry), the job ref of the role it
-     was for, and the write kinds still in flight with the row fields to set
-     when each lands, so the local row matches the Sheet and the item leaves
-     its band (TR-12). The role, not the index, is what is saving: rows can
-     reorder between the tap and the answer (Sol B3). */
+  /* Writes Today started. Each entry is one tap: the job ref of the role it
+     was for, and its writes still in flight, by operation id, each with the
+     row field to set when it lands, so the local row matches the Sheet and
+     the item leaves its band (TR-12). The role, not the index, is what is
+     saving, and an answer finds its write by the operation id it echoes,
+     never by key or field: two taps can be in flight under one key on
+     either side of a reorder (Sol round 2, B3; WAVE6 "Operation ids"). */
   var pending = [];
+  var opSeq = 0;
+  function newOpId() {
+    opSeq += 1;
+    return "today:" + opSeq;
+  }
 
   /* The needs items of the last render and the job ref of each drawn row,
      so a tap acts on the role its button was drawn for (Sol B3). */
@@ -564,17 +570,17 @@
   }
 
   function markPending(target, writes) {
-    var entry = { key: target.key, ref: target.ref, job: loadedRows()[Number(target.key)] || null, kinds: Object.create(null) };
+    var entry = { key: target.key, ref: target.ref, job: loadedRows()[Number(target.key)] || null, ops: Object.create(null) };
     for (var i = 0; i < writes.length; i++) {
       var d = writes[i].detail;
-      if (writes[i].event !== "jb:role:writeback" || !d || !KIND_TO_FIELD[d.field]) continue;
-      entry.kinds[d.field] = fieldValue(d.field, d.value);
+      if (writes[i].event !== "jb:role:writeback" || !d || !d.opId) continue;
+      entry.ops[d.opId] = { field: d.field, value: KIND_TO_FIELD[d.field] ? fieldValue(d.field, d.value) : null };
     }
-    pending.push(entry);
+    if (Object.keys(entry.ops).length) pending.push(entry);
   }
 
   /* The drawn action, pointed at the role where it sits now and carrying
-     its ref (flowing-writes.js prefers detail.jobRef over the index). */
+     its ref (flowing-writes.js writes through detail.jobRef, not the index). */
   function aimed(write, target) {
     var detail = withStringKey(write.detail || {});
     if (detail.jobKey != null) detail.jobKey = target.key;
@@ -583,7 +589,12 @@
   }
 
   function runWrites(target, writes) {
-    var out = writes.map(function (w) { return aimed(w, target); });
+    var out = writes.map(function (w) {
+      var a = aimed(w, target);
+      /* Made at the click; the writer echoes it on the answer. */
+      if (a.event === "jb:role:writeback") a.detail.opId = newOpId();
+      return a;
+    });
     markPending(target, out);
     scheduleRender();
     for (var i = 0; i < out.length; i++) {
@@ -765,20 +776,24 @@
     });
   }
 
-  /* An answer names the key its write was sent with; the oldest tap that
-     sent that kind under that key is the one answered. */
+  /* An answer names the operation it belongs to. One whose id this page
+     never sent (another surface's write, or none at all) is not Today's. */
   function entryFor(d) {
-    var key = d.jobKey == null ? null : String(d.jobKey);
-    if (key == null) return null;
+    var id = d && d.opId != null ? String(d.opId) : "";
+    if (!id) return null;
     for (var i = 0; i < pending.length; i++) {
-      var entry = pending[i];
-      if (entry.key === key && (d.kind == null || Object.prototype.hasOwnProperty.call(entry.kinds, d.kind))) return entry;
+      if (Object.prototype.hasOwnProperty.call(pending[i].ops, id)) return pending[i];
     }
     return null;
   }
 
-  function dropEntry(entry) {
-    pending = pending.filter(function (p) { return p !== entry; });
+  /* One write of a tap answered: the tap stays saving until all of them
+     have, so its card is not handed back with a write still in flight. */
+  function settleOp(entry, id) {
+    var op = entry.ops[id];
+    delete entry.ops[id];
+    if (!Object.keys(entry.ops).length) pending = pending.filter(function (p) { return p !== entry; });
+    return op;
   }
 
   /* A write Today started landed: set the role's local row to what the
@@ -787,21 +802,21 @@
   function onWriteSucceeded(e) {
     var d = (e && e.detail) || {};
     var entry = entryFor(d);
-    if (entry && Object.prototype.hasOwnProperty.call(entry.kinds, d.kind)) {
-      var value = entry.kinds[d.kind];
-      delete entry.kinds[d.kind];
+    if (entry) {
+      var op = settleOp(entry, String(d.opId));
       var at = rowIndexOf(entry);
       var row = at != null ? loadedRows()[Number(at)] : null;
-      if (row && value != null) row[KIND_TO_FIELD[d.kind]] = value;
-      if (!Object.keys(entry.kinds).length) dropEntry(entry);
+      if (row && op.value != null && KIND_TO_FIELD[op.field]) row[KIND_TO_FIELD[op.field]] = op.value;
     }
     scheduleRender();
   }
 
+  /* A failed write leaves the row as the Sheet still holds it; any other
+     write of the same tap that lands still applies. */
   function onWriteFailed(e) {
     var d = (e && e.detail) || {};
     var entry = entryFor(d);
-    if (entry) dropEntry(entry);
+    if (entry) settleOp(entry, String(d.opId));
     scheduleRender();
   }
 
