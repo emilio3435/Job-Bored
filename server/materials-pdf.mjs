@@ -1,6 +1,6 @@
 /* measureInPage, the fonts wait and rasterize run inside the Playwright page. */
 /* global document, NodeFilter, Image */
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 
@@ -61,6 +61,100 @@ function launchOptions() {
 }
 
 /**
+ * Where Playwright keeps its browser builds on this host.
+ * @param {NodeJS.ProcessEnv} [env]
+ */
+function browsersRoot(env = process.env) {
+  if (env.PLAYWRIGHT_BROWSERS_PATH) return env.PLAYWRIGHT_BROWSERS_PATH;
+  let home = "";
+  try {
+    home = userInfo().homedir;
+  } catch {
+    home = homedir();
+  }
+  if (process.platform === "darwin") return join(home, "Library", "Caches", "ms-playwright");
+  if (process.platform === "win32") return join(env.LOCALAPPDATA || join(home, "AppData", "Local"), "ms-playwright");
+  return join(env.XDG_CACHE_HOME || join(home, ".cache"), "ms-playwright");
+}
+
+/**
+ * The newest fully installed Playwright headless shell under `root`, or "".
+ * A desktop build pins one browser revision; when a newer Playwright on the
+ * same machine has replaced the cache with a later build, that later build
+ * still prints, so the renderer uses it instead of failing the draft.
+ * @param {string} [root]
+ */
+export function findInstalledHeadlessShell(root = browsersRoot()) {
+  /** @type {string[]} */
+  let entries = [];
+  try {
+    entries = readdirSync(root);
+  } catch {
+    return "";
+  }
+  const revisions = entries
+    .map((name) => ({ name, revision: Number(/^chromium_headless_shell-(\d+)$/.exec(name)?.[1]) }))
+    .filter(({ revision }) => Number.isInteger(revision))
+    .sort((a, b) => b.revision - a.revision);
+  const binary = process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell";
+  for (const { name } of revisions) {
+    const dir = join(root, name);
+    if (!existsSync(join(dir, "INSTALLATION_COMPLETE"))) continue;
+    let platforms = [];
+    try {
+      platforms = readdirSync(dir).filter((entry) => entry.startsWith("chrome-headless-shell-"));
+    } catch {
+      continue;
+    }
+    for (const platform of platforms) {
+      const path = join(dir, platform, binary);
+      if (existsSync(path)) return path;
+    }
+  }
+  return "";
+}
+
+/** @param {unknown} error */
+function launchDetail(error) {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return message.split("\n").map((line) => line.trim()).find(Boolean)?.slice(0, 240) || "unknown error";
+}
+
+/**
+ * @param {((detail: string) => void) | undefined} onFailure
+ * @param {string} summary
+ * @param {unknown} error
+ */
+function reportLaunchFailure(onFailure, summary, error) {
+  const detail = `${summary}: ${launchDetail(error)}`;
+  console.warn(`[materials-pdf] ${detail}`);
+  try {
+    onFailure?.(detail);
+  } catch {
+    // a reporting hook never changes the result
+  }
+}
+
+/**
+ * Launch with the renderer's options. When no browser is configured and
+ * Playwright's pinned build is missing, retry once with the newest
+ * headless shell already installed on this host.
+ * @param {{ launch: Function }} chromium
+ */
+async function launchChromium(chromium) {
+  const options = launchOptions();
+  try {
+    return await chromium.launch(options);
+  } catch (error) {
+    if (options.executablePath || !/Executable doesn't exist/i.test(launchDetail(error))) throw error;
+    const fallback = findInstalledHeadlessShell();
+    if (!fallback) throw error;
+    console.warn(`[materials-pdf] Playwright's pinned browser is missing; using the installed headless shell at ${fallback}`);
+    return chromium.launch({ ...options, executablePath: fallback });
+  }
+}
+
+/**
  * HOLES HOST /health?deep=1: can this host launch the PDF browser? Launches
  * and closes it with the renderer's own options; a path guess would miss
  * the headless shell Playwright actually runs. Never throws.
@@ -77,7 +171,7 @@ export async function probePdfBrowser(options = {}) {
   } catch {
     return { ok: false, detail: "playwright is not installed" };
   }
-  const launching = Promise.resolve().then(() => chromium.launch(launchOptions()));
+  const launching = Promise.resolve().then(() => launchChromium(chromium));
   let browser;
   try {
     browser = await withTimeout(launching, options.timeoutMs || PDF_TIMEOUT_MS);
@@ -120,7 +214,7 @@ export async function renderPdfIfPossible(html, outPath, options = {}) {
     await withTimeout(
       (async () => {
         const { chromium } = await load();
-        const launched = await chromium.launch(launchOptions());
+        const launched = await launchChromium(chromium);
         closeBrowser = () => launched.close();
         const page = await launched.newPage();
         await page.setContent(html, { waitUntil: "load" });
@@ -235,9 +329,10 @@ export function ensureBrowsersPath(env = process.env) {
  * measure, trim and re-measure without relaunching. Every request that is
  * not a data: or about: URL is aborted and counted: a render never touches
  * the network (rule 5). Returns null when Playwright is unavailable, and
- * callers then record the fit as unmeasured instead of guessing.
+ * callers then record the fit as unmeasured instead of guessing. The reason
+ * still reaches the log and `onFailure`, so a missing browser is never silent.
  *
- * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number }} [options]
+ * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number, onFailure?: (detail: string) => void }} [options]
  * @returns {Promise<PdfSession | null>}
  */
 export async function openPdfSession(options = {}) {
@@ -249,10 +344,18 @@ export async function openPdfSession(options = {}) {
       : PDF_TIMEOUT_MS;
   /** @type {{ newPage: Function, close: Function } | null} */
   let browser = null;
+  /** @type {{ launch: Function } | null} */
+  let chromium = null;
   try {
-    const { chromium } = await withTimeout(load(), timeoutMs);
-    browser = await withTimeout(Promise.resolve(chromium.launch(launchOptions())), timeoutMs);
-  } catch {
+    ({ chromium } = await withTimeout(load(), timeoutMs));
+  } catch (error) {
+    reportLaunchFailure(options.onFailure, "Playwright is not installed", error);
+    return null;
+  }
+  try {
+    browser = await withTimeout(launchChromium(/** @type {{ launch: Function }} */ (chromium)), timeoutMs);
+  } catch (error) {
+    reportLaunchFailure(options.onFailure, "the PDF browser did not launch", error);
     return null;
   }
   const launched = /** @type {{ newPage: Function, close: Function }} */ (browser);

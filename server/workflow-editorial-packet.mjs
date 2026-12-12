@@ -37,9 +37,13 @@ const CONTACT_KINDS = /** @type {const} */ ([
   ["linkedin", "linkedin"], ["portfolio", "site"],
 ]);
 
-/** @param {string} message @param {string} code */
-function renderError(message, code) {
-  return Object.assign(new Error(message), { code });
+/**
+ * Every render failure here is written for the person drafting: the
+ * workflow shows its message on the role instead of a generic retry note.
+ * @param {string} message @param {string} code @param {number} [status]
+ */
+function renderError(message, code, status = 409) {
+  return Object.assign(new Error(message), { code, status, workflowError: /** @type {const} */ (true) });
 }
 
 /** @param {Span} span @returns {Run[]} */
@@ -366,7 +370,7 @@ async function letterLayout(model, session) {
 
 /**
  * @param {{ workDir:string, prepared:PreparedPacket, signal?:AbortSignal }} input
- * @param {{ master?:boolean, openSession?:() => Promise<PdfSession|null> }} [options]
+ * @param {{ master?:boolean, openSession?:(options?: { onFailure?: (detail: string) => void }) => Promise<PdfSession|null> }} [options]
  */
 async function renderPacket({ workDir, prepared, signal }, { master = false, openSession = openPdfSession } = {}) {
   signal?.throwIfAborted();
@@ -377,8 +381,15 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
   const stage = await mkdtemp(join(workDir, ".editorial-"));
   let session;
   try {
-    session = await openSession();
-    if (!session) throw renderError("Start the configured local Chromium to print the reviewed packet.", "editorial_browser_unavailable");
+    let launchFailure = "";
+    session = await openSession({ onFailure: (detail) => { launchFailure = detail; } });
+    if (!session) {
+      throw renderError(
+        `JobBored could not start the browser it uses to print your résumé and letter${launchFailure ? ` (${launchFailure})` : ""}. Install Playwright's Chromium or set JOBBORED_CHROMIUM_PATH, then retry.`,
+        "editorial_browser_unavailable",
+        503,
+      );
+    }
     const print = await rasterizeMarks(model, session);
     const resume = await resumeLayout(print, session, master);
     const letter = master ? "" : await letterLayout(print, session);
@@ -426,9 +437,12 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
   }
 }
 
-/** @param {Parameters<typeof renderPacket>[0] & {packetId?:string,role?:unknown,dossier?:unknown,brief?:unknown}} input */
-export function renderWorkflowPacket(input) {
-  return renderPacket(input);
+/**
+ * @param {Parameters<typeof renderPacket>[0] & {packetId?:string,role?:unknown,dossier?:unknown,brief?:unknown}} input
+ * @param {{ openSession?: Parameters<typeof renderPacket>[1] extends infer O ? O extends { openSession?: infer S } ? S : never : never }} [options] tests inject the browser
+ */
+export function renderWorkflowPacket(input, options = {}) {
+  return renderPacket(input, options);
 }
 
 /** @param {Parameters<typeof renderPacket>[0]} input */

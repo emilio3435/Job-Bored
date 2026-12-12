@@ -8,13 +8,13 @@
  * (Alpine has no Playwright browser build).
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { importPlaywright, openPdfSession, renderPdfIfPossible } from "../server/materials-pdf.mjs";
+import { findInstalledHeadlessShell, importPlaywright, openPdfSession, renderPdfIfPossible } from "../server/materials-pdf.mjs";
 
 const serverDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
 
@@ -120,5 +120,96 @@ describe("HOLES HOST S9 — JOBBORED_CHROMIUM_PATH", () => {
     assert.ok(session);
     await session.close();
     assert.deepEqual(fake.launches, [{ headless: true, args: LAUNCH_ARGS }]);
+  });
+});
+
+describe("PDF browser fallback and launch failures", () => {
+  const ENV = ["JOBBORED_CHROMIUM_PATH", "PLAYWRIGHT_BROWSERS_PATH"];
+  /** @type {Record<string, string | undefined>} */
+  const previous = {};
+  let scratch = "";
+  beforeEach(() => {
+    for (const name of ENV) {
+      previous[name] = process.env[name];
+      delete process.env[name];
+    }
+    scratch = mkdtempSync(join(tmpdir(), "pdf-fallback-"));
+    process.env.PLAYWRIGHT_BROWSERS_PATH = scratch;
+  });
+  afterEach(() => {
+    for (const name of ENV) {
+      if (previous[name] === undefined) delete process.env[name];
+      else process.env[name] = previous[name];
+    }
+    rmSync(scratch, { recursive: true, force: true });
+  });
+
+  /** @param {number} revision @param {{ complete?: boolean }} [options] */
+  function installShell(revision, { complete = true } = {}) {
+    const dir = join(scratch, `chromium_headless_shell-${revision}`, "chrome-headless-shell-test");
+    mkdirSync(dir, { recursive: true });
+    const binary = join(dir, process.platform === "win32" ? "chrome-headless-shell.exe" : "chrome-headless-shell");
+    writeFileSync(binary, "");
+    if (complete) writeFileSync(join(scratch, `chromium_headless_shell-${revision}`, "INSTALLATION_COMPLETE"), "");
+    return binary;
+  }
+
+  /** A Playwright whose pinned build is missing until an executablePath is given. */
+  function missingPinnedBuild() {
+    /** @type {any[]} */
+    const launches = [];
+    const chromium = {
+      launch: async (/** @type {any} */ options) => {
+        launches.push(options);
+        if (!options.executablePath) {
+          throw new Error("browserType.launch: Executable doesn't exist at /cache/chromium_headless_shell-1243/chrome-headless-shell\n╔══ Looks like Playwright was just installed ══╗");
+        }
+        return { newPage: async () => ({ setContent: async () => {}, close: async () => {} }), close: async () => {} };
+      },
+    };
+    return { launches, importer: async () => ({ chromium }) };
+  }
+
+  it("finds the newest complete headless shell and skips partial installs", () => {
+    installShell(1200);
+    const newest = installShell(1255);
+    installShell(1300, { complete: false });
+    assert.equal(findInstalledHeadlessShell(scratch), newest);
+    assert.equal(findInstalledHeadlessShell(join(scratch, "missing")), "");
+  });
+
+  it("falls back to an installed headless shell when Playwright's pinned build is missing", async () => {
+    const installed = installShell(1255);
+    const fake = missingPinnedBuild();
+    const session = await openPdfSession({ playwrightImport: fake.importer });
+    assert.ok(session, "the installed build opens a session");
+    await session.close();
+    assert.equal(fake.launches.length, 2);
+    assert.equal(fake.launches[1].executablePath, installed);
+  });
+
+  it("does not override a configured JOBBORED_CHROMIUM_PATH", async () => {
+    installShell(1255);
+    process.env.JOBBORED_CHROMIUM_PATH = "/missing/chromium";
+    const chromium = { launch: async () => { throw new Error("browserType.launch: Executable doesn't exist at /missing/chromium"); } };
+    /** @type {string[]} */
+    const failures = [];
+    const session = await openPdfSession({ playwrightImport: async () => ({ chromium }), onFailure: (detail) => failures.push(detail) });
+    assert.equal(session, null);
+    assert.deepEqual(failures, ["the PDF browser did not launch: browserType.launch: Executable doesn't exist at /missing/chromium"]);
+  });
+
+  it("reports why no session opened instead of failing silently", async () => {
+    const fake = missingPinnedBuild();
+    /** @type {string[]} */
+    const failures = [];
+    assert.equal(await openPdfSession({ playwrightImport: fake.importer, onFailure: (detail) => failures.push(detail) }), null);
+    assert.equal(failures.length, 1);
+    assert.match(failures[0], /^the PDF browser did not launch: browserType\.launch: Executable doesn't exist/);
+    assert.doesNotMatch(failures[0], /\n/);
+
+    failures.length = 0;
+    assert.equal(await openPdfSession({ playwrightImport: async () => { throw new Error("Cannot find package 'playwright-core'"); }, onFailure: (detail) => failures.push(detail) }), null);
+    assert.deepEqual(failures, ["Playwright is not installed: Cannot find package 'playwright-core'"]);
   });
 });

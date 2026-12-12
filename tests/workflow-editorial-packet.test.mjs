@@ -195,3 +195,20 @@ test("a long targeted résumé fills page one before it continues, splitting a s
   const xml = zipEntry(word, "word/document.xml");
   for (const entry of experience) assert.ok(xml.includes(entry.organization));
 });
+
+test("a packet that cannot start its browser tells the person why, not a generic retry note", async (context) => {
+  const work = await mkdtemp(join(tmpdir(), "jobbored-editorial-browser-"));
+  context.after(() => rm(work, { recursive: true, force: true }));
+  const openSession = async (/** @type {any} */ options) => {
+    options?.onFailure?.("the PDF browser did not launch: Executable doesn't exist at /cache/chromium_headless_shell-1243");
+    return null;
+  };
+  await assert.rejects(renderWorkflowPacket({ workDir: join(work, "packet"), prepared }, { openSession }), (error) => {
+    const failure = /** @type {any} */ (error);
+    assert.equal(failure.code, "editorial_browser_unavailable");
+    assert.equal(failure.workflowError, true, "the workflow shows this message on the role");
+    assert.match(failure.message, /could not start the browser it uses to print your résumé and letter/);
+    assert.match(failure.message, /chromium_headless_shell-1243/);
+    return true;
+  });
+});

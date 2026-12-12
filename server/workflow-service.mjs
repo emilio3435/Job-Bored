@@ -282,7 +282,7 @@ export function createWorkflowService({ directory, operations, apiBase = "", clo
       } else if (role.applying && job.kind === "audit") {
         role.applying.audit = { status: "blocked", reason };
       }
-      if (error && !error.workflowError) console.warn(`[workflow] ${job.kind} failed`, error.code || error.name);
+      if (error) console.warn(`[workflow] ${job.kind} failed`, error.code || error.name);
       role.jobs[job.kind] = { ...job, status, finishedAt: now, ...(reason ? { error: reason } : {}) };
       applyCurrentHandoff(role, operations.composeHandoff, apiBase);
       store.save(finalizeRole(role, now));
