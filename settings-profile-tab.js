@@ -717,14 +717,26 @@
     });
   }
 
+  function leavingResult() {
+    return {
+      ok: false,
+      leaving: true,
+      message: "The page is closing, so the discovery worker was not started.",
+    };
+  }
+
   async function requestLocalWorkerStart(profileEndpoint) {
-    if (pageLeaving) {
-      return {
-        ok: false,
-        leaving: true,
-        message: "The page is closing, so the discovery worker was not started.",
-      };
-    }
+    if (pageLeaving) return leavingResult();
+    // Chromium runs pagehide listeners on the window in the order they were
+    // added (capture does not change it), and a cancelled fetch's rejection
+    // runs between two listeners. If another script's listener was added
+    // first, this code would run before the mark above is set. Waiting one
+    // task lets every pagehide listener finish; on a page that is leaving the
+    // timer fires after the mark is set, or never.
+    await new Promise(function (resolve) {
+      window.setTimeout(resolve, 0);
+    });
+    if (pageLeaving) return leavingResult();
     var origin =
       window && window.location && window.location.origin
         ? window.location.origin
