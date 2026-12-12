@@ -242,7 +242,7 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
       checkPlaywright({ probe, env, now: () => start }),
       checkPlaywright({ probe, env, now: () => start + 1_000 }),
     ]);
-    assert.deepEqual(a, { ok: true, browser: "system" });
+    assert.deepEqual(a, { ok: true, state: "checked", browser: "system" });
     assert.equal(a, b);
     assert.equal(probes, 1);
     await checkPlaywright({ probe, env, now: () => start + 5 * 60_000 + 1 });

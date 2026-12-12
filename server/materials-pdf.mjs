@@ -151,6 +151,24 @@ async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
  * @returns {Promise<{ ok: boolean, detail?: string, browser?: PdfBrowser, missing?: boolean }>}
  */
 export async function probePdfBrowser(options = {}) {
+  const result = await probeOnce(options);
+  lastProbe = { ...result, at: Date.now() };
+  return result;
+}
+
+/** @type {({ ok: boolean, detail?: string, browser?: PdfBrowser, missing?: boolean, at: number }) | null} */
+let lastProbe = null;
+
+/**
+ * What the last launch check in this process found, or null before the first. Reading it launches
+ * nothing, so a health GET (which any web page can fire) reports this instead of probing (W1 B1).
+ */
+export function lastPdfProbe() {
+  return lastProbe;
+}
+
+/** @param {Parameters<typeof probePdfBrowser>[0]} options @returns {ReturnType<typeof probePdfBrowser>} */
+async function probeOnce(options = {}) {
   ensureBrowsersPath();
   const load = options.playwrightImport || (() => importPlaywright());
   /** @type {{ launch: Function }} */
