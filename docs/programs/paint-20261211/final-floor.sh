@@ -16,10 +16,8 @@ for s in smoke journey onboarding; do
   grep -E "^ +[0-9]+ (passed|failed|flaky|skipped|did not run)" $D/e2e-$s.txt
   grep -E "^ +[0-9]+\) " $D/e2e-$s.txt | sort -u | head -20
 done
-npm run test:e2e-visual -- --update-snapshots=changed > $D/e2e-visual.txt 2>&1; echo "SUITE_visual_EXIT=$?"
+if [ "${PAINT_UPDATE_SNAPSHOTS:-0}" = "1" ]; then npm run test:e2e-visual -- --update-snapshots=changed > $D/e2e-visual.txt 2>&1; else npm run test:e2e-visual > $D/e2e-visual.txt 2>&1; fi; echo "SUITE_visual_EXIT=$? (update=${PAINT_UPDATE_SNAPSHOTS:-0})"
 grep -E "^ +[0-9]+ (passed|failed|flaky|skipped|did not run)" $D/e2e-visual.txt
 grep -E "^ +[0-9]+\) " $D/e2e-visual.txt | sort -u | head -20
 echo "SNAPSHOT_STATUS:"; git status --short tests | head -40
-echo "<<<SNAPSHOTS-BEGIN"
-tar czf - tests/e2e-visual/*-snapshots | base64 -b 76
-echo "SNAPSHOTS-END>>>"
+if [ "${PAINT_UPDATE_SNAPSHOTS:-0}" = "1" ]; then echo "<<<SNAPSHOTS-BEGIN"; tar czf - tests/e2e-visual/*-snapshots | base64 -b 76; echo "SNAPSHOTS-END>>>"; fi
