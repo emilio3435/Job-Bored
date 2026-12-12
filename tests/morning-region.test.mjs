@@ -665,6 +665,8 @@ describe("W2-S4 · static pins", () => {
 
   it("should check both new scripts in typecheck:repo", () => {
     const pkg = JSON.parse(read("package.json"));
-    assert.match(pkg.scripts["typecheck:repo"], /node --check morning-data\.js && node --check morning\.js/);
+    // main's typecheck:repo passes root scripts to check-syntax-parallel.mjs as one list.
+    const checked = pkg.scripts["typecheck:repo"].split(/\s+/);
+    assert.ok(checked.includes("morning-data.js") && checked.includes("morning.js"));
   });
 });

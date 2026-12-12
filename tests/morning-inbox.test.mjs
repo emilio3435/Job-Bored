@@ -551,7 +551,7 @@ describe("W2-S5 · morning-inbox-fixture.js registers only where PLAN 4.1 allows
     const wf = html.indexOf('<script src="role-workflow-fixture.js" defer></script>');
     const mine = html.indexOf('<script src="morning-inbox-fixture.js" defer></script>');
     assert.ok(wf > 0 && mine > wf);
-    assert.match(JSON.parse(read("package.json")).scripts["typecheck:repo"], /node --check morning-inbox-fixture\.js/);
+    assert.ok(JSON.parse(read("package.json")).scripts["typecheck:repo"].split(/\s+/).includes("morning-inbox-fixture.js"));
   });
 });
 
