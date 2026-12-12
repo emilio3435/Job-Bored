@@ -24,6 +24,7 @@ import {
   type WebhookResponseLike,
 } from "./handle-discovery-webhook.ts";
 import type { HuntsRouteHandler } from "./handle-hunts.ts";
+import { runStatusContractFields, type NightlyRunHandler } from "./handle-nightly-run.ts";
 import type { RunCancelRegistry } from "./run-async-lifecycle.ts";
 import { appendRunStatusToken, createRunStatusToken, hasValidRunStatusToken, parseRunStatusPath } from "./run-status-auth.ts";
 
@@ -71,6 +72,8 @@ export interface WorkerRouterDependencies {
   };
   /** HOLES HUNT: the `/hunts` routes (docs/INTERFACE-HUNTS.md §3). */
   hunts?: HuntsRouteHandler;
+  /** Nightly search: `POST /runs` from the Mac app (handle-nightly-run.ts). */
+  nightlyRuns?: NightlyRunHandler;
   handlers: WorkerRouteHandlers;
   logEvent(event: string, details: Record<string, unknown>): void;
   readBody?(request: IncomingMessage): Promise<string>;
@@ -92,9 +95,11 @@ export const WORKER_POST_ROUTES: Readonly<
 const RUN_CANCEL_PATH = /^\/runs\/([^/]+)\/cancel$/;
 const RUN_RETRY_WRITE_PATH = /^\/runs\/([^/]+)\/retry-write$/;
 
-function publicRunStatus(status: DiscoveryRunStatusPayload | null): Omit<DiscoveryRunStatusPayload, "selectedLeads"> | null {
+function publicRunStatus(
+  status: DiscoveryRunStatusPayload | null,
+): Omit<DiscoveryRunStatusPayload, "selectedLeads" | "appendedRows"> | null {
   if (!status) return null;
-  const { selectedLeads: _privateLeads, ...publicStatus } = status;
+  const { selectedLeads: _privateLeads, appendedRows: _privateRows, ...publicStatus } = status;
   return publicStatus;
 }
 
@@ -301,8 +306,15 @@ async function handleWorkerRequest(
   }
 
   if (requestPath === "/runs") {
+    if (method === "POST" && deps.nightlyRuns) {
+      await handleNightlyRunStart(deps.nightlyRuns, readBody, request, finishJson, corsHeaders);
+      return;
+    }
     if (method !== "GET") {
-      finishJson(405, { ok: false, message: "Method not allowed" }, { ...corsHeaders, allow: "GET,OPTIONS" });
+      finishJson(405, { ok: false, message: "Method not allowed" }, {
+        ...corsHeaders,
+        allow: deps.nightlyRuns ? "GET,POST,OPTIONS" : "GET,OPTIONS",
+      });
       return;
     }
     if (runtimeConfig.runMode === "hosted" && !hasValidWebhookSecret(
@@ -399,7 +411,7 @@ async function handleWorkerRequest(
       );
       return;
     }
-    finishJson(200, { ok: true, ...publicRunStatus(payload) }, corsHeaders);
+    finishJson(200, { ok: true, ...publicRunStatus(payload), ...runStatusContractFields(payload) }, corsHeaders);
     return;
   }
 
@@ -523,6 +535,40 @@ async function handleWorkerRequest(
       corsHeaders,
     );
   }
+}
+
+/**
+ * Nightly search: `POST /runs`. The handler runs its own gates (Origin,
+ * loopback, app token) before it reads the body; a body over the shared limit
+ * is a 413 like every other route.
+ */
+async function handleNightlyRunStart(
+  handler: NightlyRunHandler,
+  readBody: (request: IncomingMessage) => Promise<string>,
+  request: IncomingMessage,
+  finishJson: (status: number, body: unknown, extraHeaders?: Record<string, string>) => void,
+  corsHeaders: Record<string, string>,
+): Promise<void> {
+  let result;
+  try {
+    result = await handler({
+      headers: headersForHandler(request.headers),
+      socket: request.socket
+        ? {
+            localAddress: request.socket.localAddress,
+            localPort: request.socket.localPort,
+            remoteAddress: request.socket.remoteAddress,
+            encrypted: "encrypted" in request.socket && request.socket.encrypted === true,
+          }
+        : null,
+      readBody: () => readBody(request),
+    });
+  } catch (error) {
+    if (!(error instanceof BodyTooLargeError)) throw error;
+    finishJson(413, { ok: false, code: "payload_too_large", message: "Request body exceeds the configured limit." }, corsHeaders);
+    return;
+  }
+  finishJson(result.status, result.body, corsHeaders);
 }
 
 /**
@@ -708,7 +754,7 @@ async function handleRunRetryWrite(
   }
   retryingWrites.add(runId);
   try {
-    const writeResult = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
+    const { appendedRows, ...writeResult } = await deps.retryWrite(current.request.sheetId, current.selectedLeads, googleAccessToken);
     const warnings = current.warnings.filter((entry) => !entry.startsWith("Sheet write failed during"));
     warnings.push(...writeResult.warnings);
     const status = warnings.length ? "partial" : "completed";
@@ -723,6 +769,8 @@ async function handleRunRetryWrite(
       selectedLeads: undefined,
       warnings,
       writeResult,
+      // Nightly search r4: the rows the retried write appended.
+      appendedRows: appendedRows?.length ? appendedRows : undefined,
       ...(current.lifecycle ? { lifecycle: { ...current.lifecycle, state: status, completedAt: updatedAt } } : {}),
       ...(current.runStats?.funnel ? { runStats: {
         ...current.runStats,

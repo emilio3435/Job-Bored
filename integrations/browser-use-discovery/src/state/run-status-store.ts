@@ -23,6 +23,7 @@ import type {
   DiscoveryWebhookRequestV1,
   TriggerKind,
 } from "../contracts.ts";
+import { PIPELINE_APPENDED_ROWS_CAP } from "../contracts.ts";
 import type { RunDiscoveryResult } from "../run/run-discovery.ts";
 import { resolveDiscoveryRunLogError } from "../sheets/discovery-runs-writer.ts";
 import { buildSearchKey } from "./hunt-store.ts";
@@ -167,6 +168,9 @@ export function buildCompletedRunStatus(
     reasonMessage: result.lifecycle.reasonMessage,
     warnings: result.warnings,
   });
+  // Nightly search r4: the appended rows live in a private field, not in the
+  // public writeResult.
+  const { appendedRows, ...writeResult } = result.writeResult;
   return {
     runId: result.run.runId,
     status: result.writeResult.writeError ? "write_failed" : result.lifecycle.state,
@@ -188,7 +192,8 @@ export function buildCompletedRunStatus(
       ...result.lifecycle,
       startedAt: timing.startedAt,
     },
-    writeResult: result.writeResult,
+    writeResult,
+    ...(appendedRows?.length ? { appendedRows: appendedRows.slice(0, PIPELINE_APPENDED_ROWS_CAP) } : {}),
     ...(result.runStats ? { runStats: result.runStats } : {}),
     warnings: [...result.warnings],
     ...(error ? { error } : {}),

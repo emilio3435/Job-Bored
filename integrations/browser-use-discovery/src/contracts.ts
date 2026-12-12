@@ -840,6 +840,23 @@ export type PipelineSkipReason = "blacklisted" | "duplicate" | "identity_collisi
 
 export type PipelineSkippedLink = { url: string; reason: PipelineSkipReason };
 
+/** Nightly search r4: one appended Pipeline row as the run reports it. */
+export type PipelineAppendedRow = {
+  title: string;
+  company: string;
+  link: string;
+  location: string;
+  source: string;
+  salary: string;
+  fitScore: number | null;
+  status: string;
+  dateFound: string;
+  summary: string;
+};
+
+/** Nightly search r4: a run keeps and reports at most this many appended rows. */
+export const PIPELINE_APPENDED_ROWS_CAP = 200;
+
 export type PipelineWriteResult = {
   sheetId: string;
   appended: number;
@@ -855,6 +872,12 @@ export type PipelineWriteResult = {
   writtenLinks?: string[];
   /** DISCAT C1: normalized links the writer did not write, with why. */
   skippedLinks?: PipelineSkippedLink[];
+  /**
+   * Nightly search r4: the rows this write appended, in append order, with
+   * the cell values sent to the Sheet (at most PIPELINE_APPENDED_ROWS_CAP).
+   * Run status moves them to the private `appendedRows` field.
+   */
+  appendedRows?: PipelineAppendedRow[];
   /**
    * Present when a write error occurred. Indicates the phase where the error
    * happened (update or append) and the error details.
@@ -1184,6 +1207,12 @@ export type DiscoveryRunStatusPayload = {
   writeResult?: PipelineWriteResult;
   /** Private retry payload; never returned by the HTTP status route. */
   selectedLeads?: NormalizedLead[];
+  /**
+   * Nightly search r4: the rows the run's write appended (capped). Private:
+   * the status route returns them only as `writtenRows` on a finished
+   * nightly run.
+   */
+  appendedRows?: PipelineAppendedRow[];
   runStats?: DiscoveryRunStats;
   warnings: string[];
   sources: DiscoverySourceSummary[];
