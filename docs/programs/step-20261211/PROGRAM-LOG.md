@@ -6,3 +6,4 @@
 rounds=0 handoffs=0 build_h=0 review_h=0 runner_queue_h=0 owner_wait_h=0 ci_h=0 merge_h=0 deploy_h=0 findings raised=0 fixed=0 rejected=0 escaped_defects=0 rework_rounds=0 stalls=none
 - 20:45 CT Sol plan check r1: FIX-THEN-PASS blocking=6; all folded into the spec and kickoffs; final-floor.sh now exits non-zero on any failed step.
 - 21:35 CT lanes A, B, C DONE and merged with main d4b65537 (#184). Lane M1 runs blocked by the lane publish guard (SSH disabled); integrator runs the floor.
+- 21:40 CT STEP M1 floor at 4c855e7b: all green (unit 8859 / 8849 pass / 0 fail; e2e 32/140/23/148 strict). Sol diff review r1: FIX-THEN-PASS blocking=4 ship-later=10. main (#187, fae301ae) merged in; package.json conflict resolved to main's parallel syntax check plus jb-history.js. Fix lane F launched for B1-B4 and nine small items.
