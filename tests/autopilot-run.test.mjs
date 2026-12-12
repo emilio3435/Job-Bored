@@ -352,9 +352,15 @@ test("defect W1-5: a prepared New role, moved to Researching, accepts approval o
   assert.equal(moved.role.dossier.version, prepared.dossier.version, "the dossier the documents came from is kept");
   assert.equal(moved.role.packet.version, prepared.packet.version);
   assert.equal(moved.role.applying.handoff.version, handoff.version, "the handoff version survives the move");
+  /* WAVE7 item 4: an approval that names no role is refused once the role has a Title and Company. */
+  await assert.rejects(fixture.service.act({
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-no-row", type: "approval", input: { version: handoff.version, grants: handoff.requiredGrants },
+  }), { code: "workflow_role_mismatch", status: 409 });
+  // As the inbox posts it: the row the card showed, and the identity captured when it was drawn.
+  const shown = { title: "Growth Analyst", company: "Northwind Studio", url: GROWTH.slice(8), stage: "Researching" };
   const approved = await fixture.service.act({
-    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-0123456789abcdef", type: "approval",
-    input: { version: handoff.version, grants: handoff.requiredGrants },
+    sheetId: SHEET, roleId: GROWTH, actionId: "inbox-approve-0123456789abcdef", type: "approval", role: shown,
+    input: { version: handoff.version, grants: handoff.requiredGrants, identity: { title: shown.title, company: shown.company, url: shown.url } },
   });
   assert.equal(approved.duplicate, false);
   assert.equal(approved.role.applying.approval.version, handoff.version, "the approval carrying the earlier handoff version is accepted");
