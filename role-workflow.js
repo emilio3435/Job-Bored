@@ -14,6 +14,26 @@
   /* The session a Sheet-bound action was prepared in. A symbol, so it is
      never stored with the action. */
   const BORN = Symbol("session");
+  /* The Sheets this session has read itself (WAVE8 item 3), keyed with the
+     session and the sign-in they were read in. The helper keeps roles per
+     Sheet, not per Google account, so its roles are read only for a Sheet
+     the signed-in account could read: the gate the inbox keeps as rowsLoaded. */
+  const readSheets = new Set();
+
+  function readKey(sid) {
+    const records = root.JobBoredOwner;
+    return session + ":" + (records && typeof records.ticket === "function" ? records.ticket() : 0) + ":" + sid;
+  }
+
+  function sheetRead(sid) {
+    if (!sid) return false;
+    // The local preview Sheet is synthetic and belongs to no Google account.
+    const preview = root.JBRoleWorkflowFixture;
+    try {
+      if (preview && typeof preview.enabled === "function" && preview.enabled() && sid === preview.sheetId) return true;
+    } catch (_) {}
+    return readSheets.has(readKey(sid));
+  }
 
   function localHost(hostname) {
     return ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
@@ -338,7 +358,7 @@
     const run = Promise.resolve().then(async () => {
       try {
         await deliver(sid, mine);
-        if (sheetId() !== sid || mine !== session) return;
+        if (sheetId() !== sid || mine !== session || !sheetRead(sid)) return;
         const result = await api("/roles?sheetId=" + encodeURIComponent(sid));
         if (mine !== session) return;
         if (Array.isArray(result.roles)) replaceRoles(sid, result.roles);
@@ -536,6 +556,7 @@
     session += 1;
     bySheet.clear();
     runs.clear();
+    readSheets.clear();
     return dropQueued("");
   }
 
@@ -547,7 +568,12 @@
     root.addEventListener("storage", (event) => {
       if (event.key && event.key.startsWith(OUTBOX)) tick();
     });
-    root.document.addEventListener("jb:data:loaded", tick);
+    root.document.addEventListener("jb:data:loaded", () => {
+      // A load announced while signed out is no read of this session's (sheetId() is "" then).
+      const sid = sheetId();
+      if (sid) readSheets.add(readKey(sid));
+      tick();
+    });
     // The signed-in account was learned: its own queued actions, kept across a reload, are posted now.
     root.document.addEventListener("jb:owner:changed", tick);
     root.document.addEventListener("visibilitychange", () => {

@@ -257,6 +257,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
     if (net.expired.has(token)) return json(401, { error: { message: "Request had invalid authentication credentials." } });
     /* Account B has no access to account A's Sheet; no token is no access. */
     if (token !== "tok-a") return json(token ? 403 : 401, { error: { message: "The caller does not have permission" } });
+    /* Google holds only account A's one Sheet. */
+    if (!url.pathname.startsWith(`/v4/spreadsheets/${encodeURIComponent(SHEET_ID)}`)) return json(404, { error: { message: "Requested entity was not found." } });
     return google.fetch(url.href, options);
   }
 
@@ -294,6 +296,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
 
   /* ---------------- the page ---------------- */
   let jobs = [];
+  /** The Sheet the page is configured for (Settings can point it at another). */
+  let activeSheet = SHEET_ID;
   let rawRows = null;
   const ctx = {
     console: { log() {}, info() {}, warn() {}, error() {}, debug() {} },
@@ -323,9 +327,9 @@ export function signOutWall({ controls = true, from = null, reload = false, real
 
   const host = {
     getOAuthClientId: () => CLIENT_ID,
-    getSheetId: () => SHEET_ID,
-    getSHEET_ID: () => SHEET_ID,
-    getActiveSheetId: () => SHEET_ID,
+    getSheetId: () => activeSheet,
+    getSHEET_ID: () => activeSheet,
+    getActiveSheetId: () => activeSheet,
     getAccessToken: () => ctx.JobBoredApp.auth.getAccessToken(),
     // app.js hands the writer these two from auth-session.js: a 401 refreshes, then ends the session.
     refreshAccessTokenSilently: () => ctx.JobBoredApp.auth.refreshAccessTokenSilently(),
@@ -360,7 +364,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
     /** What sheets-read-load.js does after a sign-in: read the Pipeline with the token, then announce it. */
     async loadAllData() {
       const token = ctx.JobBoredApp.auth.getAccessToken();
-      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${SHEET_ID}/values/Pipeline!A1:Z`, {
+      const sheet = activeSheet;
+      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${sheet}/values/Pipeline!A1:Z`, {
         headers: { Authorization: "Bearer " + token },
       });
       if (!response.ok || ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
@@ -373,7 +378,7 @@ export function signOutWall({ controls = true, from = null, reload = false, real
         _rawNotes: row[14] || "", followUpDate: cell(row[15]), lastHeardFrom: cell(row[17]), responseFlag: cell(row[18]),
         favorite: row[21] === "★", dismissedAt: cell(row[22]),
       }));
-      await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, SHEET_ID);
+      await ctx.JobBoredApp.sheetsWrite.hydrateWorkflowRoleIds(loaded, sheet);
       if (ctx.JobBoredApp.auth.getAccessToken() !== token) return false;
       jobs = loaded;
       document.dispatchEvent(new CustomEvent("jb:data:loaded"));
@@ -390,7 +395,7 @@ export function signOutWall({ controls = true, from = null, reload = false, real
       },
     },
   };
-  ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => SHEET_ID, getAccessToken: () => host.getAccessToken() };
+  ctx.JobBored = { getPipelineJobs: () => jobs, getSheetId: () => activeSheet, getAccessToken: () => host.getAccessToken() };
 
   vm.createContext(ctx);
   /* `realLoader`: the page's own sheets-read-load.js reads the Sheet, as index.html loads it (after
@@ -452,6 +457,8 @@ export function signOutWall({ controls = true, from = null, reload = false, real
       }
       await settle();
     },
+    /** Settings point the page at another Sheet (no load is started here). */
+    switchSheet(id) { activeSheet = id; },
     /** A click on Sign out (auth-session.js signOut, the real one). */
     signOut() { auth.signOut(); },
     /** role-workflow.js's poll (every 4 seconds in app.js). */

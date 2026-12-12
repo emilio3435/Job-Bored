@@ -252,6 +252,7 @@ describe("W3-S1 (review F9): dossier reads reach the app's own API, not a URL a 
     const res = await httpGet(P.dashboard, "/config.js");
     assert.equal(res.status, 200);
     const storage = new Map();
+    const listeners = {};
     const win = {
       location: { hostname: "localhost", origin: `http://localhost:${P.dashboard}` },
       fetch: (url, init) => fetch(url, init),
@@ -265,7 +266,8 @@ describe("W3-S1 (review F9): dossier reads reach the app's own API, not a URL a 
         setItem: (k, v) => storage.set(k, String(v)),
         removeItem: (k) => storage.delete(k),
       },
-      document: { hidden: true, addEventListener() {}, dispatchEvent() {} },
+      document: { hidden: true, addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }, dispatchEvent() {} },
+      addEventListener() {},
       CustomEvent: class {},
       setInterval() {},
       JobBoredApp: { sheetsWrite: { getWorkflowSheetId: () => "sheet-1" } },
@@ -276,6 +278,9 @@ describe("W3-S1 (review F9): dossier reads reach the app's own API, not a URL a 
     assert.equal(win.COMMAND_CENTER_CONFIG.roleWorkflowEnabled, true, "the dossier is on despite the config line");
     vm.runInContext(readFileSync(join(REPO, "role-workflow.js"), "utf8"), context);
     assert.equal(win.JBRoleWorkflow.enabled(), true);
+    // WAVE8 item 3: the roles are read for a Sheet this session has read, as the page's loader announces.
+    win.JBRoleWorkflow.start();
+    for (const fn of listeners["jb:data:loaded"] || []) fn({});
     await win.JBRoleWorkflow.refresh(null);
     assert.deepEqual(hits.owned, ["/api/workflow/roles?sheetId=sheet-1"]);
     assert.deepEqual(hits.decoy, [], "the other copy's API never saw a dossier read");
