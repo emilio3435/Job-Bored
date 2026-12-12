@@ -192,6 +192,8 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
       playwrightImport: importer(async () => {
         throw new Error("Executable doesn't exist at /opt/secret/chrome");
       }),
+      /* W1-SRV-B: an installed browser is tried next; it fails too, and its path is not shown either. */
+      findBrowser: () => ({ name: "Google Chrome", path: "/opt/secret/google-chrome" }),
     });
     assert.deepEqual(result, { ok: false, detail: "the browser did not launch" });
   });
@@ -206,7 +208,7 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
       })),
     });
     events.push("answered");
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, browser: { name: "Playwright Chromium", source: "playwright" } });
     assert.deepEqual(events, ["closed", "answered"]);
   });
 
