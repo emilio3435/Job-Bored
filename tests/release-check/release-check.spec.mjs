@@ -79,18 +79,72 @@ async function boot(page) {
   await expect(page.locator(SEAMS.today), "[RC-boot] the Today region never appeared").toBeVisible({ timeout: 30_000 });
 }
 
-/** The open-dossier control on the sample interview row, from Today. */
-async function openDossier(page) {
+/**
+ * The open-dossier control on the sample interview-tomorrow row, from the
+ * morning page (any of its three hosts). `check` labels the failure.
+ * @param {import("@playwright/test").Page} page
+ * @param {{ check?: string, click?: boolean }} [opts]
+ */
+async function openDossier(page, { check = "RC-5", click = true } = {}) {
   const key = await page.evaluate(
     (company) => (window.JobBored.getPipelineJobs() || []).findIndex((j) => j && j.company === company),
     DOSSIER_COMPANY,
   );
-  expect(key, `[RC-5:row] ${DOSSIER_COMPANY} is not in the page's pipeline`).toBeGreaterThanOrEqual(0);
-  const open = page.locator(SEAMS.today).locator(`${SEAMS.openDossier}[${SEAMS.todayKey}="${key}"]`);
-  await expect(open, `[RC-5:open] no open-dossier control on the ${DOSSIER_COMPANY} row in Today`).toBeVisible();
+  expect(key, `[${check}:row] ${DOSSIER_COMPANY} is not in the page's pipeline`).toBeGreaterThanOrEqual(0);
+  const open = page.locator(SEAMS.homeRegions.join(", ")).locator(`${SEAMS.openDossier}[${SEAMS.todayKey}="${key}"]`);
+  await expect(open, `[${check}:open] no open-dossier control on the ${DOSSIER_COMPANY} row on the morning page`).toHaveCount(1);
+  await expect(open, `[${check}:open] the open-dossier control on the ${DOSSIER_COMPANY} row is not visible`).toBeVisible();
+  if (!click) return key;
   await open.click();
-  await expect(page.locator(SEAMS.role), "[RC-5:open] the dossier view did not open").toBeVisible();
+  await expect(page.locator(SEAMS.role), `[${check}:open] the dossier view did not open`).toBeVisible();
   return key;
+}
+
+/**
+ * Where each sample role is drawn on the morning page: every card carrying
+ * its key in the three hosts, the section around each, and the owner
+ * JobBoredToday.data.getOwnership gives it (with the inbox's ready roles).
+ * @param {import("@playwright/test").Page} page
+ */
+async function sampleRolePlaces(page) {
+  return page.evaluate(({ companies, seams }) => {
+    const jobs = window.JobBored.getPipelineJobs() || [];
+    const cards = seams.homeRegions.flatMap((sel) => [...document.querySelectorAll(`${sel} ${seams.morningCard}`)]);
+    const readyKeys = {};
+    for (const card of cards) {
+      const section = card.closest(`[${seams.morningSectionAttr}]`);
+      const role = card.getAttribute(seams.morningRoleAttr);
+      if (role && section && section.getAttribute(seams.morningSectionAttr) === "ready") readyKeys[role] = true;
+    }
+    const today = window.JobBoredToday && window.JobBoredToday.data;
+    const own = today && typeof today.getOwnership === "function" ? today.getOwnership({ readyKeys }) : null;
+    return companies.map((company) => {
+      const key = String(jobs.findIndex((j) => j && j.company === company));
+      const mine = cards.filter((c) => c.getAttribute(seams.morningRoleAttr) === key);
+      return {
+        company,
+        key,
+        owner: own && own.byKey ? own.byKey[key] || null : undefined,
+        places: mine.map((c) => {
+          const section = c.closest(`[${seams.morningSectionAttr}]`);
+          return {
+            section: section ? section.getAttribute(seams.morningSectionAttr) : null,
+            owner: c.getAttribute(seams.morningOwnerAttr),
+            shows: (c.textContent || "").includes(company),
+          };
+        }),
+      };
+    });
+  }, {
+    companies: [...SAMPLE_COMPANIES],
+    seams: {
+      homeRegions: [...SEAMS.homeRegions],
+      morningCard: SEAMS.morningCard,
+      morningSectionAttr: SEAMS.morningSectionAttr,
+      morningRoleAttr: SEAMS.morningRoleAttr,
+      morningOwnerAttr: SEAMS.morningOwnerAttr,
+    },
+  });
 }
 
 /** @param {import("@playwright/test").Page} page */
@@ -151,15 +205,39 @@ test("RC-3 Morning page", async ({ page, rc }) => {
   void rc;
   await boot(page);
   await expect(page.locator("body"), "[RC-3:view] the app did not open on the morning view").toHaveAttribute(SEAMS.viewAttr, SEAMS.morningView);
-  const today = page.locator(SEAMS.today);
-  const brief = page.locator(SEAMS.brief);
-  await expect(today, "[RC-3:today] Today is not visible").toBeVisible();
-  await expect(brief, "[RC-3:brief] the Daily Brief is not visible").toBeVisible();
-  await expect(today.locator(SEAMS.todayBand).first(), "[RC-3:today] Today has no band").toBeVisible();
-  for (const company of ["Fieldroom", "Cedar Relay", DOSSIER_COMPANY]) {
-    await expect(today, `[RC-3:today] Today does not show ${company}`).toContainText(company);
+  await expect(page.locator(SEAMS.morningReady), "[RC-3:morning] the morning page never reached its ready state").toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(SEAMS.morningHead), "[RC-3:head] the morning head has no title").toBeVisible();
+  expect((await page.locator(SEAMS.morningHead).innerText()).trim().length, "[RC-3:head] the morning head title is empty").toBeGreaterThan(0);
+  for (const sel of SEAMS.homeRegions) {
+    await expect(page.locator(sel), `[RC-3:hosts] ${sel} is not visible on the morning page`).toBeVisible();
   }
-  await expect(brief, "[RC-3:brief] the Brief does not show Harbor Array").toContainText("Harbor Array");
+  // A section root may be a host itself ("needs" is the Today region).
+  const sectionOnHome = (/** @type {string} */ id) =>
+    page.locator(SEAMS.homeRegions.flatMap((r) => [`${r}${SEAMS.morningSection(id)}`, `${r} ${SEAMS.morningSection(id)}`]).join(", "));
+  for (const id of SEAMS.morningSections) {
+    await expect(sectionOnHome(id), `[RC-3:sections] the ${id} section is not on the morning page exactly once`).toHaveCount(1);
+  }
+  for (const id of SEAMS.morningVisibleSections) {
+    await expect(sectionOnHome(id), `[RC-3:sections] the ${id} section is not visible`).toBeVisible();
+  }
+
+  // Each sample role is drawn once, by the section getOwnership gives it.
+  await expect
+    .poll(async () => (await sampleRolePlaces(page)).filter((r) => r.places.length !== 1).map((r) => r.company), {
+      message: "[RC-3:roles] a sample role is not drawn exactly once across the morning, today and brief sections",
+      timeout: 15_000,
+    })
+    .toEqual([]);
+  const places = await sampleRolePlaces(page);
+  for (const r of places) {
+    const [where] = r.places;
+    expect(r.owner, `[RC-3:owner] getOwnership gives ${r.company} no owner`).toBeTruthy();
+    expect(where.section, `[RC-3:owner] ${r.company} is drawn in "${where.section}", but getOwnership gives it to "${r.owner}"`).toBe(r.owner);
+    expect(where.owner, `[RC-3:owner] ${r.company}'s card names owner "${where.owner}", not "${r.owner}"`).toBe(r.owner);
+    expect(where.shows, `[RC-3:roles] ${r.company}'s card does not show its company`).toBe(true);
+  }
+  // The interview-tomorrow row keeps its open-dossier control (C-13).
+  await openDossier(page, { check: "RC-3", click: false });
   await expect(page.locator(SEAMS.pipeline), "[RC-3:view] Pipeline is visible on the morning page").toBeHidden();
   await expect(page.locator(SEAMS.role), "[RC-3:view] the dossier is visible on the morning page").toBeHidden();
   const nav = page.getByRole("navigation", { name: SEAMS.viewsNav });
@@ -170,11 +248,16 @@ test("RC-3 Morning page", async ({ page, rc }) => {
   await shot(page, "release-check-01-morning-desktop.png");
 
   await page.setViewportSize(NARROW);
-  await expect(today, "[RC-3:narrow] Today is not visible at 390 px").toBeVisible();
-  await expect(brief, "[RC-3:narrow] the Brief is not visible at 390 px").toBeVisible();
+  for (const sel of SEAMS.homeRegions) {
+    await expect(page.locator(sel), `[RC-3:narrow] ${sel} is not visible at 390 px`).toBeVisible();
+  }
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(overflow, "[RC-3:narrow] the page scrolls sideways at 390 px").toBeLessThanOrEqual(1);
   await shot(page, "release-check-02-morning-narrow.png");
+
+  // ...and that control still opens the dossier.
+  await page.setViewportSize(DESKTOP);
+  await openDossier(page, { check: "RC-3" });
 });
 
 test("RC-4 Only sample data", async ({ page, rc }) => {
