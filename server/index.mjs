@@ -370,6 +370,7 @@ let workflowMounted = false;
 
 app.get("/health", (req, res, next) => {
   const ats = getAtsConfigStatus();
+  const proof = launchProof(LAUNCH_TOKEN, req.get(LAUNCH_CHALLENGE_HEADER));
   const shallow = {
     ok: true,
     service: "command-center-job-scraper",
@@ -378,9 +379,8 @@ app.get("/health", (req, res, next) => {
     ...(ats.configured ? {} : { atsConfigError: ats.reason }),
     ...(DESKTOP_BUILD ? { desktopBuild: DESKTOP_BUILD } : {}),
     ...(DESKTOP_RUNTIME ? { workflow: workflowMounted } : {}),
+    ...(proof ? { launchProof: proof } : {}),
   };
-  const proof = launchProof(LAUNCH_TOKEN, req.get(LAUNCH_CHALLENGE_HEADER));
-  if (proof) shallow.launchProof = proof;
   if (String(req.query.deep || "") !== "1") return res.json(shallow);
   /* HOLES: readiness names what this host has installed, so a hosted
    * listener asks for the token; shallow /health stays public. */
