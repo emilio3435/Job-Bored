@@ -60,14 +60,14 @@ async function settle() {
  * A fake bridge. `answers` scripts getAccessToken by call: each entry is an
  * answer or a function of the request returning one (or a promise).
  */
-function makeBridge({ clientId = CLIENT_ID, signedIn = false, answers = [], googleSignIn = true, chooseResult = { ok: false, reason: "cancelled" } } = {}) {
+function makeBridge({ clientId = CLIENT_ID, signedIn = false, answers = [], googleSignIn = true, chooseResult = { ok: false, reason: "cancelled" }, kept = null } = {}) {
   const calls = [];
   const queue = [...answers];
   let release = null;
   const google = {
     status: async () => {
       calls.push("status");
-      return { configured: !!clientId, signedIn };
+      return { configured: !!clientId, signedIn, ...(kept || {}) };
     },
     getAccessToken: (request) => {
       calls.push(["getAccessToken", request]);
@@ -388,5 +388,39 @@ describe("W3-S3: onboarding's Google step in the app asks for the Desktop client
     const env = loadArrival({ host: { getOAuthClientId: () => "" } });
     await env.flow.open("google");
     assert.match(renderedText(env.mount()), /First time\? Make a free Google Client ID/);
+  });
+});
+
+describe("W3-F decision D-4: the Google step in the app says where the sign-in is kept", () => {
+  async function openSignedIn(kept) {
+    const env = loadArrival({
+      host: { getOAuthClientId: () => CLIENT_ID, isSignedIn: () => true, getSheetId: () => "sheet-1", getSHEET_ID: () => "sheet-1", getUserEmail: () => "owner@example.com" },
+    });
+    const { bridge } = makeBridge({ signedIn: true, kept });
+    env.window.jobboredDesktop = bridge;
+    await env.flow.open("google");
+    await settle();
+    return env;
+  }
+
+  it("keychain: the status line says the sign-in is locked with the login keychain", async () => {
+    const env = await openSignedIn({ keptIn: "keychain", keptNote: "Your sign-in is kept on this Mac, locked with your login keychain." });
+    const note = env.mount().querySelector(".jb-desktop-kept-note");
+    assert.ok(note, "the note is drawn in the app");
+    assert.equal(note.hidden, false);
+    assert.match(renderedText(env.mount()), /Signed in as owner@example\.com · Sheet connected/);
+    assert.match(renderedText(env.mount()), /locked with your login keychain/);
+  });
+
+  it("memory fallback: the status line says it lasts until JobBored quits", async () => {
+    const env = await openSignedIn({ keptIn: "memory", keptNote: "Your Mac's keychain was not available, so your sign-in lasts until you quit JobBored." });
+    assert.match(renderedText(env.mount()), /lasts until you quit JobBored/);
+  });
+
+  it("an app that says nothing leaves no empty line", async () => {
+    const env = await openSignedIn(null);
+    const note = env.mount().querySelector(".jb-desktop-kept-note");
+    assert.ok(note);
+    assert.equal(note.hidden, true);
   });
 });
