@@ -38,6 +38,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { prepareInboxSample } from "../tests/release-check/inbox-pass.mjs";
+import { PDF_NETLOG_DIR_ENV, pdfNetLogVerdict } from "../tests/release-check/pdf-netlog-hook.mjs";
 
 export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export const DEFAULT_OUT = join(REPO_ROOT, "desktop", "dist", "release-check");
@@ -45,7 +46,7 @@ export const CHECK_PORTS = Object.freeze({ dashboard: 18580, api: 18581, worker:
 export const SOURCE_VERSION = "0.0.0-source";
 export const SCHEMA = "jobbored-release-check.v1";
 export const BREAK_ENV = "JOBBORED_RELEASE_CHECK_BREAK";
-export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress", "inbox-unregistered"]);
+export const BREAKS = Object.freeze(["switch-off", "api-unmounted", "server-egress", "inbox-unregistered", "pdf-wall-off"]);
 /** A caller (the canary) names the run it is waiting for; the report carries it back. */
 export const RUN_ID_ENV = "JOBBORED_RELEASE_CHECK_RUN_ID";
 
@@ -108,7 +109,7 @@ export const DIFFERENCES = Object.freeze([
 
 /** Said only for packaged runs: the app hands its servers a stripped env, so the driver cannot fence them. */
 export const PACKAGED_DIFFERENCE =
-  "Server-side outbound traffic was not fenced: the packaged app passes its servers only locale settings, so the browser fence alone guarded the network.";
+  "Server-side outbound traffic was not fenced, and the PDF browser's own network log was not read: the packaged app passes its servers only locale settings, so the browser fence alone guarded the network.";
 
 /** Said only for packaged runs: how RC-9 reached and fed the app window. */
 export const WINDOW_DIFFERENCE =
@@ -547,12 +548,14 @@ export function packagedStopProblems({ how, released, result, ready, exited, dra
  * an empty file inside that HOME.
  * @param {{ ports: { dashboard: number, api: number, worker: number }, proxy: Record<string, string>, proxyPort: number, egressLog: string, emptyEnvFile: string, inherited: Record<string, string> }} input
  */
-export function sourceStackEnv({ ports, proxy, proxyPort, egressLog, emptyEnvFile, inherited }) {
+export function sourceStackEnv({ ports, proxy, proxyPort, egressLog, emptyEnvFile, inherited, pdfNetLogDir = "" }) {
   return {
     ...inherited,
     ...proxy,
     NODE_OPTIONS: `--import=${pathToFileURL(SERVER_FENCE).href}`,
     JOBBORED_RELEASE_CHECK_EGRESS_LOG: egressLog,
+    // C4: the PDF browser's own network log, one file per launch (pdf-netlog-hook.mjs), read for RC-8.
+    ...(pdfNetLogDir ? { [PDF_NETLOG_DIR_ENV]: pdfNetLogDir } : {}),
     // Loopback is fenced too (Sol W4-B4): only the check ports and the refusing proxy.
     JOBBORED_RELEASE_CHECK_ALLOWED_PORTS: [ports.dashboard, ports.api, ports.worker, proxyPort].join(","),
     DOTENV_PATH: emptyEnvFile,
@@ -720,7 +723,7 @@ export function assembleReport(input) {
     if (!c.ok) failures.push(`${c.id} ${c.status}: ${c.detail}`);
   }
   for (const s of input.screenshots) if (!s.ok) failures.push(`screenshot ${s.file} ${s.bytes ? `is only ${s.bytes} bytes` : "is missing"}`);
-  for (const key of ["livePortHits", "sheetWrites", "externalWritesBlocked", "serverEgress"]) {
+  for (const key of ["livePortHits", "sheetWrites", "externalWritesBlocked", "serverEgress", "pdfBrowserEgress"]) {
     if (input.network[key]?.length) failures.push(`network ${key}: ${input.network[key].length}`);
   }
   if (input.checks.length !== CHECKS.length) failures.push(`expected ${CHECKS.length} checks, got ${input.checks.length}`);
@@ -767,13 +770,16 @@ export function renderSummary(report) {
   lines.push("", "Screenshots (sample data only):", "");
   for (const s of report.screenshots) lines.push(`- ${s.file} (${s.bytes ? `${Math.round(s.bytes / 1024)} kB` : "missing"})`);
   const n = report.network;
+  const zeros = Array.isArray(n.pdfBrowserEgress)
+    ? `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends, ${n.serverEgress.length} server-side outbound attempts and ${n.pdfBrowserEgress.length} outside connections or lookups by the PDF browser, from its own network log (each of those five must be 0).`
+    : `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`;
   lines.push(
     "",
-    `Network: ${n.repointed} requests re-pointed to the check ports; ${n.externalBlocked.length} outside reads blocked; ${n.hostWritesStubbed.length} host-acting calls answered by the fence; ` +
-      `${n.sheetWrites.length} Sheet writes, ${n.livePortHits.length} live-port hits, ${n.externalWritesBlocked.length} outside sends and ${n.serverEgress.length} server-side outbound attempts (each of those four must be 0).`,
+    `Network: ${n.repointed} requests re-pointed to the check ports; ${n.externalBlocked.length} outside reads blocked; ${n.hostWritesStubbed.length} host-acting calls answered by the fence; ${zeros}`,
   );
   if (report.inbox) {
-    lines.push("", `Inbox pass (RC-8): ${report.inbox.ok ? "a prepare run wrote documents" : "no documents"}; PDF browser: ${report.inbox.pdfBrowser || "none found"}.`);
+    const pdfNetwork = report.inbox.pdfNetwork ? `; ${report.inbox.pdfNetwork.detail}` : "";
+    lines.push("", `Inbox pass (RC-8): ${report.inbox.ok ? "a prepare run wrote documents" : "no documents"}; PDF browser: ${report.inbox.pdfBrowser || "none found"}${pdfNetwork}.`);
   }
   if (report.failures.length) lines.push("", "Why it failed:", "", ...report.failures.map((f) => `- ${f}`));
   lines.push("", "How this run differs from the shipped app:", "", ...report.differences.map((d) => `- ${d}`));
@@ -851,7 +857,7 @@ export async function preflight(ports, version, build) {
  * started from the checkout under this Node.
  * @param {{ ports: any, breakName: string, build: string, logsDir: string, egressLog: string, proxyUrl: string }} options
  */
-async function startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl }) {
+async function startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl, pdfNetLogDir }) {
   const [{ createSupervisor }, runtimeEnv, { childBaseEnv }, { proxyEnv }] = await Promise.all([
     import(pathToFileURL(join(REPO_ROOT, "desktop", "supervisor.mjs")).href),
     import(pathToFileURL(join(REPO_ROOT, "scripts", "lib", "runtime-env.mjs")).href),
@@ -872,10 +878,11 @@ async function startSourceStack({ ports, breakName, build, logsDir, egressLog, p
     egressLog,
     emptyEnvFile,
     inherited: childBaseEnv(process.env, tmp),
+    pdfNetLogDir,
   });
   // Canary breaks, source mode only (W4 3.5); api-unmounted goes through
   // sourceRuntimeEnv below, since runtime-env drops an inherited value.
-  if (breakName === "server-egress") baseEnv[BREAK_ENV] = breakName;
+  if (breakName === "server-egress" || breakName === "pdf-wall-off") baseEnv[BREAK_ENV] = breakName;
   const supervisor = createSupervisor({
     appRoot: REPO_ROOT,
     home,
@@ -1095,6 +1102,12 @@ export async function main(argv = process.argv.slice(2)) {
   const logsDir = join(out, "logs");
   const egressLog = join(out, "server-egress.jsonl");
   writeFileSync(egressLog, "");
+  // C4, source mode: each PDF browser the API starts writes its own network
+  // log here (pdf-netlog-hook.mjs); RC-8 reads them after the inbox pass.
+  // The packaged app passes its servers no such setting (PACKAGED_DIFFERENCE).
+  const pdfNetLogDir = mode === "source" ? mkdtempSync(join(tmpdir(), "jobbored-release-check-pdf-netlog-")) : "";
+  /** @type {string[] | null} */
+  let pdfBrowserEgress = mode === "source" ? [] : null;
 
   /** @type {Record<string, { ok: boolean, detail?: string }>} */
   const steps = {};
@@ -1177,7 +1190,7 @@ export async function main(argv = process.argv.slice(2)) {
         }
       }
     } else {
-      const src = await startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl: /** @type {any} */ (proxy).url });
+      const src = await startSourceStack({ ports, breakName, build, logsDir, egressLog, proxyUrl: /** @type {any} */ (proxy).url, pdfNetLogDir });
       stack = {
         ownedPids: () => src.supervisor.ownedPids(),
         stop: async () => {
@@ -1211,6 +1224,10 @@ export async function main(argv = process.argv.slice(2)) {
       inbox = pre.workflowHealth.ok && jobboredHome
         ? await prepareInboxSample({ apiPort: ports.api, jobboredHome, log: (line) => process.stdout.write(`release check: ${line}\n`) })
         : { ok: false, detail: "the workflow API is not mounted, so no application was prepared", pdfBrowser: "" };
+      if (pdfNetLogDir) {
+        inbox.pdfNetwork = pdfNetLogVerdict(pdfNetLogDir, { printed: inbox.ok });
+        pdfBrowserEgress = inbox.pdfNetwork.problems;
+      }
       steps.inbox = { ok: inbox.ok, detail: inbox.detail };
       // The journey runs even when a preflight failed, so every check reports
       // for itself (finding F7): the API-unmounted canary needs RC-6 to run.
@@ -1260,10 +1277,11 @@ export async function main(argv = process.argv.slice(2)) {
   }
   await proxy?.close();
   await browserProxy.close();
+  if (pdfNetLogDir) rmSync(pdfNetLogDir, { recursive: true, force: true });
   process.off("SIGINT", onSignal);
   process.off("SIGTERM", onSignal);
 
-  const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog) };
+  const network = { ...readNetwork(join(out, "journal")), serverEgress: readEgressLog(egressLog), ...(pdfBrowserEgress ? { pdfBrowserEgress } : {}) };
   const report = assembleReport({
     runId,
     mode,

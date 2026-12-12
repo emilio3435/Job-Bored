@@ -44,17 +44,66 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
 }
 
 /**
- * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
- * (the Alpine image has no Playwright browser build).
+ * C4: the PDF browser's network wall. Printing needs no network: the HTML is
+ * set with page.setContent, its fonts are inlined, openPdfSession aborts every
+ * request that is not data: or about:, and Playwright drives the browser over
+ * a pipe, not a socket. No product path loads a URL in this browser, loopback
+ * included, so the wall shuts the browser's network stack entirely, with two
+ * locks, each of which stops a request on its own:
+ *
+ *   1. Name resolution: every name and every literal address, IPv4 or IPv6,
+ *      loopback included, resolves to "not found". No DNS query is sent (the
+ *      rule answers before the resolver, so neither the system resolver nor
+ *      DNS over HTTPS is asked), and no socket is opened, whatever asked for
+ *      it: the page, network time, sign-in, Safe Browsing, the component
+ *      updater, variations, a future feature. It also stops the browser
+ *      reaching a proxy named by the environment or the system, even one on
+ *      this computer that would forward.
+ *   2. Proxy: every request goes to a proxy at 127.0.0.1:0, where nothing can
+ *      listen, and fails there; Chrome does not fall back to a direct
+ *      connection. It replaces any proxy from the environment (HTTP_PROXY and
+ *      the rest, which Chrome reads on Linux) or from the system settings
+ *      (macOS, Windows). `<-loopback>` drops Chrome's built-in direct list,
+ *      which would let loopback and link-local addresses (a cloud metadata
+ *      server) go around the proxy.
+ *
+ * WebRTC's UDP does not use the proxy and, to a literal address, not the
+ * resolver either. The IP handling policy disable_non_proxied_udp makes it
+ * use the proxy only, so it gathers no route out. Chrome reads it as
+ * `--webrtc-ip-handling-policy`, Playwright's headless shell only as
+ * `--force-webrtc-ip-handling-policy` (measured: without that one the shell
+ * sent STUN datagrams to a literal address), so both are passed. WebRTC
+ * rests on this flag alone; no product page runs WebRTC.
+ *
+ * Chrome's own background features are still attempted under the wall and
+ * fail (tests/pdf-browser-offline.test.mjs reads them from the browser's net
+ * log); `--disable-background-networking` and the rest only make them fewer.
  */
-function launchOptions() {
+export const PDF_BROWSER_WALL = Object.freeze([
+  "--host-resolver-rules=MAP * ~NOTFOUND",
+  "--proxy-server=http://127.0.0.1:0",
+  "--proxy-bypass-list=<-loopback>",
+  "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+]);
+
+/** Fewer attempts for the wall to stop; none of these is what keeps a request in. */
+const PDF_BROWSER_QUIET = Object.freeze(["--disable-background-networking", "--disable-domain-reliability", "--no-pings"]);
+
+/**
+ * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
+ * (the Alpine image has no Playwright browser build). Every browser the
+ * product starts (configured, Playwright's, installed) gets the wall above.
+ */
+export function launchOptions() {
   const executablePath = String(process.env.JOBBORED_CHROMIUM_PATH || "").trim();
   return {
     headless: true,
     ...(executablePath ? { executablePath } : {}),
     ...(process.env.JOBBORED_CHROMIUM_SANDBOX === "1" ? { chromiumSandbox: true } : {}),
     args: [
-      "--disable-background-networking",
+      ...PDF_BROWSER_WALL,
+      ...PDF_BROWSER_QUIET,
       ...(process.env.JOBBORED_CHROMIUM_SINGLE_PROCESS === "1" ? ["--single-process"] : []),
     ],
   };
@@ -127,7 +176,7 @@ export function findInstalledBrowser({ exists = existsSync, ...options } = {}) {
  * @param {() => InstalledBrowser | null} [findBrowser]
  * @returns {Promise<{ browser: any, found: PdfBrowser }>}
  */
-async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
+export async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
   const options = launchOptions();
   if (options.executablePath) return { browser: await chromium.launch(options), found: { name: "Configured browser", source: "configured" } };
   try {

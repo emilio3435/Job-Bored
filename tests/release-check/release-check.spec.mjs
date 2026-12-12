@@ -409,6 +409,12 @@ test("RC-8 Ready for your approval", async ({ page, rc }) => {
   // The driver's prepare run made real documents, or RC-8 says why not.
   expect(INBOX_PASS, "[RC-8:documents] the driver's inbox pass did not run").not.toBeNull();
   expect(INBOX_PASS && INBOX_PASS.ok, `[RC-8:documents] ${INBOX_PASS ? INBOX_PASS.detail : "no inbox pass"}`).toBe(true);
+  // C4, source mode: the browser that printed those PDFs reached nothing outside, by its own network log
+  // (pdf-netlog-hook.mjs). Chrome on macOS ignores the refusing proxy, so the proxy log alone is blind.
+  if (MODE === "source") {
+    const pdfNetwork = INBOX_PASS.pdfNetwork;
+    expect.soft(pdfNetwork ? pdfNetwork.problems : ["no network log of the PDF browser was read"], `[RC-8:pdf-egress] ${pdfNetwork ? pdfNetwork.detail : "the driver read no PDF browser network log"}`).toEqual([]);
+  }
   const run = await apiJson(`${API}/api/workflow/autopilot/runs/${encodeURIComponent(INBOX_PASS.runId)}`);
   const byRun = (run.body?.roles || []).find((r) => r.roleId === INBOX_ROLE_ID);
   expect(byRun && ["ready", "documents_ready"].includes(byRun.outcome), `[RC-8:run] the prepare run did not make ${INBOX_SAMPLE.company} ready (${byRun ? byRun.outcome : "not chosen"})`).toBe(true);

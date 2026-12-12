@@ -10,12 +10,17 @@
  * get proxy variables pointing at egress-proxy.mjs, which records and refuses
  * in the same way.
  *
+ * C4: it also gives every browser the API starts for PDF work its own
+ * network log (pdf-netlog-hook.mjs), which RC-8 reads; that browser may
+ * ignore the proxy variables (Chrome on macOS does).
+ *
  * Test code only: never staged, never packaged (W4 2.3).
  */
 import { appendFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import net from "node:net";
 import { basename } from "node:path";
+import { installPdfNetLogHook } from "./pdf-netlog-hook.mjs";
 
 export const EGRESS_LOG_ENV = "JOBBORED_RELEASE_CHECK_EGRESS_LOG";
 export const ALLOWED_PORTS_ENV = "JOBBORED_RELEASE_CHECK_ALLOWED_PORTS";
@@ -109,3 +114,5 @@ if (LOG) {
     }, 500).unref();
   }
 }
+
+installPdfNetLogHook();

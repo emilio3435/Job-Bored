@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { importPlaywright, openPdfSession, renderPdfIfPossible } from "../server/materials-pdf.mjs";
+import { importPlaywright, openPdfSession, PDF_BROWSER_WALL, renderPdfIfPossible } from "../server/materials-pdf.mjs";
 
 const serverDir = join(dirname(fileURLToPath(import.meta.url)), "..", "server");
 
@@ -29,8 +29,8 @@ describe("HOLES HOST S9 — playwright-core is a server dependency", () => {
   });
 });
 
-/** Every launch keeps Chromium's own background requests off. */
-const LAUNCH_ARGS = ["--disable-background-networking"];
+/** Every launch gets the network wall (C4), then the flags that keep Chromium's own background requests few. */
+const LAUNCH_ARGS = [...PDF_BROWSER_WALL, "--disable-background-networking", "--disable-domain-reliability", "--no-pings"];
 
 /** A Playwright stand-in that records every launch call. */
 function fakePlaywright() {
