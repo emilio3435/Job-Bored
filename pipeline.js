@@ -1342,6 +1342,11 @@
       }).map(function (s) { return { key: s.key, label: s.label }; }),
       current: stageKey,
       jobKey: card.jobKey == null ? "" : String(card.jobKey),
+      // STEP C: at 430px and below the menu opens as a bottom sheet (read at
+      // open time, so a rotated phone gets the right one).
+      sheet: function () {
+        return !!(root.matchMedia && root.matchMedia("(max-width: 430px)").matches);
+      },
       onOpenChange: function (open) { if (!open && roleWorkflow()) scheduleRender(); },
       commitMove: function (jobKey, toStage, fromStage) {
         if (!toStage || toStage === fromStage) return Promise.resolve(false);
