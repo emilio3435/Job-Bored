@@ -880,12 +880,51 @@ function applyOAuthClientChange(clientId) {
   }
 }
 
+/**
+ * W3-S2 interim: the JobBored app window blocks Google's embedded sign-in
+ * script, and sign-in inside the window arrives with W3-S3. Until the
+ * bridge says it can sign in, sign-in happens in the browser, where
+ * JobBored is open too. The build decides this, not a config value.
+ */
+const DESKTOP_BROWSER_SIGN_IN_GATE = {
+  title: "Finish signing in in your browser",
+  detail: "Google sign-in opens in your browser for now. JobBored is open there.",
+  repair: false,
+};
+
+function desktopSignInGoesToBrowser() {
+  const bridge =
+    typeof window !== "undefined" && window.jobboredDesktop && typeof window.jobboredDesktop === "object"
+      ? window.jobboredDesktop
+      : null;
+  if (!bridge) return false;
+  const caps = bridge.info && bridge.info.capabilities;
+  return !(caps && caps.googleSignIn === true);
+}
+
+function sendSignInToBrowser() {
+  try {
+    const opened = window.jobboredDesktop.openInBrowser();
+    if (opened && typeof opened.catch === "function") opened.catch(() => {});
+  } catch (_) {
+    /* the notice below still tells the owner where to go */
+  }
+  showToast(DESKTOP_BROWSER_SIGN_IN_GATE.detail, "info", true);
+}
+
 function initAuth() {
   const clientId = host().getOAuthClientId();
   if (!clientId) {
     // No OAuth configured — hide auth section entirely
     const authSection = document.getElementById("authSection");
     if (authSection) authSection.style.display = "none";
+    return;
+  }
+  if (desktopSignInGoesToBrowser()) {
+    // Google's script never loads in the app window: waiting for it would
+    // leave the gate on its spinner forever (defect W3-6). Say where to go now.
+    setupAuthUI();
+    host().showSheetAccessGate("signin", DESKTOP_BROWSER_SIGN_IN_GATE);
     return;
   }
   gisInitStartedAt = Date.now();
@@ -1164,6 +1203,10 @@ function isGoogleSignInReady() {
  *   A6: Beat 1 awaits it, so a closed popup ends its wait at once.
  */
 function signIn(options = {}) {
+  if (desktopSignInGoesToBrowser()) {
+    sendSignInToBrowser();
+    return Promise.resolve({ ok: false, reason: "browser" });
+  }
   if (!tokenClient) {
     showToast(
       "Google sign-in isn't ready yet. Reload the page and press Continue with Google again.",
