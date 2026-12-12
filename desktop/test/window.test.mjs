@@ -177,11 +177,13 @@ test("the external opener refuses blocked schemes and floods", async () => {
 
 test("IPC answers only the window's own top frame on the app origin", async () => {
   const contents = {};
-  assert.equal(senderIsApp({ sender: contents, senderFrame: { origin: APP, parent: null } }, contents, APP), true);
-  assert.equal(senderIsApp({ sender: contents, senderFrame: { origin: "https://evil.test", parent: null } }, contents, APP), false);
-  assert.equal(senderIsApp({ sender: contents, senderFrame: { origin: APP, parent: {} } }, contents, APP), false, "a subframe");
-  assert.equal(senderIsApp({ sender: {}, senderFrame: { origin: APP, parent: null } }, contents, APP), false, "another webContents");
+  const at = (/** @type {string} */ origin, url = `${origin}/`, parent = /** @type {any} */ (null)) => ({ origin, url, parent });
+  assert.equal(senderIsApp({ sender: contents, senderFrame: at(APP) }, contents, APP), true);
+  assert.equal(senderIsApp({ sender: contents, senderFrame: at("https://evil.test") }, contents, APP), false);
+  assert.equal(senderIsApp({ sender: contents, senderFrame: at(APP, `${APP}/`, {}) }, contents, APP), false, "a subframe");
+  assert.equal(senderIsApp({ sender: {}, senderFrame: at(APP) }, contents, APP), false, "another webContents");
   assert.equal(senderIsApp({ sender: contents, senderFrame: null }, contents, APP), false);
+  assert.equal(senderIsApp({ sender: contents, senderFrame: at(APP, "http://127.0.0.1:8080/") }, contents, APP), false, "the frame's URL must be on the app origin too");
 
   /** @type {Record<string, any>} */
   const handlers = {};
@@ -190,13 +192,14 @@ test("IPC answers only the window's own top frame on the app origin", async () =
     on: (/** @type {string} */ ch, /** @type {any} */ fn) => { handlers[ch] = fn; },
   };
   let opens = 0;
-  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents: contents }), info: () => INFO, openInBrowser: () => { opens += 1; } });
+  const proven = { allows: async () => true, allowsNow: () => true };
+  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents: contents }), getTrust: () => proven, info: () => INFO, openInBrowser: () => { opens += 1; } });
   assert.deepEqual(Object.keys(handlers).sort(), [CHANNELS.info, CHANNELS.openInBrowser].sort(), "two fixed channels, nothing else");
-  assert.deepEqual(await handlers[CHANNELS.openInBrowser]({ sender: contents, senderFrame: { origin: "https://evil.test", parent: null } }), FORBIDDEN);
+  assert.deepEqual(await handlers[CHANNELS.openInBrowser]({ sender: contents, senderFrame: at("https://evil.test") }), FORBIDDEN);
   assert.equal(opens, 0);
-  assert.deepEqual(await handlers[CHANNELS.openInBrowser]({ sender: contents, senderFrame: { origin: APP, parent: null } }), { ok: true });
+  assert.deepEqual(await handlers[CHANNELS.openInBrowser]({ sender: contents, senderFrame: at(APP) }), { ok: true });
   assert.equal(opens, 1);
-  const ev = /** @type {any} */ ({ sender: contents, senderFrame: { origin: "file://", parent: null } });
+  const ev = /** @type {any} */ ({ sender: contents, senderFrame: { origin: "file://", url: "file:///x/starting.html", parent: null } });
   handlers[CHANNELS.info](ev);
   assert.equal(ev.returnValue, null);
 });
@@ -282,4 +285,71 @@ test("W3-S3: a smoke window cancels every Google address, so the sample token ne
   const normal = fakeSession();
   lockSession(normal, { appOrigin: APP, log: () => {} });
   assert.deepEqual(normal.filter.urls, ["https://accounts.google.com/gsi/*"], "the owner's window still reaches Google");
+});
+
+// ---- Sol S1, S2, and B1's per-navigation hook ------------------------------------
+
+test("Sol S1: a subframe may show only the app's pages; it never opens the browser", () => {
+  const contents = fakeContents();
+  const opened = /** @type {string[]} */ ([]);
+  const logs = /** @type {string[]} */ ([]);
+  lockContents(contents, { appOrigin: APP, openExternal: (u) => opened.push(u), log: (l) => logs.push(l) });
+  const frame = (/** @type {string} */ url, isMainFrame = false) => ({ url, isMainFrame, prevented: false, preventDefault() { this.prevented = true; } });
+  const sub = frame("https://evil.test/phish");
+  contents.emit("will-frame-navigate", sub);
+  assert.equal(sub.prevented, true);
+  const file = frame("file:///etc/passwd");
+  contents.emit("will-frame-navigate", file);
+  assert.equal(file.prevented, true);
+  const own = frame(`${APP}/desktop-handoff.html`);
+  contents.emit("will-frame-navigate", own);
+  assert.equal(own.prevented, false, "the app's own page may load in a frame");
+  const top = frame("https://example.com/", true);
+  contents.emit("will-frame-navigate", top);
+  assert.equal(top.prevented, false, "main-frame navigation is will-navigate's job");
+  assert.deepEqual(opened, [], "a frame never opens the system browser");
+  assert.ok(logs.every((l) => !l.includes("evil.test") && !l.includes("passwd")), "only the scheme is logged");
+});
+
+test("Sol S2: page warnings reach the log without addresses, emails or token-like text; an open failure logs a reason code", async () => {
+  const { redactPageText } = await import("../window.mjs");
+  const line = redactPageText("GET https://sheets.googleapis.com/v4/spreadsheets/1AbC?access_token=ya29.A0AfB_byC1234567890abcdefghij failed for owner@example.com");
+  assert.doesNotMatch(line, /googleapis|ya29|owner@example\.com|1AbC/);
+  assert.match(line, /\[address\]/);
+  assert.ok(redactPageText("x".repeat(2000)).length <= 300);
+  const logs = /** @type {string[]} */ ([]);
+  const open = createExternalOpener(
+    { openExternal: async () => Promise.reject(Object.assign(new Error("Failed to open https://x.test/?code=SECRET-CODE"), { code: "ENOENT" })) },
+    APP,
+    (l) => logs.push(l),
+  );
+  open("https://x.test/?code=SECRET-CODE");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(logs, ["could not open a https: link (ENOENT)"]);
+  // The window's console sink uses the same redaction.
+  const src = readFileSync(join(DESKTOP, "window.mjs"), "utf8");
+  assert.match(src, /log\(`page \$\{details\.level\}: \$\{redactPageText\(details\.message\)\}`\)/);
+});
+
+test("Sol B1: the window tells its document trust about every main-frame document it starts loading, and nothing else", () => {
+  const made = /** @type {any[]} */ ([]);
+  class FakeWindow {
+    constructor(/** @type {any} */ opts) {
+      this.opts = opts;
+      this.webContents = Object.assign(fakeContents(), {
+        session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, webRequest: { onBeforeRequest() {} }, on() {} },
+      });
+      made.push(this);
+    }
+  }
+  const started = /** @type {string[]} */ ([]);
+  const win = createMainWindow({
+    BrowserWindow: FakeWindow, appOrigin: APP, bounds: null, smoke: false, isPackaged: true, info: INFO,
+    preloadPath: "/p/preload.cjs", openExternal: () => {}, log: () => {}, trust: { navigationStarted: (/** @type {string} */ u) => void started.push(u) },
+  });
+  win.webContents.emit("did-start-navigation", { url: `${APP}/`, isMainFrame: true, isSameDocument: false });
+  win.webContents.emit("did-start-navigation", { url: `${APP}/?beat=google`, isMainFrame: true, isSameDocument: false });
+  win.webContents.emit("did-start-navigation", { url: `${APP}/#role/1`, isMainFrame: true, isSameDocument: true });
+  win.webContents.emit("did-start-navigation", { url: "https://frame.test/", isMainFrame: false, isSameDocument: false });
+  assert.deepEqual(started, [`${APP}/`, `${APP}/?beat=google`], "same-origin navigations count; in-page changes and subframes do not");
 });

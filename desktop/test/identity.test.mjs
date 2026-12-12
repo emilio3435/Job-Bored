@@ -3,6 +3,7 @@
 // dossier service); every other healthy JobBored is someone else's copy.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,15 +13,16 @@ const OURS = "0.2.0+abcdef012345-lq2k3";
 
 test("readBuildFingerprint: staged bundle, unstaged checkout, unreadable or bad file", () => {
   const root = mkdtempSync(join(tmpdir(), "jb-identity-"));
+  const src = (/** @type {string} */ v) => `${v}+src:${createHash("sha256").update(root, "utf8").digest("hex").slice(0, 16)}`;
   try {
-    assert.equal(readBuildFingerprint(root, "0.2.0"), `0.2.0+src:${root}`, "no build-id.json: the source form names the folder");
+    assert.equal(readBuildFingerprint(root, "0.2.0"), src("0.2.0"), "no build-id.json: the source form names the folder by its hash");
     writeFileSync(join(root, "build-id.json"), JSON.stringify({ buildId: "abcdef012345-lq2k3" }));
     assert.equal(readBuildFingerprint(root, "0.2.0"), OURS);
     writeFileSync(join(root, "build-id.json"), "{not json");
-    assert.equal(readBuildFingerprint(root, "0.2.0"), `0.2.0+src:${root}`);
+    assert.equal(readBuildFingerprint(root, "0.2.0"), src("0.2.0"));
     writeFileSync(join(root, "build-id.json"), JSON.stringify({ buildId: "../../etc $(id)" }));
-    assert.equal(readBuildFingerprint(root, "0.2.0"), `0.2.0+src:${root}`, "a malformed id is ignored, not echoed");
-    assert.equal(readBuildFingerprint(root, undefined), `0.0.0+src:${root}`);
+    assert.equal(readBuildFingerprint(root, "0.2.0"), src("0.2.0"), "a malformed id is ignored, not echoed");
+    assert.equal(readBuildFingerprint(root, undefined), src("0.0.0"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -71,4 +73,20 @@ test("reportedVersion prefers the app version and ignores junk", () => {
   assert.equal(reportedVersion({ version: "1.9.0" }), "1.9.0");
   assert.equal(reportedVersion({ version: "<script>" }), "");
   assert.equal(reportedVersion(null), "");
+});
+
+test("Sol S5: an unstaged checkout under a folder with non-ASCII characters still gets a fingerprint the children accept", async () => {
+  const runtimeEnv = await import("../../scripts/lib/runtime-env.mjs");
+  const repo = join(tmpdir(), "..");
+  for (const root of ["/Users/Émilio/Job-Bored", "/Users/me/Búsqueda de empleo/Job-Bored", "/Users/me/求职/Job-Bored", "/Users/a b/Job-Bored/desktop/.."]) {
+    const build = readBuildFingerprint(root, "0.2.0");
+    assert.match(build, /^0\.2\.0\+src:[0-9a-f]{16}$/, `${root}: a hash of the folder, printable and bounded`);
+    assert.doesNotThrow(
+      () => runtimeEnv.resolveDevServerEnv({ appRoot: repo, home: "/Users/tester", execPath: "/bin/echo", desktop: true, desktopVersion: "0.2.0", desktopBuild: build, baseEnv: { PATH: "/usr/bin" } }),
+      `${root}: runtime-env takes it`,
+    );
+  }
+  // The same folder however it is written; two folders never share one.
+  assert.equal(readBuildFingerprint("/Users/a b/Job-Bored/desktop/..", "0.2.0"), readBuildFingerprint("/Users/a b/Job-Bored", "0.2.0"));
+  assert.notEqual(readBuildFingerprint("/Users/Émilio/Job-Bored", "0.2.0"), readBuildFingerprint("/Users/Emilio/Job-Bored", "0.2.0"));
 });

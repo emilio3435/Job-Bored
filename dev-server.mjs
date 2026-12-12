@@ -60,6 +60,7 @@ import {
 } from "./scripts/lib/browser-csp-policy.mjs";
 import { checkLoopbackRequestHost } from "./server/security-boundaries.mjs";
 import { handlePendingHandoffRoute } from "./scripts/lib/desktop-handoff-pending.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./server/launch-proof.mjs";
 import {
   buildDashboardRelayTokenResponse,
   readRelayCredential,
@@ -2564,7 +2565,7 @@ function pingPreflightHeaders(req, pagesOrigin) {
   return pingCorsHeaders(req, pagesOrigin, extra);
 }
 
-function handlePing(req, res, pagesOrigin, pingBody) {
+function handlePing(req, res, pagesOrigin, pingBody, launchKey = "") {
   const auth = pingAuthorization(req, pagesOrigin);
   if (!auth.ok) {
     denyNonLocalControl(
@@ -2587,7 +2588,13 @@ function handlePing(req, res, pagesOrigin, pingBody) {
     200,
     pingCorsHeaders(req, pagesOrigin, { "content-type": "application/json" }),
   );
-  res.end(JSON.stringify(auth.tailnetOwner ? { ...pingBody, tailnetOwner: true } : pingBody));
+  /* Sol B1: the desktop app checks that this dashboard is the child it
+     started by asking for a proof of its per-launch key; the build
+     fingerprint alone is public. Only the HMAC of the app's challenge is
+     sent, never the key. */
+  const proof = launchProof(launchKey, req.headers[LAUNCH_CHALLENGE_HEADER]);
+  const body = proof ? { ...pingBody, launchProof: proof } : pingBody;
+  res.end(JSON.stringify(auth.tailnetOwner ? { ...body, tailnetOwner: true } : body));
 }
 
 /**
@@ -3669,6 +3676,8 @@ function createRequestHandler({
   // CNAME nor the build's version changes while the process lives.
   const pagesOrigin = pagesHostedOriginFromCnameText(readPagesCnameFile());
   const pingBody = buildPingBody();
+  // Desktop mode only: set by the app for the dashboard child of this launch.
+  const desktopLaunchKey = String(process.env.JOBBORED_DESKTOP_LAUNCH_KEY || "").trim();
   const workflowPreview = process.env.JOBBORED_PREVIEW === "1";
   return (req, res) => {
     bindTailnetStatusResolver(req, tailnetStatusResolver);
@@ -3728,7 +3737,7 @@ function createRequestHandler({
         res.end();
         return;
       }
-      handlePing(req, res, pagesOrigin, pingBody);
+      handlePing(req, res, pagesOrigin, pingBody, desktopLaunchKey);
       return;
     }
 

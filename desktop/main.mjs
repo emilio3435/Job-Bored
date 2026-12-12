@@ -1,6 +1,6 @@
 /**
  * JobBored for Mac: runs JobBored's three servers from its own read-only
- * bundle and shows the dashboard at http://localhost:8080/ in its own window
+ * bundle and shows the dashboard at http://127.0.0.1:8080/ in its own window
  * (W3-S2). It is in the Dock like any Mac app: closing the window hides it
  * (overnight work keeps running), the Dock icon brings it back, Quit stops
  * the servers. The tray is status only. jobbored:// links (from the hosted
@@ -8,8 +8,11 @@
  * constant URL into the window.
  *
  * It opens only its own servers (W3-S1): each echoes this build's
- * fingerprint, and any other JobBored or app on a port is named in a dialog
- * (conflict-flow.mjs) instead of being shown.
+ * fingerprint, the dashboard and API also prove this launch's secret (Sol
+ * B1, B7), and any other JobBored or app on a port is named in a dialog
+ * (conflict-flow.mjs) instead of being shown. Every document the window
+ * starts loading is proven again before the bridge answers it
+ * (document-trust.mjs).
  *
  * JOBBORED_DESKTOP_SMOKE=1 starts the stack on alternate ports with a
  * throwaway HOME, checks health, prints one result line and exits 0 or 1.
@@ -18,6 +21,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, safeStorage, screen, shell, Tray } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import inspector from "node:inspector";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,7 +36,8 @@ import {
   resolveAppRoot,
   resolveSmokePorts,
 } from "./app-config.mjs";
-import { blockingProblem, pingIsOurs, resolveConflicts } from "./conflict-flow.mjs";
+import { blockingProblem, resolveConflicts } from "./conflict-flow.mjs";
+import { createDocumentTrust } from "./document-trust.mjs";
 import {
   SMOKE_CLIENT_ID,
   chooseGoogleBackend,
@@ -55,9 +60,17 @@ import { readBuildFingerprint } from "./identity.mjs";
 import { registerIpc } from "./ipc.mjs";
 import { closeDecision, dockDecision, showDecision, startupPlan } from "./launch-policy.mjs";
 import { listJobBoredLaunchAgents, migrateLaunchAgents } from "./launchagents.mjs";
+import { newLaunchSecret } from "./launch-proof.mjs";
 import { createLogSink } from "./log-file.mjs";
-import { DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
-import { createHoldGate, holdFailures, resolveSmokeHold, smokeCdpSwitches, smokeReadyLine } from "./smoke-hold.mjs";
+import { BROWSER_DASHBOARD_URL, DASHBOARD_URL, createLaunchGate, parseJobBoredUrl } from "./protocol.mjs";
+import {
+  applyDebuggingSwitches,
+  createHoldGate,
+  deferWindowLoad,
+  holdFailures,
+  resolveSmokeHold,
+  smokeReadyLine,
+} from "./smoke-hold.mjs";
 import { DEFAULT_PORTS, SERVICE_NAMES, createSupervisor } from "./supervisor.mjs";
 import { ICON_SIZE, briefcaseBitmap } from "./tray-icon.mjs";
 import { createUpdater, updateMenuLabel } from "./updater.mjs";
@@ -80,8 +93,9 @@ if (smokeHome) app.setPath("userData", join(smokeHome, "userData"));
 
 /* W4-S5: the release check drives the hidden smoke window over Chromium's
    debugging port. Only hold mode with JOBBORED_SMOKE_CDP_PORT gets one
-   (smokeCdpSwitches); it must be on before 'ready'. */
-for (const [name, value] of smokeCdpSwitches(process.env)) app.commandLine.appendSwitch(name, value);
+   (smokeCdpSwitches); every debugging switch the launch inherited is
+   removed first (Sol B5). Both must happen before 'ready'. */
+const debugging = applyDebuggingSwitches(app.commandLine, process.env, inspector);
 
 /** @type {ReturnType<typeof createSupervisor> | null} */
 let supervisor = null;
@@ -107,12 +121,22 @@ let ready = false;
    launch never opens two tabs. */
 let startupSettled = false;
 let lockLost = false;
-/** Per launch, in memory only: the API child requires it on the nightly claim. */
+/** Per launch, in memory only: the API child requires it on the nightly claim, and proves it holds it (Sol B7). */
 const autopilotToken = randomBytes(32).toString("base64url");
+/** Per launch, in memory only: the dashboard child proves it holds it before the window trusts it (Sol B1). */
+const launchKey = newLaunchSecret();
+/** The current window's document trust (document-trust.mjs); the bridge asks it on every call. */
+let mainTrust = /** @type {ReturnType<typeof createDocumentTrust> | null} */ (null);
 /** The installed Google "Desktop app" client's ID, read at startup and after Choose file. */
 let googleClientId = /** @type {string | null} */ (null);
 
 const log = (/** @type {string} */ line) => logs?.event(line);
+
+/** Says once, in the log, that a debugging switch the launch inherited was dropped. */
+function logDebuggingCleanup() {
+  if (debugging.removed.length) log(`removed inherited debugging switches: ${debugging.removed.join(", ")}`);
+  if (debugging.inspectorClosed) log("closed an inherited Node inspector");
+}
 
 // ---- jobbored:// (registered before `ready`, R21) -------------------------
 
@@ -183,9 +207,9 @@ function showWindow(source = "request") {
 /** Opens a link in the system browser; the one place that does (rate-limited). */
 const openExternal = createExternalOpener(shell, appOrigin, log);
 
-/** Help menu and the sign-in interim: the dashboard in the owner's browser. */
+/** Help menu and the sign-in interim: the dashboard in the owner's browser, under the name its data lives at. */
 function openInBrowser() {
-  openExternal(DASHBOARD_URL);
+  openExternal(BROWSER_DASHBOARD_URL);
 }
 
 /** What the bridge tells the page about this app (preload.cjs). */
@@ -228,6 +252,7 @@ function saveBounds() {
  * @param {{ show: boolean }} options
  */
 function openMainWindow({ show }) {
+  const trust = createDocumentTrust({ appOrigin, verify: dashboardIsOurs, onRefused: refusedDocument });
   /** @type {BrowserWindow} */
   const win = createMainWindow({
     BrowserWindow,
@@ -239,8 +264,10 @@ function openMainWindow({ show }) {
     preloadPath: PRELOAD,
     openExternal,
     log,
+    trust,
   });
   mainWindow = win;
+  mainTrust = trust;
   if (show) win.once("ready-to-show", () => win.show());
   win.on("close", (event) => {
     saveBounds();
@@ -257,9 +284,27 @@ function openMainWindow({ show }) {
   }
   win.on("closed", () => {
     if (mainWindow === win) mainWindow = null;
+    if (mainTrust === trust) mainTrust = null;
   });
   void win.loadFile(STARTING_PAGE).catch((err) => log(`starting page failed: ${err.message}`));
   return win;
+}
+
+/** @type {number} */
+let lastRefusalReopen = 0;
+
+/**
+ * The window started loading a page the app could not prove is its own
+ * dashboard: the bridge already refuses it; show "Starting JobBored…" and
+ * open the dashboard again through openTarget, at most every few seconds.
+ */
+function refusedDocument() {
+  log("the window's page did not prove it is this launch's dashboard; the bridge refuses it");
+  showStarting();
+  const now = Date.now();
+  if (now - lastRefusalReopen < 5_000) return;
+  lastRefusalReopen = now;
+  void openTarget(DASHBOARD_URL).catch((err) => log(`open failed: ${err.message}`));
 }
 
 /** Back to "Starting JobBored…" while something blocks the app's own servers. */
@@ -328,16 +373,15 @@ async function runConflictFlow() {
   });
 }
 
-/** Does the dashboard answering on its port prove it is this build? */
+/**
+ * Does the dashboard answering on 127.0.0.1 prove, right now, that it is the
+ * child this launch started? The build fingerprint is public; the launch
+ * proof is not (Sol B1).
+ */
 async function dashboardIsOurs() {
   if (!supervisor) return false;
-  const port = supervisor.snapshot().dashboard.port;
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/__proxy/ping`, {
-      headers: { origin: `http://localhost:${port}` },
-      signal: AbortSignal.timeout(3_000),
-    });
-    return pingIsOurs(await res.json(), supervisor.desktopBuild);
+    return await supervisor.proveOwn("dashboard");
   } catch {
     return false;
   }
@@ -546,7 +590,11 @@ function createGoogleBridge(home) {
       createGoogleAuth({
         readClient: () => readClientFile(clientFile),
         store: createSessionStore({ safeStorage, file: join(dir, "google-session.json"), log }),
-        fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(20_000) }),
+        // Keep the caller's abort (a cancelled sign-in, Sol B3) alongside the time limit.
+        fetch: (url, init) => {
+          const limit = AbortSignal.timeout(20_000);
+          return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, limit]) : limit });
+        },
         openBrowser: (url) => openExternal(url),
         log,
         onSignedIn: () => showWindow(),
@@ -617,7 +665,8 @@ async function startHandoff() {
   const receiver = await startHandoffReceiver({ code, origins: allowedHandoffOrigins(Number(port)), log });
   writePendingHandoff(handoffPendingFile, { port: receiver.port, code, expiresAt: receiver.expiresAt });
   const fragment = `#port=${receiver.port}&code=${code}`;
-  const link = new URL("desktop-handoff.html", DASHBOARD_URL).href + fragment;
+  // Opened in the owner's browser, whose JobBored data lives under localhost.
+  const link = new URL("desktop-handoff.html", BROWSER_DASHBOARD_URL).href + fragment;
   const altLink = `http://127.0.0.1:${port}/desktop-handoff.html${fragment}`;
   handoff = { receiver, link, altLink };
   log(`handoff: waiting on a one-time receiver (port ${receiver.port})`);
@@ -711,6 +760,7 @@ async function runApp() {
   appHome = home;
   logs = createLogSink(join(home, ".jobbored", "logs"));
   log(`JobBored ${app.getVersion()} starting (${app.isPackaged ? "packaged" : "unpackaged"})`);
+  logDebuggingCleanup();
 
   if (app.isPackaged) app.setAsDefaultProtocolClient("jobbored");
   else log("unpackaged run: not registering jobbored:// (the packaged app's Info.plist does)");
@@ -759,6 +809,7 @@ async function runApp() {
     desktopBuild,
     desktopWindow: true,
     autopilotToken,
+    launchKey,
     ports: DEFAULT_PORTS,
     runtimeEnv: await loadRuntimeEnv(appRoot),
     baseEnv: childEnv,
@@ -771,6 +822,7 @@ async function runApp() {
     ipcMain,
     appOrigin,
     getWindow: () => mainWindow,
+    getTrust: () => mainTrust,
     info: () => bridgeInfo(desktopBuild),
     openInBrowser,
     google: createGoogleBridge(home),
@@ -847,14 +899,21 @@ function isPortFree(port) {
 let smokeHoldGate = null;
 
 /**
- * The real app window, hidden, on the smoke dashboard: same preferences,
- * locks and bridge as a normal run, in an in-memory profile. Never shown.
+ * The real app window, hidden: same preferences, locks, document trust and
+ * bridge as a normal run, in an in-memory profile. Never shown.
+ *
+ * Hold mode with a debugging port (the release check's RC-9) leaves it on
+ * its starting page: the driver connects, installs its network fence, then
+ * navigates it, so the dashboard never loads unfenced. Every other smoke run
+ * loads the dashboard at once and checks it.
  * @param {{ dashboard: number }} ports
  * @param {string} build
+ * @param {{ defer: boolean }} options
  */
-async function smokeWindowCheck(ports, build) {
+async function smokeWindowCheck(ports, build, { defer }) {
   /** @type {import("./app-config.mjs").WindowCheck} */
   const check = { loaded: false, origin: null, title: null, view: null, bridge: "undefined", roleWorkflowEnabled: null };
+  const trust = createDocumentTrust({ appOrigin, verify: dashboardIsOurs, onRefused: () => log("smoke window: a page did not prove it is this launch's dashboard") });
   const win = createMainWindow({
     BrowserWindow,
     appOrigin,
@@ -866,39 +925,69 @@ async function smokeWindowCheck(ports, build) {
     // A smoke run opens nothing on the owner's screen.
     openExternal: () => log("smoke: an external link was not opened"),
     log,
+    trust,
   });
   mainWindow = win;
+  mainTrust = trust;
   registerIpc({
     ipcMain,
     appOrigin,
     getWindow: () => mainWindow,
+    getTrust: () => mainTrust,
     info: () => bridgeInfo(build),
     openInBrowser: () => {},
     google: createGoogleBridge(/** @type {string} */ (smokeHome)),
     log,
   });
+  if (defer) {
+    await win.loadFile(STARTING_PAGE).catch((/** @type {Error} */ err) => log(`smoke window: starting page failed: ${err.message}`));
+    return { ...check, deferred: true, page: "starting" };
+  }
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let timer;
   try {
     await Promise.race([
-      win.loadURL(`http://localhost:${ports.dashboard}/`),
+      win.loadURL(`http://127.0.0.1:${ports.dashboard}/`),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error("the dashboard did not finish loading within 30 s")), 30_000);
       }),
     ]);
     check.loaded = true;
-    // The view attribute is set by the page's own scripts after load.
-    for (let i = 0; i < 25; i += 1) {
-      Object.assign(check, await win.webContents.executeJavaScript(WINDOW_PROBE, true));
-      if (check.view) break;
-      await new Promise((resolve) => setTimeout(resolve, 200));
-    }
+    Object.assign(check, await probeSmokeWindow(win));
   } catch (err) {
     log(`smoke window: ${/** @type {Error} */ (err).message}`);
   } finally {
     clearTimeout(timer);
   }
   return check;
+}
+
+/**
+ * What the smoke window shows: origin, view, bridge. The view attribute is
+ * set by the page's own scripts after load, so it is polled briefly.
+ * @param {BrowserWindow} win
+ */
+async function probeSmokeWindow(win) {
+  /** @type {Record<string, unknown>} */
+  let seen = {};
+  for (let i = 0; i < 25; i += 1) {
+    seen = await win.webContents.executeJavaScript(WINDOW_PROBE, true);
+    if (seen.view) break;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return seen;
+}
+
+/** The deferred smoke window after the hold: what it shows now. */
+async function finalWindowCheck() {
+  const win = mainWindow;
+  if (!win || win.isDestroyed() || !win.webContents.getURL().startsWith("http")) return { loaded: false, deferred: true };
+  try {
+    return { loaded: true, deferred: true, ...(await probeSmokeWindow(win)) };
+  } catch (err) {
+    log(`smoke window: ${/** @type {Error} */ (err).message}`);
+    return { loaded: false, deferred: true };
+  }
 }
 
 async function runSmoke() {
@@ -909,12 +998,13 @@ async function runSmoke() {
   const home = /** @type {string} */ (smokeHome);
   googleClientId = await loadGoogleClientId(home);
   logs = createLogSink(join(home, ".jobbored", "logs"));
+  logDebuggingCleanup();
   /** @type {Record<string, string>} */
   const tails = { dashboard: "", api: "", worker: "" };
   try {
     const ports = resolveSmokePorts(process.env);
     result.ports = ports;
-    appOrigin = `http://localhost:${ports.dashboard}`;
+    appOrigin = `http://127.0.0.1:${ports.dashboard}`;
     const hold = resolveSmokeHold(process.env);
     if (hold.hold) smokeHoldGate = createHoldGate({ seconds: hold.seconds, stdin: process.stdin, proc: process });
     for (const port of Object.values(ports)) {
@@ -936,6 +1026,7 @@ async function runSmoke() {
       desktopVersion: app.getVersion(),
       desktopWindow: true,
       autopilotToken,
+      launchKey,
       ports,
       runtimeEnv: await loadRuntimeEnv(appRoot),
       // Hold or not, the children get the same base env; runtime-env adds the
@@ -968,9 +1059,11 @@ async function runSmoke() {
     await index?.body?.cancel();
     if (result.indexStatus !== 200) verdict.failures.push(`GET / answered ${result.indexStatus}`);
     if (ping && ping.desktopWindow !== true) verdict.failures.push("ping does not say the app shows its own window (desktopWindow)");
-    const windowCheck = snap.dashboard.state === "running" ? await smokeWindowCheck(ports, supervisor.desktopBuild) : null;
+    // RC-9's driver fences the window before its first load (Sol W4-B4 leftover).
+    const deferWindow = deferWindowLoad(hold);
+    const windowCheck = snap.dashboard.state === "running" ? await smokeWindowCheck(ports, supervisor.desktopBuild, { defer: deferWindow }) : null;
     result.window = windowCheck ?? { loaded: false };
-    verdict.failures.push(...evaluateWindow(/** @type {any} */ (result.window), appOrigin));
+    if (!deferWindow) verdict.failures.push(...evaluateWindow(/** @type {any} */ (result.window), appOrigin));
     verdict.ok = verdict.failures.length === 0;
     result.services = Object.fromEntries(SERVICE_NAMES.map((n) => [n, { state: snap[n].state, pid: snap[n].pid, detail: snap[n].detail }]));
     result.ping = ping;
@@ -998,6 +1091,11 @@ async function runSmoke() {
         result.held = true;
         result.holdEndedBy = endedBy;
         verdict.failures.push(...holdFailures(supervisor.snapshot(), endedBy, hold.seconds));
+        if (deferWindow) {
+          // What the driver left in the window: the dashboard, on the app origin, with the bridge.
+          result.window = await finalWindowCheck();
+          verdict.failures.push(...evaluateWindow(/** @type {any} */ (result.window), appOrigin));
+        }
         verdict.ok = verdict.failures.length === 0;
       }
     }

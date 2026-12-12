@@ -6,15 +6,19 @@
  * echoes anything else (an older app, a source checkout, a LaunchAgent from a
  * past install) is someone else's copy and is never attached to.
  *
- * The fingerprint is an identity check against stale copies, not
- * authentication: a hostile local process could copy it, and such a process
- * can already do anything as the user.
+ * The fingerprint is public: an orphan of this same build, left running by
+ * a crashed launch, echoes it too. So for the dashboard (whose page gets the
+ * Google and setup bridge) and the API (which takes the nightly claim) the
+ * app also asks for a launch proof, an HMAC of a fresh challenge under a
+ * secret only this launch's children hold (launch-proof.mjs, Sol B1, B7).
+ * A same-build server without it is another copy, not ours.
  *
  * Electron-free and side-effect free apart from one file read.
  */
 
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 export const BUILD_ID_FILE = "build-id.json";
 const BUILD_ID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$/;
@@ -38,8 +42,10 @@ export function isHealthyBody(service, status, body) {
 
 /**
  * This build's fingerprint: "<app version>+<buildId>" from the staged
- * bundle's build-id.json, or "<app version>+src:<appRoot>" for an unstaged
- * run, so two checkouts never share one.
+ * bundle's build-id.json, or "<app version>+src:<hash>" for an unstaged
+ * run, where the hash is of the checkout's resolved path, so two checkouts
+ * never share one. A hash, not the path itself: a folder name with accents
+ * or other non-ASCII letters must not stop the app (Sol S5).
  * @param {string} appRoot
  * @param {string | undefined} version
  * @param {{ readFile?: (path: string) => string }} [io]
@@ -53,7 +59,9 @@ export function readBuildFingerprint(appRoot, version, { readFile = (p) => readF
   } catch {
     // No staged bundle (or an unreadable one): fall through to the source form.
   }
-  return buildId ? `${v}+${buildId}` : `${v}+src:${appRoot}`;
+  if (buildId) return `${v}+${buildId}`;
+  const folder = createHash("sha256").update(resolve(String(appRoot)).normalize("NFC"), "utf8").digest("hex").slice(0, 16);
+  return `${v}+src:${folder}`;
 }
 
 /**
@@ -61,14 +69,18 @@ export function readBuildFingerprint(appRoot, version, { readFile = (p) => readF
  * @param {number} status
  * @param {any} body
  * @param {string} ourBuild
+ * @param {{ required: boolean, ok: boolean }} [proof] whether this launch
+ *   asked for a launch proof, and whether the answer carried the right one
  * @returns {HolderKind}
  */
-export function classifyHolder(service, status, body, ourBuild) {
+export function classifyHolder(service, status, body, ourBuild, proof = { required: false, ok: false }) {
   if (!isHealthyBody(service, status, body)) return "none";
   // Without a fingerprint of our own nothing can be proven ours; an
   // undefined === undefined match must never count as "own".
   if (typeof ourBuild !== "string" || !ourBuild) return "other-jobbored";
   if (body.desktopBuild !== ourBuild) return "other-jobbored";
+  // Same build, but not started by this launch: an orphan of an earlier one.
+  if (proof.required && !proof.ok) return "other-jobbored";
   // The app's API must have mounted the dossier service; the page is forced
   // to use it, so an API without it is a broken install, not a running one.
   if (service === "api" && body.workflow !== true) return "own-broken";

@@ -698,7 +698,9 @@ test("sourceStackEnv: dotenv is pointed at an empty file, and a checkout .env ca
 
 // ---- RC-9: the journey in the app's own window (W4-S5) ---------------------
 
-const APP_WINDOW = { loaded: true, origin: "http://localhost:18580", title: "JobBored", view: "today", bridge: "object" };
+const APP_WINDOW = { loaded: true, origin: "http://127.0.0.1:18580", title: "JobBored", view: "today", bridge: "object" };
+/** What READY carries in a driven run: the window still on its starting page. */
+const WAITING_WINDOW = { loaded: false, origin: null, title: null, view: null, bridge: "undefined", roleWorkflowEnabled: null, deferred: true, page: "starting" };
 
 test("RC-9: source mode reports the window check as not applicable, never passed, and still passes", () => {
   withPictures((dir) => {
@@ -778,14 +780,17 @@ test("RC-9: the window break is the only break a packaged check accepts; source 
   assert.notDeepEqual(judgeCase(kase, passed, CANARY_RUN), []);
 });
 
-test("RC-9: READY and RESULT must carry the window fields when the window is driven", () => {
+test("RC-9: READY says the window waits unloaded on its starting page; RESULT carries what the driver left in it", () => {
   const ports = { ...CHECK_PORTS };
-  const ready = { ...parseSmokeLine(RECORDED_READY).payload, cdpPort: CHECK_CDP_PORT, window: APP_WINDOW };
+  const ready = { ...parseSmokeLine(RECORDED_READY).payload, cdpPort: CHECK_CDP_PORT, window: WAITING_WINDOW };
   assert.deepEqual(readyProblems(ready, ports, CHECK_CDP_PORT), []);
   assert.match(readyProblems({ ...ready, cdpPort: undefined }, ports, CHECK_CDP_PORT).join(), /debugging port undefined != 18583/);
-  assert.match(readyProblems({ ...ready, window: undefined }, ports, CHECK_CDP_PORT).join(), /READY says the app window did not load/);
-  assert.match(readyProblems({ ...ready, window: { ...APP_WINDOW, origin: "http://localhost:8080" } }, ports, CHECK_CDP_PORT).join(), /origin http:\/\/localhost:8080 != http:\/\/localhost:18580/);
-  assert.match(readyProblems({ ...ready, window: { ...APP_WINDOW, bridge: "undefined" } }, ports, CHECK_CDP_PORT).join(), /no jobboredDesktop bridge/);
+  assert.match(readyProblems({ ...ready, window: undefined }, ports, CHECK_CDP_PORT).join(), /not waiting on its starting page/);
+  // The leftover of Sol W4-B4: a window that already loaded the dashboard before the fence fails READY.
+  assert.match(readyProblems({ ...ready, window: APP_WINDOW }, ports, CHECK_CDP_PORT).join(), /not waiting on its starting page/);
+  assert.match(readyProblems({ ...ready, window: { ...WAITING_WINDOW, loaded: true } }, ports, CHECK_CDP_PORT).join(), /already loaded the dashboard, before the driver's fence/);
+  assert.match(windowProblems("RESULT", { ...APP_WINDOW, origin: "http://localhost:18580" }, ports).join(), /origin http:\/\/localhost:18580 != http:\/\/127\.0\.0\.1:18580/);
+  assert.match(windowProblems("RESULT", { ...APP_WINDOW, bridge: "undefined" }, ports).join(), /no jobboredDesktop bridge/);
   assert.deepEqual(windowProblems("RESULT", APP_WINDOW, ports), []);
   const good = { how: "released by closing stdin", released: true, result: { ok: true, holdEndedBy: "stdin", held: true, window: APP_WINDOW }, ready, exited: { code: 0, signal: null }, ports };
   assert.deepEqual(packagedStopProblems(good), []);
