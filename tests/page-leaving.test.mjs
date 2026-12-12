@@ -18,6 +18,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import vm from "node:vm";
+import { loadReader, valuesOk } from "./holes-sheets-fake.mjs";
 
 const repoRoot = join(import.meta.dirname, "..");
 const read = (name) => readFileSync(join(repoRoot, name), "utf8");
@@ -54,6 +55,7 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 /** Page scripts that act on a failed request and ask the helper first. */
 const HELPER_USERS = [
   "settings-profile-tab.js",
+  "sheets-read-load.js",
 ];
 
 function loadHelper() {
@@ -113,5 +115,72 @@ describe("page-leaving.js", () => {
       assert.ok(read(file).includes("JobBoredPageLeaving"), `${file} asks page-leaving.js`);
       assert.ok(local.indexOf(file) > 0, `${file} loads after page-leaving.js`);
     }
+  });
+});
+
+/* ---------------- the Sheet read (sheets-read-load.js) ---------------- */
+
+/** The reader with the helper, and a Sheets API read the test holds open. */
+function readerWithHeldRead() {
+  const outside = [];
+  let rejectRead = null;
+  const r = loadReader({
+    before: ["page-leaving.js"],
+    fetch: (url) => {
+      if (url.startsWith("https://sheets.googleapis.com/")) {
+        return new Promise((_, reject) => { rejectRead = reject; });
+      }
+      outside.push(`fetch ${url}`);
+      return Promise.resolve({ ok: false, status: 404, text: async () => "" });
+    },
+  });
+  // The JSONP fallback is a <script> on docs.google.com.
+  const append = r.doc.head.appendChild;
+  r.doc.head.appendChild = (el) => {
+    if (el && el.src) outside.push(`script ${el.src}`);
+    return append(el);
+  };
+  return { ...r, outside, cancelRead: () => rejectRead(new TypeError("Failed to fetch")) };
+}
+
+describe("sheets-read-load.js on a page that is leaving", () => {
+  for (const earlier of [false, true]) {
+    it(`sends no public fallback read to docs.google.com when a reload cancels the signed-in read${earlier ? " (earlier pagehide listener)" : ""}`, async () => {
+      const r = readerWithHeldRead();
+      if (earlier) addEarlierListener(r.win);
+      const load = r.sr.loadAllData();
+      await drainMicrotasks();
+      await leavePage(r.win, r.cancelRead);
+      await settle();
+      assert.deepEqual(r.outside, [], "a leaving page asked Google for the Sheet without the session");
+      assert.equal(await load, false);
+    });
+  }
+
+  it("still falls back to the public read when the signed-in read really fails on a page that stays", async () => {
+    const r = readerWithHeldRead();
+    const load = r.sr.loadAllData();
+    await drainMicrotasks();
+    r.cancelRead();
+    await load;
+    assert.ok(r.outside.some((x) => x.startsWith("script https://docs.google.com/spreadsheets/d/sheet-123/gviz/tq")), r.outside.join("\n"));
+    assert.ok(r.outside.some((x) => x.startsWith("fetch https://docs.google.com/spreadsheets/d/sheet-123/gviz/tq?tqx=out:csv")), r.outside.join("\n"));
+  });
+
+  it("reads the Sheet as before when the signed-in read answers", async () => {
+    const outside = [];
+    const r = loadReader({
+      before: ["page-leaving.js"],
+      fetch: async (url) => {
+        if (url.startsWith("https://sheets.googleapis.com/")) {
+          return valuesOk([["Date Found", "Title", "Company"], ["2026-12-01", "Engineer", "Acme"]]);
+        }
+        outside.push(url);
+        return { ok: false, status: 404, json: async () => ({}) };
+      },
+    });
+    assert.equal(await r.sr.loadAllData(), true);
+    assert.equal(r.state.data.length, 1);
+    assert.deepEqual(outside, []);
   });
 });
