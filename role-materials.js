@@ -1757,7 +1757,12 @@
         if (toggle && typeof toggle.focus === "function") toggle.focus();
       } else if (confirm) {
         removeFailConfirm(confirm, true);
+      } else {
+        return;
       }
+      /* This Escape is spent: the chrome must not also close the dossier
+         (flowing-chrome.js escapeClosesRole skips a prevented key). */
+      if (typeof e.preventDefault === "function") e.preventDefault();
     });
     ensureOutsideMenuClose();
   }
