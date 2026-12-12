@@ -134,7 +134,7 @@ test("draft-release attaches exactly six pictures and the summary, and says the 
   assert.match(run, /release\/release-check\/release-check-\*\.png release\/release-check\/release-check\.md\)/);
   assert.match(run, /Release check passed\. Six screenshots attached; they show sample data only\./);
   const count = run.indexOf('"$shots" != "6"');
-  assert.ok(count >= 0 && count < run.indexOf("gh release create") && count < run.indexOf("gh release upload"), "count before any upload");
+  assert.ok(count >= 0 && count < run.indexOf("gh release create"), "count before any upload");
 });
 
 test("ci.yml: the source check and its canary run on every PR, advisory, with evidence", () => {

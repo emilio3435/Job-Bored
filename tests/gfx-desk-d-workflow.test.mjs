@@ -53,6 +53,7 @@ test("triggers: workflow_dispatch with version, pull_request on desktop and rele
       "desktop/**",
       "scripts/desktop-release-check.mjs",
       "scripts/lib/runtime-env.mjs",
+      "tests/e2e-fixtures/hermetic-harness.mjs",
       "tests/release-check/**",
     ],
   );
