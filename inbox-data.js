@@ -56,7 +56,7 @@
   var rowsLoaded = false;
   var meta = new Map();       // item id -> private facts the contract has no field for
   var firstSeen = new Map();  // item id -> createdAt, stable across rebuilds
-  var settled = new Map();    // item id -> result of a write that already succeeded
+  var settled = new Map();    // item id + verb (+ attempt and handoff for an approval) -> result of a write that already succeeded
   var moved = new Set();      // sheetId:roleId the inbox already moved to Researching
   var flights = new Map();    // sheetId:roleId -> { itemId, verb, promise }
   var refreshing = null;
@@ -369,6 +369,7 @@
       else if (step && step !== "research") item.editTab = "drafts";
       item.approveEffect = "Nothing to approve until this is fixed. " + NOTHING_SENT;
     } else if (s.state === "approved") {
+      mark.approval = approvalKey(s.handoff && s.handoff.attemptId, s.approval && s.approval.version);
       item.summary = "Approved. Submitting it stays with you in Application prep.";
       item.verbs = ["edit"];
       item.editTab = "application";
@@ -391,6 +392,7 @@
         attemptId: typeof s.handoff.attemptId === "string" ? s.handoff.attemptId : "",
         identity: capturedIdentity(s, row),
       };
+      mark.approval = approvalKey(mark.approve.attemptId, mark.approve.version);
       approvalStatus(item, row);
     } else if (s.readiness === "application") {
       /* The form has open questions (or no current handoff): only the
@@ -466,6 +468,22 @@
     item.createdAt = stamp(item.id, s.preparedAt);
     meta.set(item.id, { kind: "application", server: s, mismatch: true });
     return item;
+  }
+
+  /** Which approval a card shows: its Applying attempt and handoff version.
+   *  A remembered "Approved" answers a repeated tap only for this same pair
+   *  (W1 B8): after Applying is cancelled and restarted, the new attempt is a
+   *  new approval even when its handoff version is the same. */
+  function approvalKey(attemptId, version) {
+    return String(attemptId || "") + "\n" + String(version || "");
+  }
+
+  function settledKey(item, verb) {
+    var mark = meta.get(item.id);
+    if (item.kind === "application" && verb === "approve" && mark && typeof mark.approval === "string") {
+      return item.id + ":approve:" + mark.approval;
+    }
+    return item.id + ":" + verb;
   }
 
   /** One tap may record the permissions only with a current handoff and
@@ -587,6 +605,18 @@
         : letGoItem(row, sid, nowMs, skips));
     });
     items = items.concat(people);
+
+    /* A remembered approval stays only while the helper still shows that
+       attempt and handoff for the card; a workflow refresh that shows another
+       one forgets it (W1 B8). */
+    var current = new Set();
+    items.forEach(function (it) {
+      var m = meta.get(it.id);
+      if (m && typeof m.approval === "string") current.add(it.id + ":approve:" + m.approval);
+    });
+    Array.from(settled.keys()).forEach(function (key) {
+      if (key.indexOf(":approve:") > 0 && !current.has(key)) settled.delete(key);
+    });
 
     var next = { status: "ready", applications: serverStatus, items: items };
     if (!sid) {
@@ -797,7 +827,7 @@
     if (!item) return Promise.resolve(fail("That is no longer in your list. Refresh, then try again."));
     /* A repeated tap on something already done gets the same answer, even
        after the card changed to show it done. */
-    var done = settled.get(item.id + ":" + verb);
+    var done = settled.get(settledKey(item, verb));
     if (done) return Promise.resolve(done);
     if (item.verbs.indexOf(verb) === -1) return Promise.resolve(fail("That is not something you can do with this item."));
     var key = item.sheetId + ":" + item.roleId;
@@ -1009,11 +1039,12 @@
       build();
       var items = (server && serverFor === item.sheetId && server.items) || [];
       var recorded = items.some(function (s) {
-        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version;
+        return s && s.roleId === item.roleId && s.state === "approved" && s.approval && s.approval.version === approve.version &&
+          (!approve.attemptId || (s.handoff && s.handoff.attemptId === approve.attemptId));
       });
       if (recorded) {
         var answer = { ok: true, message: "Approved. A helper you start can fill in the form; it stops before Submit. Nothing was sent." };
-        settled.set(item.id + ":approve", answer);
+        settled.set(item.id + ":approve:" + approvalKey(approve.attemptId, approve.version), answer);
         return answer;
       }
     }

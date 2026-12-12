@@ -792,13 +792,76 @@ describe("autopilot-w1-train-B8 · Approved only once the approval is recorded",
     h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
       handoff: { status: "ready-for-review", version: "h-1", attemptId: attempt, destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
     })];
-    h.document.dispatchEvent(new CustomEvent("jb:data:loaded"));
+    /* Sol round 2: a plain workflow refresh (no Sheet reload, which used to clear the cache and hide this). */
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
     await h.inbox().refresh();
+    assert.equal(h.item("application:").state, "ready", "the new attempt is waiting for approval");
     const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve again");
     assert.equal(second.ok, true, second.reason);
     const ids = approvals(h).map((a) => a.actionId);
-    assert.equal(ids.length, 2, "the new attempt's approval was posted");
+    assert.equal(ids.length, 2, "the new attempt's approval was posted, not answered from the old success");
     assert.notEqual(ids[1], one.actionId, "bound to the attempt, not only the handoff");
+    assert.equal(h.net.items[0].state, "approved", "the new attempt is recorded");
+  });
+
+  it("a new handoff version on the same attempt after a workflow refresh is a new approval too", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const first = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve");
+    assert.match(first.message, /^Approved/);
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-2", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(h.item("application:").id, "approve"), 15000, "Approve h-2");
+    assert.equal(second.ok, true, second.reason);
+    assert.deepEqual(approvals(h).map((a) => a.input.version), ["h-1", "h-2"]);
+  });
+
+  it("a repeated tap on the same recorded approval, after a workflow refresh, answers Approved without posting again", async () => {
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const id = h.item("application:").id;
+    const first = await settles(h.inbox().act(id, "approve"), 15000, "Approve");
+    assert.match(first.message, /^Approved/);
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    assert.equal(h.item("application:").state, "approved");
+    const again = await settles(h.inbox().act(id, "approve"), 15000, "the repeated tap");
+    assert.match(again.message, /^Approved/);
+    assert.equal(approvals(h).length, 1, "no second approval");
+  });
+
+  it("two taps in flight across a restart: the second attempt's tap is not answered by the first's success", async () => {
+    let release;
+    const h = harness({ serverItems: (roleOf) => [serverItem(roleOf(NORTHWIND), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-1", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })] });
+    await h.load();
+    const id = h.item("application:").id;
+    // The first approval is slow to reach the helper.
+    const gate = new Promise((resolve) => { release = resolve; });
+    h.net.actionReply = async (body) => { if (body.type === "approval" && body.input.attemptId === "a-1") await gate; return null; };
+    const first = h.inbox().act(id, "approve");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await settles(first, 15000, "the first Approve");
+    // The owner cancelled Applying and restarted; the helper shows the new attempt.
+    h.net.actionReply = null;
+    h.net.items = [serverItem(h.window.JBRoleWorkflow.roleIdFor({ link: NORTHWIND }), {
+      handoff: { status: "ready-for-review", version: "h-1", attemptId: "a-2", destination: NORTHWIND, requiredGrants: ["profile"], ownerDecisions: [] },
+    })];
+    h.document.dispatchEvent(new CustomEvent("jb:workflow:changed"));
+    await h.inbox().refresh();
+    const second = await settles(h.inbox().act(id, "approve"), 15000, "the second Approve");
+    assert.equal(second.ok, true, second.reason);
+    assert.deepEqual(approvals(h).map((a) => a.input.attemptId).filter((v, i, all) => all.indexOf(v) === i), ["a-1", "a-2"]);
+    assert.equal(h.net.items[0].state, "approved");
   });
 });
 
