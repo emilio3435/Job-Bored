@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   CHECK_INTERVAL_MS, NIGHTLY_MAX_LEADS, OFF_RETRY_MS, RUN_POLL_MS, SEARCH_MAX_WAIT_MS, SEARCH_POLL_MS, TOKEN_HEADER,
-  SIGN_IN_EXPIRED, appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice,
+  SIGN_IN_EXPIRED, appendIdentity, createAutopilotTimer, isWeekdayNight, nightKeyFor, runFinishedNotice, unconfirmedSentence,
 } from "../autopilot-timer.mjs";
 
 const DESKTOP = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1528,4 +1528,135 @@ test("r6: a failed run without the code never repeats a message carrying tonight
     assert.ok(!written.includes(GOOGLE) && !written.includes(TOKEN));
     w.timer.stop();
   }
+});
+
+// ---- NIGHTLY-SEARCH-CONTRACT r6 (b): saves the worker could not confirm ------------------------------------------
+// `writeUnconfirmed: true` (with `unconfirmedRowCount`, at most 200) says a confirming read failed: some rows may be
+// in the Sheet without being listed. The rows that are listed go over as before, nothing is searched again, the
+// night is not failed, and the run log adds one plain sentence.
+
+const UNSURE_SOME = "Some roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.";
+const unsure = (/** @type {string} */ who, them = "them") =>
+  `${who} may have been saved to your Sheet without confirmation; JobBored will pick ${them} up the next time it reads your Sheet.`;
+
+/** One night with the given search answer, read through to the prepare run. */
+async function nightWith(/** @type {any} */ final) {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = final;
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  await w.advance(6 * SEARCH_POLL_MS);
+  await settle();
+  return w;
+}
+
+test("r6: unconfirmedSentence gives the count, 200 or more at the worker's cap, and no number for a bad count", () => {
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 1 }),
+    "1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 3 }),
+    "3 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 199 }), unsure("199 roles"));
+  assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: 200 }),
+    "200 or more roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  for (const bad of [undefined, null, 0, -3, 2.5, "3", "200", 201, 1e9, Number.MAX_SAFE_INTEGER + 2, Infinity, NaN, true, [3], { n: 3 }]) {
+    assert.equal(unconfirmedSentence({ writeUnconfirmed: true, unconfirmedRowCount: bad }), UNSURE_SOME, String(bad));
+  }
+  for (const flag of [undefined, false, "true", 1, "yes", {}, [true], null]) {
+    assert.equal(unconfirmedSentence({ writeUnconfirmed: flag, unconfirmedRowCount: 3 }), "", String(flag));
+  }
+});
+
+test("r6: a done search with unconfirmed saves hands its rows over, is not searched again, is not failed, and says so once", async () => {
+  const w = await nightWith({
+    state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, uncertainRows: [UNCERTAIN_ROW],
+    writeUnconfirmed: true, unconfirmedRowCount: 3,
+  });
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: [...WRITTEN_ROWS, UNCERTAIN_ROW] }], "written and uncertain rows go over exactly as before");
+  assert.equal(w.workerPosts().length, 1, "the search is not asked again");
+  assert.equal(w.workerReads().length, 2, "read until it ended (the second read), then never again");
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added 2 new ones to your Sheet. 1 more role was found already in your Sheet after a save JobBored could not confirm. "
+    + "3 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  assert.doesNotMatch(searchSaid(w), /did not finish|could not start|stopped/, "the night is not failed");
+  assert.equal(searchSaid(w).split("without confirmation").length, 2, "one sentence, once");
+  assert.ok(w.logs.some((l) => l.includes("handed 3 rows (2 added, 1 found after an unconfirmed save) from the finished search")), w.logs.join("\n"));
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves on a done search that listed no rows: nothing handed over, the sentence still added", async () => {
+  const w = await nightWith({ state: "done", found: 3, written: 0, message: "Done.", writtenRows: [], writeUnconfirmed: true, unconfirmedRowCount: 1 });
+  assert.equal(w.state.appended.length, 0);
+  assert.equal(w.posts().length, 1);
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added no new ones to your Sheet. 1 role may have been saved to your Sheet without confirmation; JobBored will pick it up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves at the worker's cap of 200 say 200 or more", async () => {
+  const w = await nightWith({ state: "done", found: 250, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true, unconfirmedRowCount: 200 });
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 250 roles and added 2 new ones to your Sheet. 200 or more roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+for (const [label, count] of /** @type {Array<[string, unknown]>} */ ([
+  ["negative", -41], ["fractional", 2.75], ["text", "37"], ["huge", 987654321], ["above the cap", 201], ["zero", 0], ["absent", undefined],
+])) {
+  test(`r6: an unconfirmed count that is ${label} never reaches the log; the sentence has no number`, async () => {
+    const w = await nightWith({
+      state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true,
+      ...(count === undefined ? {} : { unconfirmedRowCount: count }),
+    });
+    assert.equal(searchSaid(w),
+      "Nightly search looked at 3 roles and added 2 new ones to your Sheet. Some roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+    if (count !== undefined && count !== 0) {
+      const written = everythingWritten(w);
+      assert.ok(!written.includes(String(count)), `${String(count)} never written`);
+    }
+    w.timer.stop();
+  });
+}
+
+for (const [label, flag] of /** @type {Array<[string, unknown]>} */ ([["absent", undefined], ["false", false], ["the text \"true\"", "true"], ["1", 1]])) {
+  test(`r6: writeUnconfirmed ${label} changes nothing`, async () => {
+    const w = await nightWith({
+      state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS,
+      ...(flag === undefined ? {} : { writeUnconfirmed: flag }), unconfirmedRowCount: 3,
+    });
+    assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+    assert.equal(searchSaid(w), "Nightly search looked at 3 roles and added 2 new ones to your Sheet.");
+    assert.ok(!w.logs.some((l) => /without confirmation/.test(l)));
+    w.timer.stop();
+  });
+}
+
+test("r6: a failed search with unconfirmed saves keeps its failed sentence and hand-over, then adds the one sentence", async () => {
+  const w = await nightWith({
+    state: "failed", found: 4, written: 2, message: EXPIRED, errorCode: SIGNIN_CODE, writtenRows: WRITTEN_ROWS,
+    writeUnconfirmed: true, unconfirmedRowCount: 2,
+  });
+  assert.deepEqual(w.state.appended, [{ sheetId: SHEET_ID, rows: WRITTEN_ROWS }]);
+  assert.equal(w.workerPosts().length, 1, "not searched again");
+  assert.equal(searchSaid(w),
+    "Nightly search did not finish: Google sign-in expired. Open JobBored and sign in again. It added 2 roles to your Sheet before it stopped; JobBored is preparing them tonight. "
+    + "2 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
+});
+
+test("r6: unconfirmed saves when the API refuses the rows: the later-preparation sentence, then the unconfirmed one", async () => {
+  const w = world({ at: local("2026-12-14T03:00:00"), worker: OWN_WORKER });
+  w.state.search.final = { state: "done", found: 3, written: 2, message: "Done.", writtenRows: WRITTEN_ROWS, writeUnconfirmed: true, unconfirmedRowCount: 5 };
+  w.state.appendStatus = 500;
+  w.timer.start();
+  await settle();
+  await w.advance(SEARCH_POLL_MS);
+  await settle();
+  assert.equal(w.posts().length, 1, "the prepare run starts");
+  assert.equal(searchSaid(w),
+    "Nightly search looked at 3 roles and added 2 new ones to your Sheet. The new roles will be prepared the next night, or after you open JobBored. "
+    + "5 roles may have been saved to your Sheet without confirmation; JobBored will pick them up the next time it reads your Sheet.");
+  w.timer.stop();
 });
