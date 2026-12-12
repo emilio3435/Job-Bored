@@ -195,12 +195,14 @@ test("IPC: handoff channels answer only the app window and pass counts only", as
     done: async (/** @type {any} */ c) => { calls.push(c); return { ok: true }; },
     cancel: async () => ({ ok: true }),
   };
-  registerIpc({ ipcMain, appOrigin: PAGE, getWindow: () => ({ webContents: contents }), info: () => ({}), openInBrowser: () => {}, handoff });
+  const WINDOW = "http://127.0.0.1:8080";
+  const proven = { allows: async () => true, allowsNow: () => true };
+  registerIpc({ ipcMain, appOrigin: WINDOW, getWindow: () => ({ webContents: contents }), getTrust: () => proven, info: () => ({}), openInBrowser: () => {}, handoff });
   for (const ch of [CHANNELS.handoffStatus, CHANNELS.handoffTake, CHANNELS.handoffConfirmReplace, CHANNELS.handoffDone, CHANNELS.handoffCancel]) {
     assert.equal(typeof handlers[ch], "function", ch);
   }
-  const evil = { sender: contents, senderFrame: { origin: "https://evil.test", parent: null } };
-  const good = { sender: contents, senderFrame: { origin: PAGE, parent: null } };
+  const evil = { sender: contents, senderFrame: { origin: "https://evil.test", url: "https://evil.test/", parent: null } };
+  const good = { sender: contents, senderFrame: { origin: WINDOW, url: `${WINDOW}/desktop-handoff.html?mode=wait`, parent: null } };
   assert.deepEqual(await handlers[CHANNELS.handoffTake](evil), FORBIDDEN);
   assert.equal(await handlers[CHANNELS.handoffConfirmReplace](evil), false);
   assert.deepEqual(await handlers[CHANNELS.handoffTake](good), { state: "ready", payload: { localStorage: {} } });

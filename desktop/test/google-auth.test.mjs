@@ -816,7 +816,9 @@ test("smoke sign-in is unreachable when smoke mode is off", async () => {
 
 // ---- the bridge's IPC (S3 acceptance 3) -------------------------------------------
 
-const APP = "http://localhost:8080";
+const APP = "http://127.0.0.1:8080";
+/** A window whose current document the app has proven (document-trust.mjs). */
+const PROVEN = { allows: async () => true, allowsNow: () => true };
 
 function ipcHarness() {
   const handlers = /** @type {Record<string, Function>} */ ({});
@@ -835,8 +837,8 @@ function ipcHarness() {
     signOut: async () => (calls.push("signOut"), { ok: true }),
     chooseClientFile: async () => (calls.push("choose"), { ok: false, reason: "cancelled" }),
   };
-  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents }), info: () => ({}), openInBrowser: () => {}, google, log: () => {} });
-  const good = { sender: webContents, senderFrame: { origin: APP, parent: null } };
+  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents }), getTrust: () => PROVEN, info: () => ({}), openInBrowser: () => {}, google, log: () => {} });
+  const good = { sender: webContents, senderFrame: { origin: APP, url: `${APP}/`, parent: null } };
   return { handlers, calls, good, webContents };
 }
 
@@ -844,10 +846,11 @@ test("ipc: every sign-in channel refuses another origin, a subframe and another 
   const { handlers, calls, good, webContents } = ipcHarness();
   const channels = [CHANNELS.googleStatus, CHANNELS.googleToken, CHANNELS.googleCancel, CHANNELS.googleSignOut, CHANNELS.googleChooseClient];
   const bad = [
-    { sender: webContents, senderFrame: { origin: "https://evil.test", parent: null } },
-    { sender: webContents, senderFrame: { origin: APP, parent: {} } },
-    { sender: {}, senderFrame: { origin: APP, parent: null } },
+    { sender: webContents, senderFrame: { origin: "https://evil.test", url: "https://evil.test/", parent: null } },
+    { sender: webContents, senderFrame: { origin: APP, url: `${APP}/`, parent: {} } },
+    { sender: {}, senderFrame: { origin: APP, url: `${APP}/`, parent: null } },
     { sender: webContents, senderFrame: null },
+    { sender: webContents, senderFrame: { origin: APP, url: "http://localhost:8080/", parent: null } },
   ];
   for (const ch of channels) {
     assert.equal(typeof handlers[ch], "function", ch);

@@ -39,8 +39,11 @@ describe("a windowed Mac app (W3-S2)", () => {
 
   it("should never hand the dashboard to the browser except through the Open in My Browser helper", () => {
     assert.equal(main.includes("shell.openExternal(DASHBOARD_URL"), false);
-    assert.equal(main.split("openExternal(DASHBOARD_URL)").length - 1, 1, "one helper");
-    assert.match(main, /function openInBrowser\(\) \{\s*openExternal\(DASHBOARD_URL\);/);
+    assert.equal(main.includes("shell.openExternal(BROWSER_DASHBOARD_URL"), false);
+    assert.equal(main.split("openExternal(DASHBOARD_URL)").length - 1, 0, "the window's address is never opened in the browser");
+    // The browser gets the name its own JobBored data lives under (Sol B1 moved the window to 127.0.0.1).
+    assert.equal(main.split("openExternal(BROWSER_DASHBOARD_URL)").length - 1, 1, "one helper");
+    assert.match(main, /function openInBrowser\(\) \{\s*openExternal\(BROWSER_DASHBOARD_URL\);/);
   });
 
   it("should load every target into the window through openTarget, after the fingerprint check", () => {
@@ -51,7 +54,7 @@ describe("a windowed Mac app (W3-S2)", () => {
   });
 
   it("should tell the servers the app has a window and give the API its timer secret", () => {
-    assert.match(main, /desktopWindow: true,\s*autopilotToken,\s*ports: DEFAULT_PORTS/);
+    assert.match(main, /desktopWindow: true,\s*autopilotToken,\s*launchKey,\s*ports: DEFAULT_PORTS/);
   });
 
   it("should show one conflict warning at a time", () => {

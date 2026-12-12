@@ -158,6 +158,18 @@ export function applyDebuggingSwitches(commandLine, env, inspector = null) {
 }
 
 /**
+ * Whether the smoke window waits on its starting page for the driver (the
+ * leftover from Sol W4-B4): only in hold mode with a debugging port, where
+ * the release check connects, installs its network fence and then
+ * navigates the window itself. Plain smoke, a hold without a port and a
+ * normal launch load the dashboard at once, as before.
+ * @param {SmokeHold} hold resolveSmokeHold's answer
+ */
+export function deferWindowLoad(hold) {
+  return Boolean(hold && hold.hold && hold.cdpPort !== null);
+}
+
+/**
  * @param {Record<string, unknown>} payload
  * @returns {string} one line, newline-terminated
  */

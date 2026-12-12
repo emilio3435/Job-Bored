@@ -13,6 +13,7 @@ import {
   SMOKE_HOLD_DEFAULT_SECONDS,
   applyDebuggingSwitches,
   createHoldGate,
+  deferWindowLoad,
   holdFailures,
   resolveSmokeHold,
   smokeCdpSwitches,
@@ -290,4 +291,30 @@ test("Sol B5: an inspector the launch already opened is closed", () => {
   const none = { url: () => undefined, close: () => void (closed += 1) };
   assert.equal(applyDebuggingSwitches(fakeCommandLine([]), {}, none).inspectorClosed, false);
   assert.equal(closed, 1);
+});
+
+// ---- the leftover of Sol W4-B4: no unfenced first load in a driven hold ----------
+
+test("W4-B4 leftover: only a hold with a debugging port keeps the window on its starting page; every other launch loads the dashboard as before", () => {
+  assert.equal(deferWindowLoad(resolveSmokeHold({ ...HOLD, JOBBORED_SMOKE_CDP_PORT: "18583" })), true);
+  assert.equal(deferWindowLoad(resolveSmokeHold(HOLD)), false, "a hold without a port: no driver in the window");
+  assert.equal(deferWindowLoad(resolveSmokeHold(SMOKE)), false, "plain smoke loads and checks the window itself");
+  assert.equal(deferWindowLoad(resolveSmokeHold({ JOBBORED_SMOKE_CDP_PORT: "18583" })), false, "a normal launch");
+  assert.equal(deferWindowLoad(resolveSmokeHold({})), false);
+});
+
+test("W4-B4 leftover: runSmoke defers the window only through deferWindowLoad, checks it after the hold, and a normal launch never consults it", () => {
+  const main = readFileSync(join(DESKTOP_DIR, "main.mjs"), "utf8");
+  const runSmoke = main.slice(main.indexOf("async function runSmoke()"), main.indexOf("// ---- lifecycle"));
+  const runApp = main.slice(main.indexOf("async function runApp()"), main.indexOf("function recordHandoffForNewInstall"));
+  assert.match(runSmoke, /const deferWindow = deferWindowLoad\(hold\);/);
+  assert.match(runSmoke, /smokeWindowCheck\(ports, supervisor\.desktopBuild, \{ defer: deferWindow \}\)/);
+  assert.match(runSmoke, /if \(!deferWindow\) verdict\.failures\.push\(\.\.\.evaluateWindow/);
+  // After the hold the window must show the dashboard the driver navigated to, with the bridge.
+  assert.match(runSmoke, /if \(deferWindow\) \{\s*\/\/[^\n]*\n\s*result\.window = await finalWindowCheck\(\);\s*verdict\.failures\.push\(\.\.\.evaluateWindow/);
+  assert.doesNotMatch(runApp, /deferWindow/);
+  const check = main.slice(main.indexOf("async function smokeWindowCheck"), main.indexOf("async function probeSmokeWindow"));
+  // Deferred: the starting page and nothing else; loadURL only after that branch.
+  assert.ok(check.indexOf("if (defer)") < check.indexOf("win.loadURL("), "the deferred branch returns before any dashboard load");
+  assert.match(check, /if \(defer\) \{\s*await win\.loadFile\(STARTING_PAGE\)[^\n]*\n\s*return \{ \.\.\.check, deferred: true, page: "starting" \};/);
 });

@@ -302,7 +302,9 @@ export function parseSmokeLine(line) {
  * What READY must say before the driver trusts it: the app is up on exactly
  * the ports it was given, and it named the server pids it owns.
  * With a debugging port (packaged, W4-S5) READY must also say the app opened
- * it and that its hidden window loaded the check dashboard.
+ * it and that its hidden window is still on its starting page: RC-9 fences
+ * the window before its first load of the dashboard, so READY must show
+ * that no load happened yet (leftover of Sol W4-B4).
  * @param {any} ready
  * @param {{ dashboard: number, api: number, worker: number }} ports
  * @param {number | null} [cdpPort]
@@ -319,20 +321,34 @@ export function readyProblems(ready, ports, cdpPort = null) {
   if (typeof ready?.home !== "string" || !ready.home) problems.push("READY carries no home");
   if (cdpPort) {
     if (ready?.cdpPort !== cdpPort) problems.push(`READY debugging port ${ready?.cdpPort} != ${cdpPort}`);
-    problems.push(...windowProblems("READY", ready?.window, ports));
+    problems.push(...waitingWindowProblems(ready?.window));
   }
   return problems;
 }
 
 /**
- * The window fields READY and RESULT carry (desktop/main.mjs smokeWindowCheck):
- * the hidden window loaded the check dashboard on its own origin, with the bridge.
+ * READY's window fields in a driven run: the window waits on its starting
+ * page, so the driver's fence is in place before anything loads.
+ * @param {any} window
+ */
+export function waitingWindowProblems(window) {
+  if (!window || window.deferred !== true || window.page !== "starting") {
+    return ["READY says the app window is not waiting on its starting page for the driver"];
+  }
+  if (window.loaded !== false) return ["READY says the app window already loaded the dashboard, before the driver's fence"];
+  return [];
+}
+
+/**
+ * The window fields RESULT carries (desktop/main.mjs finalWindowCheck): after
+ * the hold the hidden window shows the check dashboard on the app origin
+ * (127.0.0.1, the address the app probes, Sol B1), with the bridge.
  * @param {string} line "READY" or "RESULT"
  * @param {any} window
  * @param {{ dashboard: number }} ports
  */
 export function windowProblems(line, window, ports) {
-  const origin = `http://localhost:${ports.dashboard}`;
+  const origin = `http://127.0.0.1:${ports.dashboard}`;
   if (!window || window.loaded !== true) return [`${line} says the app window did not load the dashboard`];
   const problems = [];
   if (window.origin !== origin) problems.push(`${line} window origin ${window.origin} != ${origin}`);
