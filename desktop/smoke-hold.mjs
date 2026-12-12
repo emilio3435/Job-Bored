@@ -102,6 +102,74 @@ export function smokeCdpSwitches(env) {
 }
 
 /**
+ * Chromium and Node switches that hand control of the app to another
+ * program: a debugging port or pipe, who may connect to it, and the Node
+ * inspector. Any of them can reach a launch from outside (a parent's argv,
+ * `open --args`, a wrapper script), and a debugging endpoint on a real-data
+ * window drives the page and its Google bridge (Sol autopilot-w3-train-B5).
+ */
+export const DEBUGGING_SWITCHES = Object.freeze([
+  "remote-debugging-port",
+  "remote-debugging-pipe",
+  "remote-debugging-io-pipes",
+  "remote-debugging-address",
+  "remote-debugging-targets",
+  "remote-allow-origins",
+  "auto-open-devtools-for-tabs",
+  "inspect",
+  "inspect-brk",
+  "inspect-port",
+  "inspect-brk-node",
+  "inspect-publish-uid",
+  "debug",
+  "debug-brk",
+]);
+
+/**
+ * Makes the launch's debugging state exactly what smokeCdpSwitches allows:
+ * every inherited debugging switch is removed, then only the validated
+ * hold-mode port is appended. Must run before 'ready' (Chromium reads the
+ * switches when it starts its DevTools server). A Node inspector that an
+ * inherited flag already opened is closed too.
+ * @param {{ hasSwitch(name: string): boolean, removeSwitch(name: string): void, appendSwitch(name: string, value?: string): void }} commandLine
+ * @param {Record<string, string | undefined>} env
+ * @param {{ url(): string | undefined, close(): void } | null} [inspector] node:inspector
+ * @returns {{ removed: string[], appended: Array<[string, string]>, inspectorClosed: boolean }}
+ */
+export function applyDebuggingSwitches(commandLine, env, inspector = null) {
+  const removed = [];
+  for (const name of DEBUGGING_SWITCHES) {
+    if (!commandLine.hasSwitch(name)) continue;
+    commandLine.removeSwitch(name);
+    removed.push(name);
+  }
+  const appended = smokeCdpSwitches(env);
+  for (const [name, value] of appended) commandLine.appendSwitch(name, value);
+  let inspectorClosed = false;
+  try {
+    if (inspector && inspector.url()) {
+      inspector.close();
+      inspectorClosed = true;
+    }
+  } catch {
+    // An inspector that cannot be read or closed is reported by the caller's log line.
+  }
+  return { removed, appended, inspectorClosed };
+}
+
+/**
+ * Whether the smoke window waits on its starting page for the driver (the
+ * leftover from Sol W4-B4): only in hold mode with a debugging port, where
+ * the release check connects, installs its network fence and then
+ * navigates the window itself. Plain smoke, a hold without a port and a
+ * normal launch load the dashboard at once, as before.
+ * @param {SmokeHold} hold resolveSmokeHold's answer
+ */
+export function deferWindowLoad(hold) {
+  return Boolean(hold && hold.hold && hold.cdpPort !== null);
+}
+
+/**
  * @param {Record<string, unknown>} payload
  * @returns {string} one line, newline-terminated
  */

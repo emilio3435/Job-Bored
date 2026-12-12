@@ -106,7 +106,8 @@ export function evaluateSmoke(snapshot, ping, appVersion, desktopBuild) {
 
 /**
  * What the smoke run read from the real app window (W3-S2, PLAN 4.4).
- * @typedef {{ loaded: boolean, origin: string | null, title: string | null, view: string | null, bridge: string, roleWorkflowEnabled: unknown }} WindowCheck
+ * `deferred` and `page` are set when the window waited on its starting page for the release check's driver (hold mode with a debugging port).
+ * @typedef {{ loaded: boolean, origin: string | null, title: string | null, view: string | null, bridge: string, roleWorkflowEnabled: unknown, deferred?: boolean, page?: string }} WindowCheck
  */
 
 /** Read inside the page by executeJavaScript; it must stay one expression. */

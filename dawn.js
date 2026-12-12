@@ -73,7 +73,7 @@
    *  a direct write. Mark expired stays the icon-only affordance. */
   function leadCardActionsHtml(lead) {
     var key = escapeHtml(lead.key || "");
-    var busy = leadPending[String(lead.key)] || null;
+    var busy = leadPending[leadIdOf(lead.key)] || null;
     function move(action, label, cls) {
       var saving = busy && busy.action === action;
       return '  <button type="button" class="' + cls + '" data-lead-action="' + action + '" data-key="' + key + '"' +
@@ -118,11 +118,11 @@
       ? '<div class="brief-lead__sticker" aria-hidden="true"><span class="brief-lead__sticker-num">' + fit + '</span><span class="brief-lead__sticker-suffix">/10</span></div>'
       : '';
     var leadKey = escapeHtml(lead.key || "");
-    var err = leadErrors[String(lead.key)];
+    var err = leadErrors[leadIdOf(lead.key)];
     return [
       '<article class="brief-card brief-lead" data-lead-key="', leadKey, '"',
       ' data-morning-card data-morning-owner="fresh" data-morning-role="', leadKey, '"',
-      leadPending[String(lead.key)] ? ' aria-busy="true"' : '', '>',
+      leadPending[leadIdOf(lead.key)] ? ' aria-busy="true"' : '', '>',
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
@@ -203,11 +203,15 @@
   var FRESH_TITLE = 'Apply while it\u2019s fresh';
   var WEEK_TITLE = 'Your goals this week';
 
-  /* Pass and Start researching, keyed by lead key: { action, status } while
-     the stage move is in flight; the card is busy and offers nothing else. */
+  /* Pass and Start researching, keyed by the role (refId of its job ref),
+     never by its index: { action, sentKey, ref } while the stage move is in
+     flight; that role's card is busy and offers nothing else. Rows can
+     reorder before the move settles, and an index would then mark another
+     role busy for good (Sol B4). The last failure, same key. */
   var leadPending = Object.create(null);
   var leadErrors = Object.create(null);
   var leadRefs = Object.create(null);    // lead key -> job ref captured at render
+  function leadIdOf(key) { return refId(leadRefs[String(key)], key); }
   var leadStages = Object.create(null);  // lead key -> stage when drawn
   var LEAD_MOVES = {
     "start-research": { toStage: "researching", status: "Researching" },
@@ -376,6 +380,32 @@
     dispatchLeadAction("open-dossier", key);
   }
 
+  /** The ref captured when the card holding `key` was drawn (a lead or a
+   *  let-go row), or null when the page has no writer to take one. */
+  function drawnRef(key) {
+    var k = String(key);
+    return leadRefs[k] || rowRefs[k] || null;
+  }
+
+  function loadedRows() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getPipelineJobs === "function" && api.getPipelineJobs()) || []; } catch (_) { return []; }
+  }
+
+  /** Where the role drawn at `key` sits now (Sol B2): its captured ref
+   *  resolved against the rows loaded now, null when it no longer resolves
+   *  to one row. Without a writer there is no ref, and the key stands. */
+  function liveKey(key) {
+    var ref = drawnRef(key);
+    if (ref) return keyOfRef(ref, String(key));
+    /* No ref (no writer, or a row the Sheet has not numbered yet): the very
+       row object drawn, wherever it sits now. */
+    var job = drawnJobs[String(key)];
+    if (!job) return String(key);
+    var at = loadedRows().indexOf(job);
+    return at < 0 ? null : String(at);
+  }
+
   /* Row identity that survives a refresh: pipeline position is not one
      (rows move when the Sheet changes), so writes that settle later find
      their row again through sheets-writeback's job refs. */
@@ -522,6 +552,8 @@
      (pipeline-transition-adapter.js); Undo replays that transition's own
      rollback, and only while the role is still Passed. */
   var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var letGoShowAll = false;           // "Show N more" under Let these go
+  var drawnJobs = Object.create(null); // rendered lead / let-go key -> row object
   var letGoEntries = [];              // { id, ref, company, status, planned, error }
   var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
   var waitErrors = Object.create(null);
@@ -530,9 +562,19 @@
     return (ref && ref.key) || ("idx:" + fallback);
   }
 
+  function letGoAll(letGo) {
+    return ((letGo && letGo.items) || []).concat((letGo && letGo.more) || []);
+  }
+
   function captureRowRefs(vm) {
+    var rows = loadedRows();
+    var jobs = Object.create(null);
+    letGoAll(vm && vm.letGo).concat((vm && vm.leads) || []).forEach(function (it) {
+      jobs[String(it.key)] = rows[Number(it.key)] || null;
+    });
+    drawnJobs = jobs;
     var next = Object.create(null);
-    var items = (vm && vm.letGo && vm.letGo.items) || [];
+    var items = letGoAll(vm && vm.letGo);
     items.forEach(function (it) {
       if (!it.duplicate) next[String(it.key)] = refAt(it.key);
     });
@@ -543,7 +585,7 @@
     var stages = Object.create(null);
     ((vm && vm.leads) || []).forEach(function (lead) {
       var k = String(lead.key);
-      refs[k] = leadRefs[k] && leadPending[k] ? leadRefs[k] : refAt(lead.key);
+      refs[k] = refAt(lead.key);
       stages[k] = lead.stage;
     });
     leadRefs = refs;
@@ -776,7 +818,7 @@
   }
 
   function letGoHtml(letGo) {
-    var all = (letGo && letGo.items) || [];
+    var all = letGoShowAll ? letGoAll(letGo) : (letGo && letGo.items) || [];
     var inInbox = inboxLetGos();
     var hidden = Object.create(null);
     letGoEntries.forEach(function (e) { hidden[e.id] = true; });
@@ -784,7 +826,8 @@
       var ref = rowRefs[String(it.key)];
       return !(ref && hidden[refId(ref, it.key)]);
     });
-    var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
+    var rest = ((letGo && letGo.more) || []).length;
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - ((letGo && letGo.items) || []).length - rest);
     var body;
     if (!items.length && !letGoEntries.length && inInbox) {
       body = readyPointerHtml(inInbox);
@@ -801,6 +844,8 @@
       '  <h2', sectionTitleAttrs("letgo", "brief-stats-card__eyebrow"), '>Let these go</h2>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
+      rest > 0 ? '<p class="brief-letgo__more"><button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-more aria-expanded="' + (letGoShowAll ? 'true' : 'false') + '">' +
+        (letGoShowAll ? 'Show fewer' : 'Show ' + rest + ' more') + '</button></p>' : '',
       more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
       '</div>',
     ].join("");
@@ -822,6 +867,7 @@
     sessionSeen = null;
     saveArmed = false;
     rowRefs = Object.create(null);
+    drawnJobs = Object.create(null);
     leadRefs = Object.create(null);
     leadStages = Object.create(null);
     leadPending = Object.create(null);
@@ -886,6 +932,15 @@
 
   function dispatchLeadAction(action, key) {
     if (!key) return;
+    if (!LEAD_MOVES[action]) {
+      /* Open, the cover letter and Mark expired act on the drawn role, never
+         on whatever row a reorder since the draw put at its index. */
+      key = liveKey(key);
+      if (key == null) {
+        scheduleRender();
+        return;
+      }
+    }
     var flowing = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
     if (action === "open-dossier") {
       if (flowing && typeof flowing.set === "function") flowing.set(key);
@@ -935,40 +990,58 @@
    *  the write to another row. */
   function moveLead(action, key) {
     var k = String(key);
-    if (leadPending[k]) return;
+    var ref = leadRefs[k] || null;
+    var id = refId(ref, k);
+    if (leadPending[id]) return;
+    /* Sent where the drawn role sits now; its ref rides along. */
+    var sent = liveKey(k);
+    if (sent == null) {
+      scheduleRender();
+      return;
+    }
     var move = LEAD_MOVES[action];
-    leadPending[k] = { action: action, status: move.status };
-    delete leadErrors[k];
+    leadPending[id] = { action: action, sentKey: sent, ref: ref };
+    delete leadErrors[id];
     scheduleRender();
-    var detail = { jobKey: k, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
-    if (leadRefs[k]) detail.jobRef = leadRefs[k];
+    var detail = { jobKey: sent, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief" };
+    if (ref) detail.jobRef = ref;
     try {
       document.dispatchEvent(new CustomEvent("jb:pipeline:move", { detail: detail, bubbles: true, cancelable: true }));
     } catch (_) {
-      delete leadPending[k];
-      leadErrors[k] = "That did not save. Nothing changed.";
+      delete leadPending[id];
+      leadErrors[id] = "That did not save. Nothing changed.";
       scheduleRender();
     }
   }
 
-  /* The move landed: set the local row to what the Sheet now holds so the
-     role leaves the fresh section without waiting for the next full load. */
+  /** The pending move a jb:write:* answer is about. The transition adapter
+   *  reports the role where it sits when the move lands (jobKey) and the key
+   *  it was sent with (originalJobKey); other writers report the sent key. */
+  function pendingMoveFor(d) {
+    var sent = String(d.originalJobKey != null ? d.originalJobKey : d.jobKey);
+    var now = String(d.jobKey);
+    var ids = Object.keys(leadPending).filter(function (id) { return leadPending[id].sentKey === sent; });
+    if (ids.length > 1) {
+      /* Two moves sent under one key (the rows moved between them): the
+         one whose role sits at the answered index now. */
+      var here = ids.filter(function (id) {
+        var ref = leadPending[id].ref;
+        return !!ref && keyOfRef(ref, null) === now;
+      });
+      if (here.length) ids = here;
+    }
+    return ids.length ? ids[0] : null;
+  }
+
+  /* The move settled. The transition adapter has already set the role's
+     local row (wherever it sits now); this page only frees its card. */
   function onLeadMoveSettled(ok, e) {
     var d = (e && e.detail) || {};
     if (d.kind !== "pipeline:move" || d.jobKey == null) return;
-    var k = String(d.jobKey);
-    var entry = leadPending[k];
-    if (!entry) return;
-    delete leadPending[k];
-    if (ok) {
-      var api = root.JobBored;
-      var rows = null;
-      try { rows = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null; } catch (_) { rows = null; }
-      var row = rows && rows[Number(k)];
-      if (row) row.status = entry.status;
-    } else {
-      leadErrors[k] = "That did not save. Nothing changed.";
-    }
+    var id = pendingMoveFor(d);
+    if (id == null) return;
+    delete leadPending[id];
+    if (!ok) leadErrors[id] = "That did not save. Nothing changed.";
     scheduleRender();
   }
   document.addEventListener("jb:write:succeeded", function (e) { onLeadMoveSettled(true, e); });
@@ -1085,6 +1158,12 @@
         scheduleRender();
         return;
       }
+      if (e.target.closest('[data-letgo-more]')) {
+        e.preventDefault();
+        letGoShowAll = !letGoShowAll;
+        scheduleRender();
+        return;
+      }
       var letGoBtn = e.target.closest('[data-letgo-id]');
       if (letGoBtn) {
         e.preventDefault();
@@ -1142,7 +1221,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open", "data-morning-more", "data-morning-jump"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-letgo-more", "data-brief-open", "data-morning-more", "data-morning-jump"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;

@@ -209,6 +209,175 @@ test("cancel, a denied consent, and a second sign-in replacing the first", async
   assert.equal((await fourth).ok, false);
 });
 
+// ---- Sol autopilot-w3-train-B3: a late answer never outlives cancel, sign-out or replacement ----
+
+/**
+ * A Google whose token endpoint answers only when the test says so, so the
+ * owner can cancel, sign out or start again while the exchange is in flight.
+ * The fetch also honours the abort signal the auth module passes.
+ */
+function gatedGoogle() {
+  const calls = /** @type {{ url: string, form: URLSearchParams }[]} */ ([]);
+  /** @type {Array<{ form: URLSearchParams, release: (json: any) => void, aborted: () => boolean }>} */
+  const held = [];
+  /** @type {any} */
+  const fetchImpl = (/** @type {string} */ url, /** @type {any} */ init) => {
+    const form = new URLSearchParams(String(init.body));
+    calls.push({ url, form });
+    if (url !== GOOGLE_ENDPOINTS.token) return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    return new Promise((resolve) => {
+      held.push({
+        form,
+        aborted: () => Boolean(init.signal && init.signal.aborted),
+        release: (json) => resolve({ ok: true, status: 200, json: async () => json }),
+      });
+    });
+  };
+  return { fetch: fetchImpl, calls, held };
+}
+
+const flush = async (n = 20) => {
+  for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r));
+};
+
+/** A store that records what it holds and can hold a save open. */
+function slowStore() {
+  /** @type {any} */
+  let held = null;
+  /** @type {(() => void) | null} */
+  let releaseSave = null;
+  let gate = false;
+  return {
+    kind: "keychain",
+    get held() {
+      return held;
+    },
+    holdNextSave() {
+      gate = true;
+    },
+    finishSave() {
+      releaseSave?.();
+    },
+    async load() {
+      return held ? { ...held } : null;
+    },
+    async save(/** @type {any} */ session) {
+      if (gate) {
+        gate = false;
+        await new Promise((r) => {
+          releaseSave = () => r(undefined);
+        });
+      }
+      held = { ...session };
+    },
+    async clear() {
+      held = null;
+    },
+  };
+}
+
+const CODE_ANSWER = (/** @type {string} */ refresh) => ({ access_token: `ya29.${refresh}`, expires_in: 3600, scope: GRANTED, refresh_token: `1//${refresh}` });
+
+test("Sol B3: Cancel while the code exchange is in flight keeps nothing, revokes what Google sent and never focuses the window", async () => {
+  const google = gatedGoogle();
+  const store = createMemoryStore();
+  const t = setup({ store, google });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await flush();
+  assert.equal(google.held.length, 1, "the exchange is in flight");
+  await t.auth.cancelSignIn();
+  assert.deepEqual(await pending, { ok: false, reason: "cancelled" });
+  assert.equal(google.held[0].aborted(), true, "the exchange is aborted");
+  google.held[0].release(CODE_ANSWER("late"));
+  await flush();
+  assert.equal(await store.load(), null, "no refresh token saved after Cancel");
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+  assert.equal(t.signedIn, 0, "the window is not brought forward");
+  assert.equal(google.calls.find((c) => c.url === GOOGLE_ENDPOINTS.revoke)?.form.get("token"), "1//late");
+});
+
+test("Sol B3: sign-out while the code exchange is in flight leaves no sign-in behind", async () => {
+  const google = gatedGoogle();
+  const store = createMemoryStore();
+  const t = setup({ store, google });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await flush();
+  assert.deepEqual(await t.auth.signOut(), { ok: true });
+  google.held[0].release(CODE_ANSWER("late"));
+  assert.equal((await pending).ok, false);
+  await flush();
+  assert.equal(await store.load(), null);
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+  assert.equal(t.signedIn, 0);
+});
+
+test("Sol B3: a replaced sign-in's late answer never overwrites the new one", async () => {
+  const google = gatedGoogle();
+  const store = createMemoryStore();
+  const t = setup({ store, google });
+  const first = await begin(t);
+  t.listener.made[0].handler({ method: "GET", url: `/?state=${first.state}&code=c1` });
+  await flush();
+  const second = await begin(t);
+  assert.deepEqual(await first.pending, { ok: false, reason: "cancelled" });
+  t.listener.hit(`/?state=${second.state}&code=c2`);
+  await flush();
+  assert.equal(google.held.length, 2);
+  google.held[1].release(CODE_ANSWER("second"));
+  assert.equal(/** @type {any} */ (await second.pending).accessToken, "ya29.second");
+  google.held[0].release(CODE_ANSWER("first"));
+  await flush();
+  assert.equal((await store.load())?.refreshToken, "1//second", "the replaced attempt did not overwrite the saved sign-in");
+  assert.equal(/** @type {any} */ (await t.auth.getAccessToken({ interactive: false })).accessToken, "ya29.second");
+  assert.equal(t.signedIn, 1);
+});
+
+test("Sol B3: sign-out while a refresh is in flight does not bring the access token back", async () => {
+  let clock = 1_000_000;
+  const google = gatedGoogle();
+  const store = createMemoryStore();
+  const t = setup({ store, google, now: () => clock });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await flush();
+  google.held[0].release(CODE_ANSWER("one"));
+  assert.equal((await pending).ok, true);
+  clock += 2 * 3600 * 1000;
+  const refreshing = t.auth.getAccessToken({ interactive: false });
+  await flush();
+  assert.equal(google.held.length, 2, "the refresh is in flight");
+  await t.auth.signOut();
+  google.held[1].release({ access_token: "ya29.after-sign-out", expires_in: 3600, scope: GRANTED });
+  const answer = /** @type {any} */ (await refreshing);
+  assert.notEqual(answer.accessToken, "ya29.after-sign-out", "a refresh that finished after sign-out hands out no token");
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+});
+
+test("Sol B3: sign-out while the sign-in is being saved ends signed out on disk too", async () => {
+  const google = gatedGoogle();
+  const store = slowStore();
+  const t = setup({ store: /** @type {any} */ (store), google });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await flush();
+  store.holdNextSave();
+  google.held[0].release(CODE_ANSWER("saving"));
+  await flush();
+  const out = t.auth.signOut();
+  await flush();
+  store.finishSave();
+  await out;
+  await pending;
+  await flush();
+  assert.equal(store.held, null, "the save that was in progress did not outlive sign-out");
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+  assert.equal(t.signedIn, 0);
+});
+
 test("a Web application client file is refused; a Desktop one is installed 0600 with nothing extra", async () => {
   assert.deepEqual(parseClientFile(JSON.stringify({ web: { client_id: "w" } })), { ok: false, reason: "not_desktop_client" });
   assert.deepEqual(parseClientFile("not json"), { ok: false, reason: "unreadable" });
@@ -647,7 +816,9 @@ test("smoke sign-in is unreachable when smoke mode is off", async () => {
 
 // ---- the bridge's IPC (S3 acceptance 3) -------------------------------------------
 
-const APP = "http://localhost:8080";
+const APP = "http://127.0.0.1:8080";
+/** A window whose current document the app has proven (document-trust.mjs). */
+const PROVEN = { allows: async () => true, allowsNow: () => true };
 
 function ipcHarness() {
   const handlers = /** @type {Record<string, Function>} */ ({});
@@ -666,8 +837,8 @@ function ipcHarness() {
     signOut: async () => (calls.push("signOut"), { ok: true }),
     chooseClientFile: async () => (calls.push("choose"), { ok: false, reason: "cancelled" }),
   };
-  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents }), info: () => ({}), openInBrowser: () => {}, google, log: () => {} });
-  const good = { sender: webContents, senderFrame: { origin: APP, parent: null } };
+  registerIpc({ ipcMain, appOrigin: APP, getWindow: () => ({ webContents }), getTrust: () => PROVEN, info: () => ({}), openInBrowser: () => {}, google, log: () => {} });
+  const good = { sender: webContents, senderFrame: { origin: APP, url: `${APP}/`, parent: null } };
   return { handlers, calls, good, webContents };
 }
 
@@ -675,10 +846,11 @@ test("ipc: every sign-in channel refuses another origin, a subframe and another 
   const { handlers, calls, good, webContents } = ipcHarness();
   const channels = [CHANNELS.googleStatus, CHANNELS.googleToken, CHANNELS.googleCancel, CHANNELS.googleSignOut, CHANNELS.googleChooseClient];
   const bad = [
-    { sender: webContents, senderFrame: { origin: "https://evil.test", parent: null } },
-    { sender: webContents, senderFrame: { origin: APP, parent: {} } },
-    { sender: {}, senderFrame: { origin: APP, parent: null } },
+    { sender: webContents, senderFrame: { origin: "https://evil.test", url: "https://evil.test/", parent: null } },
+    { sender: webContents, senderFrame: { origin: APP, url: `${APP}/`, parent: {} } },
+    { sender: {}, senderFrame: { origin: APP, url: `${APP}/`, parent: null } },
     { sender: webContents, senderFrame: null },
+    { sender: webContents, senderFrame: { origin: APP, url: "http://localhost:8080/", parent: null } },
   ];
   for (const ch of channels) {
     assert.equal(typeof handlers[ch], "function", ch);

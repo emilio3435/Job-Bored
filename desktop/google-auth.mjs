@@ -51,7 +51,9 @@ export const REFRESH_MARGIN_MS = 60_000;
 export const TESTING_HINT_WINDOW_MS = 8 * 24 * 60 * 60_000;
 export const TESTING_MODE_HINT = "If Google keeps asking every week, your Google Cloud project is still in Testing mode.";
 
-export const PAGE_SIGNED_IN = "You're signed in. Go back to JobBored.";
+/* Shown before the code is exchanged and the scopes are checked, either of
+   which can still fail (Sol S4): it promises only that the answer arrived. */
+export const PAGE_SIGNED_IN = "JobBored received Google's answer. Go back to JobBored to see whether you're signed in.";
 export const PAGE_CANCELLED = "Sign-in was cancelled. You can close this tab.";
 
 /* Smoke sign-in (PLAN 4.4): the release check reaches the morning page
@@ -348,26 +350,61 @@ export function createGoogleAuth({
   let cached = null;
   /** @type {StoredSession | null | undefined} undefined until read from the store */
   let session;
-  /** @type {{ finish: (answer: TokenAnswer) => void } | null} */
+  /** @type {{ finish: (answer: TokenAnswer) => void, controller: AbortController } | null} */
   let open = null;
+  /* Sol B3: every sign-out, and every sign-in that is kept, starts a new
+     generation. An answer from Google that arrives after its generation
+     ended (a refresh racing a sign-out) is dropped, never cached or saved. */
+  let generation = 0;
+  /* Saves and clears of the kept sign-in run one after another, so a clear
+     queued during a save always wins. */
+  /** @type {Promise<unknown>} */
+  let storeQueue = Promise.resolve();
+
+  /** @template T @param {() => Promise<T>} op @returns {Promise<T>} */
+  function queueStore(op) {
+    const next = storeQueue.then(op, op);
+    storeQueue = next.catch(() => {});
+    return next;
+  }
 
   async function loadSession() {
-    if (session === undefined) session = await store.load().catch(() => null);
-    return session;
+    if (session !== undefined) return session;
+    const gen = generation;
+    const loaded = await store.load().catch(() => null);
+    // A sign-out or a new sign-in while the store was being read decides instead.
+    if (session === undefined && gen === generation) session = loaded;
+    return session ?? null;
   }
 
   async function clearSession() {
+    generation += 1;
     session = null;
     cached = null;
-    await store.clear().catch(() => log("google: could not remove the saved sign-in"));
+    await queueStore(() => store.clear()).catch(() => log("google: could not remove the saved sign-in"));
   }
 
-  /** @param {string} url @param {Record<string, string>} form */
-  async function postForm(url, form) {
+  /**
+   * Best effort: tells Google to forget credentials this app will not keep.
+   * @param {{ refresh_token?: unknown, access_token?: unknown }} json
+   */
+  async function discard(json) {
+    const token = typeof json.refresh_token === "string" && json.refresh_token ? json.refresh_token : json.access_token;
+    if (typeof token !== "string" || !token) return;
+    try {
+      await postForm(endpoints.revoke, { token });
+    } catch {
+      log("google: could not revoke a sign-in that was not kept");
+    }
+  }
+
+  /** @param {string} url @param {Record<string, string>} form @param {AbortSignal} [signal] */
+  async function postForm(url, form, signal) {
     const res = await fetchImpl(url, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(form).toString(),
+      ...(signal ? { signal } : {}),
     });
     /** @type {any} */
     let json = {};
@@ -399,6 +436,7 @@ export function createGoogleAuth({
 
   /** @param {GoogleClient} client @param {StoredSession} held @returns {Promise<TokenAnswer>} */
   async function refresh(client, held) {
+    const gen = generation;
     let answer;
     try {
       answer = await postForm(endpoints.token, {
@@ -410,6 +448,11 @@ export function createGoogleAuth({
     } catch {
       log("google: refresh failed (network); still signed in");
       return { ok: false, reason: "network" };
+    }
+    if (gen !== generation) {
+      // Signed out (or signed in again) while Google answered: this token belongs to nobody now.
+      log("google: a refresh finished after the sign-in changed; dropped");
+      return { ok: false, reason: "signed_out" };
     }
     if (answer.ok && answer.json.access_token) {
       log("google: refreshed");
@@ -445,12 +488,15 @@ export function createGoogleAuth({
     let timer;
     let answered = false;
     const attempt = {
+      controller: new AbortController(),
       /** @param {TokenAnswer} answer */
       finish(answer) {
         if (open === attempt) open = null;
         clearTimeout(timer);
         answered = true;
         listener?.close();
+        // A Cancel, sign-out or newer attempt stops this one's exchange too.
+        attempt.controller.abort();
         settle(answer);
       },
     };
@@ -497,7 +543,7 @@ export function createGoogleAuth({
 
     onCode = (code) => {
       listener?.close();
-      void exchange(client, code, redirectUri, verifier).then(
+      void exchange(client, code, redirectUri, verifier, attempt).then(
         (answer) => attempt.finish(answer),
         () => attempt.finish({ ok: false, reason: "network" }),
       );
@@ -524,21 +570,37 @@ export function createGoogleAuth({
     return outcome;
   }
 
-  /** @returns {Promise<TokenAnswer>} */
-  async function exchange(/** @type {GoogleClient} */ client, /** @type {string} */ code, /** @type {string} */ redirectUri, /** @type {string} */ verifier) {
+  /**
+   * @param {GoogleClient} client @param {string} code @param {string} redirectUri @param {string} verifier
+   * @param {{ controller: AbortController }} attempt
+   * @returns {Promise<TokenAnswer>}
+   */
+  async function exchange(client, code, redirectUri, verifier, attempt) {
+    const current = () => open === attempt && !attempt.controller.signal.aborted;
     let answer;
     try {
-      answer = await postForm(endpoints.token, {
-        grant_type: "authorization_code",
-        code,
-        client_id: client.clientId,
-        ...(client.clientSecret ? { client_secret: client.clientSecret } : {}),
-        redirect_uri: redirectUri,
-        code_verifier: verifier,
-      });
+      answer = await postForm(
+        endpoints.token,
+        {
+          grant_type: "authorization_code",
+          code,
+          client_id: client.clientId,
+          ...(client.clientSecret ? { client_secret: client.clientSecret } : {}),
+          redirect_uri: redirectUri,
+          code_verifier: verifier,
+        },
+        attempt.controller.signal,
+      );
     } catch {
+      if (!current()) return { ok: false, reason: "cancelled" };
       log("google: code exchange failed (network)");
       return { ok: false, reason: "network" };
+    }
+    if (!current()) {
+      // Cancelled, signed out or replaced while Google answered: keep nothing.
+      log("google: a sign-in finished after it was cancelled; nothing kept");
+      await discard(answer.json || {});
+      return { ok: false, reason: "cancelled" };
     }
     if (!answer.ok || !answer.json.access_token) {
       log(`google: code exchange refused (${answer.status})`);
@@ -549,15 +611,27 @@ export function createGoogleAuth({
       log("google: signed in without Sheets access; nothing kept");
       return { ok: false, reason: "scope_missing" };
     }
+    // This attempt now owns the sign-in: anything older in flight is dropped.
+    generation += 1;
+    const gen = generation;
     const result = cache(answer.json);
     if (typeof answer.json.refresh_token === "string" && answer.json.refresh_token) {
       const previous = session || null;
-      session = { refreshToken: answer.json.refresh_token, signedInAt: now(), email: previous?.email ?? null };
+      const next = { refreshToken: answer.json.refresh_token, signedInAt: now(), email: previous?.email ?? null };
+      session = next;
       try {
-        await store.save(session);
+        await queueStore(async () => {
+          if (gen === generation) await store.save(next);
+        });
       } catch {
         log("google: could not save the sign-in; it lasts until the app quits");
       }
+    }
+    if (gen !== generation || !current()) {
+      // Signed out while the sign-in was being saved: the clear queued after the save removed it.
+      log("google: signed out while the sign-in was being saved; nothing kept");
+      await discard(answer.json);
+      return { ok: false, reason: "cancelled" };
     }
     log(`google: signed in (store: ${store.kind})`);
     onSignedIn();
@@ -610,6 +684,9 @@ export function createGoogleAuth({
       if (open) open.finish({ ok: false, reason: "cancelled" });
       const held = await loadSession();
       const token = held?.refreshToken || cached?.accessToken;
+      // Nothing that answers from here on may bring the sign-in back.
+      generation += 1;
+      cached = null;
       if (token) {
         try {
           await postForm(endpoints.revoke, { token });

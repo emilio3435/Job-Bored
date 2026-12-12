@@ -662,7 +662,9 @@
       };
     });
     cold.sort(function (a, b) { return b.days - a.days; });
-    return { items: cold.slice(0, cap), total: cold.length, thresholdDays: LET_GO_DAYS };
+    /* `more` is the rest, so every role the section counts can be reached
+       from it (Sol S2), not only the first `cap`. */
+    return { items: cold.slice(0, cap), more: cold.slice(cap), total: cold.length, thresholdDays: LET_GO_DAYS };
   }
 
   /** A row's identity across reloads, the same key sheets-writeback.js
@@ -778,6 +780,9 @@
       strongCount: strong,
       newKeys: fresh.map(function (j) { return String(j.key); }),
       replyCount: replies.length,
+      /* Which rows replied, so the morning page's jump can land on the
+         section that draws them (Ready when the inbox holds one). */
+      replyKeys: replies.map(function (j) { return String(j.key); }),
       isEmpty: fresh.length === 0 && replies.length === 0,
     };
   }

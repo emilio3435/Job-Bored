@@ -17,7 +17,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { allowedHandoffOrigins, startHandoffReceiver, writePendingHandoff } from "../desktop/handoff.mjs";
+import { allowedHandoffOrigins, helloProof, startHandoffReceiver, writePendingHandoff } from "../desktop/handoff.mjs";
 import { HANDOFF_PENDING_PATH, handlePendingHandoffRoute } from "../scripts/lib/desktop-handoff-pending.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -313,7 +313,8 @@ test("Sol F13: an unbound receiver that knows the code receives zero payload byt
 
     // The link the app opened binds to the app's receiver, and only there.
     bound = await H.bindDestination({ fragment: { port: real.port, code }, pendingUrl, fetch: pageFetch });
-    assert.deepEqual(bound, { ok: true, url: `http://127.0.0.1:${real.port}`, code });
+    assert.deepEqual(bound, { ok: true, url: `http://127.0.0.1:${real.port}`, code, port: real.port, expiresAt: bound.expiresAt, pendingUrl });
+    assert.ok(bound.expiresAt > Date.now());
     const sent = await H.sendToApp({ destination: bound, payload, fetch: pageFetch });
     assert.deepEqual(sent, { ok: true });
     assert.deepEqual(real.take()?.localStorage, { command_center_config_overrides: '{"sheetId":"secret-sheet"}' });
@@ -417,7 +418,11 @@ test("W3-3: the browser page shows what it found and sends only after the owner 
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, method: init.method || "GET", body: init.body ? String(init.body) : "" });
     if (url === "/__desktop/handoff/pending") return new Response(JSON.stringify({ ok: true, pending: true, port: 50001, codeHash: hash, expiresAt: Date.now() + 60_000 }));
-    if (url.endsWith("/hello")) return new Response(JSON.stringify({ ok: true, app: "jobbored", state: "waiting" }));
+    if (url.endsWith("/hello")) {
+      // What the app's receiver answers: proof that it holds the code (Sol B4).
+      const proof = helloProof(code, init.headers["x-jobbored-handoff-nonce"]);
+      return new Response(JSON.stringify({ ok: true, app: "jobbored", state: "waiting", proof }));
+    }
     return new Response(JSON.stringify({ ok: true }));
   };
   const page = fakePage({ hash: `#port=50001&code=${code}`, storage: fakeStorage({ command_center_config_overrides: '{"sheetId":"s"}' }), fetchImpl });
@@ -430,8 +435,14 @@ test("W3-3: the browser page shows what it found and sends only after the owner 
   assert.ok(calls.every((c) => c.method === "GET" && !c.body));
   await page.send.click();
   await settle();
-  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), ["GET /__desktop/handoff/pending", "GET http://127.0.0.1:50001/hello", "POST http://127.0.0.1:50001/handoff"]);
-  assert.match(calls[2].body, /"command_center_config_overrides"/);
+  // At the click the page asks its own server again before greeting the receiver (Sol B4).
+  assert.deepEqual(calls.map((c) => `${c.method} ${c.url}`), [
+    "GET /__desktop/handoff/pending",
+    "GET /__desktop/handoff/pending",
+    "GET http://127.0.0.1:50001/hello",
+    "POST http://127.0.0.1:50001/handoff",
+  ]);
+  assert.match(calls[3].body, /"command_center_config_overrides"/);
   assert.equal(page.status.textContent, "Sent to the JobBored app. You can close this tab.");
 });
 
@@ -467,4 +478,278 @@ test("the page and its scripts ship as root files the dashboard serves and the a
   // main's typecheck:repo passes the root scripts to check-syntax-parallel.mjs as one list.
   const checked = pkg.scripts["typecheck:repo"].split(/\s+/);
   assert.ok(checked.includes("desktop-handoff.js") && checked.includes("desktop-handoff-keys.js"));
+});
+
+// ---------------------------------------------------------------- Sol autopilot-w3-train-B4
+
+/**
+ * A listener that is not the app's receiver: it answers any hello as the
+ * app would (it can echo the code the page sends) and records every byte it
+ * gets. Bound to `port` when given, as a program that takes the port after
+ * the receiver closed would be.
+ */
+async function impostor({ port = 0, redirectTo = "" } = {}) {
+  const seen = { requests: [], bodyBytes: 0 };
+  const server = createServer((req, res) => {
+    seen.requests.push(`${req.method} ${req.url}`);
+    req.on("data", (c) => (seen.bodyBytes += c.length));
+    req.on("end", () => {
+      if (redirectTo) {
+        res.writeHead(307, { location: redirectTo + req.url, "access-control-allow-origin": "*" });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
+      res.end(JSON.stringify({ ok: true, app: "jobbored", state: "waiting" }));
+    });
+  });
+  await new Promise((r, j) => {
+    server.once("error", j);
+    server.listen(port, "127.0.0.1", r);
+  });
+  return { seen, port: server.address().port, close: () => new Promise((r) => server.close(r)) };
+}
+
+test("Sol B4: a setup page left open past expiry sends nothing to whatever took the receiver's port", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-handoff-b4-expiry-"));
+  const configPath = join(dir, "desktop", "config.js");
+  const code = "Stale-page-code-0123456";
+  const real = await startHandoffReceiver({ code, origins: allowedHandoffOrigins(8080), ttlMs: 50 });
+  writePendingHandoff(join(dir, "desktop", "handoff-pending.json"), { port: real.port, code, expiresAt: real.expiresAt });
+  const dash = await dashboard(configPath);
+  const payload = await H.exportSetup({ storage: fakeStorage({ command_center_config_overrides: '{"sheetId":"secret-sheet"}' }), records: {} });
+  let stranger = null;
+  try {
+    const bound = await H.bindDestination({ fragment: { port: real.port, code }, pendingUrl: dash.url + HANDOFF_PENDING_PATH, fetch: pageFetch });
+    assert.equal(bound.ok, true);
+    // The owner leaves the page open; the receiver expires and closes, and another program takes its port.
+    await new Promise((r) => setTimeout(r, 120));
+    real.close();
+    stranger = await impostor({ port: real.port });
+    const sent = await H.sendToApp({ destination: bound, payload, fetch: pageFetch, pendingUrl: dash.url + HANDOFF_PENDING_PATH });
+    assert.equal(sent.ok, false);
+    assert.equal(stranger.seen.bodyBytes, 0, "the replacement listener received no payload bytes");
+    assert.ok(!stranger.seen.requests.some((r) => r.startsWith("POST")), "nothing was posted to it");
+  } finally {
+    real.close();
+    await stranger?.close();
+    await dash.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Sol B4: a listener that answers the hello without proving it holds the code gets nothing", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-handoff-b4-proof-"));
+  const configPath = join(dir, "desktop", "config.js");
+  const code = "Proof-page-code-0123456";
+  const stranger = await impostor();
+  // The pending record names the stranger's port with the app's code: the receiver it named was replaced.
+  writePendingHandoff(join(dir, "desktop", "handoff-pending.json"), { port: stranger.port, code, expiresAt: Date.now() + 60_000 });
+  const dash = await dashboard(configPath);
+  const payload = await H.exportSetup({ storage: fakeStorage({ command_center_config_overrides: '{"sheetId":"secret-sheet"}' }), records: {} });
+  try {
+    const pendingUrl = dash.url + HANDOFF_PENDING_PATH;
+    const bound = await H.bindDestination({ fragment: { port: stranger.port, code }, pendingUrl, fetch: pageFetch });
+    assert.equal(bound.ok, true);
+    const sent = await H.sendToApp({ destination: bound, payload, fetch: pageFetch, pendingUrl });
+    assert.deepEqual(sent, { ok: false, reason: "no-answer" });
+    assert.equal(stranger.seen.bodyBytes, 0);
+    assert.ok(!stranger.seen.requests.some((r) => r.startsWith("POST")));
+  } finally {
+    await stranger.close();
+    await dash.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Sol B4: the page never follows a redirect from the receiver's port", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-handoff-b4-redirect-"));
+  const configPath = join(dir, "desktop", "config.js");
+  const code = "Redirect-code-012345678";
+  const sink = await impostor();
+  const bouncer = await impostor({ redirectTo: `http://127.0.0.1:${sink.port}` });
+  writePendingHandoff(join(dir, "desktop", "handoff-pending.json"), { port: bouncer.port, code, expiresAt: Date.now() + 60_000 });
+  const dash = await dashboard(configPath);
+  const payload = await H.exportSetup({ storage: fakeStorage({ command_center_config_overrides: '{"sheetId":"secret-sheet"}' }), records: {} });
+  try {
+    const pendingUrl = dash.url + HANDOFF_PENDING_PATH;
+    const bound = await H.bindDestination({ fragment: { port: bouncer.port, code }, pendingUrl, fetch: pageFetch });
+    const sent = await H.sendToApp({ destination: bound, payload, fetch: pageFetch, pendingUrl });
+    assert.equal(sent.ok, false);
+    assert.deepEqual(sink.seen.requests, [], "the redirect target was never contacted");
+  } finally {
+    await sink.close();
+    await bouncer.close();
+    await dash.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Sol B4: the app's real receiver proves it holds the code, and the page sends only after that proof", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "jb-handoff-b4-real-"));
+  const configPath = join(dir, "desktop", "config.js");
+  const code = "Real-receiver-code-0123";
+  const real = await startHandoffReceiver({ code, origins: allowedHandoffOrigins(8080) });
+  writePendingHandoff(join(dir, "desktop", "handoff-pending.json"), { port: real.port, code, expiresAt: real.expiresAt });
+  const dash = await dashboard(configPath);
+  const payload = await H.exportSetup({ storage: fakeStorage({ command_center_config_overrides: '{"sheetId":"s"}' }), records: {} });
+  /** @type {Array<{ url: string, init: any }>} */
+  const calls = [];
+  const recordingFetch = (url, init = {}) => {
+    calls.push({ url: String(url), init });
+    return pageFetch(url, init);
+  };
+  try {
+    const pendingUrl = dash.url + HANDOFF_PENDING_PATH;
+    const bound = await H.bindDestination({ fragment: { port: real.port, code }, pendingUrl, fetch: recordingFetch });
+    assert.deepEqual(await H.sendToApp({ destination: bound, payload, fetch: recordingFetch, pendingUrl }), { ok: true });
+    assert.deepEqual(real.take()?.localStorage, { command_center_config_overrides: '{"sheetId":"s"}' });
+    const hello = calls.find((c) => c.url.endsWith("/hello"));
+    assert.ok(hello, "a hello was sent");
+    assert.equal(hello.init.headers["x-jobbored-handoff-code"], undefined, "the hello does not carry the code");
+    for (const c of calls) assert.equal(c.init.redirect, "error", `${c.url} refuses redirects`);
+  } finally {
+    real.close();
+    await dash.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- Sol autopilot-w3-train-B6
+
+/**
+ * An in-memory IndexedDB with real transaction semantics: writes are staged
+ * and become visible only when the transaction completes; a failed put
+ * aborts its whole transaction. `failAfterPuts` makes the Nth put fail with
+ * a quota error, as a full disk would.
+ */
+function fakeIdb({ seed = {}, failAfterPuts = Infinity } = {}) {
+  const data = Object.fromEntries(["resumeVersions", "writingSamples", "settings", "generatedDrafts"].map((s) => [s, new Map((seed[s] || []).map((r) => [r.id, r]))]));
+  let puts = 0;
+  const db = {
+    objectStoreNames: { contains: (n) => Object.hasOwn(data, n) },
+    transaction(names, mode) {
+      assert.equal(mode, "readwrite");
+      const list = Array.isArray(names) ? names : [names];
+      const staged = [];
+      let failed = null;
+      const tx = {
+        error: null,
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+        objectStore(name) {
+          assert.ok(list.includes(name), `store ${name} is in the transaction`);
+          return {
+            put(record) {
+              puts += 1;
+              if (puts > failAfterPuts && !failed) failed = Object.assign(new Error("QuotaExceededError"), { name: "QuotaExceededError" });
+              staged.push([name, record]);
+              return {};
+            },
+          };
+        },
+        abort() {
+          failed = failed || new Error("AbortError");
+        },
+      };
+      setTimeout(() => {
+        if (failed) {
+          tx.error = failed;
+          tx.onerror?.({ target: tx });
+          tx.onabort?.({ target: tx });
+          return;
+        }
+        for (const [name, record] of staged) data[name].set(record.id, record);
+        tx.oncomplete?.({ target: tx });
+      }, 1);
+      return tx;
+    },
+  };
+  return { openDb: async () => db, data };
+}
+
+function snapshot(storage) {
+  return Object.fromEntries(storage.map);
+}
+
+test("Sol B6: an import that fails in IndexedDB leaves the app's settings exactly as they were (reviewer's reproduction)", async () => {
+  const storage = fakeStorage({ command_center_config_overrides: '{"title":"Original"}' });
+  storage.removeItem = (k) => storage.map.delete(k);
+  const idb = fakeIdb({ failAfterPuts: 1 });
+  const payload = await H.exportSetup({
+    storage: fakeStorage({ command_center_config_overrides: '{"title":"Imported"}' }),
+    records: { resumeVersions: [{ id: "__primary__", text: "new resume" }], writingSamples: [{ id: "s1", text: "sample" }] },
+  });
+  await assert.rejects(H.applySetup({ storage, openDb: idb.openDb, payload }));
+  assert.equal(storage.getItem("command_center_config_overrides"), '{"title":"Original"}', "storedAfterFailure is the original");
+  assert.equal(idb.data.resumeVersions.size, 0, "no store kept a partial write");
+  assert.equal(idb.data.writingSamples.size, 0);
+});
+
+test("Sol B6: a settings write that runs out of room midway is rolled back and IndexedDB is never touched", async () => {
+  const storage = fakeStorage({ command_center_config_overrides: '{"title":"Original"}' });
+  storage.removeItem = (k) => storage.map.delete(k);
+  let writes = 0;
+  const realSet = storage.setItem;
+  storage.setItem = (k, v) => {
+    writes += 1;
+    if (writes === 2) throw Object.assign(new Error("QuotaExceededError"), { name: "QuotaExceededError" });
+    return realSet(k, v);
+  };
+  const before = snapshot(storage);
+  const idb = fakeIdb();
+  const payload = {
+    localStorage: { command_center_config_overrides: '{"title":"Imported"}', "jb-theme": "night" },
+    indexedDB: { resumeVersions: [{ id: "__primary__", text: "new" }] },
+    skipped: 0,
+  };
+  assert.equal(KEYS.shouldCarry("jb-theme"), true, "both settings travel");
+  await assert.rejects(H.applySetup({ storage, openDb: idb.openDb, payload }));
+  storage.setItem = realSet;
+  assert.deepEqual(snapshot(storage), before, "every setting is back to what it was");
+  assert.equal(idb.data.resumeVersions.size, 0);
+});
+
+test("Sol B6: a successful import writes every store in one transaction and every setting, and reports the counts", async () => {
+  const storage = fakeStorage({});
+  storage.removeItem = (k) => storage.map.delete(k);
+  const idb = fakeIdb();
+  const payload = await H.exportSetup({
+    storage: fakeStorage({ command_center_config_overrides: '{"title":"Imported"}' }),
+    records: { resumeVersions: [{ id: "__primary__", text: "r" }], generatedDrafts: [{ id: "d1" }] },
+  });
+  const counts = await H.applySetup({ storage, openDb: idb.openDb, payload });
+  assert.equal(storage.getItem("command_center_config_overrides"), '{"title":"Imported"}');
+  assert.equal(idb.data.resumeVersions.size, 1);
+  assert.equal(idb.data.generatedDrafts.size, 1);
+  assert.deepEqual(counts, { settings: 1, resumes: 1, samples: 0, drafts: 1, skipped: 0 });
+});
+
+test("Sol B6: the app window's wait page reports a failed copy and the original setting survives (page path)", async () => {
+  const storage = fakeStorage({ command_center_config_overrides: '{"title":"Original"}' });
+  storage.removeItem = (k) => storage.map.delete(k);
+  const idb = fakeIdb({ failAfterPuts: 0 });
+  const payload = await H.exportSetup({
+    storage: fakeStorage({ command_center_config_overrides: '{"title":"Imported"}' }),
+    records: { resumeVersions: [{ id: "__primary__", text: "new resume" }] },
+  });
+  /** @type {any[]} */
+  const done = [];
+  const page = fakePage({ hash: "", search: "?mode=wait", storage, fetchImpl: async () => new Response("{}") });
+  page.win.CommandCenterUserContent = { openDb: idb.openDb };
+  page.win.jobboredDesktop = {
+    handoff: {
+      status: async () => ({ state: "ready" }),
+      take: async () => ({ state: "ready", payload }),
+      confirmReplace: async () => true,
+      done: async (counts) => void done.push(counts),
+      cancel: async () => {},
+    },
+  };
+  H.boot(page.win);
+  await settle();
+  await settle();
+  assert.deepEqual(done, [{ failed: true }], "main is told the copy failed");
+  assert.equal(storage.getItem("command_center_config_overrides"), '{"title":"Original"}', "storedAfterFailure is the original");
 });

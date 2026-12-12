@@ -73,6 +73,14 @@ export function lockContents(contents, { appOrigin, openExternal, log }) {
   contents.on("will-redirect", (/** @type {any} */ details) => {
     if (details.isMainFrame) guard(details, details.url);
   });
+  /* Sol S1: a frame inside the page may only show the app's own pages. It
+     never opens the browser either: a subframe link is not the owner's click. */
+  contents.on("will-frame-navigate", (/** @type {any} */ details) => {
+    if (details.isMainFrame) return;
+    if (classifyUrl(details.url, appOrigin) === "app") return;
+    details.preventDefault();
+    log(`blocked a frame navigation to a ${schemeOf(details.url)} address`);
+  });
   contents.setWindowOpenHandler((/** @type {{ url: string }} */ { url }) => {
     const kind = classifyUrl(url, appOrigin);
     if (kind === "external") openExternal(url);
@@ -137,9 +145,11 @@ function originOf(raw) {
  * @param {string} input.preloadPath
  * @param {(url: string) => void} input.openExternal rate-limited system-browser open
  * @param {(line: string) => void} input.log
+ * @param {{ navigationStarted(url: string): unknown } | null} [input.trust] told of every
+ *   main-frame document the window starts loading (document-trust.mjs, Sol B1)
  * @returns {any} Electron.BrowserWindow, created hidden; the caller decides when it shows
  */
-export function createMainWindow({ BrowserWindow, appOrigin, bounds, smoke, isPackaged, info, preloadPath, openExternal, log }) {
+export function createMainWindow({ BrowserWindow, appOrigin, bounds, smoke, isPackaged, info, preloadPath, openExternal, log, trust = null }) {
   const win = new BrowserWindow({
     ...(bounds || DEFAULT_SIZE),
     minWidth: MIN_SIZE.width,
@@ -150,11 +160,39 @@ export function createMainWindow({ BrowserWindow, appOrigin, bounds, smoke, isPa
   });
   lockContents(win.webContents, { appOrigin, openExternal, log });
   lockSession(win.webContents.session, { appOrigin, log, smoke });
+  if (trust) {
+    // Every new document is proven again before the bridge answers it, same origin or not.
+    win.webContents.on("did-start-navigation", (/** @type {any} */ details) => {
+      if (!details || !details.isMainFrame || details.isSameDocument) return;
+      void trust.navigationStarted(String(details.url || ""));
+    });
+  }
   win.webContents.on("console-message", (/** @type {any} */ details) => {
     if (details.level !== "warning" && details.level !== "error") return;
-    log(`page ${details.level}: ${String(details.message || "").slice(0, 500)}`);
+    log(`page ${details.level}: ${redactPageText(details.message)}`);
   });
   return win;
+}
+
+/**
+ * What of a page's warning reaches the desktop log (Sol S2): addresses,
+ * email addresses and anything that looks like a token are replaced, and
+ * the line is short. A page message can carry a URL with a code or key in
+ * it; the log keeps only enough to tell what kind of problem it was.
+ * @param {unknown} raw
+ */
+export function redactPageText(raw) {
+  return String(raw || "")
+    .replace(/\b[a-z][a-z0-9+.-]{1,31}:\/\/[^\s"'<>)]+/gi, "[address]")
+    .replace(/[^\s@"'<>]+@[^\s@"'<>]+\.[a-z]{2,}/gi, "[email]")
+    .replace(/[A-Za-z0-9._~+/=-]{24,}/g, "[redacted]")
+    .slice(0, 300);
+}
+
+/** @param {any} err */
+function reasonCode(err) {
+  const code = err && typeof err.code === "string" ? err.code : "";
+  return /^[A-Z][A-Z0-9_]{1,40}$/.test(code) ? code : "error";
 }
 
 /**
@@ -174,6 +212,7 @@ export function createExternalOpener(shell, appOrigin, log) {
       log("too many links opened at once; ignored one");
       return;
     }
-    void shell.openExternal(url).catch((err) => log(`could not open a ${schemeOf(url)} link: ${err.message}`));
+    // A reason code only: the error text can repeat the address it failed on (Sol S2).
+    void shell.openExternal(url).catch((/** @type {any} */ err) => log(`could not open a ${schemeOf(url)} link (${reasonCode(err)})`));
   };
 }

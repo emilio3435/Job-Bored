@@ -523,8 +523,11 @@ describe("W2-S2 · a fresh card's Pass and Start researching move the rendered j
     d.flush();
     assert.equal(moves.length, 1, "a second click does nothing");
 
+    /* The writer (the transition adapter, or flowing-writes' own fallback)
+       sets the local row; the Brief only frees its card (Sol B4). */
+    assert.equal(rows[0].status, "New", "the Brief writes no row itself");
+    rows[0].status = "Passed";
     emit(d, "jb:write:succeeded", { kind: "pipeline:move", jobKey: "0", toStage: "passed" });
-    assert.equal(rows[0].status, "Passed", "the local row matches the Sheet");
     assert.deepEqual(leadKeys(d), ["1"], "the passed role left the fresh section");
   });
 

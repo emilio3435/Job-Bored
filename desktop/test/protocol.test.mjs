@@ -10,8 +10,8 @@ import {
 } from "../protocol.mjs";
 
 test("R21: bare open maps to the dashboard root", () => {
-  assert.deepEqual(parseJobBoredUrl("jobbored://open"), { ok: true, target: "http://localhost:8080/" });
-  assert.equal(DASHBOARD_URL, "http://localhost:8080/");
+  assert.deepEqual(parseJobBoredUrl("jobbored://open"), { ok: true, target: "http://127.0.0.1:8080/" });
+  assert.equal(DASHBOARD_URL, "http://127.0.0.1:8080/");
 });
 
 test("R21: every allowed beat maps to a rebuilt target", () => {
@@ -19,7 +19,7 @@ test("R21: every allowed beat maps to a rebuilt target", () => {
   for (const beat of BEAT_IDS) {
     assert.deepEqual(parseJobBoredUrl(`jobbored://open?beat=${beat}`), {
       ok: true,
-      target: `http://localhost:8080/?beat=${beat}`,
+      target: `http://127.0.0.1:8080/?beat=${beat}`,
     });
   }
 });
@@ -28,7 +28,7 @@ test("R21: the target is a constant string, not a view of the input", () => {
   const input = "jobbored://open?beat=fit";
   const { target } = parseJobBoredUrl(input);
   assert.ok(!target.includes("jobbored"));
-  assert.equal(new URL(target).origin, "http://localhost:8080");
+  assert.equal(new URL(target).origin, "http://127.0.0.1:8080");
 });
 
 const HOSTILE = [

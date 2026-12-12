@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as runtimeEnv from "../../scripts/lib/runtime-env.mjs";
 import { createSupervisor, decideSupervisorExit, parseLsofFields } from "../supervisor.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "../../server/launch-proof.mjs";
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const HOME = "/Users/tester";
@@ -28,8 +29,11 @@ const SERVICE_BY_ENTRY = { "dev-server.mjs": "dashboard", "index.mjs": "api", "-
 
 /**
  * `build` is the fingerprint the server echoes (none: an older or source
- * JobBored); `workflow` is the API's dossier service.
- * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string }} Listener
+ * JobBored); `workflow` is the API's dossier service; `secret` is the
+ * launch secret it holds and proves on a challenge, as the real servers do
+ * (server/launch-proof.mjs): the dashboard's launch key, the API's
+ * timer token.
+ * @typedef {{ kind: "jobbored" | "foreign" | "raw", service?: string, pid: number, command: string, cwd?: string, child?: any, build?: string, workflow?: boolean, version?: string, secret?: string }} Listener
  */
 function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ _service, /** @type {number} */ _n) => false, apiWorkflow = true } = {}) {
   /** @type {Map<number, Listener>} */
@@ -55,18 +59,24 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     } else {
       assert.equal(u.pathname, "/health");
     }
+    const proof = launchProof(l.secret, init.headers?.[LAUNCH_CHALLENGE_HEADER]);
     const body = {
       ...HEALTHY[service],
       ...(l.build ? { desktopBuild: l.build } : {}),
       ...(l.version ? { desktopVersion: l.version } : {}),
       ...(service === "api" && l.workflow !== undefined ? { workflow: l.workflow } : {}),
+      ...(proof ? { launchProof: proof } : {}),
     };
     return new Response(JSON.stringify(body), { status: 200 });
   };
 
+  /** Other processes listening on the same port number on another address (Sol B2). @type {Map<number, Array<{ pid: number, command: string, cwd?: string, address: string }>>} */
+  const extra = new Map();
   const lsof = async (/** @type {number} */ port) => {
     const l = ports.get(port);
-    return l ? [{ pid: l.pid, command: l.command, cwd: l.cwd }] : [];
+    const main = l ? [{ pid: l.pid, command: l.command, cwd: l.cwd, addresses: [/** @type {any} */ (l).address || `127.0.0.1:${port}`] }] : [];
+    const more = (extra.get(port) || []).map((o) => ({ pid: o.pid, command: o.command, cwd: o.cwd, addresses: [o.address] }));
+    return [...main, ...more];
   };
 
   const spawnImpl = (/** @type {string} */ cmd, /** @type {string[]} */ args, /** @type {any} */ opts) => {
@@ -107,6 +117,7 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
             // report the dossier service the env mounted.
             build: opts.env.JOBBORED_DESKTOP_BUILD,
             workflow: opts.env.JOBBORED_WORKFLOW === "1" && apiWorkflow,
+            secret: service === "dashboard" ? opts.env.JOBBORED_DESKTOP_LAUNCH_KEY : service === "api" ? opts.env.JOBBORED_AUTOPILOT_TOKEN : undefined,
           });
         }
       }, spawnHealthyAfterMs);
@@ -114,7 +125,7 @@ function world({ spawnHealthyAfterMs = 1, crashOnSpawn = (/** @type {string} */ 
     return child;
   };
 
-  return { ports, spawned, kills, fetchImpl, lsof, spawnImpl, portOf };
+  return { ports, extra, spawned, kills, fetchImpl, lsof, spawnImpl, portOf };
 }
 
 function supervisorFor(/** @type {ReturnType<typeof world>} */ w, overrides = {}) {
@@ -208,7 +219,11 @@ test("W3-S1: a healthy JobBored with a different or missing fingerprint is a con
     owners: [{ pid: 111, command: "node", cwd: `${HOME}/Job-Bored` }],
     version: "0.1.0",
     runtime: "desktop",
+    responder: { pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, address: `127.0.0.1:${PORTS.dashboard}` },
+    // No build fingerprint: identified only as "a JobBored", so never offered a stop (Sol B2).
+    stoppable: false,
   });
+  assert.equal(snap.api.conflict?.stoppable, true, "an older app that names its build can be offered a stop");
   assert.equal(snap.api.state, "conflict");
   assert.equal(snap.api.conflict?.kind, "other-jobbored");
   assert.equal(snap.api.own, false);
@@ -441,12 +456,15 @@ test("decideSupervisorExit: ours → stop; healthy replacement → attach; else 
   assert.equal(decideSupervisorExit({ initiatedByUs: false, replacementHealthy: false, budgetLeft: false }), "give_up");
 });
 
-test("parseLsofFields reads -F pc / -F n output", () => {
+test("parseLsofFields reads -F pc / -F n / -F pcn output, every listening address per process", () => {
   assert.deepEqual(parseLsofFields("p222\nchermes\np333\ncpython3.12\n"), [
-    { pid: 222, command: "hermes" },
-    { pid: 333, command: "python3.12" },
+    { pid: 222, command: "hermes", names: [] },
+    { pid: 333, command: "python3.12", names: [] },
   ]);
-  assert.deepEqual(parseLsofFields("p222\nfcwd\nn/Users/x/Job Bored\n"), [{ pid: 222, name: "/Users/x/Job Bored" }]);
+  assert.deepEqual(parseLsofFields("p222\nfcwd\nn/Users/x/Job Bored\n"), [{ pid: 222, name: "/Users/x/Job Bored", names: ["/Users/x/Job Bored"] }]);
+  assert.deepEqual(parseLsofFields("p222\ncnode\nf20\nn127.0.0.1:8080\nf21\nn[::1]:8080\n"), [
+    { pid: 222, command: "node", name: "127.0.0.1:8080", names: ["127.0.0.1:8080", "[::1]:8080"] },
+  ]);
   assert.deepEqual(parseLsofFields(""), []);
   assert.deepEqual(parseLsofFields("pNaN\ncx\n"), []);
 });
@@ -528,20 +546,83 @@ function signaller(/** @type {ReturnType<typeof world>} */ w, { frees = true, co
 
 test("D-5 stopForeign: another JobBored, identified again by its fingerprint, gets one SIGTERM, then the app starts its own", async () => {
   const w = world();
-  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, build: OLDER, version: "0.1.0" });
   const sig = signaller(w);
   const lines = /** @type {string[]} */ ([]);
   const sup = supervisorFor(w, { signalProcess: sig.signalProcess, log: (/** @type {string} */ l) => lines.push(l) });
   await sup.start();
   assert.equal(sup.snapshot().dashboard.conflict?.kind, "other-jobbored");
   assert.deepEqual(sig.sent, [], "nothing is signalled before the click");
-  const result = await sup.stopForeign("dashboard");
+  const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
   assert.equal(result.ok, true);
   assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "one SIGTERM to the pid on the port; never a group, never SIGKILL");
   assert.equal(sup.snapshot().dashboard.state, "running");
   assert.equal(sup.snapshot().dashboard.own, true);
   assert.ok(lines.some((l) => l.includes("pid 111") && l.includes("~/Job-Bored")), "pid, command and cwd are logged");
   await sup.stop();
+});
+
+test("Sol B2: only the one process that answered on 127.0.0.1 is signalled; an unrelated listener on another address of the port never is", async () => {
+  const w = world();
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, build: OLDER, version: "0.1.0" });
+  // Another app on the IPv6 loopback of the same port: present throughout, never probed.
+  w.extra.set(PORTS.dashboard, [{ pid: 4444, command: "unrelated", address: `[::1]:${PORTS.dashboard}` }]);
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+  await sup.start();
+  const shown = sup.snapshot().dashboard.conflict;
+  await sup.stopForeign("dashboard", shown?.responder);
+  assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "the IPv6 listener (pid 4444) is never signalled");
+  assert.equal(shown?.responder?.pid, 111, "the dialog names the process that answered");
+  await sup.stop();
+});
+
+test("Sol B2: a responder without this product's fingerprint is never signalled, and the dialog offers no stop", async () => {
+  const w = world();
+  // A source checkout or an older JobBored: healthy, but no desktopBuild fingerprint.
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", cwd: `${HOME}/Job-Bored`, version: "0.1.0" });
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+  await sup.start();
+  const conflict = sup.snapshot().dashboard.conflict;
+  const result = await sup.stopForeign("dashboard", { pid: 111, command: "node", cwd: `${HOME}/Job-Bored` });
+  assert.deepEqual(sig.sent, [], "a responder with no build fingerprint is never signalled");
+  assert.equal(result.ok, false);
+  assert.equal(result.reason, "unverified");
+  assert.equal(conflict?.kind, "other-jobbored");
+  assert.equal(conflict?.stoppable, false, "not identified by fingerprint: the stop action is withheld");
+  await sup.stop();
+});
+
+test("Sol B2: two processes on the answering address, or a different process at the click, get no signal", async () => {
+  {
+    const w = world();
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+    w.extra.set(PORTS.api, [{ pid: 5555, command: "sharer", address: `127.0.0.1:${PORTS.api}` }]);
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    const stoppable = sup.snapshot().api.conflict?.stoppable;
+    const result = await sup.stopForeign("api", { pid: 112, command: "JobBored" });
+    assert.deepEqual(sig.sent, [], "two listeners on the answering address: neither is signalled");
+    assert.equal(result.reason, "ambiguous");
+    assert.equal(stoppable, false, "ambiguous: who answered cannot be told apart");
+    await sup.stop();
+  }
+  {
+    const w = world();
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 112, command: "JobBored", build: OLDER, workflow: true });
+    const sig = signaller(w);
+    const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
+    await sup.start();
+    const shown = sup.snapshot().api.conflict?.responder;
+    // Between the dialog and the click, another copy took the port.
+    w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 777, command: "JobBored", build: OLDER, workflow: true });
+    const result = await sup.stopForeign("api", shown);
+    assert.equal(result.reason, "changed");
+    assert.deepEqual(sig.sent, [], "the process the owner was shown is not the one there now");
+    await sup.stop();
+  }
 });
 
 test("D-5 stopForeign: another app, a port that changed hands, or our own server is never signalled", async () => {
@@ -582,11 +663,11 @@ test("D-5 stopForeign: another app, a port that changed hands, or our own server
 test("D-5 stopForeign: a copy that does not stop, or starts again by itself, is reported", async () => {
   {
     const w = world();
-    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", build: OLDER, version: "0.1.0" });
     const sig = signaller(w, { frees: false });
     const sup = supervisorFor(w, { signalProcess: sig.signalProcess, timing: { pollMs: 2, healthTimeoutMs: 500, attachRetryMs: 5, replacementGraceMs: 30, backoffBaseMs: 2, backoffMaxMs: 10, stopTimeoutMs: 50, monitorIntervalMs: 0, foreignStopWaitMs: 40 } });
     await sup.start();
-    const result = await sup.stopForeign("dashboard");
+    const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
     assert.equal(result.reason, "still-held");
     assert.deepEqual(sig.sent, [{ pid: 111, signal: "SIGTERM" }], "asked once, never escalated");
     await sup.stop();
@@ -594,13 +675,94 @@ test("D-5 stopForeign: a copy that does not stop, or starts again by itself, is 
   {
     // Our child cannot bind the port the copy took back, and exits.
     const w = world({ crashOnSpawn: (service) => service === "dashboard" });
-    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", version: "0.1.0" });
+    w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 111, command: "node", build: OLDER, version: "0.1.0" });
     const sig = signaller(w, { comesBack: true });
     const sup = supervisorFor(w, { signalProcess: sig.signalProcess });
     await sup.start();
-    const result = await sup.stopForeign("dashboard");
+    const result = await sup.stopForeign("dashboard", sup.snapshot().dashboard.conflict?.responder);
     assert.equal(result.reason, "came-back");
     assert.equal(sig.sent.length, 1, "the copy that came back is not signalled again without a new click");
     await sup.stop();
   }
+});
+
+test("Sol B2: responderOf picks the socket a 127.0.0.1 connection reaches, and nothing when two processes share it", async () => {
+  const { responderOf } = await import("../supervisor.mjs");
+  const own = (pid, ...addresses) => ({ pid, command: `p${pid}`, addresses });
+  assert.equal(responderOf([own(1, "[::1]:8080"), own(2, "127.0.0.1:8080")], 8080)?.pid, 2);
+  assert.equal(responderOf([own(1, "*:8080"), own(2, "127.0.0.1:8080")], 8080)?.pid, 2, "the specific address wins over a wildcard");
+  assert.equal(responderOf([own(1, "*:8080"), own(3, "[::1]:8080")], 8080)?.address, "*:8080");
+  assert.equal(responderOf([own(1, "127.0.0.1:8080"), own(2, "127.0.0.1:8080")], 8080), null);
+  assert.equal(responderOf([own(1, "[::1]:8080")], 8080), null, "an IPv6-only listener never answered the IPv4 probe");
+  assert.equal(responderOf([{ pid: 5, command: "x" }], 8080), null, "no addresses, no identity");
+});
+
+// ---- Sol B1, B7: a same-build server must prove it belongs to THIS launch ---
+
+const THIS_LAUNCH_TOKEN = "this-launch-timer-token-0123456789abcdef";
+const EARLIER_TOKEN = "earlier-launch-timer-token-0123456789abc";
+const THIS_LAUNCH_KEY = "this-launch-dashboard-key-0123456789abcd";
+const EARLIER_KEY = "earlier-launch-dashboard-key-0123456789a";
+
+test("Sol B7: after a crash, a same-build API holding the earlier launch's token is not ours; closing it on the click brings up one that takes tonight's claim", async () => {
+  const w = world();
+  // The crashed launch's API: this very build, healthy, dossier mounted, but its token is the old one.
+  w.ports.set(PORTS.api, { kind: "jobbored", service: "api", pid: 4100, command: "JobBored", cwd: "/", build: OURS, workflow: true, secret: EARLIER_TOKEN });
+  const sig = signaller(w);
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY, signalProcess: sig.signalProcess });
+  await sup.start();
+  const api = sup.snapshot().api;
+  assert.notEqual(api.state, "attached", "the orphan is never attached as this launch's API");
+  assert.equal(api.own, false, "the nightly timer must not treat it as usable");
+  assert.equal(api.conflict?.kind, "other-jobbored");
+  assert.equal(api.conflict?.stale, true, "named as an earlier launch of this JobBored");
+  assert.equal(api.conflict?.stoppable, true, "it names this build, so the owner may close it");
+  assert.match(api.detail, /An earlier launch of this JobBored is still running/);
+  assert.equal(await sup.proveOwn("api"), false);
+  // The owner clicks "Close the other copy": the app replaces it with a child of this launch.
+  const result = await sup.stopForeign("api", api.conflict?.responder);
+  assert.equal(result.ok, true);
+  assert.deepEqual(sig.sent, [{ pid: 4100, signal: "SIGTERM" }]);
+  const now = sup.snapshot().api;
+  assert.equal(now.state, "running");
+  assert.equal(now.own, true);
+  assert.equal(await sup.proveOwn("api"), true, "the API on the port now holds this launch's token");
+  const child = w.spawned.find((x) => x.args[0] === "index.mjs");
+  assert.equal(child?.opts.env.JOBBORED_AUTOPILOT_TOKEN, THIS_LAUNCH_TOKEN, "the replacement takes this launch's nightly claim");
+  await sup.stop();
+});
+
+test("Sol B1: a same-build dashboard that cannot prove this launch's key is another copy, never the window's dashboard", async () => {
+  const w = world();
+  w.ports.set(PORTS.dashboard, { kind: "jobbored", service: "dashboard", pid: 4200, command: "JobBored", build: OURS, secret: EARLIER_KEY });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  const dash = sup.snapshot().dashboard;
+  assert.equal(dash.own, false);
+  assert.equal(dash.conflict?.stale, true);
+  assert.equal(await sup.proveOwn("dashboard"), false, "main's last check before a load says no");
+  await sup.stop();
+  // The dashboard this launch started proves it, and only it gets the key.
+  const w2 = world();
+  const sup2 = supervisorFor(w2, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup2.start();
+  assert.equal(sup2.snapshot().dashboard.state, "running");
+  assert.equal(await sup2.proveOwn("dashboard"), true);
+  for (const { args, opts } of w2.spawned) {
+    assert.equal(opts.env.JOBBORED_DESKTOP_LAUNCH_KEY, args[0] === "dev-server.mjs" ? THIS_LAUNCH_KEY : undefined, `${args[0]}: only the dashboard holds the launch key`);
+  }
+  // A stranger that echoes the build but answers with no proof at all is not ours either.
+  w2.ports.get(PORTS.dashboard).secret = undefined;
+  assert.equal(await sup2.proveOwn("dashboard"), false);
+  await sup2.stop();
+});
+
+test("Sol B1, B7: without a launch secret (source-mode drivers, older callers) the fingerprint alone still decides", async () => {
+  const w = world();
+  w.ports.set(PORTS.worker, { kind: "jobbored", service: "worker", pid: 113, command: "node", build: OURS });
+  const sup = supervisorFor(w, { autopilotToken: THIS_LAUNCH_TOKEN, launchKey: THIS_LAUNCH_KEY });
+  await sup.start();
+  // The worker cannot answer a challenge yet; it is still attached by fingerprint.
+  assert.equal(sup.snapshot().worker.state, "attached");
+  await sup.stop();
 });
