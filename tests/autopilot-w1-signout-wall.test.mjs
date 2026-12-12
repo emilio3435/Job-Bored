@@ -10,6 +10,14 @@
  *               GET /api/workflow/roles?sheetId=... and fired
  *               jb:workflow:changed (the configured Sheet id outlives
  *               sign-out and getWorkflowSheetId answered it).
+ *   residual B  sign-out dropped only the inbox's queued Approve taps; a
+ *               queued stage move (the role's title in its snapshot) stayed
+ *               in localStorage and was posted in the next session.
+ *   item 3      with everything loaded, sign out, fire every refresh path,
+ *               let every answer on its way land, sign in as another
+ *               account: no role text in the page, localStorage or
+ *               sessionStorage. CLEARED_AT_SIGN_OUT lists the keys that hold
+ *               role text while signed in; none holds any after sign-out.
  */
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -148,6 +156,15 @@ const outboxKeys = (h) => h.localStorage.entries().map(([k]) => k).filter((k) =>
 /** Every stored value that names one of account A's roles. */
 const storedRoleText = (h) => h.stored().filter(([, v]) => roleTextIn(v).length).map(([k]) => k);
 const dropLine = (h) => h.shown.filter((line) => /dropped/i.test(line));
+
+/* The transition adapter's answer to a move (jb:write:succeeded / jb:write:failed, kind "pipeline:move")
+   keeps its roleId, the posting link, so the page that started the move can free that card (WAVE6
+   operation ids). It is an id, not drawn: signed out no surface holds a card to draw it on. Its words
+   are checked. */
+function moveWords(event) {
+  const detail = event.detail;
+  return detail && detail.kind === "pipeline:move" ? { ...detail, roleId: undefined } : detail;
+}
 
 /** A stage move through the real transition adapter, as a board drag does it. */
 function stageMove(h, link, fromStage, toStage) {
@@ -297,10 +314,7 @@ describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session
     const said = h.shown.slice(mark).join("\n");
     assert.deepEqual(roleTextIn(said), [], "what the owner reads names no role");
     assert.match(said, /landed on row 2 of your Sheet/, "but says which row changed");
-    /* The adapter's failure event keeps its roleId (the posting link) so the page that started the move can
-       free that card (WAVE6 operation ids); its words name no role, and nothing is drawn from it signed out. */
-    const late = h.events.slice(events).map((e) => (e.type === "jb:write:failed" ? { ...e.detail, roleId: undefined } : e.detail));
-    assert.deepEqual(roleTextIn(JSON.stringify(late)), [], "no event's words carry role text");
+    assert.deepEqual(roleTextIn(JSON.stringify(h.events.slice(events).map(moveWords))), [], "no event's words carry role text");
     assert.deepEqual(outboxKeys(h), []);
   });
 
@@ -337,5 +351,193 @@ describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session
     await h.settle();
     assert.deepEqual(outboxKeys(h), []);
     assert.equal(dropLine(h).length, 1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+
+const DAY = 86400000;
+function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** A prepared application the helper holds for Growth Analyst. */
+function readyItem(h) {
+  return {
+    itemId: "application:" + h.roleOf(GROWTH), roleId: h.roleOf(GROWTH), title: "Growth Analyst", company: "Northwind Studio", url: GROWTH,
+    state: "ready", phase: "checked", readiness: "application", problem: null, origin: "overnight", runId: "manual-1",
+    preparedAt: "2026-12-11T08:00:00.000Z", fit: { backed: 4, gaps: 1, total: 5 }, packet: { version: "pk-1", edited: false, files: [] },
+    handoff: { status: "ready-for-review", version: "h-1", destination: GROWTH + "/apply", requiredGrants: ["profile"], ownerDecisions: [] },
+    approval: null, decision: null, intact: true,
+  };
+}
+
+/* Keys that hold role text while signed in and are removed at sign-out. None stays by design: see the
+   lane result for the keys outside this program and the dossier (pending favorites, posting enrichment). */
+const CLEARED_AT_SIGN_OUT = [
+  "jobBored:workflowAction:v1:",  // queued workflow actions (role snapshot)
+  "jobBored:inbox:skip:v1:",      // today's skips (the role's link)
+  "jobBored:writeIncident:v1",    // a save that landed on another row (both roles' names and values)
+  "jb-v2-flowing-recents",        // recently opened roles (title and company)
+];
+
+describe("autopilot-w1-train-B5 · WAVE7 item 3: signed out with everything loaded, every refresh path finds no role text", () => {
+  it("document, localStorage and sessionStorage hold no role text after sign-out, every refresh path, late answers and a sign-in as another account", async () => {
+    const h = signOutWall();
+    // A cold application: applied 40 days ago with no reply, so the inbox offers to let it go.
+    await h.google.edit((rows) => {
+      rows[4][13] = localDay(Date.now() - 40 * DAY);
+      rows[4][15] = "";
+    });
+    h.net.items = [readyItem(h)];
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "Prepared Growth Analyst (secret run line)." };
+    h.net.runEvents = [{ at: "2026-12-11T08:00:00.000Z", message: "Chose Growth Analyst at Northwind Studio (secret run line)." }];
+    h.net.roles = [roleFor(h, MARKET, "Market Operations Manager", "Harbor Array")];
+    await h.signIn("tok-a");
+    await h.tickPoll();
+    await h.inbox().refresh();
+    await h.settle();
+
+    /* ---- everything loaded ---- */
+    assert.ok(h.inbox().getState().items.some((it) => it.id.startsWith("application:")), "a prepared card");
+    const letGo = h.inbox().getState().items.find((it) => it.id.startsWith("let-go:"));
+    assert.ok(letGo, "a let-go item");
+    assert.equal((await h.inbox().act(letGo.id, "skip")).ok, true, "skipped for today");
+    h.slot.fire("click", { disabled: false, closest: () => ({ disabled: false, hasAttribute: (n) => n === "data-inbox-log-toggle", getAttribute: () => "" }) });
+    await h.settle();
+    assert.match(h.slot.innerHTML, /secret run line/, "the run log is open");
+    h.window.JobBoredFlowing.recents.record({ jobKey: String(indexOf(h, GROWTH)), role: "Growth Analyst", company: "Northwind Studio" });
+    // A wrong-row save, kept as the owner's evidence while signed in.
+    const wrong = gate();
+    h.net.holdSheetWrites = wrong.promise;
+    const misplaced = stageMove(h, CEDAR, "New", "Researching");
+    await h.settle();
+    await h.google.edit((rows) => { [rows[2], rows[3]] = [rows[3], rows[2]]; });
+    wrong.open();
+    h.net.holdSheetWrites = null;
+    assert.equal((await misplaced).code, "wrong_row");
+    // A stage move the helper has not taken yet.
+    h.net.refuse["POST /actions"] = 503;
+    await h.signIn("tok-a"); // the Sheet reloads after the owner's sort
+    assert.equal((await stageMove(h, GROWTH, "New", "Researching")).ok, true);
+    await h.tickPoll();
+    delete h.net.refuse["POST /actions"];
+    const before = h.stored().map(([k]) => k);
+    for (const prefix of CLEARED_AT_SIGN_OUT) {
+      assert.ok(before.some((k) => k.startsWith(prefix)), prefix + " holds something before sign-out");
+    }
+    assert.ok(storedRoleText(h).length >= CLEARED_AT_SIGN_OUT.length, "and it names roles");
+
+    /* ---- answers on their way at sign-out ---- */
+    const late = { inbox: gate(), roles: gate(), action: gate(), sheet: gate() };
+    h.net.hold["GET /inbox"] = late.inbox.promise;
+    h.net.hold["GET /roles"] = late.roles.promise;
+    h.net.hold["POST /actions"] = late.action.promise;
+    h.net.holdSheetWrites = late.sheet.promise;
+    void h.inbox().refresh();
+    void h.tickPoll();
+    const lateMove = stageMove(h, MARKET, "Researching", "Interviewing");
+    await h.settle();
+
+    /* ---- sign-out ---- */
+    const mark = h.events.length;
+    const shownMark = h.shown.length;
+    h.signOut();
+    await h.settle();
+    const reads = { roles: h.net.roleReads, inbox: h.net.inboxGets, runs: h.net.runReads, sheets: h.net.sheetReads };
+    const posted = h.net.posted.length;
+
+    /* ---- every refresh path ---- */
+    let fired = 0;
+    /* jb:data:loaded is fired only where no Sheet read can be claimed by it: signed out. The page sends it
+       after a successful Sheet read, which account B never has. */
+    const everyPath = async ({ dataLoaded = true } = {}) => {
+      fired += 1;
+      const names = ["jb:inbox:changed", "jb:workflow:changed", "jb:write:succeeded", "visibilitychange"];
+      if (dataLoaded) names.push("jb:data:loaded");
+      for (const name of names) {
+        await h.fire(name, { sheetId: SHEET_ID });
+      }
+      await h.tickPoll();
+      await h.runTimers();
+      await h.fireWindow("online");
+      await h.fireWindow("storage", { key: OUTBOX + "x" });
+      await h.inbox().refresh();
+    };
+    await everyPath();
+    for (const key of ["GET /inbox", "GET /roles", "POST /actions"]) delete h.net.hold[key];
+    h.net.holdSheetWrites = null;
+    late.inbox.open();
+    late.roles.open();
+    late.action.open();
+    late.sheet.open();
+    await lateMove;
+    await h.settle();
+    await everyPath();
+
+    const page = [
+      h.shown.slice(shownMark).join("\n"),
+      JSON.stringify(h.events.slice(mark).map(moveWords)),
+      JSON.stringify(h.inbox().getState()),
+      h.slot.innerHTML,
+    ].join("\n");
+    assert.deepEqual(roleTextIn(page), [], "the page shows no role text after sign-out");
+    assert.deepEqual(storedRoleText(h), [], "localStorage and sessionStorage hold no role text");
+    assert.equal(h.workflowEventsSince(mark).length, fired, "no workflow event while signed out but the test's own");
+    assert.equal(h.net.roleReads, reads.roles, "no roles read while signed out (the held one was sent before)");
+    assert.equal(h.net.inboxGets, reads.inbox, "no inbox read while signed out");
+    assert.equal(h.net.runReads, reads.runs, "no run read while signed out");
+    assert.equal(h.net.posted.length, posted, "nothing more posted while signed out");
+    assert.equal(h.inbox().getState().lastRun, undefined, "no run summary");
+    assert.deepEqual(outboxKeys(h), [], "nothing queued");
+
+    /* ---- a sign-in as another account ---- */
+    await h.signIn("tok-b");
+    await everyPath({ dataLoaded: false });
+    assert.equal(h.jobs().length, 0, "account B cannot read account A's Sheet");
+    assert.deepEqual(roleTextIn([h.shown.slice(shownMark).join("\n"), JSON.stringify(h.inbox().getState()), h.slot.innerHTML].join("\n")), [],
+      "account B sees none of account A's roles, run or log");
+    assert.deepEqual(storedRoleText(h), [], "and storage holds none");
+    assert.equal(h.net.posted.length, posted, "and nothing account A queued is posted");
+  });
+
+  it("account B, signed in without access to the configured Sheet, reads none of the helper's run, log or cards", async () => {
+    const h = signOutWall();
+    h.net.items = [readyItem(h)];
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready (secret run line)." };
+    h.net.runEvents = [{ at: "2026-12-11T08:00:00.000Z", message: "Chose Growth Analyst (secret run line)." }];
+    await h.signIn("tok-a");
+    assert.ok(h.inbox().getState().lastRun, "account A sees its run");
+    h.signOut();
+    await h.settle();
+    // A load announced while signed out (a late Sheet answer of the ended session) opens nothing.
+    await h.fire("jb:data:loaded");
+    const before = { inbox: h.net.inboxGets, runs: h.net.runReads, started: h.net.posted.length };
+    await h.signIn("tok-b");
+    await h.inbox().refresh();
+    const log = await h.inbox().runs.getRunLog();
+    const prepare = await h.inbox().runs.prepareNow();
+    await h.settle();
+    assert.equal(log.ok, false, "no run log before this session has read the Sheet");
+    assert.equal(prepare.ok, false, "no prepare either");
+    assert.equal(h.net.inboxGets, before.inbox, "no inbox read for account B");
+    assert.equal(h.net.runReads, before.runs, "no run read for account B");
+    assert.equal(h.inbox().getState().lastRun, undefined);
+    assert.deepEqual(roleTextIn(JSON.stringify(h.inbox().getState()) + h.slot.innerHTML + JSON.stringify(log)), []);
+  });
+
+  it("the other order: account A signs in again; the inbox reads the helper only after the Sheet loads, as before", async () => {
+    const h = signOutWall();
+    h.net.items = [readyItem(h)];
+    h.net.lastRun = { id: "manual-1", state: "finished", found: 1, researched: 1, drafted: 1, message: "1 ready for your approval." };
+    await h.signIn("tok-a");
+    h.signOut();
+    await h.settle();
+    const before = h.net.inboxGets;
+    await h.signIn("tok-a");
+    assert.ok(h.net.inboxGets > before, "the Sheet loaded, so the inbox reads the helper");
+    assert.ok(h.inbox().getState().items.some((it) => it.id.startsWith("application:")), "and shows the prepared card");
+    assert.equal(h.inbox().getState().lastRun?.message, "1 ready for your approval.");
   });
 });

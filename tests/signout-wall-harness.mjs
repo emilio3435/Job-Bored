@@ -6,7 +6,8 @@
    One vm context holds the page's real scripts in their index.html order:
    the stage registry and planner, role-workflow.js (the outbox and its
    poll, started the way app.js starts it), sheets-writeback.js, the
-   transition adapter, the Today and Dawn rules, inbox-data.js,
+   transition adapter, the Today and Dawn rules, the open-role and recents
+   store (flowing-store.js), inbox-data.js,
    inbox-controls.js and auth-session.js. Only the network and the clock
    are fakes:
 
@@ -48,7 +49,7 @@ export const ROLE_TEXT = [
 
 const PAGE_SCRIPTS = [
   "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "sheets-writeback.js",
-  "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "inbox-data.js", "auth-session.js",
+  "pipeline-transition-adapter.js", "dawn-data.js", "today-data.js", "flowing-store.js", "inbox-data.js", "auth-session.js",
 ];
 
 function source(name) {
@@ -185,31 +186,31 @@ export function signOutWall({ controls = true } = {}) {
     const method = options.method || "GET";
     const body = options.body ? JSON.parse(options.body) : null;
     const key = method + " " + path;
+    // Counted when the request is sent, not when it is answered.
+    if (path === "/roles" && method === "GET") net.roleReads += 1;
+    if (path === "/inbox" && method === "GET") net.inboxGets += 1;
+    if (path.startsWith("/autopilot/runs") && method === "GET") net.runReads += 1;
+    if (path === "/actions" && method === "POST") net.posted.push(body);
     if (net.hold[key]) await net.hold[key];
     if (net.refuse[key]) return json(net.refuse[key], { error: "Refused." });
     if (path === "/roles" && method === "GET") {
-      net.roleReads += 1;
       return json(200, { roles: net.roles });
     }
     if (path === "/inbox" && method === "GET") {
-      net.inboxGets += 1;
       return json(200, {
         contract: "job-bored-inbox.v1", generatedAt: "2026-12-11T09:00:00.000Z", sheetId: url.searchParams.get("sheetId"),
         items: net.items, run: { active: null, last: net.lastRun },
       });
     }
     if (path === "/actions" && method === "POST") {
-      net.posted.push(body);
       return json(200, { role: { roleId: body.roleId, title: body.role?.title, company: body.role?.company, jobs: {} } });
     }
     if (path === "/inbox/decisions") { net.decisions.push(body); return json(200, { decision: body }); }
     if (path === "/autopilot/candidates") { net.candidates.push(body); return json(200, { stored: body.rows.length }); }
     if (path === "/autopilot/runs" && method === "GET") {
-      net.runReads += 1;
       return json(200, { runs: net.lastRun ? [{ id: net.lastRun.id }] : [] });
     }
     if (path.startsWith("/autopilot/runs/") && method === "GET") {
-      net.runReads += 1;
       return json(200, { run: net.lastRun, roles: [], events: net.runEvents });
     }
     if (path === "/autopilot/settings") return json(200, { settings: { nightly: false } });

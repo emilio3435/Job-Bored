@@ -44,6 +44,7 @@
   var HELPER_DOWN = "JobBored's local helper is not running, so prepared applications are not shown. Follow-ups and let-go still work.";
   var HELPER_OFF = "Prepared applications show in the JobBored app on this Mac. Follow-ups and let-go still work here.";
   var SIGNED_OUT = "Sign in to see what is ready.";
+  var SHEET_FIRST = "Your Sheet has not loaded yet.";
   var NOTHING_SENT = "Nothing is sent to the employer.";
   var APPROVE_EFFECT = "Approve lets a helper you start fill in this form with your profile, answers and files. It stops before Submit.";
   var APPROVAL_PREFIX = "inbox-approve-";
@@ -714,6 +715,17 @@
       serverReason = SIGNED_OUT;
       return;
     }
+    /* The helper keeps what it prepared per Sheet, not per Google account.
+       It is read only once this session has read the Sheet itself, so a
+       sign-in as someone without access to the configured Sheet sees none
+       of it (W1 B5). */
+    if (!rowsLoaded) {
+      server = null;
+      serverFor = "";
+      serverStatus = "unavailable";
+      serverReason = "";
+      return;
+    }
     var wf = workflow();
     if (!sid || !wf || !wf.enabled() || typeof wf.apiBase !== "function") {
       server = null;
@@ -1219,6 +1231,7 @@
 
   async function prepareNow() {
     if (!signedIn()) return fail(SIGNED_OUT);
+    if (!rowsLoaded) return fail(SHEET_FIRST);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     try {
@@ -1238,6 +1251,7 @@
     /* Only this Sheet's log, and only for this session (W1 B5). */
     var mine = session;
     if (!signedIn()) return fail(SIGNED_OUT);
+    if (!rowsLoaded) return fail(SHEET_FIRST);
     var sid = currentSheetId();
     if (!sid) return fail("Connect your Sheet first.");
     var scope = "sheetId=" + encodeURIComponent(sid);
@@ -1280,6 +1294,9 @@
   /* ---------------- wiring ---------------- */
 
   function onRowsLoaded() {
+    /* A load announced while signed out is not this session's read of the
+       Sheet, and must not open the helper to the next sign-in (W1 B5). */
+    if (!signedIn()) return;
     rowsLoaded = true;
     moved.clear();
     settled.clear();
