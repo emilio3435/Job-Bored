@@ -321,3 +321,35 @@ describe("R3 · version compare against this page's build", () => {
     assert.equal(env.routeLocal.PAGE_VERSION, pkg.version);
   });
 });
+
+describe("W3-S2 · the doorway for a JobBored that opens in its own window", () => {
+  const WINDOWED = { ...CURRENT_PING, runtime: "desktop", desktopVersion: "0.2.0", desktopWindow: true };
+
+  it("says JobBored is open on the Mac and never hands this tab to localhost:8080", async () => {
+    const env = load({ ping: () => WINDOWED });
+    await env.flow.open();
+    await env.routeLocal.handleAction("route_local_open");
+    assert.equal(env.window.location.href, "jobbored://open", "only the protocol hand-off, never localhost");
+    assert.ok(text(env.mount()).includes("JobBored is open on your Mac. You can close this tab."));
+    assert.equal(text(env.mount()).includes("JobBored is running on this computer."), false);
+    assert.equal(action(env.mount(), "route_local_go"), null, "no Go to JobBored link to a browser copy");
+    assert.equal(env.routeLocal.isDetecting(), false);
+  });
+
+  it("a 0.1.x app (no desktopWindow) keeps the old hand-off link", async () => {
+    const env = load({ ping: () => ({ ...CURRENT_PING, runtime: "desktop", desktopVersion: "0.1.4" }) });
+    await env.flow.open();
+    await env.routeLocal.handleAction("route_local_open");
+    assert.ok(text(env.mount()).includes("JobBored is running on this computer."));
+    assert.equal(hrefOf(action(env.mount(), "route_local_go")), "http://localhost:8080/");
+  });
+
+  it("the ladder copy describes a windowed Mac app", async () => {
+    const env = load({ ping: () => CURRENT_PING });
+    await env.flow.open();
+    const body = text(env.mount());
+    assert.ok(body.includes("JobBored opens in its own window, like any Mac app. If you already have it, press Open JobBored."));
+    assert.ok(body.includes("Open JobBored brings its window to the front, or opens the copy you started from the JobBored folder."));
+    assert.equal(/menu bar/i.test(body), false);
+  });
+});

@@ -4,7 +4,9 @@
    What it records: every confirmed stage move, from the jb:write:succeeded
    event (kind "pipeline:move") its emitters send: pipeline-transition-adapter.js
    (settleSuccess, undo), flowing-writes.js (moveStage fallback) and
-   sheets-writeback.js (emitPipelineMoveSucceeded). Never jb:write:incident.
+   sheets-writeback.js (emitPipelineMoveSucceeded); and a Passed written as a
+   Status cell (kind "passed", flowing-writes.js writeColumn) when it carries a
+   moveId and a toStageKey. Never jb:write:incident.
    The emitters add, through moveFields() below:
      sheetId       the Sheet the write went to, pinned at write time
      roleKey       sheets-writeback.js historyKeyOf(job): "link::<url>",
@@ -174,10 +176,19 @@
     else delete s.firsts[kind];
   }
 
+  /** A confirmed stage move: kind "pipeline:move", or a Passed written as a
+   *  Status cell (kind "passed", flowing-writes.js writeColumn) when it carries
+   *  the move contract. Other "passed" events (no moveId, no stage) are not moves. */
+  function isMove(detail) {
+    if (!detail) return false;
+    if (detail.kind === "pipeline:move") return true;
+    return detail.kind === "passed" && !!detail.moveId && !!detail.toStageKey;
+  }
+
   /** Pure: apply one event detail to a stored state; returns the new state. */
   function apply(state, detail, now) {
     var s = state;
-    if (!detail || detail.kind !== "pipeline:move") return s;
+    if (!isMove(detail)) return s;
     if (detail.rekeyFrom && detail.roleKey && detail.rekeyFrom !== detail.roleKey) rekey(s, detail.rekeyFrom, detail.roleKey);
     if (detail.undo) {
       if (!detail.undoOf) return s;
@@ -220,7 +231,7 @@
 
   var onWrite = safe(function (e) {
     var d = e && e.detail;
-    if (!d || d.kind !== "pipeline:move") return;
+    if (!isMove(d)) return;
     if (!authed()) return;
     var id = typeof d.sheetId === "string" ? d.sheetId.trim() : "";
     if (!id) return;

@@ -1,3 +1,6 @@
+> **Stale (2026-12-11).** The masthead, deck and recap described here are gone: the home page is now the morning page.
+> See `docs/programs/autopilot-20261211/W2-morning-page.md` on `feat/autopilot-program`.
+
 # DAWN — Daily Brief screen (Phase 3)
 
 **Owner:** Dawn (Daily Brief screen agent)

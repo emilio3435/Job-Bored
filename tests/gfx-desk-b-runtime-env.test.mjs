@@ -238,9 +238,87 @@ describe("desktop runs the role workflow (tabbed dossier)", () => {
     assert.equal(spec.env.JOBBORED_WORKFLOW_DIR, join(HOME, ".jobbored", "workflow"));
   });
 
-  it("should leave explicit environment values alone", () => {
-    const spec = resolveDevServerEnv(desktopOpts({ baseEnv: { PATH: "/usr/bin", JOBBORED_WORKFLOW: "0", JOBBORED_WORKFLOW_DIR: "/tmp/wf" } }));
+  // W3-S1 / safe default S-2: the build decides, so an inherited switch
+  // can no longer turn the dossier off in the app (this reverses 95c32c95).
+  it("should ignore an inherited JOBBORED_WORKFLOW and JOBBORED_WORKFLOW_DIR in desktop mode", () => {
+    for (const resolve of [resolveDevServerEnv, resolveScraperEnv, resolveWorkerEnv]) {
+      const spec = resolve(desktopOpts({ baseEnv: { PATH: "/usr/bin", JOBBORED_WORKFLOW: "0", JOBBORED_WORKFLOW_DIR: "/tmp/wf" } }));
+      assert.equal(spec.env.JOBBORED_WORKFLOW, "1");
+      assert.equal(spec.env.JOBBORED_WORKFLOW_DIR, join(HOME, ".jobbored", "workflow"));
+    }
+  });
+
+  it("should leave source mode's workflow switch to the environment", () => {
+    const spec = resolveDevServerEnv({ appRoot: "/repo", home: SRC_HOME, desktop: false, baseEnv: { JOBBORED_WORKFLOW: "0" } });
     assert.equal(spec.env.JOBBORED_WORKFLOW, "0");
-    assert.equal(spec.env.JOBBORED_WORKFLOW_DIR, "/tmp/wf");
+  });
+});
+
+describe("W3-S1 build fingerprint, window flag and port-following", () => {
+  const BUILD = "0.2.0+abcdef012345-lq2k3";
+
+  it("sets JOBBORED_DESKTOP_BUILD and JOBBORED_DESKTOP_WINDOW on every desktop child when given", () => {
+    for (const resolve of [resolveDevServerEnv, resolveScraperEnv, resolveWorkerEnv]) {
+      const spec = resolve(desktopOpts({ desktopBuild: BUILD, desktopWindow: true }));
+      assert.equal(spec.env.JOBBORED_DESKTOP_BUILD, BUILD);
+      assert.equal(spec.env.JOBBORED_DESKTOP_WINDOW, "1");
+    }
+    const src = resolveDevServerEnv(desktopOpts({ desktopBuild: "0.2.0+src:/Users/a b/Job-Bored/desktop/.." }));
+    assert.equal(src.env.JOBBORED_DESKTOP_BUILD, "0.2.0+src:/Users/a b/Job-Bored/desktop/..", "an unstaged build names its folder, spaces and all");
+  });
+
+  it("drops an inherited fingerprint or window flag when the app gives none", () => {
+    const spec = resolveScraperEnv(desktopOpts({ baseEnv: { PATH: "/usr/bin", JOBBORED_DESKTOP_BUILD: "stale", JOBBORED_DESKTOP_WINDOW: "1" } }));
+    assert.equal(spec.env.JOBBORED_DESKTOP_BUILD, undefined);
+    assert.equal(spec.env.JOBBORED_DESKTOP_WINDOW, undefined);
+  });
+
+  it("refuses a fingerprint with control characters and a non-boolean window flag", () => {
+    assert.throws(() => resolveDevServerEnv(desktopOpts({ desktopBuild: "0.2.0+a\nb" })), TypeError);
+    assert.throws(() => resolveDevServerEnv(desktopOpts({ desktopBuild: "+leading" })), TypeError);
+    assert.throws(() => resolveDevServerEnv(desktopOpts({ desktopWindow: "yes" })), TypeError);
+  });
+
+  it("lets the API trust a dashboard on a non-default port, and only then", () => {
+    const moved = resolveScraperEnv(desktopOpts({ ports: { dashboard: 18580, api: 18581, worker: 18582 } }));
+    assert.equal(moved.env.COMMAND_CENTER_ALLOWED_ORIGINS, "http://localhost:18580,http://127.0.0.1:18580");
+    const home = resolveScraperEnv(desktopOpts({ ports: { dashboard: 8080, api: 3847, worker: 8644 } }));
+    assert.equal(home.env.COMMAND_CENTER_ALLOWED_ORIGINS, undefined, "on 8080 the API verifies the dashboard as before");
+    const set = resolveScraperEnv(desktopOpts({ ports: { dashboard: 18580 }, baseEnv: { COMMAND_CENTER_ALLOWED_ORIGINS: "http://localhost:9" } }));
+    assert.equal(set.env.COMMAND_CENTER_ALLOWED_ORIGINS, "http://localhost:9", "an explicit value is kept");
+    const dev = resolveDevServerEnv(desktopOpts({ ports: { dashboard: 18580, api: 18581 } }));
+    assert.equal(dev.env.JOBBORED_API_PORT, "18581", "the dashboard learns the API port it serves in config.js");
+  });
+});
+
+describe("W3-S2/W3-F the nightly timer's secret reaches the API and worker children only (WAVE2 change 7, WAVE4 W3-F)", () => {
+  const TOKEN = "Zm9vYmFyYmF6cXV4LXRpbWVyX3NlY3JldA";
+
+  it("sets JOBBORED_AUTOPILOT_TOKEN on the API child when the app gives one", () => {
+    assert.equal(resolveScraperEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("sets it on the worker child too: the worker refuses a nightly search without it", () => {
+    assert.equal(resolveWorkerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("never gives it to the dashboard, nor to the worker when the app has none", () => {
+    assert.equal(resolveDevServerEnv(desktopOpts({ autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+    assert.equal(resolveWorkerEnv(desktopOpts()).env.JOBBORED_AUTOPILOT_TOKEN, undefined);
+  });
+
+  it("drops an inherited token in desktop mode: only the app's own value counts", () => {
+    const baseEnv = { PATH: "/usr/bin:/bin", JOBBORED_AUTOPILOT_TOKEN: "inherited-token-0123456789" };
+    for (const resolve of [resolveDevServerEnv, resolveScraperEnv, resolveWorkerEnv]) {
+      assert.equal(resolve(desktopOpts({ baseEnv })).env.JOBBORED_AUTOPILOT_TOKEN, undefined, resolve.name);
+    }
+    assert.equal(resolveScraperEnv(desktopOpts({ baseEnv, autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+    assert.equal(resolveWorkerEnv(desktopOpts({ baseEnv, autopilotToken: TOKEN })).env.JOBBORED_AUTOPILOT_TOKEN, TOKEN);
+  });
+
+  it("refuses a token that is short, long, or not base64url", () => {
+    for (const bad of ["short", "x".repeat(401), "has space in it here", "semi;colon-0123456789", 42]) {
+      assert.throws(() => resolveScraperEnv(desktopOpts({ autopilotToken: bad })), TypeError, String(bad));
+    }
   });
 });

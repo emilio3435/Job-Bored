@@ -44,30 +44,180 @@ export async function importPlaywright(importImpl = (name) => import(name)) {
 }
 
 /**
- * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
- * (the Alpine image has no Playwright browser build).
+ * C4: the PDF browser's network wall. Printing needs no network: the HTML is
+ * set with page.setContent, its fonts are inlined, openPdfSession aborts every
+ * request that is not data: or about:, and Playwright drives the browser over
+ * a pipe, not a socket. No product path loads a URL in this browser, loopback
+ * included, so the wall shuts the browser's network stack entirely, with two
+ * locks, each of which stops a request on its own:
+ *
+ *   1. Name resolution: every name and every literal address, IPv4 or IPv6,
+ *      loopback included, resolves to "not found". No DNS query is sent (the
+ *      rule answers before the resolver, so neither the system resolver nor
+ *      DNS over HTTPS is asked), and no socket is opened, whatever asked for
+ *      it: the page, network time, sign-in, Safe Browsing, the component
+ *      updater, variations, a future feature. It also stops the browser
+ *      reaching a proxy named by the environment or the system, even one on
+ *      this computer that would forward.
+ *   2. Proxy: every request goes to a proxy at 127.0.0.1:0, where nothing can
+ *      listen, and fails there; Chrome does not fall back to a direct
+ *      connection. It replaces any proxy from the environment (HTTP_PROXY and
+ *      the rest, which Chrome reads on Linux) or from the system settings
+ *      (macOS, Windows). `<-loopback>` drops Chrome's built-in direct list,
+ *      which would let loopback and link-local addresses (a cloud metadata
+ *      server) go around the proxy.
+ *
+ * WebRTC's UDP does not use the proxy and, to a literal address, not the
+ * resolver either. The IP handling policy disable_non_proxied_udp makes it
+ * use the proxy only, so it gathers no route out. Chrome reads it as
+ * `--webrtc-ip-handling-policy`, Playwright's headless shell only as
+ * `--force-webrtc-ip-handling-policy` (measured: without that one the shell
+ * sent STUN datagrams to a literal address), so both are passed. WebRTC
+ * rests on this flag alone; no product page runs WebRTC.
+ *
+ * Chrome's own background features are still attempted under the wall and
+ * fail (tests/pdf-browser-offline.test.mjs reads them from the browser's net
+ * log); `--disable-background-networking` and the rest only make them fewer.
  */
-function launchOptions() {
+export const PDF_BROWSER_WALL = Object.freeze([
+  "--host-resolver-rules=MAP * ~NOTFOUND",
+  "--proxy-server=http://127.0.0.1:0",
+  "--proxy-bypass-list=<-loopback>",
+  "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+  "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+]);
+
+/** Fewer attempts for the wall to stop; none of these is what keeps a request in. */
+const PDF_BROWSER_QUIET = Object.freeze(["--disable-background-networking", "--disable-domain-reliability", "--no-pings"]);
+
+/**
+ * HOLES S9: JOBBORED_CHROMIUM_PATH points Playwright at a system Chromium
+ * (the Alpine image has no Playwright browser build). Every browser the
+ * product starts (configured, Playwright's, installed) gets the wall above.
+ */
+export function launchOptions() {
   const executablePath = String(process.env.JOBBORED_CHROMIUM_PATH || "").trim();
   return {
     headless: true,
     ...(executablePath ? { executablePath } : {}),
     ...(process.env.JOBBORED_CHROMIUM_SANDBOX === "1" ? { chromiumSandbox: true } : {}),
     args: [
-      "--disable-background-networking",
+      ...PDF_BROWSER_WALL,
+      ...PDF_BROWSER_QUIET,
       ...(process.env.JOBBORED_CHROMIUM_SINGLE_PROCESS === "1" ? ["--single-process"] : []),
     ],
   };
 }
 
+/** Safe default S-5: the sentence shown when no browser can print a PDF. */
+export const PDF_BROWSER_MISSING = "Install Google Chrome so JobBored can create PDF files.";
+
 /**
- * HOLES HOST /health?deep=1: can this host launch the PDF browser? Launches
- * and closes it with the renderer's own options; a path guess would miss
- * the headless shell Playwright actually runs. Never throws.
- * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number }} [options]
- * @returns {Promise<{ ok: boolean, detail?: string }>}
+ * Which browser printed (or would print) a PDF: the path set in
+ * JOBBORED_CHROMIUM_PATH, Playwright's own build, or a browser installed on
+ * this computer.
+ * @typedef {{ name: string, source: "configured" | "playwright" | "installed" }} PdfBrowser
+ */
+/** @typedef {{ name: string, path: string }} InstalledBrowser */
+
+function accountHome() {
+  try {
+    return userInfo().homedir || homedir();
+  } catch {
+    return homedir();
+  }
+}
+
+/**
+ * Where Chrome, Chromium and Edge install themselves, in the order JobBored
+ * prefers them. The Mac app ships no browser of its own (defect W1-2), so
+ * these are what it prints with on a Mac without Playwright's cache. The
+ * account's real home is used because the app may run with HOME elsewhere.
+ * @param {{ platform?: string, env?: NodeJS.ProcessEnv, home?: string }} [options]
+ * @returns {InstalledBrowser[]}
+ */
+export function installedBrowserCandidates({ platform = process.platform, env = process.env, home = accountHome() } = {}) {
+  if (platform === "darwin") {
+    return ["Google Chrome", "Chromium", "Microsoft Edge"].flatMap((name) => ["/Applications", join(home, "Applications")]
+      .map((root) => ({ name, path: join(root, `${name}.app`, "Contents", "MacOS", name) })));
+  }
+  if (platform === "win32") {
+    const roots = [env.PROGRAMFILES, env["PROGRAMFILES(X86)"], env.LOCALAPPDATA].filter((root) => typeof root === "string" && root);
+    return /** @type {[string, string][]} */ ([
+      ["Google Chrome", "Google\\Chrome\\Application\\chrome.exe"],
+      ["Chromium", "Chromium\\Application\\chrome.exe"],
+      ["Microsoft Edge", "Microsoft\\Edge\\Application\\msedge.exe"],
+    ]).flatMap(([name, rest]) => roots.map((root) => ({ name, path: `${root}\\${rest}` })));
+  }
+  return /** @type {[string, string][]} */ ([
+    ["Google Chrome", "/usr/bin/google-chrome"], ["Google Chrome", "/usr/bin/google-chrome-stable"],
+    ["Chromium", "/usr/bin/chromium"], ["Chromium", "/usr/bin/chromium-browser"], ["Chromium", "/snap/bin/chromium"],
+    ["Microsoft Edge", "/usr/bin/microsoft-edge"], ["Microsoft Edge", "/usr/bin/microsoft-edge-stable"],
+  ]).map(([name, path]) => ({ name, path }));
+}
+
+/**
+ * The first installed Chrome, Chromium or Edge, or null. Looks at files only;
+ * nothing is launched.
+ * @param {{ platform?: string, env?: NodeJS.ProcessEnv, home?: string, exists?: (path: string) => boolean }} [options]
+ * @returns {InstalledBrowser | null}
+ */
+export function findInstalledBrowser({ exists = existsSync, ...options } = {}) {
+  return installedBrowserCandidates(options).find((candidate) => exists(candidate.path)) ?? null;
+}
+
+/**
+ * Launch the PDF browser. A configured path is used as given. Otherwise
+ * Playwright's own build is tried first, so a computer that already prints
+ * keeps printing exactly as before; when it cannot start (the Mac app has
+ * none), an installed Chrome, Chromium or Edge is used (safe default S-5).
+ * With none of them the error carries code `pdf_browser_missing`.
+ * @param {{ launch: Function }} chromium
+ * @param {() => InstalledBrowser | null} [findBrowser]
+ * @returns {Promise<{ browser: any, found: PdfBrowser }>}
+ */
+export async function launchPdfBrowser(chromium, findBrowser = findInstalledBrowser) {
+  const options = launchOptions();
+  if (options.executablePath) return { browser: await chromium.launch(options), found: { name: "Configured browser", source: "configured" } };
+  try {
+    return { browser: await chromium.launch(options), found: { name: "Playwright Chromium", source: "playwright" } };
+  } catch (error) {
+    const installed = findBrowser();
+    if (!installed) throw Object.assign(new Error(PDF_BROWSER_MISSING), { code: "pdf_browser_missing", cause: error });
+    return {
+      browser: await chromium.launch({ ...options, executablePath: installed.path }),
+      found: { name: installed.name, source: "installed" },
+    };
+  }
+}
+
+/**
+ * HOLES HOST /health?deep=1 and the unattended run: can this host launch the
+ * PDF browser, and which one? Launches and closes it with the renderer's own
+ * options; a path guess would miss the headless shell Playwright actually
+ * runs. Never throws. `missing` means no browser was found at all.
+ * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number, findBrowser?: () => InstalledBrowser | null }} [options]
+ * @returns {Promise<{ ok: boolean, detail?: string, browser?: PdfBrowser, missing?: boolean }>}
  */
 export async function probePdfBrowser(options = {}) {
+  const result = await probeOnce(options);
+  lastProbe = { ...result, at: Date.now() };
+  return result;
+}
+
+/** @type {({ ok: boolean, detail?: string, browser?: PdfBrowser, missing?: boolean, at: number }) | null} */
+let lastProbe = null;
+
+/**
+ * What the last launch check in this process found, or null before the first. Reading it launches
+ * nothing, so a health GET (which any web page can fire) reports this instead of probing (W1 B1).
+ */
+export function lastPdfProbe() {
+  return lastProbe;
+}
+
+/** @param {Parameters<typeof probePdfBrowser>[0]} options @returns {ReturnType<typeof probePdfBrowser>} */
+async function probeOnce(options = {}) {
   ensureBrowsersPath();
   const load = options.playwrightImport || (() => importPlaywright());
   /** @type {{ launch: Function }} */
@@ -77,22 +227,23 @@ export async function probePdfBrowser(options = {}) {
   } catch {
     return { ok: false, detail: "playwright is not installed" };
   }
-  const launching = Promise.resolve().then(() => chromium.launch(launchOptions()));
-  let browser;
+  const launching = Promise.resolve().then(() => launchPdfBrowser(chromium, options.findBrowser));
+  let launched;
   try {
-    browser = await withTimeout(launching, options.timeoutMs || PDF_TIMEOUT_MS);
-  } catch {
+    launched = await withTimeout(launching, options.timeoutMs || PDF_TIMEOUT_MS);
+  } catch (error) {
     /* Closes it even when it comes up after the timeout. */
-    launching.then((late) => late.close(), () => {}).catch(() => {});
+    launching.then((late) => late.browser.close(), () => {}).catch(() => {});
+    if (/** @type {{ code?: string }} */ (error)?.code === "pdf_browser_missing") return { ok: false, missing: true, detail: PDF_BROWSER_MISSING };
     return { ok: false, detail: "the browser did not launch" };
   }
   /* Awaited: Playwright holds a SIGTERM handler until the browser is gone. */
   try {
-    await browser.close();
+    await launched.browser.close();
   } catch {
     // it launched, which is what this answers
   }
-  return { ok: true };
+  return { ok: true, browser: launched.found };
 }
 
 /**
@@ -105,6 +256,7 @@ export async function probePdfBrowser(options = {}) {
  * @param {{
  *   playwrightImport?: () => Promise<{ chromium: { launch: Function } }>,
  *   timeoutMs?: number,
+ *   findBrowser?: () => InstalledBrowser | null,
  * }} [options]
  * @returns {Promise<{ skipped: boolean, path?: string, note?: string }>}
  */
@@ -120,7 +272,7 @@ export async function renderPdfIfPossible(html, outPath, options = {}) {
     await withTimeout(
       (async () => {
         const { chromium } = await load();
-        const launched = await chromium.launch(launchOptions());
+        const { browser: launched } = await launchPdfBrowser(chromium, options.findBrowser);
         closeBrowser = () => launched.close();
         const page = await launched.newPage();
         await page.setContent(html, { waitUntil: "load" });
@@ -237,7 +389,7 @@ export function ensureBrowsersPath(env = process.env) {
  * the network (rule 5). Returns null when Playwright is unavailable, and
  * callers then record the fit as unmeasured instead of guessing.
  *
- * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number }} [options]
+ * @param {{ playwrightImport?: () => Promise<{ chromium: { launch: Function } }>, timeoutMs?: number, findBrowser?: () => InstalledBrowser | null }} [options]
  * @returns {Promise<PdfSession | null>}
  */
 export async function openPdfSession(options = {}) {
@@ -251,7 +403,14 @@ export async function openPdfSession(options = {}) {
   let browser = null;
   try {
     const { chromium } = await withTimeout(load(), timeoutMs);
-    browser = await withTimeout(Promise.resolve(chromium.launch(launchOptions())), timeoutMs);
+    const launching = launchPdfBrowser(chromium, options.findBrowser);
+    try {
+      browser = (await withTimeout(launching, timeoutMs)).browser;
+    } catch (error) {
+      /* As in the probe: a browser that comes up after the timeout is closed, not left running. */
+      launching.then((late) => late.browser.close(), () => {}).catch(() => {});
+      throw error;
+    }
   } catch {
     return null;
   }

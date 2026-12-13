@@ -15,9 +15,23 @@
  *       which also writes the Edit Lock column Y atomically so re-discovery
  *       preserves the user's edit.
  *
+ * Verified saves (W1-S0): when the app's Sheets writer is loaded
+ * (window.JobBoredApp.sheetsWrite.commitRow), every column write goes through
+ * it: the row is found again by identity, the write is proven by the row it
+ * landed on, and a save that landed elsewhere is reported, never guessed.
+ * An intent may carry `detail.jobRef` (sheetsWrite.jobRefAt, captured when
+ * the card was drawn); it wins over the numeric jobKey, which can name
+ * another role once the list reloads. `detail.fields` ({ heardBack,
+ * followupAt, reply, contact }) saves several cells as ONE verified save,
+ * and `detail.expect` (same keys) refuses the save if the Sheet no longer
+ * holds the value the card showed.
+ *
  * Emits success/failure CustomEvents for the FE optimistic-UI rollback flow:
- *   - `jb:write:succeeded` { jobKey, kind }
- *   - `jb:write:failed`    { jobKey, kind, error }
+ *   - `jb:write:succeeded` { jobKey, kind, opId? }
+ *   - `jb:write:failed`    { jobKey, kind, error, opId? }
+ * A write sent with an operation id (opId) echoes it on its answer; one
+ * sent with the drawn role's job ref (jobRef) is written to that role
+ * wherever it sits now, and refused when it no longer resolves.
  *
  * Reuses the OAuth + Sheets HTTP path that `app.js` already uses.
  * Public API surface is exposed as `window.JobBoredFlowing.writes`.
@@ -69,6 +83,20 @@
   var RESPONSE_COLUMN = "S"; // schemas/pipeline-row.v1.json -> responseFlag
   var LINK_COLUMN = "E";   // schemas/pipeline-row.v1.json -> link
   var CONTACT_COLUMN = "L"; // schemas/pipeline-row.v1.json -> contact
+
+  /** People fields that may share one verified save (detail.fields). */
+  var FIELD_COLUMNS = {
+    heardBack: LAST_CONTACT_COLUMN,
+    followupAt: FOLLOWUP_COLUMN,
+    reply: RESPONSE_COLUMN,
+    contact: CONTACT_COLUMN,
+  };
+  var FIELD_LABELS = {
+    heardBack: "last contact",
+    followupAt: "follow-up date",
+    reply: "reply status",
+    contact: "contact",
+  };
 
   var SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 
@@ -227,6 +255,35 @@
     toast(message, type || "error");
   }
 
+  /* Wave 6 (Sol round 2, B3): a write a drawn card starts carries the job
+     ref captured when the card was drawn and an operation id made at the
+     click. The row is found through the ref when the write runs, so a
+     reorder since the click cannot hand the write to another role, and a
+     ref that no longer resolves (the role left, another Sheet is open)
+     refuses. Without a ref the key stands, as before. */
+  function liveKeyOf(jobKey, jobRef) {
+    if (!jobRef) return jobKey;
+    var app = window.JobBoredApp;
+    var sw = app && app.sheetsWrite;
+    if (!sw || typeof sw.indexOfJobRef !== "function") return jobKey;
+    var at = -1;
+    try { at = sw.indexOfJobRef(jobRef); } catch (_) { at = -1; }
+    return Number.isInteger(at) && at >= 0 ? String(at) : null;
+  }
+
+  /* Every answer echoes the operation id it was sent with, success or
+     failure, so the page that started it finds its own pending entry by
+     that id and never by index or field. A write resolved through its ref
+     also names the key it was sent with. */
+  function tagged(detail, sentKey, opts) {
+    var o = opts || {};
+    if (o.opId != null && o.opId !== "") detail.opId = o.opId;
+    if (o.jobRef && String(sentKey) !== String(detail.jobKey)) detail.originalJobKey = sentKey;
+    return detail;
+  }
+
+  var GONE_MESSAGE = "That role moved or was removed in your Sheet. Refresh, then try again.";
+
   /**
    * Dispatch a write-result event on `document`.
    * @param {string} type "succeeded" | "failed"
@@ -239,6 +296,87 @@
     } catch (err) {
       try { console.warn("[JobBoredFlowing.writes] dispatch failed", err); } catch (_) {}
     }
+  }
+
+  /**
+   * STEP history contract (REPAINT-CONTRACT.md, WAVE3 contract change 6):
+   * a stage-move success carries jb-history.js's fields when that script is
+   * on the page. It is optional and read at call time, so a missing or
+   * throwing history script never breaks a save. The detail's own fromStage
+   * and toStage keep their values.
+   * A detail that already carries a moveId (moveStage's pinned contract)
+   * is returned as it is, so one move never gets two ids. The Sheet and
+   * role key are the ones pinned before the write when the move names them.
+   * @param {object} detail the jb:write:succeeded detail
+   * @param {{jobKey:any, jobRef?:object, sheetId?:string, roleKey?:string, fromStage?:string, toStage:string, undoOf?:string}} move
+   */
+  function withMoveHistory(detail, move) {
+    if (detail && detail.moveId) return detail;
+    var H = window.JobBoredHistory;
+    if (!H || typeof H.moveFields !== "function") return detail;
+    var extra = null;
+    try {
+      extra = H.moveFields({
+        sheetId: move.sheetId || (move.jobRef && move.jobRef.sid) || getSheetId(),
+        roleKey: move.roleKey || roleKeyOf(move.jobKey, move.jobRef),
+        fromStage: move.fromStage,
+        toStage: move.toStage,
+        undoOf: move.undoOf,
+      });
+    } catch (_) {
+      extra = null;
+    }
+    if (!extra || typeof extra !== "object") return detail;
+    var out = {};
+    for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) out[k] = extra[k];
+    for (var d in detail) if (Object.prototype.hasOwnProperty.call(detail, d)) out[d] = detail[d];
+    return out;
+  }
+
+  /** The role's history key (sheetsWrite historyKeyOf, STEP F): the job the
+   *  ref holds, else the loaded row at the key. A ref without its job falls
+   *  back to the ref's own key (jobKeyOf), the best identity left. */
+  function roleKeyOf(jobKey, jobRef) {
+    var app = window.JobBoredApp;
+    var writer = app && app.sheetsWrite;
+    var history = writer && typeof writer.historyKeyOf === "function" ? writer.historyKeyOf : null;
+    try {
+      if (jobRef && jobRef.job && history) return String(history(jobRef.job) || "");
+      var text = String(jobKey == null ? "" : jobKey).trim();
+      if (!jobRef && history && /^\d+$/.test(text)) {
+        var jb = window.JobBored;
+        var jobs = jb && typeof jb.getPipelineJobs === "function" ? jb.getPipelineJobs() : null;
+        var job = jobs && jobs[Number(text)];
+        if (job) return String(history(job) || "");
+      }
+      if (jobRef && jobRef.key) return String(jobRef.key);
+      if (!writer || typeof writer.jobRefAt !== "function" || !/^\d+$/.test(text)) return "";
+      var ref = writer.jobRefAt(Number(text));
+      if (ref && ref.job && history) return String(history(ref.job) || "");
+      return ref && ref.key ? String(ref.key) : "";
+    } catch (_) {
+      return "";
+    }
+  }
+
+  /** The stage the loaded row shows now, as a slug ("" when unknown). */
+  function loadedStageOf(jobKey, jobRef) {
+    var job = jobRef && jobRef.job;
+    if (!job) {
+      var jb = window.JobBored;
+      var idx = Number(jobKey);
+      try {
+        job = jb && typeof jb.getPipelineJobs === "function" && Number.isInteger(idx) && idx >= 0
+          ? (jb.getPipelineJobs() || [])[idx] : null;
+      } catch (_) {
+        job = null;
+      }
+    }
+    var status = job && job.status != null ? String(job.status).trim() : "";
+    if (!status) return "";
+    var reg = window.JobBoredStages;
+    if (reg && typeof reg.toKey === "function") return reg.toKey(status) || "";
+    return status.toLowerCase().replace(/\s+/g, "-");
   }
 
   /**
@@ -490,10 +628,10 @@
     return pin;
   }
 
-  function moveContract(pin, from, to) {
+  function moveContract(pin, from, to, undoOf) {
     var h = window.JobBoredHistory;
     if (!h || typeof h.moveFields !== "function") return {};
-    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to }) || {}; } catch (_) { return {}; }
+    try { return h.moveFields({ sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: from, toStage: to, undoOf: undoOf }) || {}; } catch (_) { return {}; }
   }
 
   /**
@@ -526,10 +664,23 @@
           note: detail.note,
           source: detail.source || "flowing-writes",
           handOff: false,
+          opId: detail.opId,
         });
-        if (planned && (planned.ok || planned.cancelled)) return;
         var code = planned && planned.code;
+        /* A move that ends here without the adapter having answered it (a
+           cancelled Applied dialog, a planner refusal handed back to this
+           fallback) still owes the page that started it an answer, or its
+           card stays saving for good. */
+        var unanswered = !planned || planned.handled === false || planned.cancelled;
+        if (planned && planned.ok) return;
+        if (planned && planned.cancelled) {
+          if (detail.opId) emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", reason: "cancelled", error: "cancelled" }, jobKey, detail));
+          return;
+        }
         if (useWorkflow || (code !== "missing_row" && code !== "missing_patch_api" && code !== "no_writer")) {
+          if (unanswered && detail.opId) {
+            emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", reason: code || "not_saved", error: (planned && planned.message) || code || "not saved" }, jobKey, detail));
+          }
           // The adapter (or the Applied dialog) already reported the failure
           // with jb:write:failed; name it once for the person.
           if (planned && !planned.applied && code !== "applied_not_saved" &&
@@ -548,21 +699,114 @@
         });
         return;
       }
-      var row = await resolveSheetRow(jobKey);
+      var key = liveKeyOf(jobKey, detail.jobRef);
+      if (key == null) throw new Error(GONE_MESSAGE);
+      // Read before the write: syncStageToApp below overwrites it.
+      var priorStage = detail.fromStage || loadedStageOf(key, detail.jobRef);
+      var row = await resolveSheetRow(key);
       var range = "Pipeline!" + STATUS_COLUMN + row;
       await sheetsValuesUpdate(range, [[label]]);
-      syncStageToApp(jobKey, label);
-      emitResult("succeeded", Object.assign({
-        jobKey: jobKey,
+      /* Re-read after the await: the local row to sync is the role's, wherever it sits now. */
+      var synced = liveKeyOf(jobKey, detail.jobRef);
+      if (synced != null) syncStageToApp(synced, label);
+      /* STEP A: the history fields come from the pin taken before the
+         write (moveContract), under the detail's own fields, which win as
+         in withMoveHistory. withMoveHistory then adds nothing (the detail
+         has its moveId), so one move carries one moveId. */
+      var contract = moveContract(pin, detail.fromStage != null ? detail.fromStage : (priorStage || pin.status), detail.toStage);
+      emitResult("succeeded", tagged(withMoveHistory(Object.assign({}, contract, {
+        jobKey: synced == null ? key : synced,
         kind: "pipeline:move",
         fromStage: detail.fromStage,
         toStage: detail.toStage,
         status: label,
-      }, moveContract(pin, detail.fromStage != null ? detail.fromStage : pin.status, detail.toStage)));
+      }), { jobKey: key, jobRef: detail.jobRef, sheetId: pin.sheetId, roleKey: pin.roleKey, fromStage: priorStage, toStage: detail.toStage }), jobKey, detail));
     } catch (err) {
       var msg = (err && err.message) || String(err);
-      emitResult("failed", { jobKey: jobKey, kind: "pipeline:move", error: msg });
+      emitResult("failed", tagged({ jobKey: jobKey, kind: "pipeline:move", error: msg }, jobKey, detail));
       safeToast("Couldn't save stage change: " + msg, "error");
+    }
+  }
+
+  /** The app's verified writer, or null when only this file is loaded. */
+  function verifiedWriter() {
+    var app = window.JobBoredApp;
+    var writer = app && app.sheetsWrite;
+    return writer && typeof writer.commitRow === "function" && typeof writer.jobRefAt === "function"
+      ? writer : null;
+  }
+
+  /**
+   * The job reference a write is for. A captured `jobRef` wins and is never
+   * swapped for the index: if its role is gone the write is refused. Else
+   * the index (or a posting URL) names the role as the page holds it now.
+   * Resolves { ref } | { refused: message } | { legacy: true } (a role the
+   * page holds without a Sheet row, such as a seeded or local one).
+   */
+  function refFor(writer, jobKey, jobRef) {
+    if (jobRef) {
+      if (typeof writer.indexOfJobRef === "function" && writer.indexOfJobRef(jobRef) < 0) {
+        return { refused: "That role is no longer in your list. Refresh, then try again." };
+      }
+      return { ref: jobRef };
+    }
+    var jb = window.JobBored;
+    var jobs = (jb && typeof jb.getPipelineJobs === "function" && jb.getPipelineJobs()) || [];
+    var index = -1;
+    var text = String(jobKey == null ? "" : jobKey).trim();
+    if (/^\d+$/.test(text)) {
+      index = Number(text);
+    } else if (/^https?:\/\//i.test(text)) {
+      var wanted = normalizeUrl(text);
+      for (var i = 0; i < jobs.length; i++) {
+        if (jobs[i] && normalizeUrl(String(jobs[i].link || "")) === wanted) {
+          if (index !== -1) return { refused: "That role appears more than once in your list. Refresh, then try again." };
+          index = i;
+        }
+      }
+    }
+    var job = index >= 0 ? jobs[index] : null;
+    if (!job) return { refused: "That role is no longer in your list. Refresh, then try again." };
+    var ref = writer.jobRefAt(index);
+    return ref ? { ref: ref } : { legacy: true };
+  }
+
+  /** One verified save of `set` ({ column: value }) for the intent's role. */
+  async function commitColumns(writer, jobKey, jobRef, set, expect) {
+    var found = refFor(writer, jobKey, jobRef);
+    if (found.legacy) return { legacy: true };
+    if (found.refused) return { ok: false, message: found.refused };
+    return writer.commitRow(found.ref, {
+      set: set,
+      expect: expect || undefined,
+      // RAW: stored values keep the form the page shows (as the old PUT did).
+      valueInputOption: "RAW",
+      silent: true,
+    });
+  }
+
+  /** Column -> value for intent `expect` keys (same names as `field`). */
+  function expectColumns(expect) {
+    if (!expect || typeof expect !== "object") return null;
+    var out = {};
+    var any = false;
+    for (var key in expect) {
+      if (!Object.prototype.hasOwnProperty.call(expect, key) || !FIELD_COLUMNS[key]) continue;
+      out[FIELD_COLUMNS[key]] = expect[key] == null ? "" : String(expect[key]);
+      any = true;
+    }
+    return any ? out : null;
+  }
+
+  function reportFailure(jobKey, kinds, result, label, opts) {
+    var msg = (result && result.message) || "The Sheet did not take the change.";
+    for (var i = 0; i < kinds.length; i++) {
+      emitResult("failed", tagged({ jobKey: jobKey, kind: kinds[i], error: msg, code: result && result.code }, jobKey, opts));
+    }
+    // A save that landed on another role already shows its own lasting
+    // message with "Put back"; a second toast would bury it.
+    if (!result || (result.code !== "wrong_row" && result.code !== "signed_out")) {
+      safeToast("Couldn't save " + label + ": " + msg, "error");
     }
   }
 
@@ -574,16 +818,62 @@
    * @param {any} value
    * @param {string} kind
    * @param {string} label
+   * @param {{jobRef?: object, opId?: string}} [opts] the drawn role's job
+   *   ref and the click's operation id, echoed on the answer
    */
-  async function writeColumn(jobKey, column, value, kind, label) {
+  async function writeColumn(jobKey, column, value, kind, label, opts) {
+    var o = opts || {};
+    var jobRef = o.jobRef || null;
+    /* A Status cell is a stage move: read the stage it leaves before the
+       write lands, so the success can say where the role came from. */
+    var move = column === STATUS_COLUMN
+      ? {
+        jobKey: jobKey,
+        jobRef: jobRef,
+        /* STEP A: the Sheet and role key are pinned here, before any await. */
+        sheetId: (jobRef && jobRef.sid) || getSheetId(),
+        roleKey: roleKeyOf(jobKey, jobRef),
+        fromStage: loadedStageOf(jobKey, jobRef),
+        toStage: String(value || "").trim().toLowerCase(),
+      }
+      : null;
+    function succeeded(atKey) {
+      var detail = { jobKey: atKey, kind: kind };
+      if (move) {
+        detail.fromStage = move.fromStage;
+        detail.toStage = move.toStage;
+        detail = withMoveHistory(detail, move);
+      }
+      return tagged(detail, jobKey, o);
+    }
+    var writer = verifiedWriter();
+    if (writer) {
+      var set = {};
+      set[column] = value;
+      var result;
+      try {
+        result = await commitColumns(writer, jobKey, jobRef, set, expectColumns(o.expect));
+      } catch (err) {
+        result = { ok: false, message: (err && err.message) || String(err) };
+      }
+      if (!result.legacy) {
+        /* Re-read after the await: the answer names where the role sits now. */
+        var now = liveKeyOf(jobKey, jobRef);
+        if (result.ok) emitResult("succeeded", succeeded(now == null ? jobKey : now));
+        else reportFailure(jobKey, [kind], result, label, o);
+        return;
+      }
+    }
+    var key = liveKeyOf(jobKey, jobRef);
     try {
-      var row = await resolveSheetRow(jobKey);
+      if (key == null) throw new Error(GONE_MESSAGE);
+      var row = await resolveSheetRow(key);
       var range = "Pipeline!" + column + row;
       await sheetsValuesUpdate(range, [[value]]);
-      emitResult("succeeded", { jobKey: jobKey, kind: kind });
+      emitResult("succeeded", succeeded(key));
     } catch (err) {
       var msg = (err && err.message) || String(err);
-      emitResult("failed", { jobKey: jobKey, kind: kind, error: msg });
+      emitResult("failed", tagged({ jobKey: key == null ? jobKey : key, kind: kind, error: msg }, jobKey, opts));
       safeToast("Couldn't save " + label + ": " + msg, "error");
     }
   }
@@ -592,9 +882,22 @@
    * Write a status (column M) from the role write-back event.
    * @param {any} jobKey
    * @param {string} value
+   * @param {{jobRef?: object, opId?: string}} [opts]
    */
-  function writeStage(jobKey, value) {
-    return moveStage({ jobKey: jobKey, toStage: value });
+  /* Callers pass either the drawn role's job ref (train 4's verified saves)
+     or an options object { jobRef, opId, expect } (wave 6 operation ids).
+     A job ref never carries those keys, so the two shapes cannot collide. */
+  function writeOpts(third, expect) {
+    if (third && typeof third === "object" &&
+        ("opId" in third || "jobRef" in third || "expect" in third)) {
+      return { jobRef: third.jobRef || null, opId: third.opId, expect: third.expect !== undefined ? third.expect : expect };
+    }
+    return { jobRef: third || null, expect: expect };
+  }
+
+  function writeStage(jobKey, value, opts) {
+    var o = writeOpts(opts);
+    return moveStage({ jobKey: jobKey, toStage: value, jobRef: o.jobRef, opId: o.opId });
   }
 
   /**
@@ -602,8 +905,8 @@
    * @param {any} jobKey
    * @param {string} value
    */
-  function writeHeardBack(jobKey, value) {
-    return writeColumn(jobKey, LAST_CONTACT_COLUMN, value || "", "heardBack", "last contact");
+  function writeHeardBack(jobKey, value, opts, expect) {
+    return writeColumn(jobKey, LAST_CONTACT_COLUMN, value || "", "heardBack", "last contact", writeOpts(opts, expect));
   }
 
   /**
@@ -615,10 +918,13 @@
    * @param {any} jobKey
    * @param {string} [value]
    */
-  function writeReply(jobKey, value) {
+  function replyFlag(value) {
     var raw = String(value == null ? "" : value).trim();
-    var flag = /^no$/i.test(raw) ? "No" : (/^unknown$/i.test(raw) ? "Unknown" : "Yes");
-    return writeColumn(jobKey, RESPONSE_COLUMN, flag, "reply", "reply status");
+    return /^no$/i.test(raw) ? "No" : (/^unknown$/i.test(raw) ? "Unknown" : "Yes");
+  }
+
+  function writeReply(jobKey, value, opts, expect) {
+    return writeColumn(jobKey, RESPONSE_COLUMN, replyFlag(value), "reply", "reply status", writeOpts(opts, expect));
   }
 
   /**
@@ -626,8 +932,8 @@
    * @param {any} jobKey
    * @param {string} value
    */
-  function writeContact(jobKey, value) {
-    return writeColumn(jobKey, CONTACT_COLUMN, value || "", "contact", "contact");
+  function writeContact(jobKey, value, opts, expect) {
+    return writeColumn(jobKey, CONTACT_COLUMN, value || "", "contact", "contact", writeOpts(opts, expect));
   }
 
   /**
@@ -635,8 +941,61 @@
    * @param {any} jobKey
    * @param {string} value
    */
-  function writeFollowup(jobKey, value) {
-    return writeColumn(jobKey, FOLLOWUP_COLUMN, value || "", "followupAt", "follow-up date");
+  function writeFollowup(jobKey, value, opts, expect) {
+    return writeColumn(jobKey, FOLLOWUP_COLUMN, value || "", "followupAt", "follow-up date", writeOpts(opts, expect));
+  }
+
+  /**
+   * Several People cells as ONE verified save, e.g. Today's "Done":
+   * { heardBack: today, followupAt: in a week }. Each field still reports
+   * its own jb:write:* result so per-field listeners keep working; each
+   * echoes the same operation id.
+   * @param {any} jobKey
+   * @param {object} fields
+   * @param {object} [opts] the drawn role's job ref, or { jobRef, opId, expect }
+   * @param {object} [expect]
+   */
+  async function writeFields(jobKey, fields, opts, expect) {
+    var o = writeOpts(opts, expect);
+    var jobRef = o.jobRef;
+    var each = { jobRef: jobRef, opId: o.opId };
+    var set = {};
+    var kinds = [];
+    for (var key in fields) {
+      if (!Object.prototype.hasOwnProperty.call(fields, key) || !FIELD_COLUMNS[key]) continue;
+      var value = fields[key];
+      set[FIELD_COLUMNS[key]] = key === "reply" ? replyFlag(value) : (value == null ? "" : String(value));
+      kinds.push(key);
+    }
+    if (!kinds.length) return;
+    var writer = verifiedWriter();
+    if (!writer) {
+      // Without the app's writer there is no single verified save: write
+      // each cell the old way, in order.
+      for (var k = 0; k < kinds.length; k++) {
+        await writeColumn(jobKey, FIELD_COLUMNS[kinds[k]], set[FIELD_COLUMNS[kinds[k]]], kinds[k], FIELD_LABELS[kinds[k]], each);
+      }
+      return;
+    }
+    var result;
+    try {
+      result = await commitColumns(writer, jobKey, jobRef, set, expectColumns(o.expect));
+    } catch (err) {
+      result = { ok: false, message: (err && err.message) || String(err) };
+    }
+    if (result.legacy) {
+      for (var j = 0; j < kinds.length; j++) {
+        await writeColumn(jobKey, FIELD_COLUMNS[kinds[j]], set[FIELD_COLUMNS[kinds[j]]], kinds[j], FIELD_LABELS[kinds[j]], each);
+      }
+      return;
+    }
+    if (result.ok) {
+      var now = liveKeyOf(jobKey, jobRef);
+      var at = now == null ? jobKey : now;
+      for (var n = 0; n < kinds.length; n++) emitResult("succeeded", tagged({ jobKey: at, kind: kinds[n] }, jobKey, o));
+    } else {
+      reportFailure(jobKey, kinds, result, "your changes", o);
+    }
   }
 
   /**
@@ -646,10 +1005,13 @@
    * @param {any} jobKey
    * @param {boolean} value
    */
-  function writePassed(jobKey, value) {
+  function writePassed(jobKey, value, opts) {
     if (value !== true) return Promise.resolve();
-    if (window.JBRoleWorkflow && window.JBRoleWorkflow.enabled()) return moveStage({ jobKey: jobKey, toStage: "passed" });
-    return writeColumn(jobKey, STATUS_COLUMN, "Passed", "passed", "passed status");
+    var o = writeOpts(opts);
+    if (window.JBRoleWorkflow && window.JBRoleWorkflow.enabled()) {
+      return moveStage({ jobKey: jobKey, toStage: "passed", jobRef: o.jobRef, opId: o.opId });
+    }
+    return writeColumn(jobKey, STATUS_COLUMN, "Passed", "passed", "passed status", o);
   }
 
   /**
@@ -672,6 +1034,25 @@
     var detail = payload || {};
     var jobKey = detail.jobKey;
     var body = (detail.body == null) ? "" : String(detail.body);
+    var writer = verifiedWriter();
+    if (writer) {
+      var result;
+      try {
+        // The writer merges lines added in the Sheet since the load (A9).
+        result = await commitColumns(writer, jobKey, detail.jobRef, { O: body }, null);
+      } catch (err) {
+        result = { ok: false, message: (err && err.message) || String(err) };
+      }
+      if (!result.legacy) {
+        if (result.ok) {
+          syncNotesToApp(jobKey, result.set && result.set.O != null ? result.set.O : body);
+          emitResult("succeeded", { jobKey: jobKey, kind: "role:note" });
+        } else {
+          reportFailure(jobKey, ["role:note"], result, "notes");
+        }
+        return;
+      }
+    }
     try {
       var row = await resolveSheetRow(jobKey);
       var range = "Pipeline!" + NOTES_COLUMN + row;
@@ -710,14 +1091,20 @@
     var jobKey = detail.jobKey;
     var field = detail.field;
     var value = detail.value;
-    if (isMissingKey(jobKey) || !field) return;
+    var jobRef = detail.jobRef || null;
+    if (isMissingKey(jobKey) && !jobRef) return;
+    var opts = { jobRef: jobRef, opId: detail.opId, expect: detail.expect };
+    if (!field && detail.fields && typeof detail.fields === "object") {
+      return writeFields(jobKey, detail.fields, opts);
+    }
+    if (!field) return;
     switch (field) {
-      case "stage": return writeStage(jobKey, value);
-      case "heardBack": return writeHeardBack(jobKey, value);
-      case "contact": return writeContact(jobKey, value);
-      case "reply": return writeReply(jobKey, value);
-      case "followupAt": return writeFollowup(jobKey, value);
-      case "passed": return writePassed(jobKey, value);
+      case "stage": return writeStage(jobKey, value, opts);
+      case "heardBack": return writeHeardBack(jobKey, value, opts);
+      case "contact": return writeContact(jobKey, value, opts);
+      case "reply": return writeReply(jobKey, value, opts);
+      case "followupAt": return writeFollowup(jobKey, value, opts);
+      case "passed": return writePassed(jobKey, value, opts);
       // Identity-field edits (masthead inputs) route to app.js editJobField,
       // which owns pipelineData + getSheetRow + the atomic value+Edit-Lock
       // updateMultipleCells batch + optimistic revert — none of which the
@@ -764,6 +1151,7 @@
     writeReply: writeReply,
     writeFollowup: writeFollowup,
     writePassed: writePassed,
+    writeFields: writeFields,
     /** Internals exposed for the self-test below. */
     _internal: {
       stageLabel: stageLabel,

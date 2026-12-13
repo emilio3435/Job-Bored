@@ -484,6 +484,14 @@
     })();
   }
 
+  /** page-leaving.js: resolves false when this page is going away. */
+  function pageStillHere() {
+    const leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
   async function probeHealthUrl(healthUrl) {
     // Check for simulation override first - enables deterministic testing
     const sim = readSimulationOverrides();
@@ -492,6 +500,10 @@
     }
     const url = normalizeUrl(healthUrl);
     if (!url) return false;
+    // The readiness snapshot probes health after its bootstrap read and
+    // tunnel probe, whose failures it swallows; a reload cancels those, and a
+    // leaving page does not go on to probe the worker (page-leaving.js).
+    if (!(await pageStillHere())) return false;
     try {
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null;

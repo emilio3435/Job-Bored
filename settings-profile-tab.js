@@ -700,7 +700,28 @@
     }
   }
 
+  // A page that is going away (a reload, a navigation) cancels its own
+  // fetches, so a worker health check cut short by leaving reads as "not
+  // running", and the page would ask this computer to start a worker on its
+  // way out. page-leaving.js (loaded first) answers whether the page is
+  // staying; it waits out every pagehide listener, whatever their order.
+  function pageStillHere() {
+    var leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
+  function leavingResult() {
+    return {
+      ok: false,
+      leaving: true,
+      message: "The page is closing, so the discovery worker was not started.",
+    };
+  }
+
   async function requestLocalWorkerStart(profileEndpoint) {
+    if (!(await pageStillHere())) return leavingResult();
     var origin =
       window && window.location && window.location.origin
         ? window.location.origin

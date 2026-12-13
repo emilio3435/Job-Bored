@@ -1201,6 +1201,25 @@
     return body == null || typeof body === "string";
   }
 
+  // A reload or navigation cancels this page's requests, the token read
+  // included, and a cancelled read fails like a missing token. page-leaving.js
+  // answers whether the page is staying, so a leaving page does not go on to
+  // send the relay request (a run's webhook POST, a status read) without its
+  // token, on its way out.
+  function pageStillHere() {
+    const leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
+  function pageLeavingError() {
+    const err = new Error("The page is closing, so the relay request was not sent.");
+    err.name = "AbortError";
+    err.pageLeaving = true;
+    return err;
+  }
+
   // fetch() for relay call sites: attaches the bearer for the relay origin,
   // and on a 401 refreshes the token and retries once. Non-relay URLs pass
   // straight through.
@@ -1213,10 +1232,11 @@
     // well as the request itself; any other preparation failure just sends
     // the request without a token.
     const signal = signalFrom(init);
-    await prepareRelayAuth(url, { signal }).catch((err) => {
+    const prepared = await prepareRelayAuth(url, { signal }).catch((err) => {
       if (isAbortError(err)) throw err;
       return false;
     });
+    if (!prepared && !(await pageStillHere())) throw pageLeavingError();
     // The bearer this request carries, so the 401 refresh compares against
     // what was sent rather than a cache another request may have refreshed.
     const sentToken = bearerTokenOf(relayAuthHeadersFor(url));

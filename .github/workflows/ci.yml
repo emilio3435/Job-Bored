@@ -16,7 +16,8 @@ concurrency:
 # failure blocks the merge: contract-tests, test (aggregate of test-shard),
 # scan (gitleaks.yml), coverage, lint, audit-prod, pr-lint (pr-lint.yml).
 # Renaming any of these jobs breaks the merge gate.
-# Advisory only (never blocks a merge): e2e-smoke, e2e-journey, e2e-visual, audit-dev.
+# Advisory only (never blocks a merge): e2e-smoke, e2e-journey, e2e-visual, audit-dev,
+# release-check-source.
 # F4-D hermetic harness is in place (tests/e2e-fixtures/hermetic-harness.mjs).
 # Do NOT drop continue-on-error on the browser jobs until repair Gates A–D
 # exist. Switch steps: docs/HERMETIC-BROWSER-GATE.md.
@@ -54,8 +55,18 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3847/api/materials/templates)" = 401
           curl --fail -H "Authorization: Bearer $SMOKE_TOKEN" http://127.0.0.1:3847/api/materials/templates > /tmp/templates.json
           node -e "const t=JSON.parse(require('fs').readFileSync('/tmp/templates.json')); if(!Array.isArray(t.templates)||!t.templates.length)process.exit(1)"
+          # A health GET never launches the PDF browser (W1 B1): before any probe it reports it unchecked.
+          curl --fail -H "Authorization: Bearer $SMOKE_TOKEN" 'http://127.0.0.1:3847/health?deep=1' > /tmp/deep-before.json
+          node -e "const h=JSON.parse(require('fs').readFileSync('/tmp/deep-before.json')); const p=h.checks.playwright; if(!h.ok||p.ok!==false||p.state!=='unchecked')process.exit(1)"
+          # Only the token-gated POST launches it; no token, or any Origin, is refused.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3847/health/probe)" = 401
+          test "$(curl -s -o /tmp/probe-origin.json -w '%{http_code}' -X POST -H "Authorization: Bearer $SMOKE_TOKEN" -H 'Origin: https://dashboard.example' http://127.0.0.1:3847/health/probe)" = 403
+          node -e "const b=JSON.parse(require('fs').readFileSync('/tmp/probe-origin.json')); if(b.code!=='origin_not_allowed')process.exit(1)"
+          curl --fail -X POST -H "Authorization: Bearer $SMOKE_TOKEN" http://127.0.0.1:3847/health/probe > /tmp/probe.json
+          node -e "const h=JSON.parse(require('fs').readFileSync('/tmp/probe.json')); const p=h.checks.playwright; if(!h.ok||!p.ok||p.state!=='checked'||p.browser!=='system')process.exit(1)"
+          # The GET then reports that checked result.
           curl --fail -H "Authorization: Bearer $SMOKE_TOKEN" 'http://127.0.0.1:3847/health?deep=1' > /tmp/deep.json
-          node -e "const h=JSON.parse(require('fs').readFileSync('/tmp/deep.json')); if(!h.ok||!h.checks.playwright.ok||h.checks.playwright.browser!=='system')process.exit(1)"
+          node -e "const fs=require('fs'); const h=JSON.parse(fs.readFileSync('/tmp/deep.json')); const p=h.checks.playwright; const probed=JSON.parse(fs.readFileSync('/tmp/probe.json')).checks.playwright; if(!h.ok||!p.ok||p.state!=='checked'||p.browser!=='system'||p.checkedAt!==probed.checkedAt)process.exit(1)"
           docker exec "$container" node --input-type=module -e "import {renderPdfIfPossible} from './materials-pdf.mjs'; import {readFileSync} from 'node:fs'; const p='/tmp/smoke.pdf'; const r=await renderPdfIfPossible('<h1>Hosted PDF smoke</h1>',p); if(r.skipped||readFileSync(p).subarray(0,5).toString()!=='%PDF-')process.exit(1)"
   contract-tests:
     runs-on: ubuntu-latest
@@ -165,7 +176,61 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-smoke-traces
-          path: tests/e2e-smoke/test-results/
+          path: test-results/
+          retention-days: 7
+
+  # The desktop release check in source mode (W4-S4): the checkout's three
+  # servers under the app's own supervisor, driven through the morning page
+  # and a role's dossier, then the canary proves each deliberate break is
+  # caught. Advisory (defect W4-5): it cannot see a file missing from the
+  # packaged bundle; the packaged check in the Desktop (macOS) workflow is the
+  # release gate.
+  release-check-source:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - run: npm ci
+      - name: Read installed Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+      - name: Release check (source mode)
+        run: npm run release-check
+      # Runs even when the check itself failed: a canary that passes while the
+      # main pass is red still says the check can see a break.
+      - name: Release check canary
+        if: ${{ !cancelled() }}
+        run: npm run release-check:canary
+      - name: Publish the release-check summary
+        if: ${{ !cancelled() }}
+        run: |
+          if [ -f desktop/dist/release-check/release-check.md ]; then
+            cat desktop/dist/release-check/release-check.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          if-no-files-found: warn
+          name: release-check-source
+          path: |
+            desktop/dist/release-check/**
+            desktop/dist/release-check-canary/**/report.json
+            desktop/dist/release-check-canary/**/release-check.md
           retention-days: 7
 
   # Structural visual gate for S0 and the one shell (tests/e2e-visual). Non-blocking until
@@ -209,7 +274,7 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-visual-traces-${{ matrix.shard }}
-          path: tests/e2e-visual/test-results/
+          path: test-results/
           retention-days: 7
 
   # Critical signed-in product journey (tests/e2e-journey). Non-blocking until
@@ -253,7 +318,7 @@ jobs:
         with:
           if-no-files-found: ignore
           name: e2e-journey-traces-${{ matrix.shard }}
-          path: tests/e2e-journey/test-results/
+          path: test-results/
           retention-days: 7
 
   # Blocking: c8-driven coverage under scripts/run-tests.mjs with thresholds

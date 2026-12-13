@@ -12,7 +12,14 @@
  * a refusal reason never echoes the raw URL, so callers can log it.
  */
 
-export const DASHBOARD_URL = "http://localhost:8080/";
+/* The window loads the dashboard by the literal address the app probes and
+   its child binds: "localhost" can resolve to ::1, where another program
+   may listen (Sol B1). */
+export const DASHBOARD_URL = "http://127.0.0.1:8080/";
+
+/* The owner's browser keeps JobBored's data under localhost:8080 (the
+   address it always used), so links opened there keep that name. */
+export const BROWSER_DASHBOARD_URL = "http://localhost:8080/";
 
 /** The onboarding beats, in order (onboarding-flow.js BEAT_IDS). */
 export const BEAT_IDS = Object.freeze(["google", "ai", "resume", "details", "voice", "fit", "discovery", "payoff"]);

@@ -550,6 +550,26 @@
 
   /* Resolves { available, resume }: available is false when the page has no
      resume store at all, never when the store is merely empty. */
+  /* A reload or navigation cancels this page's requests, and each step of
+     the draft chain below reads a failed request as "go on": a missing job
+     description (write the cached copy, or ask the server to scrape the
+     posting), a dismiss that 404'd (send the request again). page-leaving.js
+     answers whether the page is staying; a leaving page goes on with none of
+     it, and the chain ends with PAGE_LEAVING. */
+  var PAGE_LEAVING = "PAGE_LEAVING";
+  function pageStillHere() {
+    var leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+  function unlessLeaving(next) {
+    return pageStillHere().then(function (here) {
+      if (!here) throw { code: PAGE_LEAVING };
+      return next();
+    });
+  }
+
   function readResume() {
     var uc = userContentApi();
     if (!uc) return Promise.resolve({ available: false, resume: null });
@@ -1757,7 +1777,12 @@
         if (toggle && typeof toggle.focus === "function") toggle.focus();
       } else if (confirm) {
         removeFailConfirm(confirm, true);
+      } else {
+        return;
       }
+      /* This Escape is spent: the chrome must not also close the dossier
+         (flowing-chrome.js escapeClosesRole skips a prevented key). */
+      if (typeof e.preventDefault === "function") e.preventDefault();
     });
     ensureOutsideMenuClose();
   }
@@ -2376,11 +2401,16 @@
        it dismisses the old pending.json, runs the JD chain (browser
        cache → server scrape → user paste), then re-submits. */
     postJson(ctx.base + "/api/applications/" + encodeURIComponent(slug) + "/dismiss", {})
-      .catch(function () { /* dismiss may 404 if Dobby already cleared it — that's fine */ })
+      /* dismiss may 404 if Dobby already cleared it — that's fine; a page
+         that is leaving cancelled it, and re-requests nothing. */
+      .catch(function () { return unlessLeaving(function () {}); })
       .then(function () { return readResume(); })
       .then(function (r) {
         if (r.available && !r.resume) { renderResumeGate(findMount()); return null; }
         return submitDraftRequest(ctx, feature, prevNotes, r.resume);
+      })
+      .catch(function (err) {
+        if (!err || err.code !== PAGE_LEAVING) throw err;
       });
   }
 
@@ -2889,6 +2919,7 @@
       slug = ctx.slug || slug;
       return ensureJobDescription(ctx);
     }).then(completeRepairRequest).catch(function (err) {
+      if (err && err.code === PAGE_LEAVING) return;
       var brief = findMount();
       if (!brief) return;
       if (err && err.code === "JD_PASTE_REQUIRED") {
@@ -3836,6 +3867,7 @@
          without waiting for its next poll. */
       dispatch("jb:materials:changed", { slug: ctx.slug });
     }).catch(function (err) {
+      if (err && err.code === PAGE_LEAVING) return;
       var brief3 = findMount();
       if (!brief3) return;
       /* The "needs paste" path is a structured error — show a paste
@@ -3879,7 +3911,7 @@
 
     /* Step 1: does it already exist? */
     return fetchJson(base + "/api/applications/" + slugEnc + "/job-description")
-      .catch(function () { return { exists: false }; })
+      .catch(function () { return unlessLeaving(function () { return { exists: false }; }); })
       .then(function (probe) {
         if (probe && probe.exists) return { source: "already-on-disk" };
 
@@ -3889,7 +3921,7 @@
           return putJobDescription(base, slug, cached, "browser-cache", ctx.jobUrl)
             .then(function () { return { source: "browser-cache" }; })
             /* Cache write failed for some reason — fall through. */
-            .catch(function () { return tryScrape(base, slug, ctx); });
+            .catch(function () { return unlessLeaving(function () { return tryScrape(base, slug, ctx); }); });
         }
         return tryScrape(base, slug, ctx);
       });

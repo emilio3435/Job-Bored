@@ -195,6 +195,43 @@ describe("STEP-A history: a dated, Sheet-scoped log of confirmed moves", () => {
   });
 });
 
+describe("STEP-A history: a Passed written as a Status cell", () => {
+  const passed = (over = {}) => moveDetail({ kind: "passed", toStage: "passed", toStageKey: "passed", moveId: "mv-p1", ...over });
+
+  it("A-H9 kind \"passed\" with a moveId and a toStageKey is recorded like a move, once", () => {
+    const env = makeEnv();
+    env.load("jb-history.js");
+    env.move(passed());
+    env.move(passed());
+    const moves = plain(env.window.JobBoredHistory.forRole("link::https://jobs.test/1"));
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0].to, "passed");
+    assert.equal(moves[0].moveId, "mv-p1");
+  });
+
+  it("A-H10 kind \"passed\" without a moveId or without a toStageKey is not a move; other kinds never are", () => {
+    const env = makeEnv();
+    env.load("jb-history.js");
+    env.move(passed({ moveId: undefined }));
+    env.move(passed({ toStageKey: undefined }));
+    env.move(passed({ kind: "heardBack" }));
+    env.move(passed({ kind: "followupAt" }));
+    assert.deepEqual(plain(env.window.JobBoredHistory.forRole("link::https://jobs.test/1")), []);
+  });
+
+  it("A-H11 the same guards hold: signed out, no sheetId and no roleKey record nothing", () => {
+    const out = makeEnv({ authed: false });
+    out.load("jb-history.js");
+    out.move(passed());
+    assert.equal(out.window.localStorage.getItem("jb-history:sheet-A"), null);
+    const env = makeEnv();
+    env.load("jb-history.js");
+    env.move(passed({ sheetId: "" }));
+    env.move(passed({ roleKey: "" }));
+    assert.deepEqual(plain(env.window.JobBoredHistory.forRole("link::https://jobs.test/1")), []);
+  });
+});
+
 describe("STEP-A move contract at every confirmed stage move", () => {
   function adapterEnv() {
     const job = { title: "PM", company: "Acme", link: "https://jobs.test/9", status: "Researching" };

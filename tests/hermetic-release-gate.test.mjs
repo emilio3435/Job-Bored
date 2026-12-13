@@ -160,10 +160,12 @@ describe("F4D-P3-NAV: every chrome pill has a live data-region target", () => {
   it("every chrome pill id exists as data-region in the expanded dashboard", () => {
     const chromeJs = readRoot("flowing-chrome.js");
     const expanded = expandIndexIncludes(readRoot("index.html"), repoRoot);
-    const ids = [...chromeJs.matchAll(/\{\s*id:\s*"([^"]+)"\s*,\s*label:\s*"[^"]+"\s*,\s*num:/g)].map(
+    /* W2-S3: pills carry a rank (primary Today, secondary Pipeline and
+       Leads) instead of a number; the dossier is no longer a pill. */
+    const ids = [...chromeJs.matchAll(/\{\s*id:\s*"([^"]+)"\s*,\s*label:\s*"[^"]+"\s*,\s*rank:/g)].map(
       (m) => m[1],
     );
-    assert.ok(ids.length >= 3, "expected Brief / Pipeline / Dossier pills");
+    assert.ok(ids.length >= 3, "expected Today / Pipeline / Leads pills");
     const missing = ids.filter((id) => !expanded.includes(`data-region="${id}"`));
     assert.deepEqual(
       missing,

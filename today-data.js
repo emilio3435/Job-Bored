@@ -406,19 +406,41 @@
 
   /** "I did it": stamp Last contact (R) today and push Follow-up Date (P)
    *  a week out through the existing bridge, so the row leaves its band
-   *  (TR-12). The first write is the action's own detail; `also` carries
-   *  the second so the primary stays a single contracted intent. */
+   *  (TR-12). Both cells travel in ONE `fields` intent (Sol F2): the bridge
+   *  saves them as one verified save, so the role can never end up with
+   *  one cell written and the other refused. getTodayQueue adds the jobRef
+   *  captured when the card is drawn. */
   function doneAction(item, nowMs, id, label) {
-    var first = writeback(item, "heardBack", isoDay(nowMs));
-    var next = writeback(item, "followupAt", addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS));
+    var heard = isoDay(nowMs);
+    var next = addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS);
     return {
       id: id,
       label: label,
-      event: first.event,
-      detail: first.detail,
-      also: [next],
-      patch: { lastHeardFrom: isoDay(nowMs), followUpDate: addDaysIso(nowMs, NEXT_FOLLOW_UP_DAYS) },
+      event: "jb:role:writeback",
+      detail: { jobKey: item.jobKey, fields: { heardBack: heard, followupAt: next } },
+      patch: { lastHeardFrom: heard, followUpDate: next },
     };
+  }
+
+  /** The job ref for row `index`, only when the writer's row is this very
+   *  job object: a caller's own `jobs` list must not borrow another row's. */
+  function jobRefFor(index, job) {
+    var writer = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    if (!writer || typeof writer.jobRefAt !== "function") return null;
+    var ref = null;
+    try { ref = writer.jobRefAt(index); } catch (_) { ref = null; }
+    return ref && ref.job === job ? ref : null;
+  }
+
+  /* An index names whatever row sits there when the tap lands; a reload in
+     between makes it another role (Sol F2). Every write this card starts
+     carries the role it was drawn for. */
+  function pinWrites(item, ref) {
+    var acts = [item.action].concat(item.more || []);
+    for (var i = 0; i < acts.length; i++) {
+      var a = acts[i];
+      if (a && a.event === "jb:role:writeback" && a.detail && a.detail.fields) a.detail.jobRef = ref;
+    }
   }
 
   function snoozeAction(item) {
@@ -583,16 +605,44 @@
     return [];
   }
 
-  /**
-   * @param {{jobs?: Array, now?: number|Date, limit?: number}} [opts]
-   * @returns {{items: Array, counts: Object, empty: boolean, generatedAt: string}}
-   */
-  function getTodayQueue(opts) {
+  function nowMsOf(opts) {
     var nowMs = opts && opts.now != null
       ? (opts.now instanceof Date ? opts.now.getTime() : Number(opts.now))
       : Date.now();
-    if (!isFinite(nowMs)) nowMs = Date.now();
+    return isFinite(nowMs) ? nowMs : Date.now();
+  }
+
+  /** A set of job keys from an array (["3", 4]) or a map ({ "3": true }).
+   *  Keys compare as strings because the DOM and the Brief carry them as
+   *  attribute text while the queue carries the row index as a number. */
+  function keySet(input) {
+    var out = Object.create(null);
+    if (!input) return out;
+    if (Array.isArray(input)) {
+      input.forEach(function (k) { if (k != null) out[String(k)] = true; });
+      return out;
+    }
+    if (typeof input === "object") {
+      Object.keys(input).forEach(function (k) { if (input[k]) out[k] = input[k]; });
+    }
+    return out;
+  }
+
+  /**
+   * @param {{jobs?: Array, now?: number|Date, limit?: number,
+   *          bands?: string[], excludeKeys?: Array|Object}} [opts]
+   *   bands        keep only items with these reasons; `counts` still cover
+   *                every band, so a caller that hides a band can still say
+   *                how many it holds.
+   *   excludeKeys  rows another section owns. They are neither listed nor
+   *                counted, because a count must match the cards it leads to.
+   * @returns {{items: Array, counts: Object, empty: boolean, generatedAt: string}}
+   */
+  function getTodayQueue(opts) {
+    var nowMs = nowMsOf(opts);
     var jobs = readJobs(opts);
+    var keepBands = opts && Array.isArray(opts.bands) ? keySet(opts.bands) : null;
+    var excluded = keySet(opts && opts.excludeKeys);
 
     var counts = {};
     BANDS.forEach(function (b) { counts[b] = 0; });
@@ -604,11 +654,16 @@
       // Dismissed rows are hidden on every board; closed and expired rows have
       // nothing left to do.
       if (job.dismissedAt) continue;
+      if (excluded[String(i)]) continue;
       var stageKey = stageKeyOf(job);
       if (isArchivedStage(stageKey)) continue;
 
       var verdict = classify(job, stageKey, nowMs);
       if (!verdict) continue;
+      if (keepBands && !keepBands[verdict.reason]) {
+        counts[verdict.reason] += 1;
+        continue;
+      }
 
       var item = {
         jobKey: i,
@@ -632,6 +687,8 @@
         if (writer?.jobRefAt) item.action.detail.jobRef = writer.jobRefAt(i);
       }
       item.more = moreActionsFor(item, nowMs, item.dueMs);
+      var pinned = jobRefFor(i, job);
+      if (pinned) pinWrites(item, pinned);
       counts[verdict.reason] += 1;
       items.push(item);
     }
@@ -654,13 +711,115 @@
     };
   }
 
+  /* W2 morning page: which section owns each row. Ownership is decided by
+     what the row IS, never by how many cards a section draws, so a display
+     cap can no longer make a row vanish (the 8th quiet application used to
+     appear nowhere) or appear twice (a New row with a reply ranked 8th). */
+  var NEEDS_BANDS = ["reply", "prep", "follow-up", "due", "offer", "stale"];
+  var OWNERS = ["ready", "needs", "fresh", "letgo"];
+  var NEWS_REASONS = ["reply", "prep", "offer"];
+
+  /**
+   * One owner per live row, first match wins:
+   *   ready  the inbox holds an item for the row (readyKeys)
+   *   needs  classify gives a NEEDS_BANDS reason
+   *   fresh  classify gives "fit" (New or Researching, nothing more urgent)
+   *   letgo  classify gives nothing and the application is cold
+   *   none   everything else; dismissed and archived rows never have one.
+   *
+   * readyKeys: { "<jobKey>": true | "skipped" } or an array of keys (all
+   * open). A skipped inbox item whose row has news the skip never weighed
+   * (a reply, an interview to prep, an offer: NEWS_REASONS) goes to needs,
+   * because a skipped item is drawn in a closed list and the news would
+   * otherwise be out of sight. A skipped follow-up that is simply still
+   * due stays with ready, in Skipped, until its skip runs out (Sol B5):
+   * the owner just said "not today" to exactly that. Every other readyKeys
+   * row stays with ready; an open one that also has a needs reason carries
+   * it in `urgent`, so the reply line is shown exactly once: on the ready
+   * card, or as the needs item, never both.
+   *
+   * @param {{jobs?: Array, now?: number|Date, readyKeys?: Object|Array}} [opts]
+   */
+  function getOwnership(opts) {
+    var nowMs = nowMsOf(opts);
+    var jobs = readJobs(opts);
+    var ready = keySet(opts && opts.readyKeys);
+
+    var byKey = {};
+    var readyList = [];
+    var fresh = [];
+    var letGo = [];
+    var urgent = {};
+    for (var i = 0; i < jobs.length; i++) {
+      var job = jobs[i];
+      if (!job || job.dismissedAt) continue;
+      var stageKey = stageKeyOf(job);
+      if (isArchivedStage(stageKey)) continue;
+      var key = String(i);
+      var verdict = classify(job, stageKey, nowMs);
+      var needsReason = !!verdict && NEEDS_BANDS.indexOf(verdict.reason) !== -1;
+      var news = needsReason && NEWS_REASONS.indexOf(verdict.reason) !== -1;
+
+      if (ready[key] && !(ready[key] === "skipped" && news)) {
+        byKey[key] = "ready";
+        readyList.push(key);
+        if (needsReason) {
+          urgent[key] = { reason: verdict.reason, headline: verdict.headline, detail: verdict.detail };
+        }
+      } else if (needsReason) {
+        byKey[key] = "needs";
+      } else if (verdict && verdict.reason === "fit") {
+        byKey[key] = "fresh";
+        fresh.push({ key: key, order: verdict.order, seq: i });
+      } else if (!verdict && isColdForBrief(job, stageKey, nowMs)) {
+        byKey[key] = "letgo";
+        letGo.push(key);
+      }
+    }
+
+    /* Same order Today used for its fit band: best fit first, unscored last. */
+    fresh.sort(function (a, b) {
+      if (a.order !== b.order) return a.order - b.order;
+      return a.seq - b.seq;
+    });
+
+    var queue = getTodayQueue({
+      jobs: jobs,
+      now: nowMs,
+      bands: NEEDS_BANDS,
+      excludeKeys: readyList,
+    });
+    var needsCounts = {};
+    NEEDS_BANDS.forEach(function (b) { needsCounts[b] = queue.counts[b] || 0; });
+
+    return {
+      generatedAt: new Date(nowMs).toISOString(),
+      byKey: byKey,
+      needs: { items: queue.items, counts: needsCounts },
+      urgent: urgent,
+      readyKeys: readyList,
+      freshKeys: fresh.map(function (f) { return f.key; }),
+      letGoKeys: letGo,
+      totals: {
+        ready: readyList.length,
+        needs: queue.items.length,
+        fresh: fresh.length,
+        letgo: letGo.length,
+      },
+    };
+  }
+
   root.JobBoredToday = root.JobBoredToday || {};
   root.JobBoredToday.data = {
     getTodayQueue: getTodayQueue,
+    getOwnership: getOwnership,
     nextStepFor: nextStepFor,
     buildIcs: buildIcs,
+    NEEDS_BANDS: NEEDS_BANDS.slice(),
+    OWNERS: OWNERS.slice(),
     BANDS: BANDS.slice(),
-    /* How many items today.js draws; the Brief skips exactly these. */
+    /* How many needs items today.js draws before "Show more". A display cap
+       only: getOwnership decides which section owns a row, never this. */
     VISIBLE_ITEMS: 7,
   };
 })(typeof window !== "undefined" ? window : globalThis);

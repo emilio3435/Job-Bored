@@ -102,6 +102,7 @@ import { leadsChatHandler } from "./leads-chat.mjs";
 import { createRouteLimiter, limitFromEnv } from "./route-limits.mjs";
 import { atsFailureResponse } from "./ats-route-errors.mjs";
 import { deepHealth } from "./health-deep.mjs";
+import { LAUNCH_CHALLENGE_HEADER, launchProof } from "./launch-proof.mjs";
 
 const PORT = Number(process.env.PORT) || 3847;
 /** 127.0.0.1 for local dev; set LISTEN_HOST=0.0.0.0 on Render/Fly/Docker so the service accepts external traffic. */
@@ -354,32 +355,65 @@ if (WORKFLOW_PREVIEW) {
   });
 }
 
-app.get("/health", (req, res, next) => {
+/* W3-S1: the desktop app attaches only to an API that echoes its build and
+ * reports the dossier (workflow) service mounted. Both fields are absent in
+ * source mode, so a source /health body is unchanged. Set once the workflow
+ * service mounts, below. */
+const DESKTOP_RUNTIME = process.env.JOBBORED_DESKTOP === "1";
+const DESKTOP_BUILD = String(process.env.JOBBORED_DESKTOP_BUILD || "").trim();
+/* Sol B7: the nightly timer's token doubles as this launch's proof key. An
+ * API left running by an earlier launch holds that launch's token and
+ * cannot answer the current app's challenge, so the app never mistakes it
+ * for one that will accept tonight's claim. */
+const LAUNCH_TOKEN = String(process.env.JOBBORED_AUTOPILOT_TOKEN || "").trim();
+let workflowMounted = false;
+
+/** The public half of /health: what any caller may read. @param {import("express").Request} req */
+function shallowHealth(req) {
   const ats = getAtsConfigStatus();
-  const shallow = {
+  const proof = launchProof(LAUNCH_TOKEN, req.get(LAUNCH_CHALLENGE_HEADER));
+  return {
     ok: true,
     service: "command-center-job-scraper",
     atsProvider: ats.provider,
     atsConfigured: ats.configured,
     ...(ats.configured ? {} : { atsConfigError: ats.reason }),
+    ...(DESKTOP_BUILD ? { desktopBuild: DESKTOP_BUILD } : {}),
+    ...(DESKTOP_RUNTIME ? { workflow: workflowMounted } : {}),
+    ...(proof ? { launchProof: proof } : {}),
   };
-  if (String(req.query.deep || "") !== "1") return res.json(shallow);
+}
+
+/**
+ * The deep answer, shared by GET /health?deep=1 and POST /health/probe so both say the same thing.
+ * @param {import("express").Request} req @param {import("express").Response} res
+ * @param {import("express").NextFunction} next @param {{ probe: boolean }} options
+ */
+function sendDeepHealth(req, res, next, { probe }) {
+  const shallow = shallowHealth(req);
+  deepHealth({ probe }).then((deep) => {
+    if (deep.ok) return res.json({ ...shallow, checks: deep.checks });
+    const failed = Object.entries(deep.checks)
+      .filter(([name, check]) => !check.ok && ["schemas", "templates", "fonts"].includes(name))
+      .map(([name]) => name);
+    return res.status(503).json({
+      ...shallow,
+      ok: false,
+      error: `Not ready: ${failed.join(", ")} unavailable on this host.`,
+      retryable: false,
+      checks: deep.checks,
+    });
+  }, next);
+}
+
+app.get("/health", (req, res, next) => {
+  if (String(req.query.deep || "") !== "1") return res.json(shallowHealth(req));
   /* HOLES: readiness names what this host has installed, so a hosted
    * listener asks for the token; shallow /health stays public. */
   return requireApiAuth(req, res, () => {
-    deepHealth().then((deep) => {
-      if (deep.ok) return res.json({ ...shallow, checks: deep.checks });
-      const failed = Object.entries(deep.checks)
-        .filter(([name, check]) => !check.ok && ["schemas", "templates", "fonts"].includes(name))
-        .map(([name]) => name);
-      return res.status(503).json({
-        ...shallow,
-        ok: false,
-        error: `Not ready: ${failed.join(", ")} unavailable on this host.`,
-        retryable: false,
-        checks: deep.checks,
-      });
-    }, next);
+    /* A GET reads the last PDF browser check and launches nothing, on loopback and hosted alike, token or
+     * not: the launch paths are the POST probes, single-flight with a 30-second reuse (W1 B1, Sol round 2). */
+    sendDeepHealth(req, res, next, { probe: false });
   });
 });
 
@@ -398,9 +432,25 @@ app.use(
   }),
 );
 
+/* W9 C1: the PDF browser check for a host without the workflow service (the hosted image), where
+ * POST /api/workflow/autopilot/health/probe does not exist. Behind the token gate and the limiter above;
+ * a request with any Origin is a web page, which never gets to start a browser. Answers the deep GET's body. */
+app.post("/health/probe", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (req.get("origin") !== undefined) {
+    res.removeHeader("Access-Control-Allow-Origin");
+    return res.status(403).json({
+      error: "A web page cannot start the PDF browser check.",
+      code: "origin_not_allowed",
+    });
+  }
+  return sendDeepHealth(req, res, next, { probe: true });
+});
+
 const workflowService = process.env.JOBBORED_WORKFLOW === "1"
   ? await (await import("./workflow-api.mjs")).registerWorkflowApi(app, { host: HOST, port: PORT })
   : null;
+workflowMounted = Boolean(workflowService);
 
 // Opt-in static file serving for local dev and e2e tests. Off by default so
 // production deployments don't accidentally expose the repo root.

@@ -249,7 +249,10 @@
    *   "http://localhost:8080".
    * @returns {Promise<{outcome: string, up: boolean, current: boolean,
    *   status: number, version: string, runtime: string, routes: string[],
-   *   desktopVersion: string, aborted: boolean}>}
+   *   desktopVersion: string, desktopWindow: boolean, aborted: boolean}>}
+   *   `desktopWindow` is true only for a desktop app that shows JobBored in
+   *   its own window (0.2.0 and later), so the hosted doorway can stop
+   *   handing the browser tab to localhost.
    *   `outcome` is `ok` (a current build), `forbidden` (a JobBored server
    *   whose origin gate refused the ping — up, but unverified; the keyed
    *   check decides, GFX-N3), `stale_server`, `static_host` or
@@ -270,6 +273,7 @@
       runtime: "",
       routes: [],
       desktopVersion: "",
+      desktopWindow: false,
       aborted: false,
       tailnetOwner: false,
       reason: "",
@@ -353,6 +357,8 @@
         : [];
       result.desktopVersion =
         typeof body.desktopVersion === "string" ? body.desktopVersion : "";
+      result.desktopWindow =
+        result.runtime === "desktop" && body.desktopWindow === true;
       if (!result.version || !hasRequiredRoutes(result.routes)) {
         result.outcome = "stale_server";
         return result;

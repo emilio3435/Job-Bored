@@ -429,7 +429,90 @@
     return list;
   }
 
+  /*
+   * W3-S3: in the app window the client is a Google "Desktop app" client
+   * whose downloaded file the owner chooses; the Web-client steps (origins,
+   * pasting an ID) do not apply there.
+   */
+  function desktopGoogle() {
+    const bridge = typeof window !== "undefined" ? window.jobboredDesktop : null;
+    if (!bridge || typeof bridge !== "object" || !bridge.google) return null;
+    const caps = bridge.info && bridge.info.capabilities;
+    return caps && caps.googleSignIn === true ? bridge.google : null;
+  }
+
+  const DESKTOP_CLIENT_FILE_ERRORS = {
+    not_desktop_client:
+      'That file is for a web app. In Google Cloud, create an OAuth client of type "Desktop app" and choose its file.',
+    unreadable: 'That isn\'t a Google client file. Download the JSON file of your "Desktop app" client and choose it.',
+  };
+
+  function chooseDesktopClientFile(ctx, google) {
+    return Promise.resolve(google.chooseClientFile())
+      .catch(() => ({ ok: false, reason: "unreadable" }))
+      .then((result) => {
+        // ok: the app installs the file and reloads this window.
+        if (result && result.ok) return;
+        const message = DESKTOP_CLIENT_FILE_ERRORS[(result && result.reason) || ""];
+        if (message) repaint(ctx, message, "error");
+      });
+  }
+
+  function renderDesktopClientSteps(ctx, google) {
+    const box = el("div", "oneflow-google__detour jb-desktop-client-steps");
+    box.appendChild(el("p", "oneflow-google__detour-lede", {}, "Connect JobBored to Google once:"));
+    const list = el("ol", "oneflow-google__detour-steps");
+    const first = el("li", "oneflow-google__detour-step");
+    first.appendChild(
+      el("span", "oneflow-google__detour-step-text", {}, 'Open Google Cloud and create an OAuth client of type "Desktop app". '),
+    );
+    first.appendChild(
+      el(
+        "a",
+        "oneflow-google__detour-step-link",
+        { href: `${CONSOLE}/apis/credentials/oauthclient`, target: "_blank", rel: "noopener" },
+        "Create OAuth client ID ↗",
+      ),
+    );
+    list.appendChild(first);
+    list.appendChild(el("li", "oneflow-google__detour-step", {}, "Download its JSON file."));
+    list.appendChild(el("li", "oneflow-google__detour-step", {}, "Choose that file here."));
+    box.appendChild(list);
+    const choose = el("button", "jb-btn jb-desktop-choose-client", { type: "button" }, "Choose file…");
+    choose.addEventListener("click", () => {
+      void chooseDesktopClientFile(ctx, google);
+    });
+    box.appendChild(choose);
+    return box;
+  }
+
+  /**
+   * Decision D-4: in the app the owner is told where the sign-in is kept
+   * (the login keychain, or memory until they quit when the keychain was
+   * not available). The app's answer arrives after render, so the line
+   * fills itself in and stays hidden when there is nothing to say.
+   */
+  function renderKeptNote(google) {
+    const note = el("p", "oneflow-google__kept jb-desktop-kept-note");
+    note.hidden = true;
+    Promise.resolve()
+      .then(() => google.status())
+      .catch(() => null)
+      .then((status) => {
+        const text = status && typeof status.keptNote === "string" ? status.keptNote : "";
+        if (!text) return;
+        note.textContent = text;
+        note.hidden = false;
+      });
+    return note;
+  }
+
   function renderDetour(ctx) {
+    const desktop = desktopGoogle();
+    if (desktop) {
+      // Only when the app has no client yet; with one, sign-in just works.
+      return oauthClientId() ? el("div", "oneflow-google__detour-none") : renderDesktopClientSteps(ctx, desktop);
+    }
     // An origin/client failure deep-opens this beat (auth-session.js): the
     // detour opens itself — the fix is the screen, not a toast.
     const failingOrigin = failingOriginFromCtx(ctx);
@@ -752,6 +835,8 @@
           : "Signed in · Sheet connected ✓",
       );
       body.appendChild(connected);
+      const desktop = desktopGoogle();
+      if (desktop) body.appendChild(renderKeptNote(desktop));
       const link = sheetLink(ctx);
       if (link) body.appendChild(link);
     } else {
@@ -878,6 +963,11 @@
     // (GREENFIELD-SPEC §1 F4). The detour right here on the beat is the
     // answer — never the Settings modal, which is out of the flow.
     if (!oauthClientId()) {
+      const desktop = desktopGoogle();
+      if (desktop) {
+        void chooseDesktopClientFile(ctx, desktop);
+        return undefined;
+      }
       state.detourOpen = true;
       setClientIdError(DETOUR_PROMPT);
       repaint(ctx, "", "info");

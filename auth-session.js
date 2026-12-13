@@ -48,6 +48,8 @@ let grantedOauthScopes = "";
 /** Epoch ms when accessToken is expected to expire (Google typically ~1h). */
 let tokenExpiresAt = null;
 let tokenClient = null;
+/** W3-S3: tokenClient is the app bridge's adapter (no Google script in the app window). */
+let desktopTokenClientInUse = false;
 let gisLoaded = false;
 let gisInitStartedAt = 0;
 let gisInitWatchdogTimer = null;
@@ -134,6 +136,68 @@ function canUseSessionStorage() {
   } catch (e) {
     return false;
   }
+}
+
+/** owner-records.js: whose stored records are whose (WAVE8 section 2). */
+function ownerRecords() {
+  return (typeof window !== "undefined" && window.JobBoredOwner) || null;
+}
+
+/** A new token from a sign-in, a silent restore or the app: its account is unknown until Google names it. */
+function beginOwnerSession(kept, pending, aside) {
+  try {
+    ownerRecords()?.begin?.(kept, pending, aside);
+  } catch (_) {
+    /* best effort: without the records module nothing owned is kept */
+  }
+}
+
+/**
+ * A silently refreshed token: the owner may have switched Google accounts in
+ * the browser, so the account is unconfirmed and nothing it kept is read or
+ * posted until Google names the same account for this token.
+ */
+function refreshOwnerSession() {
+  try {
+    ownerRecords()?.refresh?.();
+  } catch (_) {
+    /* best effort */
+  }
+}
+
+/**
+ * The stable id of the signed-in Google account, as the records' owner tag:
+ * userinfo's `sub`; with no `sub`, a SHA-256 of the address (never the
+ * address itself). "" when neither can be had.
+ */
+async function accountTagOf(data) {
+  const sub = data && typeof data.sub === "string" ? data.sub.trim() : "";
+  if (sub) return "a:" + sub;
+  const email = data && typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+  const subtle = typeof crypto !== "undefined" && crypto && crypto.subtle;
+  if (!email || !subtle || typeof TextEncoder !== "function") return "";
+  try {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(email));
+    return "a:e" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return "";
+  }
+}
+
+/** Google's userinfo answer for the session `asked` began: its records become readable, or go. */
+async function settleOwner(data, asked) {
+  const records = ownerRecords();
+  if (!records) return;
+  const tag = await accountTagOf(data);
+  try {
+    if (tag) records.learn(tag, asked);
+    else records.failed(asked);
+  } catch (_) {
+    /* best effort */
+  }
+  // The tag rides with the token in this tab's runtime session, for a reload; so does the account an
+  // answer for the token before a refresh named (remembered()), whose records a reload keeps unread.
+  if (tag && accessToken) persistRuntimeOAuthSession();
 }
 
 function normalizeOauthScopes(raw) {
@@ -262,6 +326,12 @@ function persistRuntimeOAuthSession() {
         grantedOauthScopes,
         oauthClientId: cid,
         hasOauthSession: true,
+        // Kept with the token it names, so a reload knows whose records are whose before it draws or posts.
+        owner: ownerRecords()?.current?.() || "",
+        // After a silent refresh: the account not yet confirmed for this token, whose records a reload keeps unread.
+        ownerUnconfirmed: ownerRecords()?.remembered?.() || "",
+        // Earlier tokens Google could not name, whose records wait for the account named before them.
+        ownerAside: ownerRecords()?.asideTags?.() || [],
       }),
     );
     console.info(
@@ -311,8 +381,109 @@ function clearPersistedRuntimeOAuthSession() {
   }
 }
 
-/** Drop auth state after expiry or failed refresh (does not revoke the token server-side). */
+/** End the session after expiry, a 401 or a failed refresh (does not revoke the token server-side):
+ *  the token goes, then everything the session kept that names a role. */
 function clearSessionAuthState() {
+  const dropped = dropSessionAuthState();
+  if (dropped > 0) showToast(droppedActionsLine(dropped, "when your Google session ended"), "warning");
+}
+
+/** One plain line for the workflow actions a session end dropped (W1 B5). */
+function droppedActionsLine(count, when) {
+  return count === 1
+    ? `An unsaved action was dropped ${when} and will not be sent.`
+    : `${count} unsaved actions were dropped ${when} and will not be sent.`;
+}
+
+/**
+ * W1 B5: what this session kept that names roles ends with it, however it
+ * ends: the Sign out button, another tab's sign-out, the token running out,
+ * or a 401 from Google on a read or a write. Without it, a move queued while
+ * the helper was down outlived an expired session and was posted at the
+ * next sign-in, whichever account signed in (Sol round 2, adversary).
+ * Answers the number of queued workflow actions dropped.
+ */
+function endSessionPrivateState() {
+  let dropped = 0;
+  // WAVE8 item 2: a Sheet read on its way holds this session's token, however
+  // the session ends (Sign out, expiry, a 401); its late answer must neither
+  // paint while signed out nor join the next account's load.
+  try {
+    window.JobBoredApp?.sheetsRead?.endSession?.();
+  } catch (e) {
+    /* best effort: the loader may not be on this page */
+  }
+  // Wipe in-memory and on-DOM pipeline data so the ended session can't be
+  // seen or acted on. A sign-in as someone without access to the Sheet would
+  // otherwise keep them: a failed load keeps the last good board.
+  try {
+    host().setPipelineRawRows(null);
+    host().setPipelineData([]);
+    host().setDashboardDataHydrated(false);
+  } catch (e) {
+    /* best effort: a page without the board holds no rows */
+  }
+  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
+  // per-role let-go state; a signed-out session keeps neither.
+  try {
+    const dawn = window.JobBoredDawn;
+    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
+  } catch (e) {
+    /* best effort: the region may not be on this page */
+  }
+  // Sol B1: the morning page's cards and answers, the open role and the
+  // recently-opened list (titles and companies in localStorage) go too.
+  try {
+    window.JobBoredMorning?.clearPrivateState?.();
+  } catch (e) {
+    /* best effort: the morning region may not be on this page */
+  }
+  try {
+    window.JobBoredFlowing?.openRole?.clear?.();
+    window.JobBoredFlowing?.recents?.clear?.();
+  } catch (e) {
+    /* best effort: the flowing store may not be on this page */
+  }
+  // The workflow has no Sheet while signed out, so its poll reads nothing and
+  // fires nothing; the roles it read and its answers still on the way belong
+  // to the ended session. Its queued actions hold role titles and are
+  // dropped: nothing queued in this session is sent in a later one.
+  try {
+    window.JobBoredApp?.sheetsWrite?.endWorkflowSession?.();
+    dropped = Number(window.JBRoleWorkflow?.endSession?.()) || 0;
+  } catch (e) {
+    /* best effort: the workflow may not be on this page */
+  }
+  // The inbox holds prepared roles, their run and its log for this Sheet.
+  try {
+    const inbox = window.JobBoredInbox;
+    if (inbox && typeof inbox.clearPrivateState === "function") inbox.clearPrivateState();
+  } catch (e) {
+    /* best effort: the inbox may not be on this page */
+  }
+  // A save that landed on the wrong row is kept with both roles' names and values.
+  try {
+    window.JobBoredApp?.sheetsWrite?.clearWriteIncidents?.();
+  } catch (e) {
+    /* best effort: the writer may not be on this page */
+  }
+  // R-1: the hidden legacy brief still holds role titles and companies.
+  try {
+    window.JobBoredApp?.brief?.clear?.();
+  } catch (e) {
+    /* best effort: the legacy brief may not be on this page */
+  }
+  // WAVE8: every record an account owns goes too, and nothing owned is read until the next sign-in.
+  try {
+    ownerRecords()?.end?.();
+  } catch (e) {
+    /* best effort: the records module may not be on this page */
+  }
+  return dropped;
+}
+
+/** clearSessionAuthState without its notice; answers the actions dropped. */
+function dropSessionAuthState() {
   clearScheduledTokenRefresh();
   const abandoned = oauthPendingOp;
   // A1: settle a refresh still in flight, so its shared promise never
@@ -335,7 +506,10 @@ function clearSessionAuthState() {
   host().setPendingSetupStarterSheetCreate(false);
   clearPersistedOAuthSession();
   clearPersistedRuntimeOAuthSession();
+  // After the token is gone, so nothing reset here can read with it.
+  const dropped = endSessionPrivateState();
   updateAuthUI();
+  return dropped;
 }
 
 function loadPersistedOAuthSession() {
@@ -588,6 +762,23 @@ function refreshAccessTokenSilently() {
   return promise;
 }
 
+/** Asks the app whether it is signed in; if so, restores silently through it. */
+function restoreFromDesktopApp() {
+  const google = desktopGoogle();
+  Promise.resolve(google ? google.status() : null)
+    .catch(() => null)
+    .then((status) => {
+      if (accessToken || oauthPendingOp) return;
+      if (status && status.signedIn) {
+        const op = { kind: "silent-restore" };
+        oauthPendingOp = op;
+        requestOAuthToken(op, { prompt: "none" });
+        return;
+      }
+      if (host().getOAuthClientId()) host().showSheetAccessGate("signin");
+    });
+}
+
 function restoreOAuthSession() {
   const runtimeSession = loadPersistedRuntimeOAuthSession();
   if (runtimeSession) {
@@ -599,6 +790,8 @@ function restoreOAuthSession() {
     grantedOauthScopes = normalizeOauthScopes(
       runtimeSession.grantedOauthScopes || GOOGLE_SIGNIN_SCOPES,
     );
+    // Before anything loads: the records this token's account kept are known to be its own.
+    beginOwnerSession(runtimeSession.owner, runtimeSession.ownerUnconfirmed, runtimeSession.ownerAside);
     updateAuthUI();
     if (sheetId()) {
       host().loadAllData().then((ok) => {
@@ -613,6 +806,11 @@ function restoreOAuthSession() {
     return;
   }
   const persisted = loadPersistedOAuthSession();
+  if (!persisted && desktopTokenClientInUse && tokenClient) {
+    // A new app launch: the page kept nothing, the app may still be signed in.
+    restoreFromDesktopApp();
+    return;
+  }
   if (!persisted || !tokenClient) {
     // No runtime token AND no restorable metadata → user is truly signed out.
     // Open the gate now so the dashboard never renders in a broken state.
@@ -880,12 +1078,203 @@ function applyOAuthClientChange(clientId) {
   }
 }
 
+/**
+ * W3-S2 interim: the JobBored app window blocks Google's embedded sign-in
+ * script, and sign-in inside the window arrives with W3-S3. Until the
+ * bridge says it can sign in, sign-in happens in the browser, where
+ * JobBored is open too. The build decides this, not a config value.
+ */
+const DESKTOP_BROWSER_SIGN_IN_GATE = {
+  title: "Finish signing in in your browser",
+  detail: "Google sign-in opens in your browser for now. JobBored is open there.",
+  repair: false,
+};
+
+function desktopSignInGoesToBrowser() {
+  const bridge =
+    typeof window !== "undefined" && window.jobboredDesktop && typeof window.jobboredDesktop === "object"
+      ? window.jobboredDesktop
+      : null;
+  if (!bridge) return false;
+  const caps = bridge.info && bridge.info.capabilities;
+  return !(caps && caps.googleSignIn === true);
+}
+
+function sendSignInToBrowser() {
+  try {
+    const opened = window.jobboredDesktop.openInBrowser();
+    if (opened && typeof opened.catch === "function") opened.catch(() => {});
+  } catch (_) {
+    /* the notice below still tells the owner where to go */
+  }
+  showToast(DESKTOP_BROWSER_SIGN_IN_GATE.detail, "info", true);
+}
+
+/*
+ * W3-S3: in the app window, sign-in goes through the bridge. The app opens
+ * Google in the owner's browser, catches the answer on its own loopback
+ * listener and keeps the long-lived sign-in; the page only ever receives an
+ * access token, through an adapter shaped like Google's token client, so
+ * every existing piece here (pending ops, 401 retry, proactive refresh, the
+ * gate) keeps working and only the token source changes.
+ */
+const DESKTOP_WAITING_GATE = {
+  title: "Finish signing in in your browser",
+  detail: "This window updates by itself when you're done.",
+  repair: false,
+  signInLabel: "Open the sign-in page again",
+};
+const DESKTOP_CLIENT_STEPS_GATE = {
+  title: "Connect JobBored to Google",
+  detail:
+    "1. Open Google Cloud and create an OAuth client of type \"Desktop app\". " +
+    "2. Download its JSON file. " +
+    "3. Choose that file here.",
+  repair: false,
+  signInLabel: "Choose file…",
+};
+const DESKTOP_SIGN_IN_ERRORS = {
+  cancelled: "Sign-in was cancelled. Sign in again when you're ready.",
+  timeout: "Sign-in took too long. Sign in again when you're ready.",
+  denied: "Google didn't give JobBored access. Sign in again and allow access to your sheets.",
+  scope_missing: "JobBored needs access to your Google Sheets. Sign in again and leave the Sheets box ticked.",
+  network: "JobBored couldn't reach Google. Check your connection, then sign in again.",
+  busy: "A sign-in is already open in your browser. Finish it there.",
+  no_client: "Choose your Google client file first.",
+};
+const DESKTOP_CLIENT_FILE_ERRORS = {
+  not_desktop_client:
+    "That file is for a web app. In Google Cloud, create an OAuth client of type \"Desktop app\" and choose its file.",
+  unreadable: "That isn't a Google client file. Download the JSON file of your \"Desktop app\" client and choose it.",
+};
+/** The bridge's sign-in, when this window can sign in itself (W3-S3). */
+function desktopGoogle() {
+  const bridge =
+    typeof window !== "undefined" && window.jobboredDesktop && typeof window.jobboredDesktop === "object"
+      ? window.jobboredDesktop
+      : null;
+  if (!bridge || !bridge.google) return null;
+  const caps = bridge.info && bridge.info.capabilities;
+  return caps && caps.googleSignIn === true ? bridge.google : null;
+}
+
+function showDesktopClientSteps() {
+  host().showSheetAccessGate("signin", DESKTOP_CLIENT_STEPS_GATE);
+}
+
+/** Choose file…: main validates the file, installs it and reloads the window. */
+function chooseDesktopClientFile(google) {
+  return Promise.resolve(google.chooseClientFile())
+    .then((result) => {
+      if (result && result.ok) return { ok: false, reason: "reloading" };
+      const reason = (result && result.reason) || "unreadable";
+      if (DESKTOP_CLIENT_FILE_ERRORS[reason]) showToast(DESKTOP_CLIENT_FILE_ERRORS[reason], "error", true);
+      return { ok: false, reason };
+    })
+    .catch(() => ({ ok: false, reason: "unreadable" }));
+}
+
+/** An interactive failure from the bridge: a plain message, the gate back. */
+function onDesktopSignInError(err) {
+  const reason = err && typeof err === "object" && err.type ? String(err.type) : "unknown";
+  const hadInteractive = oauthPendingOp?.kind === "interactive";
+  settleInteractiveSignIn(err);
+  oauthPendingOp = null;
+  if (!hadInteractive && accessToken) return;
+  if (reason === "no_client") {
+    showDesktopClientSteps();
+    return;
+  }
+  if (!accessToken) host().showSheetAccessGate("signin");
+  showToast(DESKTOP_SIGN_IN_ERRORS[reason] || "Google sign-in failed. Sign in again.", reason === "cancelled" ? "info" : "error", reason !== "cancelled");
+}
+
+/**
+ * A token client over the bridge. prompt "none" is a silent request (restore
+ * or refresh); anything else is the owner asking, which opens the browser.
+ */
+function createDesktopTokenClient(google) {
+  return {
+    requestAccessToken(request) {
+      const interactive = !(request && request.prompt === "none");
+      if (interactive) {
+        host().showSheetAccessGate("signin", {
+          ...DESKTOP_WAITING_GATE,
+          action: {
+            label: "Cancel",
+            onClick: () => {
+              void Promise.resolve(google.cancelSignIn()).catch(() => {});
+            },
+          },
+        });
+      }
+      Promise.resolve(
+        google.getAccessToken({ interactive, forceConsent: !!(request && request.prompt === "consent") }),
+      )
+        .catch(() => ({ ok: false, reason: "network" }))
+        .then((answer) => {
+          if (answer && answer.ok) {
+            handleTokenResponse({
+              access_token: answer.accessToken,
+              expires_in: answer.expiresIn,
+              scope: answer.scope,
+              token_type: "Bearer",
+            });
+            return;
+          }
+          const reason = (answer && answer.reason) || "network";
+          if (!interactive) {
+            handleTokenResponse({ error: reason });
+            // Google expires sign-ins weekly while the project is in Testing.
+            if (answer && answer.hint && !accessToken && host().getOAuthClientId()) {
+              host().showSheetAccessGate("signin", {
+                title: SESSION_ENDED_GATE.title,
+                detail: `${SESSION_ENDED_GATE.detail} ${answer.hint}`,
+              });
+            }
+            return;
+          }
+          if (typeof oauthErrorHandler === "function") oauthErrorHandler({ type: reason });
+        });
+    },
+  };
+}
+
+/** initAuth in the app window: no Google script, the bridge is the client. */
+function initDesktopAuth(google) {
+  setupAuthUI();
+  if (!host().getOAuthClientId()) {
+    showDesktopClientSteps();
+    return;
+  }
+  tokenClient = createDesktopTokenClient(google);
+  desktopTokenClientInUse = true;
+  // Empty: requestOAuthToken then uses the shared client (the adapter).
+  oauthClientIdInUse = "";
+  oauthErrorHandler = onDesktopSignInError;
+  restoreOAuthSession();
+  host().renderAppsScriptDeployUi();
+  host().maybeSyncSettingsModalModeAfterAuth();
+}
+
 function initAuth() {
+  const desktop = desktopGoogle();
+  if (desktop) {
+    initDesktopAuth(desktop);
+    return;
+  }
   const clientId = host().getOAuthClientId();
   if (!clientId) {
     // No OAuth configured — hide auth section entirely
     const authSection = document.getElementById("authSection");
     if (authSection) authSection.style.display = "none";
+    return;
+  }
+  if (desktopSignInGoesToBrowser()) {
+    // Google's script never loads in the app window: waiting for it would
+    // leave the gate on its spinner forever (defect W3-6). Say where to go now.
+    setupAuthUI();
+    host().showSheetAccessGate("signin", DESKTOP_BROWSER_SIGN_IN_GATE);
     return;
   }
   gisInitStartedAt = Date.now();
@@ -1042,6 +1431,9 @@ function handleTokenResponse(tokenResponse, asked) {
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
   tokenExpiresAt = Date.now() + expiresIn * 1000;
+  // Any new token may be anyone's until Google says; a refresh keeps the session's records, unread until then.
+  if (pending?.kind === "silent-refresh") refreshOwnerSession();
+  else beginOwnerSession();
   persistOAuthSession();
 
   if (pending?.kind === "silent-refresh") {
@@ -1111,6 +1503,9 @@ function readGivenName(data) {
 async function fetchUserEmail() {
   if (!accessToken) return;
   const userInfoUrl = "https://www.googleapis.com/oauth2/v3/userinfo";
+  // WAVE8: the answer names the account of the session this asked for; a later session ignores it.
+  let asked = ownerRecords()?.question?.();
+  let answered = false;
   try {
     let resp = await fetch(userInfoUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -1125,11 +1520,16 @@ async function fetchUserEmail() {
       userGivenName = readGivenName(data);
       updateAuthUI();
       updatePersistedUserEmail();
+      answered = true;
+      await settleOwner(data, asked);
       return;
     }
     if (resp.status === 401) {
       const ok = await refreshAccessTokenSilently();
       if (!ok || !accessToken) return;
+      // Google named nobody for the token this asked about; the retry asks about the refreshed one.
+      await settleOwner(null, asked);
+      asked = ownerRecords()?.question?.();
       resp = await fetch(userInfoUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
       });
@@ -1143,11 +1543,27 @@ async function fetchUserEmail() {
         userGivenName = readGivenName(data);
         updateAuthUI();
         updatePersistedUserEmail();
+        answered = true;
+        await settleOwner(data, asked);
       }
     }
   } catch (err) {
     console.warn("[JobBored] Could not fetch user email:", err.message);
+  } finally {
+    // Google did not say who is signed in: no record kept by an earlier session is this one's.
+    // A reload or navigation cancels this request too, and a cancelled one
+    // has not been answered either; page-leaving.js tells the two apart, so
+    // a leaving page keeps the records the next load will settle.
+    if (!answered && (await pageStillHere())) await settleOwner(null, asked);
   }
+}
+
+/** page-leaving.js: resolves false when this page is going away. */
+function pageStillHere() {
+  const leaving = typeof window !== "undefined" ? window.JobBoredPageLeaving : null;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
 }
 
 /**
@@ -1164,6 +1580,12 @@ function isGoogleSignInReady() {
  *   A6: Beat 1 awaits it, so a closed popup ends its wait at once.
  */
 function signIn(options = {}) {
+  if (desktopSignInGoesToBrowser()) {
+    sendSignInToBrowser();
+    return Promise.resolve({ ok: false, reason: "browser" });
+  }
+  const desktop = desktopGoogle();
+  if (desktop && !host().getOAuthClientId()) return chooseDesktopClientFile(desktop);
   if (!tokenClient) {
     showToast(
       "Google sign-in isn't ready yet. Reload the page and press Continue with Google again.",
@@ -1212,7 +1634,15 @@ function signIn(options = {}) {
 
 function signOut() {
   closeAuthUserMenu();
-  if (accessToken) {
+  const desktop = desktopGoogle();
+  if (desktop) {
+    // The app revokes and forgets its long-lived sign-in; the page never held it.
+    try {
+      void Promise.resolve(desktop.signOut()).catch(() => {});
+    } catch (_) {
+      /* signed out here regardless */
+    }
+  } else if (accessToken) {
     try {
       google.accounts.oauth2.revoke(accessToken, () => {
         console.log("[JobBored] Token revoked");
@@ -1228,30 +1658,20 @@ function signOut() {
 
 /** This tab's signed-out state, shared by signOut and a sign-out elsewhere (A3). */
 function endSessionLocally(message) {
-  clearSessionAuthState();
+  // The rows and everything kept that names a role end with the token
+  // (endSessionPrivateState); the dropped-actions notice follows "Signed out".
+  const droppedActions = dropSessionAuthState();
   // A3: a sign-out ends a sign-in still open too, and no reply still on its
   // way may sign this tab back in; its window closing later is no error.
   settleInteractiveSignIn({ type: "cancelled" });
   writeOffOAuthRequests();
-  // Wipe in-memory and on-DOM pipeline data so the signed-out session can't
-  // see or interact with what was loaded before.
-  host().setPipelineRawRows(null);
-  host().setPipelineData([]);
-  host().setDashboardDataHydrated(false);
-  // The Daily Brief keeps a (hashed) snapshot of seen rows for its recap and
-  // per-role let-go state; a signed-out session keeps neither.
-  try {
-    const dawn = window.JobBoredDawn;
-    if (dawn && typeof dawn.clearPrivateState === "function") dawn.clearPrivateState();
-  } catch (e) {
-    /* best effort: the region may not be on this page */
-  }
   try {
     host().renderPipeline();
   } catch (e) {
     /* render may no-op if the dashboard is hidden — safe to ignore */
   }
   showToast(message, "info");
+  if (droppedActions > 0) showToast(droppedActionsLine(droppedActions, "at sign-out"), "warning");
   host().maybeSyncSettingsModalModeAfterAuth();
   if (sheetId()) {
     host().setInitialSheetAccessResolved(false);

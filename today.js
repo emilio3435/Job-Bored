@@ -34,8 +34,12 @@
   "use strict";
 
   var REGION_SELECTOR = '[data-region="today"]';
-  /* today-data.js owns the count so the Brief skips exactly what Today shows. */
+  /* How many needs items are drawn before "Show more". Display only: which
+     rows Today owns comes from getOwnership, never from this cap. */
   var MAX_ITEMS = (root.JobBoredToday && root.JobBoredToday.data && root.JobBoredToday.data.VISIBLE_ITEMS) || 7;
+  /* "Show more" state for the needs list; survives re-renders until the
+     owner collapses it again. */
+  var showAllNeeds = false;
 
   var scheduled = false;
   var bound = false;
@@ -84,19 +88,36 @@
     "due": "Due in 48 h",
     "offer": "Offer open",
     "stale": "Gone quiet",
-    "fit": "Worth a look",
   };
 
-  /* Writes Today started, keyed by jobKey. Each entry lists the write kinds
-     still in flight and the row fields to set when each one lands, so the
-     local row matches the Sheet and the item leaves its band (TR-12). */
-  var pending = Object.create(null);
+  /* Writes Today started. Each entry is one tap: the job ref of the role it
+     was for, and its writes still in flight, by operation id, each with the
+     row field to set when it lands, so the local row matches the Sheet and
+     the item leaves its band (TR-12). The role, not the index, is what is
+     saving, and an answer finds its write by the operation id it echoes,
+     never by key or field: two taps can be in flight under one key on
+     either side of a reorder (Sol round 2, B3; WAVE6 "Operation ids"). */
+  var pending = [];
+  var opSeq = 0;
+  function newOpId() {
+    opSeq += 1;
+    return "today:" + opSeq;
+  }
+
+  /* The needs items of the last render and the job ref of each drawn row,
+     so a tap acts on the role its button was drawn for (Sol B3). */
+  var drawnItems = null;
+  var drawnRefs = Object.create(null);
+  var drawnJobs = Object.create(null);
 
   /* jb:data:* (lane F). "unknown" until the first signal: then the surface
      behaves exactly as it did before the contract existed. */
   var dataState = "unknown";
 
   var KIND_TO_FIELD = { heardBack: "lastHeardFrom", followupAt: "followUpDate", passed: "status", reply: "responseFlag" };
+  /* The cells flowing-writes.js saves together from detail.fields; it
+     answers each of them, and no other. */
+  var MULTI_FIELD_KINDS = { heardBack: true, followupAt: true, reply: true, contact: true };
 
   function fieldValue(kind, value) {
     if (kind === "passed") return value === true ? "Passed" : null;
@@ -169,10 +190,13 @@
         acts.push(actionButton(item, a, a.id === "mark-answered" ? "secondary" : "ghost"));
       }
     }
-    var isPending = !!pending[String(item.jobKey)];
+    var isPending = isRowPending(String(item.jobKey));
     return el("article", {
       class: "brief-card today-item today-item--" + item.reason,
       role: "listitem",
+      "data-morning-card": "",
+      "data-morning-owner": "needs",
+      "data-morning-role": String(item.jobKey),
       "data-today-key": String(item.jobKey),
       "data-today-reason": item.reason,
       "data-today-pending": isPending ? "true" : null,
@@ -220,7 +244,9 @@
   function firstRunCard() {
     function way(id, title, body, label, tone) {
       return el("div", { class: "today-way" }, [
-        el("h4", { class: "today-way__title", text: title }),
+        /* h3: these sit straight under the section's h2 (no band between),
+           and the outline must not skip a level (W2 3.12). */
+        el("h3", { class: "today-way__title", text: title }),
         el("p", { class: "today-way__body", text: body }),
         el("button", {
           type: "button",
@@ -239,7 +265,9 @@
     ]);
   }
 
-  function emptyCard() {
+  /* inboxFollowUps: follow-ups drawn in Ready instead; the hint then stops
+     claiming none are due. */
+  function emptyCard(inboxFollowUps) {
     return el("article", { class: "brief-card today-empty" }, [
       el("p", {
         class: "today-empty__line",
@@ -247,7 +275,9 @@
       }),
       el("p", {
         class: "today-empty__hint",
-        text: "No replies to answer, no follow-ups due in the next 48 hours, no offer open.",
+        text: inboxFollowUps
+          ? "No replies to answer and no offer open."
+          : "No replies to answer, no follow-ups due in the next 48 hours, no offer open.",
       }),
       el("div", { class: "today-empty__acts" }, [
         el("button", {
@@ -274,15 +304,7 @@
     if (counts.due) parts.push(counts.due + " due soon");
     if (counts.offer) parts.push(counts.offer + (counts.offer === 1 ? " offer open" : " offers open"));
     if (counts.stale) parts.push(counts.stale + " gone quiet");
-    if (counts.fit) parts.push(counts.fit + " worth a look");
     return parts.join(" · ");
-  }
-
-  var WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  function todayTitle() {
-    var d = new Date();
-    return WEEKDAYS[d.getDay()] + ", " + MONTHS[d.getMonth()] + " " + d.getDate();
   }
 
   function pipelineSize() {
@@ -294,6 +316,60 @@
     } catch (_) {
       return null;
     }
+  }
+
+  /* Keys the inbox holds, from the morning page when it is loaded. The Brief
+     reads the same getter, so both regions agree on who owns a row. */
+  function readyKeys() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.readyKeys !== "function") return null;
+    try { return morning.readyKeys() || null; } catch (_) { return null; }
+  }
+
+  /* Everything that needs the owner, uncapped (W2 ownership): replies, prep,
+     follow-ups, due, offers and quiet applications. Untouched roles belong
+     to the Brief's fresh section and cold ones to its let-go list. */
+  function needsModel(api) {
+    if (typeof api.getOwnership === "function") {
+      var own = api.getOwnership({ readyKeys: readyKeys() });
+      var items = (own && own.needs && own.needs.items) || [];
+      return { items: items, counts: (own && own.needs && own.needs.counts) || {}, empty: items.length === 0 };
+    }
+    return api.getTodayQueue({ bands: ["reply", "prep", "follow-up", "due", "offer", "stale"] });
+  }
+
+  /* C-4: follow-ups the inbox holds are drawn in Ready, not here. Say how
+     many and point there, so "nothing is waiting" never sits above a
+     follow-up that is due. A jump, never a card: the role is not repeated. */
+  function inboxFollowUps(opts) {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.inboxCounts !== "function") return 0;
+    try {
+      var n = morning.inboxCounts(opts)["follow-up"];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function readyPointer(n) {
+    var morning = root.JobBoredMorning;
+    var text = morning && typeof morning.pointerText === "function"
+      ? morning.pointerText("follow-up", n)
+      : n + " in Ready for your approval";
+    return el("p", { class: "today-pointer", "data-morning-pointer": "follow-up" }, [
+      el("button", { type: "button", class: "today-pointer__jump jb-btn jb-btn--ghost jb-btn--sm", "data-morning-jump": "ready" }, text),
+    ]);
+  }
+
+  function moreButton(total) {
+    var hiddenCount = total - MAX_ITEMS;
+    return el("button", {
+      type: "button",
+      class: "morning-more",
+      "data-morning-more": "needs",
+      "aria-expanded": showAllNeeds ? "true" : "false",
+    }, showAllNeeds ? "Show fewer" : "Show " + hiddenCount + " more");
   }
 
   function render() {
@@ -314,22 +390,31 @@
       var act = ae.getAttribute("data-today-action");
       var emp = ae.getAttribute("data-today-empty");
       var key = ae.getAttribute("data-today-key");
-      if (act) focusSel = '[data-today-action="' + act + '"]' + (key != null ? '[data-today-key="' + key + '"]' : "");
+      if (ae.hasAttribute && ae.hasAttribute("data-morning-more")) focusSel = '[data-morning-more="needs"]';
+      else if (ae.hasAttribute && ae.hasAttribute("data-morning-jump")) focusSel = '[data-morning-pointer] [data-morning-jump]';
+      else if (act) focusSel = '[data-today-action="' + act + '"]' + (key != null ? '[data-today-key="' + key + '"]' : "");
       else if (emp) focusSel = '[data-today-empty="' + emp + '"]';
     }
 
-    var model = api.getTodayQueue({ limit: MAX_ITEMS });
+    var model = needsModel(api);
+    captureRefs(model.items);
     region.innerHTML = "";
 
+    /* The date is the morning region's h1 now; this section is named by
+       what it holds, and its h2 is where "3 need you" lands. */
     var head = el("div", { class: "today-head" }, [
-      el("span", { class: "today-head__eyebrow", text: "TODAY" }),
-      el("h2", { class: "today-head__title", id: "jb-view-today-title", tabindex: "-1", text: todayTitle() }),
+      el("h2", { class: "today-head__title morning-section__title", id: "jb-view-today-title", tabindex: "-1", text: "Needs you today" }),
       el("p", { class: "today-head__counts", text: countsLine(model.counts) }),
     ]);
     region.appendChild(head);
 
     var size = pipelineSize();
+    var state = "ready";
+    var inboxFollowUpCount = inboxFollowUps();
     if (model.empty) {
+      state = dataState === "loading" ? "loading"
+        : (dataState === "failed" && !size) ? "failed"
+        : "empty";
       if (dataState === "loading") {
         region.appendChild(statusCard("Loading your pipeline…", null));
       } else if (dataState === "failed" && !size) {
@@ -340,13 +425,16 @@
       } else if (size === 0) {
         region.appendChild(firstRunCard());
       } else {
-        region.appendChild(emptyCard());
+        /* A follow-up skipped in Ready is still due: the hint must not
+           say none are (Sol B5). */
+        region.appendChild(emptyCard(inboxFollowUpCount || inboxFollowUps({ skipped: true })));
       }
     } else {
       var byBand = {};
       var order = [];
-      for (var i = 0; i < model.items.length; i++) {
-        var it = model.items[i];
+      var shown = showAllNeeds ? model.items : model.items.slice(0, MAX_ITEMS);
+      for (var i = 0; i < shown.length; i++) {
+        var it = shown[i];
         if (!byBand[it.reason]) {
           byBand[it.reason] = [];
           order.push(it.reason);
@@ -356,7 +444,15 @@
       for (var b = 0; b < order.length; b++) {
         region.appendChild(bandSection(order[b], byBand[order[b]]));
       }
+      if (model.items.length > MAX_ITEMS) region.appendChild(moreButton(model.items.length));
     }
+    if (inboxFollowUpCount && size) region.appendChild(readyPointer(inboxFollowUpCount));
+    /* Section contract (W2 3.3): the count is every card this section owns,
+       not only the ones drawn, so a number elsewhere can point here. */
+    region.setAttribute("data-morning-section", "needs");
+    region.setAttribute("aria-labelledby", "jb-view-today-title");
+    region.setAttribute("data-morning-state", state);
+    region.setAttribute("data-morning-count", String(model.items.length));
 
     bindRegion(region);
     if (focusSel) {
@@ -411,31 +507,123 @@
     return out;
   }
 
-  function markPending(jobKey, writes) {
-    var key = String(jobKey);
-    var entry = pending[key] || { kinds: Object.create(null) };
+  function writer() {
+    var sw = root.JobBoredApp && root.JobBoredApp.sheetsWrite;
+    return sw && typeof sw.jobRefAt === "function" && typeof sw.indexOfJobRef === "function" ? sw : null;
+  }
+
+  function loadedRows() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getPipelineJobs === "function" && api.getPipelineJobs()) || []; } catch (_) { return []; }
+  }
+
+  function captureRefs(items) {
+    drawnItems = items;
+    var sw = writer();
+    var rows = loadedRows();
+    var refs = Object.create(null);
+    var jobs = Object.create(null);
+    for (var i = 0; i < items.length; i++) {
+      var k = String(items[i].jobKey);
+      jobs[k] = rows[Number(k)] || null;
+      if (!sw) continue;
+      try { refs[k] = sw.jobRefAt(Number(k)) || null; } catch (_) { refs[k] = null; }
+    }
+    drawnRefs = refs;
+    drawnJobs = jobs;
+  }
+
+  /** Where a ref's role sits now, or null when it is gone. */
+  function indexOfRef(ref) {
+    var sw = writer();
+    if (!ref || !sw) return null;
+    var at = -1;
+    try { at = sw.indexOfJobRef(ref); } catch (_) { at = -1; }
+    return Number.isInteger(at) && at >= 0 ? String(at) : null;
+  }
+
+  /** The role a button drawn at `key` acts on: { key, ref } where it sits
+   *  now, or null when the drawn role no longer resolves to one row.
+   *  Without a writer there is no ref and the drawn key stands. */
+  function targetOf(key) {
+    var k = String(key);
+    var ref = drawnRefs[k] || null;
+    if (ref) {
+      var live = indexOfRef(ref);
+      return live == null ? null : { key: live, ref: ref };
+    }
+    /* No ref (no writer, or a row the Sheet has not numbered yet): the very
+       row object drawn, wherever it sits now. */
+    var job = drawnJobs[k];
+    if (!job) return { key: k, ref: null };
+    var at = loadedRows().indexOf(job);
+    return at < 0 ? null : { key: String(at), ref: null };
+  }
+
+  function rowIndexOf(entry) {
+    if (entry.ref) return indexOfRef(entry.ref);
+    if (!entry.job) return entry.key;
+    var at = loadedRows().indexOf(entry.job);
+    return at < 0 ? null : String(at);
+  }
+
+  function isRowPending(key) {
+    for (var i = 0; i < pending.length; i++) if (rowIndexOf(pending[i]) === key) return true;
+    return false;
+  }
+
+  function markPending(target, writes) {
+    var entry = { key: target.key, ref: target.ref, job: loadedRows()[Number(target.key)] || null, ops: Object.create(null) };
     for (var i = 0; i < writes.length; i++) {
       var d = writes[i].detail;
-      if (writes[i].event !== "jb:role:writeback" || !d || !KIND_TO_FIELD[d.field]) continue;
-      entry.kinds[d.field] = fieldValue(d.field, d.value);
+      if (writes[i].event !== "jb:role:writeback" || !d || !d.opId) continue;
+      if (!d.field && d.fields && typeof d.fields === "object") {
+        /* One verified save of several cells answers once per cell, each
+           with this op's id: the op stays open until every cell has. */
+        var values = Object.create(null);
+        var left = Object.create(null);
+        for (var f in d.fields) {
+          if (!Object.prototype.hasOwnProperty.call(d.fields, f) || !MULTI_FIELD_KINDS[f]) continue;
+          left[f] = true;
+          if (KIND_TO_FIELD[f]) values[f] = fieldValue(f, d.fields[f]);
+        }
+        if (Object.keys(left).length) entry.ops[d.opId] = { values: values, left: left };
+        continue;
+      }
+      entry.ops[d.opId] = { field: d.field, value: KIND_TO_FIELD[d.field] ? fieldValue(d.field, d.value) : null };
     }
-    pending[key] = entry;
+    if (Object.keys(entry.ops).length) pending.push(entry);
   }
 
-  function runWrites(jobKey, writes) {
-    markPending(jobKey, writes);
+  /* The drawn action, pointed at the role where it sits now and carrying
+     its ref (flowing-writes.js writes through detail.jobRef, not the index). */
+  function aimed(write, target) {
+    var detail = withStringKey(write.detail || {});
+    if (detail.jobKey != null) detail.jobKey = target.key;
+    if (target.ref) detail.jobRef = target.ref;
+    return { event: write.event, detail: detail };
+  }
+
+  function runWrites(target, writes) {
+    var out = writes.map(function (w) {
+      var a = aimed(w, target);
+      /* Made at the click; the writer echoes it on the answer. */
+      if (a.event === "jb:role:writeback") a.detail.opId = newOpId();
+      return a;
+    });
+    markPending(target, out);
     scheduleRender();
-    for (var i = 0; i < writes.length; i++) {
-      dispatchIntent(writes[i].event, withStringKey(writes[i].detail));
+    for (var i = 0; i < out.length; i++) {
+      dispatchIntent(out[i].event, out[i].detail);
     }
   }
 
-  function runAction(item, action) {
+  function runAction(item, action, target) {
     if (action.event === "jb:role:writeback") {
-      runWrites(item.jobKey, [{ event: action.event, detail: action.detail }].concat(action.also || []));
+      runWrites(target, [{ event: action.event, detail: action.detail }].concat(action.also || []));
       return;
     }
-    var detail = withStringKey(action.detail);
+    var detail = aimed(action, target).detail;
     var writer = root.JobBoredApp?.sheetsWrite;
     if (action.event === "jb:role:open" && detail.jobRef && writer?.indexOfJobRef) {
       var key = writer.indexOfJobRef(detail.jobRef);
@@ -479,12 +667,19 @@
     }, 0);
   }
 
+  /* The item a button was drawn for, from the last render's model: built
+     again at click time it would read the index again, and a reorder since
+     the draw would hand the tap to the role now sitting there (Sol B3).
+     Searches the full needs list: a row past "Show more" is still actionable. */
   function findItem(key) {
-    var api = data();
-    if (!api) return null;
-    var model = api.getTodayQueue({ limit: MAX_ITEMS });
-    for (var i = 0; i < model.items.length; i++) {
-      if (String(model.items[i].jobKey) === String(key)) return model.items[i];
+    var items = drawnItems;
+    if (!items) {
+      var api = data();
+      if (!api) return null;
+      items = needsModel(api).items;
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (String(items[i].jobKey) === String(key)) return items[i];
     }
     return null;
   }
@@ -507,7 +702,12 @@
 
   function snoozeTo(key, isoDate) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(isoDate || ""))) return;
-    runWrites(key, [{ event: "jb:role:writeback", detail: { jobKey: key, field: "followupAt", value: isoDate } }]);
+    var target = targetOf(key);
+    if (!target || isRowPending(target.key)) {
+      scheduleRender();
+      return;
+    }
+    runWrites(target, [{ event: "jb:role:writeback", detail: { jobKey: target.key, field: "followupAt", value: isoDate } }]);
   }
 
   function runEmptyAction(id) {
@@ -537,6 +737,13 @@
         runEmptyAction(empty.getAttribute("data-today-empty"));
         return;
       }
+      var more = t.closest('[data-morning-more="needs"]');
+      if (more) {
+        e.preventDefault();
+        showAllNeeds = !showAllNeeds;
+        render();
+        return;
+      }
       var preset = t.closest("[data-today-snooze]");
       if (preset) {
         e.preventDefault();
@@ -547,7 +754,6 @@
       if (!btn) return;
       e.preventDefault();
       var key = btn.getAttribute("data-today-key");
-      if (pending[String(key)]) return; // one write at a time per row
       var id = btn.getAttribute("data-today-action");
       if (id === "snooze") {
         var panelId = btn.getAttribute("aria-controls");
@@ -568,7 +774,14 @@
         downloadIcs(item, action);
         return;
       }
-      runAction(item, action);
+      var target = targetOf(key);
+      if (!target) {
+        /* The drawn role left the Pipeline: refuse, and repaint without it. */
+        scheduleRender();
+        return;
+      }
+      if (isRowPending(target.key)) return; // one write at a time per role
+      runAction(item, action, target);
     });
     region.addEventListener("change", function (e) {
       var t = e.target;
@@ -579,28 +792,55 @@
     });
   }
 
-  /* A write Today started landed: set the local row to what the Sheet now
-     holds, so the item re-ranks without waiting for the next full load. */
+  /* An answer names the operation it belongs to. One whose id this page
+     never sent (another surface's write, or none at all) is not Today's. */
+  function entryFor(d) {
+    var id = d && d.opId != null ? String(d.opId) : "";
+    if (!id) return null;
+    for (var i = 0; i < pending.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(pending[i].ops, id)) return pending[i];
+    }
+    return null;
+  }
+
+  /* One write of a tap answered: the tap stays saving until all of them
+     have, so its card is not handed back with a write still in flight. */
+  function settleOp(entry, id, kind) {
+    var op = entry.ops[id];
+    var answered = op;
+    if (op.left) {
+      /* A several-cell save: settle only the cell this answer names. */
+      if (kind == null || !op.left[kind]) return null;
+      delete op.left[kind];
+      answered = { field: kind, value: Object.prototype.hasOwnProperty.call(op.values, kind) ? op.values[kind] : null };
+      if (Object.keys(op.left).length) return answered;
+    }
+    delete entry.ops[id];
+    if (!Object.keys(entry.ops).length) pending = pending.filter(function (p) { return p !== entry; });
+    return answered;
+  }
+
+  /* A write Today started landed: set the role's local row to what the
+     Sheet now holds, found through its ref wherever it sits now, so the
+     item re-ranks without waiting for the next full load. */
   function onWriteSucceeded(e) {
     var d = (e && e.detail) || {};
-    var key = d.jobKey == null ? null : String(d.jobKey);
-    var entry = key != null ? pending[key] : null;
-    if (entry && Object.prototype.hasOwnProperty.call(entry.kinds, d.kind)) {
-      var value = entry.kinds[d.kind];
-      delete entry.kinds[d.kind];
-      var api = root.JobBored;
-      var jobs = api && typeof api.getPipelineJobs === "function" ? api.getPipelineJobs() : null;
-      var row = jobs && jobs[Number(key)];
-      if (row && value != null) row[KIND_TO_FIELD[d.kind]] = value;
-      if (!Object.keys(entry.kinds).length) delete pending[key];
+    var entry = entryFor(d);
+    if (entry) {
+      var op = settleOp(entry, String(d.opId), d.kind);
+      var at = rowIndexOf(entry);
+      var row = op && at != null ? loadedRows()[Number(at)] : null;
+      if (row && op.value != null && KIND_TO_FIELD[op.field]) row[KIND_TO_FIELD[op.field]] = op.value;
     }
     scheduleRender();
   }
 
+  /* A failed write leaves the row as the Sheet still holds it; any other
+     write of the same tap that lands still applies. */
   function onWriteFailed(e) {
     var d = (e && e.detail) || {};
-    var key = d.jobKey == null ? null : String(d.jobKey);
-    if (key != null && pending[key]) delete pending[key];
+    var entry = entryFor(d);
+    if (entry) settleOp(entry, String(d.opId), d.kind);
     scheduleRender();
   }
 
@@ -625,6 +865,8 @@
     document.addEventListener("jb:pipeline:filters-changed", scheduleRender);
     document.addEventListener("jb:write:succeeded", onWriteSucceeded);
     document.addEventListener("jb:write:failed", onWriteFailed);
+    /* The inbox taking or releasing a role changes which section owns it. */
+    document.addEventListener("jb:inbox:changed", scheduleRender);
     scheduleRender();
   }
 

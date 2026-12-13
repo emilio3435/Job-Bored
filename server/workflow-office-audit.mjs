@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "cheerio";
 import { evidenceText, isCleanEditorialText } from "./workflow-office-evidence.mjs";
+import { readPdf } from "./workflow-office-pdf.mjs";
 import { workflowSha256 } from "./workflow-office-style.mjs";
 
 /** @typedef {import("./workflow-office-editorial.mjs").EditorialSpan} EditorialSpan */
@@ -27,25 +28,6 @@ export function textTokens(text) {
 /** @param {string} text */
 function tokenString(text) { return textTokens(text).join(" "); }
 
-/* pdftotext's plain output joins a word broken across lines at a hyphen
-   ("emerging-" + "search" becomes "emergingsearch"), so it can't tell a
-   wrapped "10-12" from a printed "1012". Its word-box output keeps every
-   word as printed, the line-end hyphen included, in the same reading
-   order, so the PDF is read line by line from there. The documents set no
-   automatic hyphenation, so every printed hyphen is part of the text.
-   The documents print no page numbers either, so every line is checked:
-   a number anywhere on the page must be approved text. */
-/** @param {string} xml pdftotext -bbox-layout output @returns {string[]} */
-export function pdfBoxLines(xml) {
-  const $ = load(String(xml), { xml: true });
-  /** @type {string[]} */
-  const lines = [];
-  $("line").each((_index, line) => {
-    lines.push($(line).find("word").map((_at, word) => $(word).text()).get().join(" "));
-  });
-  return lines;
-}
-
 /** @param {string} name */
 function plainFileName(name) { return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name) && !name.includes(".."); }
 
@@ -60,6 +42,14 @@ export async function readWorkflowFile(directory, name) {
   return body;
 }
 
+/* Word files are read with Python 3, a program on this computer rather than
+   part of JobBored. Without it nothing was read, so the owner is told what to
+   install rather than that the wording failed. Still never verified. PDFs
+   are read by JobBored itself (workflow-office-pdf.mjs). */
+const READER_MISSING = {
+  python3: "This computer is missing Python 3, which the fact check uses to read Word files, so the Word files were not checked. Install Python 3, then check the documents again.",
+};
+
 /** @param {string} command @param {string[]} args @param {Buffer} bytes @param {AbortSignal} [signal] */
 function extractWith(command, args, bytes, signal) {
   return new Promise((resolve, reject) => {
@@ -73,7 +63,9 @@ function extractWith(command, args, bytes, signal) {
       if (length > MAX_TEXT_BYTES) proc.kill();
       else chunks.push(chunk);
     });
-    proc.on("error", reject);
+    proc.on("error", (/** @type {NodeJS.ErrnoException} */ error) => {
+      reject(error?.code === "ENOENT" && command in READER_MISSING ? Object.assign(new Error(`${command} is not installed`), { readerMissing: command }) : error);
+    });
     proc.stdin.on("error", () => {});
     proc.on("close", (exit) => exit === 0 && length <= MAX_TEXT_BYTES ? resolve(Buffer.concat(chunks).toString("utf8")) : reject(new Error("The selected export could not be read.")));
     proc.stdin.end(bytes);
@@ -87,15 +79,9 @@ export async function extractWorkflowArtifact(bytes, format, signal) {
     return JSON.parse(String(await extractWith("python3", [DOCX_CHECKER], bytes, signal)));
   }
   if (format === "pdf") {
-    if (!bytes.subarray(0, 5).equals(Buffer.from("%PDF-"))) throw new Error("Invalid PDF.");
-    const [boxes, linkTable] = await Promise.all([
-      extractWith("pdftotext", ["-bbox-layout", "-enc", "UTF-8", "-", "-"], bytes, signal),
-      extractWith("pdfinfo", ["-url", "-"], bytes, signal),
-    ]);
-    const lines = pdfBoxLines(String(boxes));
+    const { lines, links, issues } = readPdf(bytes);
     if (!lines.some((line) => evidenceText(line))) throw new Error("Missing PDF text layer.");
-    const links = String(linkTable).split(/\r?\n/u).map((line) => /^\s*\d+\s+\S+\s+(.+?)\s*$/.exec(line)?.[1] || "").filter(Boolean);
-    return { lines, links, issues: [], folios: "none" };
+    return { lines, links, issues, folios: "none" };
   }
   const $ = load(bytes.toString("utf8"));
   $("script, style, link, template, noscript, svg, [hidden]").remove();
@@ -215,8 +201,13 @@ export async function auditWorkflowFile(file, workDir, expected, approvedLinks, 
     if ([...included].some((url) => !url || !approved.has(url))) issues.push({ status: "conflicts-with-source", code: "unapproved_hyperlink", message: "The export contains a hyperlink outside the approved contact and proof sources.", fileId: file.id });
     if ([...approved].some((url) => !included.has(url))) issues.push({ status: "needs-evidence", code: "missing_approved_hyperlink", message: "An expected contact link did not survive export. Rebuild the reviewed copy.", fileId: file.id });
     return { file: { id: file.id, sha256, claims: checked.claims }, issues };
-  } catch {
+  } catch (error) {
     signal?.throwIfAborted();
+    const missing = /** @type {{ readerMissing?: keyof typeof READER_MISSING }} */ (error)?.readerMissing;
+    if (missing) {
+      issues.push({ status: "needs-evidence", code: "reader_missing", message: READER_MISSING[missing], fileId: file.id });
+      return { file: { id: file.id, sha256, claims: [] }, issues };
+    }
     issues.push({ status: "needs-evidence", code: "unreadable_export", message: "The selected file could not be read independently. Rebuild it and verify the local Word/PDF readers.", fileId: file.id });
     return { file: { id: file.id, sha256, claims: [] }, issues };
   }

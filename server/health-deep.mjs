@@ -1,5 +1,6 @@
 /**
- * HOLES HOST: GET /health?deep=1, the readiness half of /health.
+ * HOLES HOST: GET /health?deep=1, the readiness half of /health, and POST /health/probe, the one hosted
+ * route that launches the PDF browser.
  *
  * The materials modules read ../schemas, ../templates/materials and
  * ../vendor/fonts at request time, so an image without them boots, answers
@@ -12,8 +13,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getLogoResolverScript, logoResolverGate } from "./brand-logos.mjs";
-import { probePdfBrowser } from "./materials-pdf.mjs";
+import { lastPdfProbe, probePdfBrowser } from "./materials-pdf.mjs";
 import { materialsFontFaces } from "./materials-render.mjs";
+import { createProbeGate, PROBE_REUSE_MS } from "./probe-gate.mjs";
 import { listFamilies } from "./materials-templates.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -96,27 +98,32 @@ export function checkFonts(faces = materialsFontFaces, dir = FONTS_DIR) {
   return { ok: true, faces: list.length };
 }
 
-/* A launch costs a second of CPU, so one verdict serves five minutes and
- * concurrent callers share it. */
-const PLAYWRIGHT_TTL_MS = 5 * 60_000;
-/** @type {{ at: number, verdict: Promise<Check> } | null} */
-let playwrightVerdict = null;
+/* Process-wide, so concurrent POST /health/probe callers share one launch and a fresh answer. */
+const pdfProbeGate = createProbeGate({ probe: () => probePdfBrowser({ timeoutMs: 15_000 }) });
 
 /**
  * Optional: without a browser, renders keep their HTML and skip the PDF.
- * @param {{ probe?: () => Promise<{ ok: boolean, detail?: string }>, env?: NodeJS.ProcessEnv, now?: () => number }} [options]
+ * `active: false` (every GET) reports the last launch check in this process and launches nothing.
+ * `active: true` (POST /health/probe, behind the API token) launches one through the shared gate: one at
+ * a time, and an answer less than 30 seconds old is reused (W1 B1).
+ * @param {{ env?: NodeJS.ProcessEnv, active?: boolean, gate?: { run: (options?: { reuseMs?: number }) => Promise<unknown> }, read?: typeof lastPdfProbe }} [options]
  * @returns {Promise<Check>}
  */
-export function checkPlaywright({
-  probe = () => probePdfBrowser({ timeoutMs: 15_000 }),
+export async function checkPlaywright({
   env = process.env,
-  now = Date.now,
+  active = false,
+  gate = pdfProbeGate,
+  read = lastPdfProbe,
 } = {}) {
-  if (!playwrightVerdict || now() - playwrightVerdict.at > PLAYWRIGHT_TTL_MS) {
-    const browser = String(env.JOBBORED_CHROMIUM_PATH || "").trim() ? "system" : "playwright";
-    playwrightVerdict = { at: now(), verdict: probe().then((result) => ({ ...result, browser })) };
-  }
-  return playwrightVerdict.verdict;
+  const browser = String(env.JOBBORED_CHROMIUM_PATH || "").trim() ? "system" : "playwright";
+  // A probe that throws records nothing; the answer below then says so instead of failing the route.
+  if (active) await gate.run({ reuseMs: PROBE_REUSE_MS }).catch(() => {});
+  const last = read();
+  if (!last) return { ok: false, state: "unchecked", browser, detail: "not checked yet" };
+  return {
+    ok: last.ok, state: "checked", browser, checkedAt: new Date(last.at).toISOString(),
+    ...(last.detail ? { detail: last.detail } : {}),
+  };
 }
 
 /** @type {boolean | null} */
@@ -146,13 +153,17 @@ export function checkLogoResolver({ env = process.env, probePython = probePython
   return { ok: true };
 }
 
-/** @returns {Promise<{ ok: boolean, checks: Record<string, Check> }>} */
-export async function deepHealth() {
+/**
+ * @param {{ probe?: boolean }} [options] `probe` may launch the PDF browser (POST /health/probe only); without it
+ * the last check is reported.
+ * @returns {Promise<{ ok: boolean, checks: Record<string, Check> }>}
+ */
+export async function deepHealth({ probe = false } = {}) {
   const checks = {
     schemas: checkSchemas(),
     templates: checkTemplates(),
     fonts: checkFonts(),
-    playwright: await checkPlaywright(),
+    playwright: await checkPlaywright({ active: probe }),
     logoResolver: checkLogoResolver(),
   };
   return { ok: checks.schemas.ok && checks.templates.ok && checks.fonts.ok, checks };

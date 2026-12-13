@@ -1,0 +1,134 @@
+/* ============================================================
+   inbox.css — run controls and Sheet-save problems (W1-PROV,
+   autopilot-20261211). Drawn by inbox-controls.js into W2's
+   [data-morning-slot="inbox-controls"]; the cards are W2's.
+   ------------------------------------------------------------
+   Layout only, on tokens-v2.css semantic tokens and the .jb-* kit
+   (.jb-btn, .jb-banner). Colour and type belong to the repaint
+   session (REPAINT-CONTRACT.md); no literals (npm run lint:tokens).
+   ============================================================ */
+
+.jb-inbox-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-3);
+  margin-block-start: var(--jb-space-3);
+  font-size: var(--jb-text-sm);
+  color: var(--jb-ink-2);
+}
+
+.jb-inbox-controls__run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-2);
+}
+
+.jb-inbox-controls__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--jb-space-2) var(--jb-space-3);
+}
+
+.jb-inbox-controls__last {
+  margin: 0;
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.jb-inbox-controls__muted {
+  margin: 0;
+  color: var(--jb-ink-3);
+}
+
+.jb-inbox-controls__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--jb-space-2);
+  color: var(--jb-ink);
+  cursor: pointer;
+}
+
+.jb-inbox-controls__switch input {
+  margin: 0;
+  inline-size: 1rem;
+  block-size: 1rem;
+  accent-color: var(--jb-action);
+}
+
+.jb-inbox-controls__switch input:disabled,
+.jb-inbox-controls__switch input:disabled + span {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.jb-inbox-controls__switch input:focus-visible {
+  outline: none;
+  box-shadow: var(--jb-shadow-focus);
+}
+
+.jb-inbox-controls__log {
+  padding: var(--jb-space-2) var(--jb-space-3);
+  border: 1px solid var(--jb-line-soft);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-surface);
+  max-block-size: 16rem;
+  overflow: auto;
+}
+
+.jb-inbox-controls__log-list {
+  margin: 0;
+  padding-inline-start: var(--jb-space-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-1);
+}
+
+.jb-inbox-controls__log-list time {
+  font-family: var(--jb-font-mono);
+  font-size: var(--jb-text-xs);
+  color: var(--jb-ink-3);
+}
+
+.jb-inbox-controls__note {
+  margin: 0;
+  color: var(--jb-ink);
+}
+
+.jb-inbox-controls__note[data-tone="warn"] {
+  color: var(--jb-warn);
+}
+
+.jb-inbox-controls__incidents {
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-2);
+}
+
+.jb-inbox-controls__heading {
+  margin: 0;
+  font-size: var(--jb-text-sm);
+  font-weight: 600;
+  color: var(--jb-ink);
+}
+
+.jb-inbox-controls__incident-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--jb-space-2);
+}
+
+.jb-inbox-controls__value {
+  white-space: nowrap;
+}
+
+/* .jb-banner sets a row; a long message wraps above its buttons on a
+   narrow screen instead of squeezing them. */
+@media (max-width: 600px) {
+  .jb-inbox-controls__incident {
+    flex-direction: column;
+  }
+}

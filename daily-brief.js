@@ -41,6 +41,11 @@
 
   function parseBriefDate(str) {
     if (!str) return null;
+    /* A bare Sheet date (YYYY-MM-DD) is a local calendar date. new Date()
+       reads it as UTC midnight, the previous evening west of Greenwich,
+       which moved every date one day out of its local-midnight window. */
+    const bare = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str).trim());
+    if (bare) return new Date(Number(bare[1]), Number(bare[2]) - 1, Number(bare[3]));
     const d = new Date(str);
     return isNaN(d.getTime()) ? null : d;
   }
@@ -185,14 +190,18 @@
     return Math.floor((Date.now() - d.getTime()) / (24 * 3600 * 1000));
   }
 
-  /** Rolling windows: last 7 calendar days vs the 7 days before that (local midnight). */
-  function getInsightDateWindows() {
-    const today = new Date();
+  /** Rolling windows at local midnight: the last 7 calendar dates (today
+   *  and the six before it) vs the 7 dates before those. Ends are exclusive,
+   *  so recentStart is today - 6, not today - 7: that eighth date made
+   *  "last 7 days" count eight. setDate steps calendar dates, so a
+   *  daylight-saving week (23 or 25 hours in one day) still spans 7 dates. */
+  function getInsightDateWindows(now) {
+    const today = now instanceof Date ? new Date(now.getTime()) : new Date();
     today.setHours(0, 0, 0, 0);
     const recentEnd = new Date(today);
     recentEnd.setDate(recentEnd.getDate() + 1);
     const recentStart = new Date(today);
-    recentStart.setDate(recentStart.getDate() - 7);
+    recentStart.setDate(recentStart.getDate() - 6);
     const priorEnd = recentStart;
     const priorStart = new Date(recentStart);
     priorStart.setDate(priorStart.getDate() - 7);
@@ -385,9 +394,9 @@
 
   /* DS-08: the four stat-card numbers as data, so Dawn reads them from the
      rows instead of scraping #briefStats. renderBrief draws exactly these. */
-  function getBriefStats(jobs) {
+  function getBriefStats(jobs, now) {
     const list = Array.isArray(jobs) ? jobs : getPipelineData() || [];
-    const w = getInsightDateWindows();
+    const w = getInsightDateWindows(now);
     const stn = (s) => (s || "").toLowerCase().trim();
     const countStatus = (needle) =>
       list.filter((j) => stn(j.status).includes(needle)).length;
@@ -750,6 +759,32 @@
 
   // --- Brief: orchestrator ---
 
+  /** The brief with no rows: every container renderBrief fills goes back
+   *  to its empty scaffold. Sign-out calls this (auth-session.js
+   *  endSessionLocally) because the legacy feed is hidden under the v2 UI
+   *  but its role titles and companies would otherwise stay in the page. */
+  function clearBrief() {
+    const headlineEl = document.getElementById("briefHeadline");
+    const actionEl = document.getElementById("briefAction");
+    const followPanel = document.getElementById("briefFollowupPanel");
+    const mainGrid = document.getElementById("briefMainGrid");
+    const statsEl = document.getElementById("briefStats");
+    const pipelineEl = document.getElementById("briefPipeline");
+    const insightsEl = document.getElementById("briefInsights");
+    const sourcesEl = document.getElementById("briefSources");
+    if (headlineEl) headlineEl.innerHTML = "";
+    if (actionEl) actionEl.innerHTML = "";
+    if (followPanel) {
+      followPanel.hidden = true;
+      followPanel.style.display = "none";
+    }
+    if (mainGrid) mainGrid.classList.remove("brief-dashboard--empty");
+    if (statsEl) statsEl.innerHTML = renderBriefStats(getBriefStats([]));
+    if (pipelineEl) pipelineEl.innerHTML = renderEmptyDonutScaffold();
+    if (insightsEl) insightsEl.innerHTML = renderEmptyInsightsScaffold();
+    if (sourcesEl) sourcesEl.innerHTML = renderEmptySourcesScaffold();
+  }
+
   function renderPipelineDailyBrief() {
     return getPipelineData().length > 0;
   }
@@ -776,17 +811,7 @@
     const sourcesEl = document.getElementById("briefSources");
 
     if (!getPipelineData().length) {
-      if (headlineEl) headlineEl.innerHTML = "";
-      if (actionEl) actionEl.innerHTML = "";
-      if (followPanel) {
-        followPanel.hidden = true;
-        followPanel.style.display = "none";
-      }
-      if (mainGrid) mainGrid.classList.remove("brief-dashboard--empty");
-      if (statsEl) statsEl.innerHTML = renderBriefStats(getBriefStats([]));
-      if (pipelineEl) pipelineEl.innerHTML = renderEmptyDonutScaffold();
-      if (insightsEl) insightsEl.innerHTML = renderEmptyInsightsScaffold();
-      if (sourcesEl) sourcesEl.innerHTML = renderEmptySourcesScaffold();
+      clearBrief();
       return;
     }
 
@@ -908,7 +933,9 @@
 
   Object.assign(brief, {
     renderBrief,
+    clear: clearBrief,
     getBriefStats,
+    getInsightDateWindows,
     renderAreaWidget,
     renderPipelineDailyBrief,
     getBriefActivityRange,

@@ -2760,6 +2760,17 @@ function buildHealedAllowedOriginsValue(blockedOrigin) {
   return [...new Set(out)].join(",");
 }
 
+/* A reload or navigation cancels this page's requests, and a cancelled
+   worker probe reads as "the worker is down", which boots it below.
+   page-leaving.js answers whether the page is staying: a leaving page does
+   not boot the worker on its way out. */
+function pageStillHere() {
+  const leaving = window.JobBoredPageLeaving;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
+}
+
 async function runDiscoveryTailscaleAutoSetup(deps = {}) {
   const fetchImpl = deps.fetchImpl || ((...args) => fetch(...args));
   // UX01 C8 (FD-19): this path may write the worker's secret into the
@@ -2925,6 +2936,7 @@ async function runDiscoveryTailscaleAutoSetup(deps = {}) {
   } catch (_) {
     workerUp = false;
     workerBlockedOrigin = "";
+    if (!(await pageStillHere())) return { ok: false, reason: "page_leaving" };
   }
   reportStage("worker", "active");
   // CORS self-heal: a worker that is UP but rejects this dashboard's

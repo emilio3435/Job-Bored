@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { checkPlaywright } from "../server/health-deep.mjs";
 import { probePdfBrowser } from "../server/materials-pdf.mjs";
+import { createProbeGate, PROBE_REUSE_MS } from "../server/probe-gate.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SERVER_DIR = join(REPO_ROOT, "server");
@@ -192,6 +193,8 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
       playwrightImport: importer(async () => {
         throw new Error("Executable doesn't exist at /opt/secret/chrome");
       }),
+      /* W1-SRV-B: an installed browser is tried next; it fails too, and its path is not shown either. */
+      findBrowser: () => ({ name: "Google Chrome", path: "/opt/secret/google-chrome" }),
     });
     assert.deepEqual(result, { ok: false, detail: "the browser did not launch" });
   });
@@ -206,7 +209,7 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
       })),
     });
     events.push("answered");
-    assert.deepEqual(result, { ok: true });
+    assert.deepEqual(result, { ok: true, browser: { name: "Playwright Chromium", source: "playwright" } });
     assert.deepEqual(events, ["closed", "answered"]);
   });
 
@@ -228,22 +231,40 @@ describe("HOLES HOST /health?deep=1 — the PDF browser probe", () => {
     assert.equal(closed, true);
   });
 
-  it("shares one verdict for five minutes", async () => {
+  /* W9 C1: a read launches nothing; an active check shares one launch with concurrent callers and reuses
+     an answer for 30 seconds (the gate both POST probe routes use). */
+  it("reads without launching; an active check is single-flight with a 30-second reuse", async () => {
     let probes = 0;
-    const probe = async () => {
-      probes += 1;
-      return { ok: true };
-    };
-    const start = 1e12;
+    let t = 1e12;
+    /** @type {{ ok: boolean, at: number } | null} */
+    let last = null;
+    const gate = createProbeGate({
+      now: () => t,
+      probe: async () => {
+        probes += 1;
+        await sleep(20);
+        last = { ok: true, at: t };
+        return last;
+      },
+    });
+    const read = () => last;
     const env = { JOBBORED_CHROMIUM_PATH: "/usr/bin/chromium-browser" };
+    assert.deepEqual(await checkPlaywright({ env, gate, read }), {
+      ok: false, state: "unchecked", browser: "system", detail: "not checked yet",
+    });
+    assert.equal(probes, 0, "a read launches nothing");
     const [a, b] = await Promise.all([
-      checkPlaywright({ probe, env, now: () => start }),
-      checkPlaywright({ probe, env, now: () => start + 1_000 }),
+      checkPlaywright({ env, gate, read, active: true }),
+      checkPlaywright({ env, gate, read, active: true }),
     ]);
-    assert.deepEqual(a, { ok: true, browser: "system" });
-    assert.equal(a, b);
-    assert.equal(probes, 1);
-    await checkPlaywright({ probe, env, now: () => start + 5 * 60_000 + 1 });
-    assert.equal(probes, 2);
+    assert.deepEqual(a, { ok: true, state: "checked", browser: "system", checkedAt: new Date(t).toISOString() });
+    assert.deepEqual(b, a);
+    assert.equal(probes, 1, "two concurrent checks share one launch");
+    t += PROBE_REUSE_MS - 1;
+    await checkPlaywright({ env, gate, read, active: true });
+    assert.equal(probes, 1, "an answer under 30 seconds old is reused");
+    t += 2;
+    await checkPlaywright({ env, gate, read, active: true });
+    assert.equal(probes, 2, "an older answer is checked again");
   });
 });

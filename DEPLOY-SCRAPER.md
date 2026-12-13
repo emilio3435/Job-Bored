@@ -57,6 +57,12 @@ Use the Docker image above, or keep a full checkout and run `cd server && node i
 
 `GET /health?deep=1` reports schemas, templates, fonts, the PDF browser and the logo resolver. It returns 503 when required assets are missing; the browser and resolver are optional and have their own verdicts. Hosted callers must send the API token. The server-only Docker image reports the optional logo resolver as unavailable because its Python script is outside that build context.
 
+The GET never launches the PDF browser: any web page can fire a GET, so it reports the last check (`"state": "unchecked"` until one has run, then `"state": "checked"` with `checkedAt`). To check the browser on a hosted server, send `POST /health/probe` with the API token and no `Origin` header. It launches and closes the browser once and answers the same body as the deep GET. One check runs at a time; a second caller waits for it, and an answer less than 30 seconds old is returned instead of launching again. A request with any `Origin` gets `403 { code: "origin_not_allowed" }`, and the route shares the rate limit of the other rendering routes.
+
+```bash
+curl -X POST -H "Authorization: Bearer $JOBBORED_API_TOKEN" https://<your-service>/health/probe
+```
+
 ## OAuth note
 
 If you only change the scraper URL, you usually **do not** need new Google OAuth origins. If you add a new **dashboard** origin, add it under **Authorized JavaScript origins** in Google Cloud Console.

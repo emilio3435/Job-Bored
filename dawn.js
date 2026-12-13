@@ -64,19 +64,27 @@
     '<path d="M8.5 8.5 L15.5 15.5 M15.5 8.5 L8.5 15.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
     '</svg>';
 
-  /** Per lead-card actions: two primary pill buttons + one icon-only
-   *  Mark Expired affordance. The legacy expire-or-dismiss popover and
-   *  the Dismiss action were removed from the Daily Brief surface; the
-   *  remaining buttons keep their existing `data-lead-action` contracts
-   *  (open-dossier / draft-cover / mark-expired) so the click delegate
-   *  still routes through JobBoredFlowing.openRole.set + jb:role:action +
-   *  markStatusExpired exactly as before. */
+  /** Per lead-card actions. One solid primary (Open dossier) per group, per
+   *  the repaint contract; Draft cover letter is its secondary. Since W2-S2
+   *  the fresh card is the only home-page card for an untouched role, so it
+   *  also carries the two one-tap moves Today's "Worth a look" row had:
+   *  Start researching (New roles only; safe default S-7) and Pass. Both
+   *  are stage moves on the bus with the job ref captured at render, never
+   *  a direct write. Mark expired stays the icon-only affordance. */
   function leadCardActionsHtml(lead) {
     var key = escapeHtml(lead.key || "");
+    var busy = leadPending[leadIdOf(lead.key)] || null;
+    function move(action, label, cls) {
+      var saving = busy && busy.action === action;
+      return '  <button type="button" class="' + cls + '" data-lead-action="' + action + '" data-key="' + key + '"' +
+        (busy ? ' disabled' : '') + (saving ? ' aria-busy="true"' : '') + '>' + (saving ? 'Saving…' : label) + '</button>';
+    }
     return [
       '<div class="brief-lead__actions-primary">',
       '  <button type="button" class="brief-btn brief-btn--primary" data-lead-action="open-dossier" data-key="', key, '">Open dossier</button>',
-      '  <button type="button" class="brief-btn brief-btn--primary" data-lead-action="draft-cover" data-key="', key, '">Draft cover letter</button>',
+      '  <button type="button" class="brief-btn" data-lead-action="draft-cover" data-key="', key, '">Draft cover letter</button>',
+      lead.stage === "new" ? move("start-research", "Start researching", "brief-btn") : '',
+      move("pass", "Pass", "brief-btn brief-btn--quiet"),
       '</div>',
       '<button type="button" class="brief-lead__mark-expired" data-lead-action="mark-expired" data-key="', key, '" aria-label="Mark expired" title="Mark expired">',
       MARK_EXPIRED_ICON_SVG,
@@ -109,16 +117,23 @@
     var sticker = fit != null
       ? '<div class="brief-lead__sticker" aria-hidden="true"><span class="brief-lead__sticker-num">' + fit + '</span><span class="brief-lead__sticker-suffix">/10</span></div>'
       : '';
+    var leadKey = escapeHtml(lead.key || "");
+    var err = leadErrors[leadIdOf(lead.key)];
     return [
-      '<article class="brief-card brief-lead" data-lead-key="', escapeHtml(lead.key || ""), '">',
+      '<article class="brief-card brief-lead" data-lead-key="', leadKey, '"',
+      ' data-morning-card data-morning-owner="fresh" data-morning-role="', leadKey, '"',
+      leadPending[leadIdOf(lead.key)] ? ' aria-busy="true"' : '', '>',
       sticker,
       '  <div class="brief-lead__head">',
       '    <div class="brief-lead__eyebrow">', escapeHtml(lead.company || ""), '</div>',
       freshChipHtml(lead.freshness),
       '  </div>',
-      '  <h2 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h2>',
+      /* h3: the section's own title is the h2 above it (W2 3.12, no level
+         skipped and no role headline posing as a section). */
+      '  <h3 class="brief-lead__headline">', headlineWithUnderlineHtml(lead.title || "Untitled role"), '</h3>',
       '  <div class="brief-lead__facts">', leadFactsHtml(lead.facts), '</div>',
       '  <div class="brief-lead__actions">', leadCardActionsHtml(lead), '</div>',
+      err ? '  <p class="brief-lead__status">' + escapeHtml(err) + '</p>' : '',
       '</article>',
     ].join("");
   }
@@ -171,28 +186,67 @@
     }
   }
 
-  function leadsStatusHtml(line, hint) {
+  /* W2 3.3: every section root names itself, its state and how many cards
+     it owns in total (not only the ones drawn). */
+  function sectionAttrs(id, state, count) {
+    return ' data-morning-section="' + id + '" data-morning-state="' + state + '"' +
+      (count == null ? '' : ' data-morning-count="' + escapeHtml(String(count)) + '"') +
+      ' aria-labelledby="morning-section-' + id + '-title"';
+  }
+
+  /* Each section is named by its own h2, which is also where a jump from
+     the morning head lands (focusable, never a tab stop). */
+  function sectionTitleAttrs(id, cls) {
+    return ' class="' + cls + ' morning-section__title" id="morning-section-' + id + '-title" tabindex="-1"';
+  }
+
+  var FRESH_TITLE = 'Apply while it\u2019s fresh';
+  var WEEK_TITLE = 'Your goals this week';
+
+  /* Pass and Start researching, keyed by the role (refId of its job ref),
+     never by its index: { action, sentKey, ref, opId } while the stage move
+     is in flight; that role's card is busy and offers nothing else. Rows can
+     reorder before the move settles, and an index would then mark another
+     role busy for good (Sol B4). The answer finds its move by the operation
+     id made at the click, which the writer echoes (Sol round 2, B4). The
+     last failure, same key. */
+  var leadPending = Object.create(null);
+  var leadOpSeq = 0;
+  var leadErrors = Object.create(null);
+  var leadRefs = Object.create(null);    // lead key -> job ref captured at render
+  function leadIdOf(key) { return refId(leadRefs[String(key)], key); }
+  var leadStages = Object.create(null);  // lead key -> stage when drawn
+  var LEAD_MOVES = {
+    "start-research": { toStage: "researching", status: "Researching" },
+    "pass": { toStage: "passed", status: "Passed" },
+  };
+
+  function leadsStatusHtml(line, hint, state) {
     return [
-      '<section class="brief-leads-section brief-leads-section--empty" aria-live="polite">',
-      '  <p class="brief-leads-empty">', escapeHtml(line), '</p>',
+      '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", state, 0), '>',
+      '  <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
+      '  <p class="brief-leads-empty" aria-live="polite">', escapeHtml(line), '</p>',
       hint ? '  <p class="brief-leads-empty__hint">' + escapeHtml(hint) + '</p>' : '',
       '</section>',
     ].join("");
   }
 
-  function leadsStepperHtml(leads) {
+  function leadsStepperHtml(leads, total) {
+    var owned = Number.isFinite(total) ? total : leads.length;
     if (!leads.length && dataState === "loading") {
-      return leadsStatusHtml("Loading your pipeline…", null);
+      return leadsStatusHtml("Loading your pipeline…", null, "loading");
     }
     if (!leads.length && dataState === "failed" && !pipelineSize()) {
       return leadsStatusHtml(
         "Your pipeline didn't load.",
-        "An empty Brief here is not a sign that nothing is waiting. Retry from the banner above."
+        "An empty Brief here is not a sign that nothing is waiting. Retry from the banner above.",
+        "failed"
       );
     }
     if (!leads.length) {
       return [
-        '<section class="brief-leads-section brief-leads-section--empty">',
+        '<section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), '>',
+        '  <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
         '  <p class="brief-leads-empty">No untouched roles waiting. Everything new has been triaged.</p>',
         '  <div class="brief-leads-empty__acts">',
         '    <button type="button" class="brief-btn brief-btn--primary" data-brief-empty="url">Add a job from a link</button>',
@@ -237,10 +291,15 @@
         + '</button>'
       : '';
 
+    /* The carousel draws the top five; the rest of the fresh roles are one
+       click away, so the count above never points at cards nobody can reach. */
+    var seeAll = owned > leads.length
+      ? '<button type="button" class="morning-more jb-btn jb-btn--ghost" data-morning-more="fresh">See all ' + owned + ' in Leads</button>'
+      : '';
     return [
-      '<section class="brief-leads-section" data-leads-stepper aria-roledescription="carousel" aria-label="Daily Brief leads" tabindex="0">',
+      '<section class="brief-leads-section"', sectionAttrs("fresh", "ready", owned), ' data-leads-stepper aria-roledescription="carousel" tabindex="0">',
       '  <div class="brief-leads-head">',
-      '    <h2 class="brief-leads-title">Apply while it\u2019s fresh <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
+      '    <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, ' <span class="brief-leads-title__after">— freshest first, best fit within each</span></h2>',
       '    <div class="brief-leads-nav" role="group" aria-label="Step through leads">',
       '      <button type="button" class="brief-leads-nav__btn brief-leads-nav__btn--prev" data-leads-step="prev" aria-label="Previous lead">‹</button>',
       '      <span class="brief-leads-nav__counter" data-leads-counter aria-live="polite">', counterLabel, '</span>',
@@ -259,6 +318,7 @@
           ].join("")
         : "",
       hiddenHtml,
+      seeAll,
       '</section>',
     ].join("");
   }
@@ -323,6 +383,32 @@
     dispatchLeadAction("open-dossier", key);
   }
 
+  /** The ref captured when the card holding `key` was drawn (a lead or a
+   *  let-go row), or null when the page has no writer to take one. */
+  function drawnRef(key) {
+    var k = String(key);
+    return leadRefs[k] || rowRefs[k] || null;
+  }
+
+  function loadedRows() {
+    var api = root.JobBored;
+    try { return (api && typeof api.getPipelineJobs === "function" && api.getPipelineJobs()) || []; } catch (_) { return []; }
+  }
+
+  /** Where the role drawn at `key` sits now (Sol B2): its captured ref
+   *  resolved against the rows loaded now, null when it no longer resolves
+   *  to one row. Without a writer there is no ref, and the key stands. */
+  function liveKey(key) {
+    var ref = drawnRef(key);
+    if (ref) return keyOfRef(ref, String(key));
+    /* No ref (no writer, or a row the Sheet has not numbered yet): the very
+       row object drawn, wherever it sits now. */
+    var job = drawnJobs[String(key)];
+    if (!job) return String(key);
+    var at = loadedRows().indexOf(job);
+    return at < 0 ? null : String(at);
+  }
+
   /* Row identity that survives a refresh: pipeline position is not one
      (rows move when the Sheet changes), so writes that settle later find
      their row again through sheets-writeback's job refs. */
@@ -349,41 +435,15 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
-  function recapHtml(recap) {
-    if (!recap || recap.isEmpty) return "";
-    var bits = [];
-    if (recap.newCount > 0) {
-      bits.push('<strong>' + recap.newCount + '</strong> new ' + (recap.newCount === 1 ? 'role' : 'roles') +
-        (recap.strongCount > 0 ? ', <strong>' + recap.strongCount + '</strong> strong fit' + (recap.strongCount === 1 ? '' : 's') : ''));
-    }
-    if (recap.replyCount > 0) {
-      bits.push('<strong>' + recap.replyCount + '</strong> new ' + (recap.replyCount === 1 ? 'reply' : 'replies'));
-    }
-    var chips = recap.replies.map(function (r) {
-      return '<button type="button" class="brief-recap__chip brief-recap__chip--reply" data-brief-open="' + escapeHtml(r.key) + '">' +
-        '<span class="brief-recap__chip-tag">Reply</span>' + escapeHtml(r.company) + '</button>';
-    }).concat(recap.top.map(function (r) {
-      var fit = Number.isFinite(r.fitScore) ? '<span class="brief-recap__chip-fit">' + r.fitScore + '/10</span>' : '';
-      return '<button type="button" class="brief-recap__chip" data-brief-open="' + escapeHtml(r.key) + '">' +
-        '<span class="brief-recap__chip-co">' + escapeHtml(r.company) + '</span>' + escapeHtml(r.title) + fit + '</button>';
-    }));
-    var since = recap.sinceLabel || "";
-    return [
-      '<section class="brief-recap" aria-label="Since you last looked">',
-      '  <div class="brief-recap__eyebrow">', escapeHtml(since.charAt(0).toUpperCase() + since.slice(1)), '</div>',
-      '  <p class="brief-recap__line">', bits.join(' · '), '</p>',
-      '  <div class="brief-recap__chips">', chips.join(''), '</div>',
-      '</section>',
-    ].join("");
-  }
-
   function momentumHtml(m) {
     if (!m) return "";
-    var head = '  <div class="brief-stats-card__eyebrow">THIS WEEK · YOUR MOVES</div>';
+    /* The repaint's recap card below the Brief is titled "Your week"; this
+       card holds the owner's weekly goals, so its name says so. */
+    var head = '  <h2' + sectionTitleAttrs("week", "brief-stats-card__eyebrow") + '>' + WEEK_TITLE + '</h2>';
     /* No measured zeroes before the pipeline has loaded. */
     if (dataState === "loading" || (dataState === "failed" && !pipelineSize())) {
       return [
-        '<div class="brief-card brief-momentum-card">', head,
+        '<div class="brief-card brief-momentum-card"', sectionAttrs("week", dataState === "loading" ? "loading" : "failed"), '>', head,
         '  <p class="brief-momentum__msg">', dataState === "loading" ? "Counting your week once the pipeline loads." : "Your week can't be counted until the pipeline loads.", '</p>',
         '</div>',
       ].join("");
@@ -409,7 +469,7 @@
       ].join("");
     }).join("");
     return [
-      '<div class="brief-card brief-momentum-card">', head,
+      '<div class="brief-card brief-momentum-card"', sectionAttrs("week", rows ? "ready" : "empty"), '>', head,
       rows,
       '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
       '</div>',
@@ -495,6 +555,8 @@
      (pipeline-transition-adapter.js); Undo replays that transition's own
      rollback, and only while the role is still Passed. */
   var rowRefs = Object.create(null);  // rendered item key -> job ref
+  var letGoShowAll = false;           // "Show N more" under Let these go
+  var drawnJobs = Object.create(null); // rendered lead / let-go key -> row object
   var letGoEntries = [];              // { id, ref, company, status, planned, error }
   var waiting = Object.create(null);  // ref id -> true while a follow-up write is pending
   var waitErrors = Object.create(null);
@@ -503,13 +565,34 @@
     return (ref && ref.key) || ("idx:" + fallback);
   }
 
+  function letGoAll(letGo) {
+    return ((letGo && letGo.items) || []).concat((letGo && letGo.more) || []);
+  }
+
   function captureRowRefs(vm) {
+    var rows = loadedRows();
+    var jobs = Object.create(null);
+    letGoAll(vm && vm.letGo).concat((vm && vm.leads) || []).forEach(function (it) {
+      jobs[String(it.key)] = rows[Number(it.key)] || null;
+    });
+    drawnJobs = jobs;
     var next = Object.create(null);
-    var items = (vm && vm.letGo && vm.letGo.items) || [];
+    var items = letGoAll(vm && vm.letGo);
     items.forEach(function (it) {
       if (!it.duplicate) next[String(it.key)] = refAt(it.key);
     });
     rowRefs = next;
+    /* Pass and Start researching target the row the owner saw: its ref is
+       taken now, when the card is drawn, not read again at click time. */
+    var refs = Object.create(null);
+    var stages = Object.create(null);
+    ((vm && vm.leads) || []).forEach(function (lead) {
+      var k = String(lead.key);
+      refs[k] = refAt(lead.key);
+      stages[k] = lead.stage;
+    });
+    leadRefs = refs;
+    leadStages = stages;
   }
 
   function entryById(id) {
@@ -683,7 +766,7 @@
           '<button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-id="wait:', key, '" title="Sets a follow-up two weeks out"', busy ? ' disabled aria-busy="true"' : '', '>', busy ? 'Saving…' : 'Keep waiting', '</button>',
         ].join("");
     return [
-      '<div class="brief-letgo__row">',
+      '<div class="brief-letgo__row" data-morning-card data-morning-owner="letgo" data-morning-role="', key, '">',
       '  <button type="button" class="brief-letgo__role" data-brief-open="', key, '">',
       '    <span class="brief-letgo__company">', escapeHtml(it.company), '</span>',
       '    <span class="brief-letgo__title">', escapeHtml(it.title), '</span>',
@@ -714,27 +797,58 @@
     return '<div class="brief-letgo__row brief-letgo__row--closed" aria-live="polite"><span class="brief-letgo__closed">' + text + '</span>' + act + '</div>';
   }
 
+  /* C-4: cold applications the inbox holds are drawn in Ready, not here.
+     Point there instead of saying nothing is cold above a cold role. */
+  function inboxLetGos() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.inboxCounts !== "function") return 0;
+    try {
+      var n = morning.inboxCounts()["let-go"];
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function readyPointerHtml(n) {
+    var morning = root.JobBoredMorning;
+    var text = morning && typeof morning.pointerText === "function"
+      ? morning.pointerText("let-go", n)
+      : n + " in Ready for your approval";
+    return '<p class="brief-letgo__pointer" data-morning-pointer="let-go">' +
+      '<button type="button" class="brief-letgo__jump jb-btn jb-btn--ghost jb-btn--sm" data-morning-jump="ready">' +
+      escapeHtml(text) + '</button></p>';
+  }
+
   function letGoHtml(letGo) {
-    var all = (letGo && letGo.items) || [];
+    var all = letGoShowAll ? letGoAll(letGo) : (letGo && letGo.items) || [];
+    var inInbox = inboxLetGos();
     var hidden = Object.create(null);
     letGoEntries.forEach(function (e) { hidden[e.id] = true; });
     var items = all.filter(function (it) {
       var ref = rowRefs[String(it.key)];
       return !(ref && hidden[refId(ref, it.key)]);
     });
-    var more = Math.max(0, ((letGo && letGo.total) || 0) - all.length);
+    var rest = ((letGo && letGo.more) || []).length;
+    var more = Math.max(0, ((letGo && letGo.total) || 0) - ((letGo && letGo.items) || []).length - rest);
     var body;
-    if (!items.length && !letGoEntries.length) {
+    if (!items.length && !letGoEntries.length && inInbox) {
+      body = readyPointerHtml(inInbox);
+    } else if (!items.length && !letGoEntries.length) {
       body = '<p class="brief-letgo__empty">Nothing to let go. No application has sat ' +
         escapeHtml(String((letGo && letGo.thresholdDays) || 30)) + '+ days without a reply, a contact or a follow-up date.</p>';
     } else {
-      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("");
+      body = items.map(letGoRowHtml).join("") + letGoEntries.map(letGoEntryHtml).join("") +
+        (inInbox ? readyPointerHtml(inInbox) : "");
     }
+    var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
     return [
-      '<div class="brief-card brief-letgo-card">',
-      '  <div class="brief-stats-card__eyebrow">LET THESE GO</div>',
+      '<div class="brief-card brief-letgo-card"', sectionAttrs("letgo", items.length || letGoEntries.length ? "ready" : "empty", owned), '>',
+      '  <h2', sectionTitleAttrs("letgo", "brief-stats-card__eyebrow"), '>Let these go</h2>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,
+      rest > 0 ? '<p class="brief-letgo__more"><button type="button" class="brief-btn brief-btn--small brief-btn--quiet" data-letgo-more aria-expanded="' + (letGoShowAll ? 'true' : 'false') + '">' +
+        (letGoShowAll ? 'Show fewer' : 'Show ' + rest + ' more') + '</button></p>' : '',
       more > 0 ? '<p class="brief-letgo__more">+' + more + ' more like these on the board.</p>' : '',
       '</div>',
     ].join("");
@@ -756,37 +870,28 @@
     sessionSeen = null;
     saveArmed = false;
     rowRefs = Object.create(null);
+    drawnJobs = Object.create(null);
+    leadRefs = Object.create(null);
+    leadStages = Object.create(null);
+    leadPending = Object.create(null);
+    leadErrors = Object.create(null);
     letGoEntries = [];
     waiting = Object.create(null);
     waitErrors = Object.create(null);
   }
 
-  /** Compose the brief: masthead, what changed since the last visit, then
-   *  fresh roles on the left and this week's moves plus the let-go list on
-   *  the right. Today (the region above) owns replies, prep and
-   *  follow-ups; nothing here repeats it. */
-  /* A failed or pending read is not an empty pipeline. */
-  function deckLine(vm) {
-    if (dataState === "loading" && !pipelineSize()) return "Loading your pipeline…";
-    if (dataState === "failed" && !pipelineSize()) return "Your pipeline didn't load, so there's no brief yet.";
-    return vm.deckCopy || "";
-  }
-
+  /** Compose the brief: fresh roles on the left, this week's moves and the
+   *  let-go list on the right. The morning region above owns the page's
+   *  heading and "What changed" (it reads this view-model through
+   *  getLastViewModel), and Today owns replies, prep and follow-ups; nothing
+   *  here repeats either. */
   function buildHtml(vm) {
     var leads = Array.isArray(vm.leads) ? vm.leads : [];
+    if (isFirstRun()) return firstRunHtml();
     return [
-      '<div class="brief-masthead-row">',
-      '  <div class="brief-edition">', escapeHtml(vm.edition || ""), '</div>',
-      '  <div class="brief-read-time">', escapeHtml(vm.readTime || ""), '</div>',
-      '</div>',
-      '<div class="brief-masthead">',
-      '  <h1 class="brief-title">', escapeHtml(vm.title || "The Daily Brief"), '</h1>',
-      '  <div class="brief-deck">', escapeHtml(deckLine(vm)), '</div>',
-      '</div>',
-      recapHtml(vm.recap),
       '<div class="brief-main">',
       '  <div class="brief-main__left">',
-      leadsStepperHtml(leads),
+      leadsStepperHtml(leads, vm.freshTotal),
       '  </div>',
       '  <aside class="brief-main__right">',
       momentumHtml(vm.momentum),
@@ -796,8 +901,49 @@
     ].join("");
   }
 
+  /* W2 3.9 first-run: a loaded, empty pipeline. The needs section's three
+     ways in are the page's one call to action, so the Brief draws no
+     buttons of its own; fresh and week keep their roots (hidden) so the
+     section contract and the jump targets stay whole. Let-go has nothing
+     to hold and is not drawn, as before. */
+  function isFirstRun() {
+    var size = pipelineSize();
+    if (size !== 0) return false;
+    var md = root.JobBoredMorning && root.JobBoredMorning.data;
+    if (md && typeof md.pageStateOf === "function") {
+      return md.pageStateOf({ dataState: dataState, size: size }) === "first-run";
+    }
+    return dataState !== "loading" && dataState !== "failed";
+  }
+
+  function firstRunHtml() {
+    return [
+      '<div class="brief-main">',
+      '  <div class="brief-main__left">',
+      '    <section class="brief-leads-section brief-leads-section--empty"', sectionAttrs("fresh", "empty", 0), ' hidden>',
+      '      <h2', sectionTitleAttrs("fresh", "brief-leads-title"), '>', FRESH_TITLE, '</h2>',
+      '    </section>',
+      '  </div>',
+      '  <aside class="brief-main__right">',
+      '    <div class="brief-card brief-momentum-card"', sectionAttrs("week", "empty"), ' hidden>',
+      '      <h2', sectionTitleAttrs("week", "brief-stats-card__eyebrow"), '>', WEEK_TITLE, '</h2>',
+      '    </div>',
+      '  </aside>',
+      '</div>',
+    ].join("");
+  }
+
   function dispatchLeadAction(action, key) {
     if (!key) return;
+    if (!LEAD_MOVES[action]) {
+      /* Open, the cover letter and Mark expired act on the drawn role, never
+         on whatever row a reorder since the draw put at its index. */
+      key = liveKey(key);
+      if (key == null) {
+        scheduleRender();
+        return;
+      }
+    }
     var flowing = root.JobBoredFlowing && root.JobBoredFlowing.openRole;
     if (action === "open-dossier") {
       if (flowing && typeof flowing.set === "function") flowing.set(key);
@@ -814,6 +960,10 @@
       /* The cover letter is drafted inside the dossier; the old
          [data-region="letter"] workshop is gone from index.html. */
       scrollToRoleRegion();
+      return;
+    }
+    if (LEAD_MOVES[action]) {
+      moveLead(action, key);
       return;
     }
     if (action === "mark-expired") {
@@ -835,6 +985,69 @@
     /* (The "dismiss" action and the expire-or-dismiss popover were
        removed from the Daily Brief. Mark Expired is the only
        lifecycle action surfaced here now.) */
+  }
+
+  /** One stage move per lead at a time. The intent rides the existing
+   *  jb:pipeline:move bridge (flowing-writes.js), which prefers detail.jobRef
+   *  over the index, so a Sheet that shifted since the render cannot redirect
+   *  the write to another row. */
+  function moveLead(action, key) {
+    var k = String(key);
+    var ref = leadRefs[k] || null;
+    var id = refId(ref, k);
+    if (leadPending[id]) return;
+    /* Sent where the drawn role sits now; its ref rides along. */
+    var sent = liveKey(k);
+    if (sent == null) {
+      scheduleRender();
+      return;
+    }
+    var move = LEAD_MOVES[action];
+    leadOpSeq += 1;
+    var opId = "brief:" + leadOpSeq;
+    leadPending[id] = { action: action, sentKey: sent, ref: ref, opId: opId };
+    delete leadErrors[id];
+    scheduleRender();
+    var detail = { jobKey: sent, fromStage: leadStages[k] || "new", toStage: move.toStage, source: "brief", opId: opId };
+    if (ref) detail.jobRef = ref;
+    try {
+      document.dispatchEvent(new CustomEvent("jb:pipeline:move", { detail: detail, bubbles: true, cancelable: true }));
+    } catch (_) {
+      delete leadPending[id];
+      leadErrors[id] = "That did not save. Nothing changed.";
+      scheduleRender();
+    }
+  }
+
+  /** The pending move a jb:write:* answer is about: the one whose operation
+   *  id it echoes. Never by key: two moves can be sent under one key on
+   *  either side of a reorder, and the key a failure names may be another
+   *  role's by then. An answer with no id, or one this page never made,
+   *  is not the Brief's. */
+  function pendingMoveFor(d) {
+    var op = d.opId != null ? String(d.opId) : "";
+    if (!op) return null;
+    var ids = Object.keys(leadPending).filter(function (id) { return leadPending[id].opId === op; });
+    return ids.length ? ids[0] : null;
+  }
+
+  /* The move settled. The transition adapter has already set the role's
+     local row (wherever it sits now); this page only frees its card. */
+  function onLeadMoveSettled(ok, e) {
+    var d = (e && e.detail) || {};
+    if (d.kind !== "pipeline:move") return;
+    var id = pendingMoveFor(d);
+    if (id == null) return;
+    delete leadPending[id];
+    if (!ok) leadErrors[id] = "That did not save. Nothing changed.";
+    scheduleRender();
+  }
+  document.addEventListener("jb:write:succeeded", function (e) { onLeadMoveSettled(true, e); });
+  document.addEventListener("jb:write:failed", function (e) { onLeadMoveSettled(false, e); });
+
+  function showLeadsView() {
+    var views = root.JobBoredFlowing && root.JobBoredFlowing.views;
+    if (views && typeof views.show === "function") views.show("leads");
   }
 
   function scrollToRoleRegion() {
@@ -898,6 +1111,11 @@
         }
         return;
       }
+      if (e.target.closest('[data-morning-more="fresh"]')) {
+        e.preventDefault();
+        showLeadsView();
+        return;
+      }
       // R5: Show all / Show fewer under the lead queue.
       var showAllBtn = e.target.closest('[data-leads-show-all]');
       if (showAllBtn) {
@@ -938,6 +1156,12 @@
         scheduleRender();
         return;
       }
+      if (e.target.closest('[data-letgo-more]')) {
+        e.preventDefault();
+        letGoShowAll = !letGoShowAll;
+        scheduleRender();
+        return;
+      }
       var letGoBtn = e.target.closest('[data-letgo-id]');
       if (letGoBtn) {
         e.preventDefault();
@@ -952,6 +1176,7 @@
         e.preventDefault();
         var action = actor.getAttribute('data-lead-action');
         var leadKey = actor.getAttribute('data-key') || "";
+        if (actor.disabled) return;
         dispatchLeadAction(action, leadKey);
         return;
       }
@@ -980,6 +1205,13 @@
     return document.querySelector(REGION_SELECTOR);
   }
 
+  /* Same getter today.js reads, so both regions agree on who owns a row. */
+  function readyKeys() {
+    var morning = root.JobBoredMorning;
+    if (!morning || typeof morning.readyKeys !== "function") return null;
+    try { return morning.readyKeys() || null; } catch (_) { return null; }
+  }
+
   function shouldRun() {
     return !!(document.body && document.body.classList && document.body.classList.contains("jb-v2"));
   }
@@ -987,7 +1219,7 @@
   /* B7: a rebuild replaces every node, so remember the active lead (by key)
      and the focused control (by its data attributes) and put both back on
      their replacements. Same approach as today.js render(). */
-  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-brief-open"];
+  var FOCUS_ATTRS = ["data-leads-step", "data-brief-empty", "data-leads-show-all", "data-goal-id", "data-letgo-id", "data-letgo-more", "data-brief-open", "data-morning-more", "data-morning-jump"];
 
   function leadIndexOf(region, key) {
     if (!key) return -1;
@@ -1068,7 +1300,7 @@
         if (!dataApi || typeof dataApi.getDawnViewModel !== "function") return;
         var sheet = "";
         try { sheet = (root.JobBored && typeof root.JobBored.getSheetId === "function" && root.JobBored.getSheetId()) || ""; } catch (_) { sheet = ""; }
-        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet });
+        var vm = dataApi.getDawnViewModel({ seen: seenForSession(), goals: readGoals(), sheet: sheet, readyKeys: readyKeys() });
         captureRowRefs(vm);
         /* Only a successful read becomes the next visit's baseline. */
         if (saveArmed && dataState === "loaded" && vm && vm.snapshot) {
@@ -1084,6 +1316,7 @@
         }
         root.JobBoredDawn._lastVM = vm;
         bindRegionEvents(region);
+        announceRendered();
         // Sync aria-current on the queue rows to the active card, which is
         // the lead that was active before the rebuild when it is still here.
         if (region.querySelector('[data-leads-stepper]')) {
@@ -1103,6 +1336,18 @@
    *  jb:pipeline:rendered. */
   root.JobBoredDawn = root.JobBoredDawn || {};
   root.JobBoredDawn.clearPrivateState = clearPrivateState;
+  /* The morning region draws "What changed" from this view-model's recap,
+     so the "since you last looked" baseline stays owned here. */
+  root.JobBoredDawn.getLastViewModel = function () {
+    return root.JobBoredDawn._lastVM || null;
+  };
+
+  /* After every render, also when the markup did not change: the morning
+     region re-reads the recap on this signal instead of watching the DOM. */
+  function announceRendered() {
+    if (typeof root.CustomEvent !== "function") return;
+    try { document.dispatchEvent(new root.CustomEvent("jb:brief:rendered")); } catch (_) { /* */ }
+  }
 
   function observeLegacy() {
     // TR-20: pipeline changes arrive as jb:pipeline:rendered (pipeline-render.js
@@ -1117,6 +1362,12 @@
     if (!root.JobBoredDawn._writeListener) {
       root.JobBoredDawn._writeListener = function () { scheduleRender(); };
       document.addEventListener("jb:write:succeeded", root.JobBoredDawn._writeListener);
+    }
+
+    /* The inbox taking or releasing a role changes which section owns it. */
+    if (!root.JobBoredDawn._inboxListener) {
+      root.JobBoredDawn._inboxListener = function () { scheduleRender(); };
+      document.addEventListener("jb:inbox:changed", root.JobBoredDawn._inboxListener);
     }
 
     // Also observe body class changes (jb-v2 flag toggled at runtime).

@@ -23,6 +23,29 @@
     return typeof fn === "function" ? fn(...args) : undefined;
   }
 
+  // A reload or navigation cancels this page's requests, and each step of a
+  // run below swallows a failed request and goes on to the next one: the
+  // bootstrap read, the readiness probes (/__proxy/ngrok-tunnels,
+  // /__proxy/local-health), the worker state read, then the run's webhook
+  // POST. On a leaving page each of those would start on the page's way out,
+  // where no one sees the answer. page-leaving.js answers whether the page is
+  // staying; between steps a leaving page ends the run with a pageLeaving
+  // error, which triggerDiscoveryRun answers quietly. On a page that stays
+  // each check costs one task.
+  function pageStillHere() {
+    const leaving = window.JobBoredPageLeaving;
+    return leaving && typeof leaving.stillHere === "function"
+      ? leaving.stillHere()
+      : Promise.resolve(true);
+  }
+
+  async function stopIfLeaving() {
+    if (await pageStillHere()) return;
+    const err = new Error("The page is closing, so nothing more was sent.");
+    err.pageLeaving = true;
+    throw err;
+  }
+
 function generateDiscoveryVariationKey() {
   if (typeof crypto !== "undefined" && crypto.getRandomValues) {
     const bytes = new Uint8Array(8);
@@ -242,6 +265,7 @@ async function scoreDiscoveryRunWebhookCandidates(candidates, snapshot, runtimeH
 
 async function resolveDiscoveryRunWebhookUrl() {
   await h("hydrateDiscoveryTransportSetupFromLocalBootstrap");
+  await stopIfLeaving();
   let snapshot = h("getDiscoveryReadinessSnapshot");
   try {
     snapshot = await h("refreshDiscoveryReadinessSnapshot", {
@@ -258,8 +282,10 @@ async function resolveDiscoveryRunWebhookUrl() {
   } catch (err) {
     console.warn("[JobBored] discovery run readiness:", err);
   }
+  await stopIfLeaving();
 
   const runtimeHints = await fetchLocalDiscoveryRuntimeHints();
+  await stopIfLeaving();
   const scored = await scoreDiscoveryRunWebhookCandidates(
     getDiscoveryRunWebhookUrlCandidates(snapshot, runtimeHints),
     snapshot,
@@ -292,6 +318,7 @@ async function ensureLocalDiscoveryAutoSetupForRun() {
         (state.worker && state.worker.originAllowed === false))
     );
   } catch (_) {
+    await stopIfLeaving();
     shouldRunSetup = true;
   }
   if (!shouldRunSetup) return false;
@@ -387,6 +414,7 @@ async function triggerDiscoveryRun(options) {
   try {
     return await dispatchDiscoveryRun(runOptions, runTrigger);
   } catch (err) {
+    if (err && err.pageLeaving) return { ok: false, reason: "page_leaving" };
     console.error("[JobBored] Discovery webhook:", err);
     h("showToast", String(err && err.message ? err.message : err), "error", true);
     return { ok: false, reason: "error" };
@@ -485,6 +513,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
   if (h("isLocalDashboardOrigin")) {
     await ensureLocalDiscoveryAutoSetupForRun();
     await h("warnDiscoverySourceReadinessBeforeRun");
+    await stopIfLeaving();
   }
   // D11: the setup above was this click's one chance to change the computer.
   // Running it again when no endpoint resolved asked permission twice.
@@ -535,6 +564,9 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
       timeoutMs: DISCOVERY_RUN_DISPATCH_TIMEOUT_MS,
     });
     if (result.reason === "run_active") return answerRunActive(runTrigger, ""); // HOLES HUNT-FE: worker 409 (§4)
+    // A reload cancels the POST too; its network_error must not open Settings
+    // or mark a dispatch unconfirmed on the page's way out.
+    if (!result.ok) await stopIfLeaving();
     if (result.ok) {
       const engineState = h("getDiscoveryEngineStateFromVerificationResult", result);
       if (engineState) {
@@ -619,6 +651,7 @@ async function dispatchDiscoveryRun(runOptions, runTrigger) {
     });
     return { ok: false, reason: result.kind || "http" };
   } catch (err) {
+    if (err && err.pageLeaving) throw err;
     console.error("[JobBored] Discovery webhook:", err);
     h("showToast", String(err && err.message ? err.message : err), "error", true);
     return { ok: false, reason: "error" };

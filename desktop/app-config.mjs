@@ -78,20 +78,64 @@ export function childBaseEnv(env, tmpDir) {
 }
 
 /**
- * @param {Record<string, { state: string }>} snapshot
+ * @param {Record<string, { state: string, own?: boolean }>} snapshot
  * @param {any} ping
  * @param {string} appVersion
+ * @param {string} [desktopBuild] this build's fingerprint; when given the
+ *   ping must echo exactly it. Either way the ping must carry one, so a
+ *   result line always names the build it proved.
  */
-export function evaluateSmoke(snapshot, ping, appVersion) {
+export function evaluateSmoke(snapshot, ping, appVersion, desktopBuild) {
   /** @type {string[]} */
   const failures = [];
   for (const [name, s] of Object.entries(snapshot)) {
     if (s.state !== "running") failures.push(`${name} is ${s.state}, not running`);
+    else if (s.own === false) failures.push(`${name} is not this build's server`);
   }
   if (!ping || ping.ok !== true) failures.push("dashboard ping failed");
   else {
     if (ping.runtime !== "desktop") failures.push(`ping runtime is ${ping.runtime}`);
     if (ping.desktopVersion !== appVersion) failures.push(`ping desktopVersion ${ping.desktopVersion} != ${appVersion}`);
+    if (typeof ping.desktopBuild !== "string" || !ping.desktopBuild) failures.push("ping carries no desktopBuild fingerprint");
+    else if (desktopBuild && ping.desktopBuild !== desktopBuild) {
+      failures.push(`ping desktopBuild ${ping.desktopBuild} != ${desktopBuild}`);
+    }
   }
   return { ok: failures.length === 0, failures };
+}
+
+/**
+ * What the smoke run read from the real app window (W3-S2, PLAN 4.4).
+ * `deferred` and `page` are set when the window waited on its starting page for the release check's driver (hold mode with a debugging port).
+ * @typedef {{ loaded: boolean, origin: string | null, title: string | null, view: string | null, bridge: string, roleWorkflowEnabled: unknown, deferred?: boolean, page?: string }} WindowCheck
+ */
+
+/** Read inside the page by executeJavaScript; it must stay one expression. */
+export const WINDOW_PROBE = `(() => ({
+  origin: String(location.origin),
+  title: String(document.title || ""),
+  view: document.body ? document.body.getAttribute("data-jb-view") : null,
+  bridge: typeof window.jobboredDesktop,
+  roleWorkflowEnabled: window.COMMAND_CENTER_CONFIG ? (window.COMMAND_CENTER_CONFIG.roleWorkflowEnabled ?? null) : null,
+}))()`;
+
+/**
+ * The window part of the smoke verdict: the dashboard loaded in the app
+ * window, on the run's own origin, with the bridge and the tabbed dossier.
+ * `view` is reported, not required: a signed-out page has no morning view.
+ * @param {WindowCheck} check
+ * @param {string} expectedOrigin
+ * @returns {string[]} failures
+ */
+export function evaluateWindow(check, expectedOrigin) {
+  /** @type {string[]} */
+  const failures = [];
+  if (!check || check.loaded !== true) {
+    failures.push("the app window did not load the dashboard");
+    return failures;
+  }
+  if (check.origin !== expectedOrigin) failures.push(`the app window shows ${check.origin}, not ${expectedOrigin}`);
+  if (check.bridge !== "object") failures.push("the app window has no jobboredDesktop bridge");
+  if (check.roleWorkflowEnabled !== true) failures.push("the app window's dashboard has the tabbed dossier switched off");
+  return failures;
 }

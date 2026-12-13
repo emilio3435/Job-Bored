@@ -72,6 +72,7 @@
     checking: "Looking for JobBored on this computer…",
     opening: "Asking your computer to open JobBored…",
     running: "JobBored is running on this computer.",
+    openInWindow: "JobBored is open on your Mac. You can close this tab.",
     unknown:
       "This page couldn't reach JobBored on this computer. It may not be " +
       "installed yet, or your browser kept this page from checking.",
@@ -101,6 +102,8 @@
     handoffSeen: false,
     version: "",
     runtime: "",
+    /** The Mac app shows JobBored in its own window: this tab has nothing to hand over. */
+    desktopWindow: false,
     outdated: false,
     open: false,
   };
@@ -187,6 +190,9 @@
         });
         return;
       case "running":
+        // The app window already shows JobBored; a browser copy at
+        // localhost:8080 would start with none of the app's setup.
+        if (state.desktopWindow) return;
         ACTIONS.push({
           id: "route_local_go",
           label: "Go to JobBored",
@@ -296,8 +302,9 @@
       renderRung(
         "open",
         "Already have it?",
-        "Open JobBored opens the app, or the copy you started from the " +
-          "JobBored folder. This page then checks that it answered.",
+        "Open JobBored brings its window to the front, or opens the copy " +
+          "you started from the JobBored folder. This page then checks that " +
+          "it answered.",
       ),
     );
     const download = el(
@@ -310,7 +317,7 @@
       renderRung(
         "download",
         "On a Mac",
-        "Download the app and open it. It runs from the briefcase in your menu bar; if JobBored doesn\u2019t open in your browser, come back and press Open JobBored.",
+        "Download the app and open it. JobBored opens in its own window, like any Mac app. If you already have it, press Open JobBored.",
         download,
       ),
     );
@@ -453,9 +460,14 @@
     if (ping.up) {
       state.version = ping.version || "";
       state.runtime = ping.runtime || "";
+      state.desktopWindow = ping.runtime === "desktop" && ping.desktopWindow === true;
       state.outdated =
         !!state.version && compareVersions(state.version, PAGE_VERSION) < 0;
-      finish("running", COPY.running, "success");
+      finish(
+        "running",
+        state.desktopWindow ? COPY.openInWindow : COPY.running,
+        "success",
+      );
       return true;
     }
     if (ping.outcome === "stale_server") {
@@ -618,6 +630,7 @@
     state.outdated = false;
     state.version = "";
     state.runtime = "";
+    state.desktopWindow = false;
     state.open = true;
     return paint(options);
   }

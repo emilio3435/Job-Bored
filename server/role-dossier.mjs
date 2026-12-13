@@ -3,7 +3,8 @@ import { validateScrapeTarget } from "./security-boundaries.mjs";
 import { scrapeJobPosting, toScrapeFailureResponse } from "./shared/job-scraper-core.mjs";
 
 const DIRECT_METHODS = new Set(["ats-api", "dom", "json-ld"]);
-const AGGREGATOR = /(?:^|\.)(?:linkedin\.com|indeed\.com|glassdoor\.com|ziprecruiter\.com|jooble\.org|monster\.com|simplyhired\.com|remoteok\.com|wellfound\.com|google\.[a-z.]+)$/i;
+/** Job boards and search pages: a lead there is not the employer's own posting. */
+export const AGGREGATOR = /(?:^|\.)(?:linkedin\.com|indeed\.com|glassdoor\.com|ziprecruiter\.com|jooble\.org|monster\.com|simplyhired\.com|remoteok\.com|wellfound\.com|google\.[a-z.]+)$/i;
 const STOP_WORDS = new Set("about across also and are build candidate can company experience for from have including lead manage must our over role strong that the their them these this through work will with years you your".split(" "));
 const TITLE_GENERIC = new Set(["a", "and", "at", "director", "engineer", "for", "head", "junior", "lead", "manager", "of", "principal", "senior", "specialist", "staff", "the"]);
 const REQUIRED_HEADING = /^(?:(?:minimum|basic|required|essential|key) )?(?:requirements|qualifications|experience|skills)(?: (?:and|&) (?:experience|skills|qualifications))?$|^(?:must[- ]haves?|what you(?:'ll| will) need|what you bring|who you are)$/i;

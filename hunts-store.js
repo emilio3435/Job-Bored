@@ -542,6 +542,13 @@
      * write" with the dashboard's token. Single-flight; a 409
      * write_retry_running means another tab is already flushing that run.
      */
+    function pageStillHere() {
+      var leaving = root && root.JobBoredPageLeaving;
+      return leaving && typeof leaving.stillHere === "function"
+        ? leaving.stillHere()
+        : Promise.resolve(true);
+    }
+
     function flushAwaitingSheetWrites() {
       if (flushPromise) return flushPromise;
       var token = readAccessToken();
@@ -560,9 +567,15 @@
             return run && run.runId && awaitingLeads(run) > 0;
           });
           var report = { ok: true, attempted: pending.length, flushed: [], skipped: [], failed: [] };
+          // A reload cancels the write in flight, which reads as a failed
+          // write; the chain would then hand the Google token to the next
+          // run's retry from the page on its way out. page-leaving.js answers
+          // whether the page is staying: a leaving page sends nothing more.
+          var stopped = false;
           return pending
             .reduce(function (chain, run) {
               return chain.then(function () {
+                if (stopped) return undefined;
                 var path = "/runs/" + encodeURIComponent(run.runId) + "/retry-write";
                 return request(
                   "POST",
@@ -572,7 +585,13 @@
                 ).then(function (write) {
                   if (write.ok) report.flushed.push(run.runId);
                   else if (write.status === 409) report.skipped.push(run.runId);
-                  else report.failed.push(run.runId);
+                  else {
+                    report.failed.push(run.runId);
+                    return pageStillHere().then(function (here) {
+                      if (!here) stopped = true;
+                    });
+                  }
+                  return undefined;
                 });
               });
             }, Promise.resolve())

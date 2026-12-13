@@ -464,6 +464,8 @@ for (const width of [1440, 390]) {
       await shoot(resume, testInfo, `w2-download-menu-${width}`);
       await page.keyboard.press("Escape");
       await expect(resume.locator(".mat-dl__menu")).toBeHidden();
+      /* W9-C3: the Escape that closed the menu leaves the dossier open. */
+      await expect(page.locator(ROLE)).toBeVisible();
 
       /* A REVIEW letter downloads its ATS text straight away. */
       const letter = section.locator('[data-doc="cover_letter"]');

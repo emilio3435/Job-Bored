@@ -961,6 +961,14 @@ function getLocalDiscoveryWorkerHealthUrlForSources() {
   return h("getDiscoveryLocalWebhookHealthUrl", localWebhookUrl);
 }
 
+/** page-leaving.js: resolves false when this page is going away. */
+function pageStillHere() {
+  const leaving = window.JobBoredPageLeaving;
+  return leaving && typeof leaving.stillHere === "function"
+    ? leaving.stillHere()
+    : Promise.resolve(true);
+}
+
 async function fetchLocalDiscoveryWorkerSourceReadiness() {
   // Source readiness reflects THIS machine's local worker. When the configured
   // run target is a remote endpoint (e.g. a Tailscale *.ts.net worker), the
@@ -983,6 +991,9 @@ async function fetchLocalDiscoveryWorkerSourceReadiness() {
   }
   if (h("isLocalDashboardOrigin", )) {
     await h("hydrateDiscoveryTransportSetupFromLocalBootstrap", );
+    // A reload cancels the bootstrap read and hydrate swallows it; a leaving
+    // page does not go on to probe the worker (page-leaving.js).
+    if (!(await pageStillHere())) return null;
   }
   const healthUrl = getLocalDiscoveryWorkerHealthUrlForSources();
   if (!healthUrl) return null;
