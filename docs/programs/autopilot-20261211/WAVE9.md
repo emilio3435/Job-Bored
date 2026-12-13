@@ -132,3 +132,15 @@ flake itself could not be reproduced through the release check (the leak counts 
 
 **Open, older than this change:** two tabs on one account: the second tab's naming deletes the first tab's session-tagged move while the first
 tab is in an unconfirmed window (ATK7; same-account loss, no cross-account exposure).
+
+### C6 closing: the sixth and seventh CI runs
+
+- Run `49042978980` on `f9dc7014`: 20 jobs pass; `build-mac` failed its packaged release check, RC-7, on an uncaught page error recorded in
+  RC-4: `Cannot read properties of undefined (reading 'host')` at `sheets-writeback.js:11`. Cause (reproduced by delaying `bridge-registry.js`
+  800 ms): the inbox redraws on an account event, and when the script that wires the app's host has not run yet, `listWriteIncidents()` asked a
+  host that was not there. Older than this wave; a slow runner showed it. Fix `69b389d5`: `hasWriteAccess()` answers no until the host is
+  wired; `tests/sheets-writeback-before-host.test.mjs` fails without it. 1 error before, 0 after at 300, 800 and 2500 ms.
+  Not checked: slow loads of scripts other than `bridge-registry.js` and `app.js`.
+- Run on `69b389d5`: **all 21 jobs pass** (draft-release skipped, as on every pull request). PR #188 is mergeable and clean, still a draft.
+- Checks on this Mac at `69b389d5`: npm test 9765 / 9754 pass / 0 fail; desktop 359/359; lint, typecheck, contracts 0; release check RC-1..8,
+  canary 5/5; dist; packaged RC-1..9, canary 1/1; e2e-smoke 33, e2e-journey 155, e2e-visual 146 pass + the two Mac-only Leads baselines.

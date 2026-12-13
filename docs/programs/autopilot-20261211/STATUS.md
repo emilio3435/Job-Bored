@@ -128,3 +128,17 @@ the pull request is the top branch only.
   text. Listed in the storage audit; carry versus skip is the owner's call.
 - The hosted Docker images have no Poppler; before wave 9 the hosted fact check could not read PDFs at all (inferred, not exercised).
 - Desktop app 0.1.4 (repaint only, from main `0e52c9a7`) was built as a draft release at the owner's request; it does not use the new release check.
+
+## State on 2026-12-12, evening (after wave 9 C5 and C6)
+
+- Draft PR #188 head `69b389d5`: all 21 CI jobs pass; mergeable, clean, 0 behind main (`90bc9911`).
+- Since the last section: the PDF browser wall proven per launch on every platform (C5); a page that is leaving sends nothing further,
+  through one helper `page-leaving.js` at twelve sites (C5, C6); the account tag around a silent refresh and a reload (C6); the save module
+  tolerates a draw before the app is wired (C6). Details and evidence: WAVE9.md, sections C5 and C6.
+- Not reviewed by Sol: everything since Sol round 1 on this train (the PDF reader, `POST /health/probe`, the worker launch proof and timer,
+  the STEP wiring, the PDF browser wall, `page-leaving.js` and its sites, the owner-records changes).
+- Waiting on the owner: Codex hardware-key sign-in for Sol; yes or no on a further Sol round; the Google "Desktop app" client ID; the
+  `desktop-release` environment; the four questions at the end of WAVE9.md C6; the go-ahead to merge and release 0.2.0.
+- Not done: the hands-on pass on a virtual Mac (docs/DESKTOP-RELEASE.md).
+- Open, known: two tabs on one account can lose a move queued in an unconfirmed window (ATK7); trains 1 to 3 do not carry the latest main.
+
