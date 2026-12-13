@@ -27,8 +27,15 @@
     return fixture && fixture.enabled() ? fixture : null;
   }
 
+  /* bridge-registry.js gives this module its host after every page script has
+     loaded. A draw that comes before that (the inbox redraws on an account
+     event, and a slow script load leaves room for one) has no session to ask
+     yet: that is "no write access", not an error. */
   function hasWriteAccess() {
-    return !!(workflowFixture() || host().getAccessToken());
+    if (workflowFixture()) return true;
+    const core = window.JobBoredApp && window.JobBoredApp.core;
+    const wired = core && core.host;
+    return !!(wired && wired.getAccessToken());
   }
 
   /* Set by sign-out (auth-session.js endSessionLocally). The preview Sheet
