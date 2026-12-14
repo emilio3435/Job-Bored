@@ -73,7 +73,7 @@
 
   function application(slug, title, company, fit, working, unreadable) {
     var summary = "Résumé and cover letter are written and checked." + (unreadable ? " JobBored could not read the application form." : "");
-    var facts = { requirements: fit.requirements, form: unreadable ? "unreadable" : "checked" };
+    var facts = { requirements: fit.requirements, form: unreadable ? "unreadable" : "checked", documents: true };
     var detail = fit.detail;
     return {
       id: "preview-inbox:" + slug.replace(/^preview-/, ""),

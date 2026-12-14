@@ -107,6 +107,7 @@ InboxItem = {
   facts?: {               // data the provider holds, beside its sentences (never parsed from them)
     requirements?: { backed, gaps, total },          // application; whole numbers, backed + gaps === total, left out when total is 0
     form?: "checked" | "unreadable" | "not-checked", // application
+    documents?: boolean,                             // application; true when the résumé and cover letter exist (the helper holds a packet)
     nextFollowUp?: "YYYY-MM-DD",                     // follow-up; the local day its approveEffect names
     daysSinceApplied?: n                             // let-go
   }

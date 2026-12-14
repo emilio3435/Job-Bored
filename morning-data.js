@@ -686,8 +686,9 @@
         out.due = { diff: diff, word: relativeDayOf(diff) };
       }
     }
-    out.documents = it.kind === "application" && !out.working && (it.editTab === "drafts" || it.editTab === "application");
     var f = factsOf(it);
+    /* "Drafted" only when the provider says the files exist; an Edit tab is no evidence (ux-today-B5). */
+    out.documents = it.kind === "application" && !out.working && f.documents === true;
     out.requirements = it.kind === "application" && !out.working ? f.requirements : null;
     out.form = it.kind === "application" && !out.working ? f.form : null;
     out.nextFollowUp = null;
@@ -710,12 +711,13 @@
    *  one is treated as absent (the sentence still says it). */
   function factsOf(it) {
     var f = it && it.facts && typeof it.facts === "object" ? it.facts : {};
-    var out = { requirements: null, form: null, nextFollowUp: null, daysSinceApplied: null };
+    var out = { requirements: null, form: null, documents: null, nextFollowUp: null, daysSinceApplied: null };
     var r = f.requirements;
     if (r && typeof r === "object" && whole(r.backed) && whole(r.gaps) && whole(r.total) && r.total > 0 && r.backed + r.gaps === r.total) {
       out.requirements = { backed: r.backed, gaps: r.gaps, total: r.total };
     }
     if (typeof f.form === "string" && FORM_STATES[f.form]) out.form = f.form;
+    if (typeof f.documents === "boolean") out.documents = f.documents;
     if (typeof f.nextFollowUp === "string" && /^\d{4}-\d{2}-\d{2}$/.test(f.nextFollowUp) && Number.isFinite(dayOf(f.nextFollowUp))) {
       out.nextFollowUp = f.nextFollowUp;
     }

@@ -209,6 +209,8 @@ describe("item.facts (UX Today take A)", () => {
   it("accepts well-formed facts on each kind, and an item without them", () => {
     assert.deepEqual(validateInboxItem(item({ facts: { requirements: { backed: 7, gaps: 1, total: 8 }, form: "checked" } })), []);
     assert.deepEqual(validateInboxItem(item({ facts: { form: "unreadable" } })), []);
+    assert.deepEqual(validateInboxItem(item({ facts: { documents: true } })), []);
+    assert.deepEqual(validateInboxItem(item({ facts: { documents: false } })), []);
     assert.deepEqual(validateInboxItem(item({ facts: { form: "not-checked" } })), []);
     assert.deepEqual(validateInboxItem(item({ kind: "follow-up", facts: { nextFollowUp: "2026-12-20" } })), []);
     assert.deepEqual(validateInboxItem(item({ kind: "let-go", facts: { daysSinceApplied: 41 } })), []);
@@ -227,6 +229,8 @@ describe("item.facts (UX Today take A)", () => {
       [{ facts: { requirements: { backed: 7, total: 8 } } }, /requirements\.gaps must be a whole number/],
       [{ facts: { requirements: { backed: 7, gaps: 1, total: 8, extra: 1 } } }, /requirements\.extra is not part/],
       [{ facts: { form: "read" } }, /form must be one of checked, unreadable, not-checked/],
+      [{ facts: { documents: "yes" } }, /documents must be true or false/],
+      [{ kind: "follow-up", facts: { documents: true } }, /documents belongs to an application only/],
       [{ facts: { fit: 9 } }, /facts\.fit is not part/],
       [{ kind: "follow-up", facts: { nextFollowUp: "Dec 20" } }, /nextFollowUp must be a YYYY-MM-DD day/],
       [{ kind: "let-go", facts: { daysSinceApplied: -3 } }, /daysSinceApplied must be a whole number/],

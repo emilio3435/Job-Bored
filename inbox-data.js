@@ -417,13 +417,15 @@
     item.state = s.state;
     var detail = fitLine(s.fit);
     if (detail) item.detail = detail;
-    /* What the helper's answer holds as data: the fit and whether the form
-       was read. The form is known only once documents are written. */
+    /* What the helper's answer holds as data: the fit, whether the form
+       was read, and whether the documents exist (a packet). The form is
+       known only once documents are written. A draft that failed has no
+       packet; documents a later check failed are still there (ux-today-B5). */
     var form;
     if (s.readiness === "documents") form = "unreadable";
     else if (s.readiness === "application") form = "checked";
     else if (s.state === "ready") form = "not-checked";
-    setFacts(item, { requirements: requirementsOf(s.fit), form: form });
+    setFacts(item, { requirements: requirementsOf(s.fit), form: form, documents: !!s.packet });
     var mark = { kind: "application", server: s, index: row.index };
     if (s.state === "skipped") {
       item.summary = "Skipped. Its documents are kept.";

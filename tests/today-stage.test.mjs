@@ -125,11 +125,14 @@ describe("UX Today A · the stage's state machine (morning-data.js)", () => {
 
   it("should take visuals only from structured row fields, and leave a visual out when its source is missing", () => {
     const now = new env.window.Date(2026, 11, 13, 9, 0).getTime();
-    const app = d.visualOf({ item: { kind: "application", state: "ready", editTab: "drafts" } }, { fitScore: 9.1 }, now);
+    const app = d.visualOf({ item: { kind: "application", state: "ready", editTab: "drafts", facts: { documents: true } } }, { fitScore: 9.1 }, now);
     assert.deepEqual(plain({ fit: app.fit, documents: app.documents }), { fit: { value: 9, percent: 91 }, documents: true });
     const bare = d.visualOf({ item: { kind: "application", state: "ready", detail: "Your résumé backs 7 of 8 requirements; 1 gap to address." } }, {}, now);
     assert.equal(bare.fit, null, "no fit in the row: no ring value, never read from the sentence");
     assert.equal(bare.documents, false);
+    /* ux-today-B5: an Edit tab is not evidence that files exist. */
+    const failedDraft = d.visualOf({ item: { kind: "application", state: "failed", editTab: "drafts" } }, {}, now);
+    assert.equal(failedDraft.documents, false);
     const letGo = d.visualOf({ item: { kind: "let-go", state: "ready" } }, { appliedDate: "2026-11-02" }, now);
     assert.equal(letGo.applied, 41);
     const due = d.visualOf({ item: { kind: "follow-up", state: "ready" } }, { followUpDate: "2026-12-12" }, now);
@@ -432,6 +435,22 @@ describe("UX Today A · the stage draws item.facts, and only item.facts", () => 
       assert.equal(t.current().querySelectorAll(".ms-pip").length, 0);
       assert.equal(t.w.JobBoredMorning.data.factsOf({ facts: { requirements } }).requirements, null);
     }
+  });
+
+  /* ux-today-B5: "Drafted" thumbnails only when the provider says the documents exist. */
+  it("should draw no Drafted thumbnails for a failed draft, and keep them for documents that failed a later check", () => {
+    const t = mountPage({ inbox: createInboxProvider({ items: [
+      APP({ state: "failed", verbs: ["edit", "skip"], editTab: "drafts", summary: "This role needs you before it can be approved.",
+        failure: "The draft did not finish.", approveEffect: "Nothing to approve until this is fixed. Nothing is sent.", facts: { documents: false } }),
+      APP2({ state: "failed", verbs: ["edit", "skip"], editTab: "application", summary: "This role needs you before it can be approved.",
+        failure: "The fact check found wording it could not back up.", approveEffect: "Nothing to approve until this is fixed. Nothing is sent.", facts: { documents: true } }),
+    ] }) });
+    const failed = go(t, "a1");
+    assert.equal(failed.querySelectorAll(".ms-doc").length, 0, "no thumbnails for files that were never written");
+    assert.doesNotMatch(failed.textContent, /Drafted/);
+    const checked = go(t, "a2");
+    assert.equal(checked.querySelectorAll(".ms-doc").length, 2);
+    assert.equal(checked.querySelectorAll(".ms-doc__tag").length, 2, "both say Drafted");
   });
 
   it("should ignore a malformed fact rather than draw it", () => {

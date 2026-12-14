@@ -1083,7 +1083,7 @@ describe("W1-PROV · item.facts from the helper's answer and the Sheet row (UX T
     assertInboxState(h.inbox().getState());
     const byId = (link) => h.inbox().getState().items.find((it) => it.id === "application:posting:" + link);
     const checked = byId(NORTHWIND);
-    assert.deepEqual({ ...checked.facts, requirements: { ...checked.facts.requirements } }, { requirements: { backed: 4, gaps: 1, total: 5 }, form: "checked" });
+    assert.deepEqual({ ...checked.facts, requirements: { ...checked.facts.requirements } }, { requirements: { backed: 4, gaps: 1, total: 5 }, form: "checked", documents: true });
     assert.equal(checked.detail, "Your résumé backs 4 of 5 requirements; 1 gap to address.", "the sentence is unchanged");
     const unreadable = byId(CEDAR);
     assert.equal(unreadable.facts.form, "unreadable");
@@ -1133,5 +1133,29 @@ describe("W1-PROV · item.facts from the helper's answer and the Sheet row (UX T
     assert.equal(item.facts.daysSinceApplied, days);
     assert.equal(item.summary, `Applied ${days} days ago. No reply.`, "the sentence is unchanged and says the same number");
     assertInboxItem(item);
+  });
+
+  /* ux-today-B5: the documents exist only when the helper holds a packet. A draft that failed wrote
+     none; documents written and then failed by a later check are still there. */
+  it("an application says whether its documents exist, from the helper's packet", async () => {
+    const MARKET = "https://example.invalid/jobs/preview-market-operations";
+    const h = harness({
+      serverItems: (roleOf) => [
+        serverItem(roleOf(NORTHWIND), { state: "failed", phase: "blocked", readiness: null, handoff: null, packet: null,
+          problem: { code: "draft_failed", message: "The draft did not finish.", step: "draft" } }),
+        serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", state: "failed", phase: "blocked", readiness: null, handoff: null,
+          problem: { code: "audit_not_passed", message: "The fact check found wording it could not back up.", step: "check" } }),
+        serverItem(roleOf(MARKET), { title: "Market Operations Manager", company: "Harbor Array" }),
+      ],
+    });
+    await h.load();
+    assertInboxState(h.inbox().getState());
+    const byId = (link) => h.inbox().getState().items.find((it) => it.id === "application:posting:" + link);
+    const draftFailed = byId(NORTHWIND);
+    assert.equal(draftFailed.state, "failed");
+    assert.equal(draftFailed.editTab, "drafts", "Edit still opens the drafts tab");
+    assert.equal(draftFailed.facts.documents, false, "no packet: no documents");
+    assert.equal(byId(CEDAR).facts.documents, true, "written, then failed a later check: the documents are there");
+    assert.equal(byId(MARKET).facts.documents, true);
   });
 });

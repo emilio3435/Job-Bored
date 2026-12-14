@@ -28,7 +28,7 @@ export const APPROVE_LABELS = Object.freeze(["Approve", "Done", "Let it go", "Us
 export const EDIT_TABS = Object.freeze(["drafts", "application"]);
 /* UX Today take A: what the provider knows as data, beside its sentences. */
 export const FORM_STATES = Object.freeze(["checked", "unreadable", "not-checked"]);
-const FACT_KEYS = ["requirements", "form", "nextFollowUp", "daysSinceApplied"];
+const FACT_KEYS = ["requirements", "form", "documents", "nextFollowUp", "daysSinceApplied"];
 const REQUIREMENT_KEYS = ["backed", "gaps", "total"];
 
 const STATE_KEYS = ["status", "reason", "updatedAt", "applications", "lastRun", "items"];
@@ -111,6 +111,10 @@ export function validateInboxFacts(facts, kind, where = "item.facts") {
   if (has(facts, "form")) {
     if (!FORM_STATES.includes(facts.form)) errors.push(`${where}.form must be one of ${FORM_STATES.join(", ")} (got ${show(facts.form)})`);
     if (kind !== "application") errors.push(`${where}.form belongs to an application only`);
+  }
+  if (has(facts, "documents")) {
+    if (typeof facts.documents !== "boolean") errors.push(`${where}.documents must be true or false`);
+    if (kind !== "application") errors.push(`${where}.documents belongs to an application only`);
   }
   if (has(facts, "nextFollowUp")) {
     const day = facts.nextFollowUp;
