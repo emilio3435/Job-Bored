@@ -77,7 +77,10 @@ describe("Sol autopilot-w2-train-B1 · sign-out ends the inbox session on the pa
     t.flush();
     assert.deepEqual(leaks(t), []);
     assert.equal(t.q('[data-morning-section="ready"]'), null, "no Ready section is drawn while signed out");
-    assert.equal(t.q('[data-morning-slot="inbox-controls"]'), null, "the run controls have no place in the page while signed out");
+    /* UX Today take A: the slot lives in Settings, which stays in the page;
+       signed out it holds nothing, and Today lends none. */
+    assert.equal(t.q('[data-region="morning"] [data-morning-slot="inbox-controls"]'), null, "Today lends the run controls no slot");
+    assert.deepEqual(t.qa('[data-morning-slot="inbox-controls"]').map((s) => s.innerHTML), [""], "the Settings slot is empty while signed out");
   });
 
   it("should draw nothing from a provider that has no reset() either, through every refresh signal", () => {
@@ -150,6 +153,123 @@ describe("Sol autopilot-w2-train-B1 · sign-out ends the inbox session on the pa
     inbox.setItems(inbox.provider.getState().items, t.document);
     t.flush();
     assert.deepEqual(leaks(t), []);
+  });
+
+  /* UX Today take A: the run controls draw into Settings > Overnight
+     preparation, a slot that stays in the document signed out. The real
+     inbox-controls.js, over a provider that keeps its run and log. */
+  function withRuns(inbox) {
+    let nightly = true;
+    inbox.provider.runs = {
+      available: () => true,
+      unavailableReason: () => "",
+      prepareNow: async () => ({ ok: true, message: `Preparing ${ROLE}.` }),
+      getRunLog: async () => ({ ok: true, run: {}, events: [{ at: "2026-12-13T03:00:00.000Z", message: `Drafted ${ROLE} at ${COMPANY}` }] }),
+      getSettings: async () => ({ ok: true, settings: { nightly } }),
+      setNightly: async (on) => { nightly = on; return { ok: true, settings: { nightly } }; },
+    };
+    return inbox;
+  }
+
+  async function signedInWithControls(opts) {
+    const { inbox, resets } = retainingProvider(opts);
+    withRuns(inbox);
+    const t = mountPage({ rows: privateRows, inbox, auth: true, controls: true });
+    t.w.JobBoredApp.auth.setAccessToken("test-token-not-real");
+    t.repaint();
+    await settle(t);
+    t.w.JobBoredInboxControls.render();
+    t.q('[data-morning-slot="inbox-controls"] [data-inbox-log-toggle]').click();
+    await settle(t);
+    return { t, inbox, resets };
+  }
+
+  const settingsSlot = (t) => t.q('#settings-panel-overnight [data-morning-slot="inbox-controls"]');
+
+  for (const withReset of [true, false]) {
+    it(`should leave the Settings run-controls slot empty when a late jb:inbox:changed arrives after sign-out (provider ${withReset ? "with" : "without"} reset)`, async () => {
+      const { t, inbox } = await signedInWithControls({ withReset });
+      const slot = settingsSlot(t);
+      assert.match(slot.textContent, new RegExp(ROLE), "signed in, the slot shows the run and its log (the fixture is real)");
+      assert.equal(t.q("[data-overnight-signed-out]").hasAttribute("hidden"), true);
+      t.w.JobBoredApp.auth.signOut();
+      t.flush();
+      /* The late events from the ended session; the provider still holds its run. */
+      inbox.setItems(inbox.provider.getState().items, t.document);
+      for (const name of ["jb:inbox:changed", "jb:data:loaded", "jb:brief:rendered", "jb:morning:rendered", "jb:owner:changed"]) emit(t, name, {});
+      t.w.JobBoredInboxControls.render();
+      await settle(t);
+      assert.equal(settingsSlot(t).innerHTML, "", "nothing is drawn into the slot: no run, log, note or switch");
+      assert.deepEqual(leaks(t), []);
+      assert.equal(t.q("[data-overnight-signed-out]").hasAttribute("hidden"), false, "the section says to sign in");
+      const st = t.w.JobBoredInboxControls.status();
+      assert.deepEqual({ lastRunLine: st.lastRunLine, nightly: st.nightly, available: st.available }, { lastRunLine: "", nightly: null, available: false });
+    });
+  }
+
+  it("should drop a run-controls answer that lands after sign-out", async () => {
+    const { t, inbox } = await signedInWithControls();
+    let land = null;
+    inbox.provider.runs.prepareNow = () => new Promise((resolve) => { land = resolve; });
+    t.q('[data-morning-slot="inbox-controls"] [data-inbox-prepare-now]').click();
+    t.flush();
+    t.w.JobBoredApp.auth.signOut();
+    t.flush();
+    land({ ok: true, message: `Prepared ${ROLE} at ${COMPANY}.` });
+    await settle(t);
+    t.w.JobBoredInboxControls.render();
+    assert.equal(settingsSlot(t).innerHTML, "");
+    assert.deepEqual(leaks(t), []);
+  });
+
+  it("should draw the Settings slot fresh at the next sign-in, with nothing from the ended session, and keep focus in it", async () => {
+    const { t, inbox } = await signedInWithControls();
+    t.w.JobBoredApp.auth.signOut();
+    t.flush();
+    inbox.setItems(inbox.provider.getState().items, t.document);
+    t.flush();
+    /* The next session's provider has no run yet. */
+    inbox.setStatus("ready", { lastRun: null }, t.document);
+    t.w.JobBoredApp.auth.setAccessToken("test-token-not-real-2");
+    t.box.rows = privateRows();
+    t.repaint();
+    t.w.JobBoredInboxControls.render();
+    await settle(t);
+    const slot = settingsSlot(t);
+    assert.ok(slot.querySelector("[data-inbox-prepare-now]"), "the new session's controls are drawn");
+    assert.equal(slot.querySelector("[data-inbox-log-list], .jb-inbox-controls__log-list"), null, "the ended session's open log is not");
+    assert.doesNotMatch(slot.textContent, new RegExp(ROLE), "nor its run");
+    assert.equal(t.q("[data-overnight-signed-out]").hasAttribute("hidden"), true);
+    /* Settings open on Overnight preparation, as the owner would have it. */
+    t.q("#settingsModal").removeAttribute("hidden");
+    t.q("#settings-panel-overnight").removeAttribute("hidden");
+    const prepare = slot.querySelector("[data-inbox-prepare-now]");
+    prepare.focus();
+    assert.equal(t.document.activeElement, prepare);
+    t.w.JobBoredInboxControls.render();
+    inbox.setStatus("ready", { lastRun: { status: "ok", found: 1, researched: 1, drafted: 1 } }, t.document);
+    await settle(t);
+    assert.equal(t.document.activeElement.hasAttribute("data-inbox-prepare-now"), true, "focus stays on Prepare now across a redraw");
+  });
+
+  it("should carry no state from the ended session on Today's Overnight chip while signed out", async () => {
+    const { t, inbox } = await signedInWithControls();
+    assert.match(t.q("[data-morning-overnight]").getAttribute("aria-label"), /Overnight settings: (On|Off)/, "signed in, the chip says the switch");
+    t.w.JobBoredApp.auth.signOut();
+    t.flush();
+    inbox.setItems(inbox.provider.getState().items, t.document);
+    emit(t, "jb:inbox:controls", {});
+    /* Rows on the page again before anyone has signed in (a cached board,
+       a late load): the page draws, the chip must not say the old switch. */
+    t.box.rows = privateRows();
+    t.repaint();
+    await settle(t);
+    const st = t.w.JobBoredInboxControls.status();
+    assert.deepEqual({ nightly: st.nightly, lastRunLine: st.lastRunLine, running: st.running }, { nightly: null, lastRunLine: "", running: false },
+      "what the chip reads holds nothing from the ended session");
+    const chips = t.qa("[data-morning-overnight]");
+    assert.deepEqual(chips.map((c) => c.textContent), [], "no chip, so no On, Off, Working or last run");
+    assert.equal(t.document.getElementById("ms-night-pop"), null);
   });
 
   it("should draw the inbox again after the next sign-in", () => {

@@ -1865,12 +1865,16 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-leads-title__after {
   text-transform: uppercase;
   color: var(--jb-ink-3);
 }
+/* The tile's own edge frames it: the heading takes the same soft rule
+   as the other two tiles, not today.css's 2px page rule, which ran into
+   the empty state's dashed box. */
 body.jb-v2 .jb-home-band [data-region="today"] .today-head {
   display: flex;
   flex-direction: column;
   gap: 6px;
   margin: 0;
-  padding: 0;
+  padding: 0 0 var(--space-3, 12px);
+  border-block-end: 1px solid var(--jb-line-soft);
 }
 body.jb-v2 .jb-home-band [data-region="today"] .today-head__counts {
   margin: 0;

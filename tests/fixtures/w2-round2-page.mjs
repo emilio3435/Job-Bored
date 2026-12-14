@@ -26,10 +26,21 @@ import { createBoardEnv } from "../holes-board-dom.mjs";
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const read = (name) => readFileSync(join(repoRoot, name), "utf8");
 
+/* The Settings modal's Overnight preparation section holds the run
+   controls' slot, as partials/settings-modal.html does on the real page
+   (UX Today take A moved it there from Today). It is in the document
+   whether or not anyone is signed in. */
+const SETTINGS_OVERNIGHT = '<div id="settingsModal" class="modal-overlay" hidden>' +
+  '<div id="settings-panel-overnight" class="settings-tab-panel settings-overnight" hidden>' +
+  '<div class="settings-overnight__controls" data-morning-slot="inbox-controls"></div>' +
+  '<p class="settings-overnight__signed-out" data-overnight-signed-out hidden>Sign in to see overnight preparation.</p>' +
+  '</div></div>';
+
 const REGIONS = '<div id="toastContainer"></div><button id="signInBtn"></button><div id="authUser"></div>' +
   '<section data-region="morning" id="region-morning" aria-label="This morning"></section>' +
   '<section data-region="today" id="region-today" aria-label="Today"></section>' +
-  '<section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>';
+  '<section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>' +
+  SETTINGS_OVERNIGHT;
 
 const roleIdFor = (row) => (row && row.link ? `posting:${row.link}` : "");
 
@@ -179,8 +190,9 @@ function fakeApplyCells() {
  *   bridge   the real flowing-writes.js over a faked fetch
  *   adapter  the real pipeline-transitions.js + pipeline-transition-adapter.js
  *            over a faked applyCells, hosted as bridge-registry.js hosts it
+ *   controls the real inbox-controls.js, drawing into the Settings slot
  */
-export function mountPage({ rows, inbox = null, auth = false, bridge = false, adapter = false } = {}) {
+export function mountPage({ rows, inbox = null, auth = false, bridge = false, adapter = false, controls = false } = {}) {
   const env = createBoardEnv({ html: REGIONS });
   const w = env.window;
   w.URLSearchParams = URLSearchParams;
@@ -262,6 +274,7 @@ export function mountPage({ rows, inbox = null, auth = false, bridge = false, ad
   }
   if (auth) vm.runInNewContext(read("auth-session.js"), w, { filename: "auth-session.js" });
   if (inbox) w.JobBoredInbox = inbox.provider;
+  if (controls) vm.runInNewContext(read("inbox-controls.js"), w, { filename: "inbox-controls.js" });
   for (const f of ["dawn-data.js", "dawn.js", "today-data.js", "today.js", "morning-data.js", "morning.js"]) {
     vm.runInNewContext(read(f), w, { filename: f });
   }

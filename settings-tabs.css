@@ -1012,3 +1012,8 @@
 .settings-overnight__controls:empty {
   display: none;
 }
+.settings-overnight__signed-out {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}

@@ -331,6 +331,9 @@
   /* The overnight chip: a status and a door to Settings' Overnight
      preparation. Its state word is said only when it is known. */
   function overnightChip(model) {
+    /* Signed out, the chip would only repeat the ended session's switch
+       and last run; it comes back with the next sign-in (Sol B1). */
+    if (!sessionLive()) return null;
     var st = controls();
     var word = st && st.running ? "Working…" : st && st.nightly === true ? "On" : st && st.nightly === false ? "Off" : "";
     var lines = [];
@@ -1546,12 +1549,32 @@
     /* The run controls drew the ended session's run and log into this node;
        the next session gets a new, empty one. */
     incidentSlot = null;
+    emptyControlSlots();
     if (shouldRun()) scheduleRender();
+  }
+
+  /* Settings > Overnight preparation keeps its run-controls slot in the
+     modal, which opens signed out too. Sign-out empties every such slot now
+     and forgets what was drawn there, so the next session draws it fresh;
+     inbox-controls.js reads sessionLive() below and draws nothing into it
+     until then (Sol B1, the guarantee the Today slot gave). */
+  function emptyControlSlots() {
+    var found = document.querySelectorAll ? document.querySelectorAll('[data-morning-slot="inbox-controls"]') : [];
+    for (var i = 0; i < found.length; i++) {
+      found[i].innerHTML = "";
+      found[i].__jbInboxControls = "";
+    }
+    /* Shows the "Sign in" line beside the slot. */
+    var c = root.JobBoredInboxControls;
+    try { if (c && typeof c.render === "function") c.render(); } catch (_) { /* the slot is already empty */ }
   }
 
   root.JobBoredMorning = root.JobBoredMorning || {};
   root.JobBoredMorning.version = 1;
   root.JobBoredMorning.clearPrivateState = clearPrivateState;
+  /** False from sign-out until auth-session.js reports someone signed in
+   *  again: the one signed-out truth the run controls and the chip share. */
+  root.JobBoredMorning.sessionLive = function () { return sessionLive(); };
   root.JobBoredMorning.readyKeys = readyKeys;
   root.JobBoredMorning.jumpTo = jumpTo;
   /** C-4: open cards per kind in Ready, read the same way readyKeys is, so

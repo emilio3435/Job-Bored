@@ -36,7 +36,17 @@
     settingsFailedAt: 0, // ms of the last refused settings read
   };
 
+  /* The morning page's signed-out truth (morning.js sessionLive): false
+     from sign-out until someone signs in again. A page without the morning
+     module has no session of its own to end. */
+  function live() {
+    var m = root.JobBoredMorning;
+    if (!m || typeof m.sessionLive !== "function") return true;
+    try { return !!m.sessionLive(); } catch (_) { return false; }
+  }
+
   function provider() {
+    if (!live()) return null;
     var inbox = root.JobBoredInbox;
     return inbox && inbox.runs ? inbox : null;
   }
@@ -191,6 +201,32 @@
     return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(SLOT)) : [];
   }
 
+  var SIGNED_OUT = "Sign in to see overnight preparation.";
+
+  /* The line beside the slot that says why it is empty while signed out. */
+  function markSignedOut(out) {
+    var doc = root.document;
+    var lines = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("[data-overnight-signed-out]") : [];
+    for (var i = 0; i < lines.length; i++) {
+      if (out) lines[i].removeAttribute("hidden");
+      else lines[i].setAttribute("hidden", "");
+    }
+  }
+
+  /* Forget what this panel showed for the ended session, without drawing. */
+  var wasLive = true;
+  function forgetSession() {
+    generation += 1;
+    view.busy = "";
+    setNote("");
+    view.nightly = null;
+    view.nightlyAsked = false;
+    view.logOpen = false;
+    view.log = null;
+    view.logLoading = false;
+    view.settingsFailedAt = 0;
+  }
+
   /* Today keeps the Sheet-save problems in view (they need the owner now);
      the run controls themselves live in Settings' Overnight preparation. */
   var INCIDENT_SLOT = '[data-inbox-slot="incidents"]';
@@ -202,6 +238,12 @@
 
   /** What Today's Overnight chip and its empty state need, read at call time. */
   function status() {
+    if (!live()) {
+      return {
+        provider: false, available: false, reason: SIGNED_OUT, running: false, nightly: null,
+        lastRunLine: "", note: "", noteTone: "info", signedOut: true,
+      };
+    }
     var inbox = provider();
     var state = null;
     try { state = inbox ? inbox.getState() : null; } catch (_) { state = null; }
@@ -236,6 +278,26 @@
 
   function render() {
     var found = slots();
+    if (!live()) {
+      /* Signed out: every slot stays empty, whatever the provider still
+         holds or whichever event arrived (Sol B1). */
+      if (wasLive) forgetSession();
+      wasLive = false;
+      found.concat(incidentSlots()).forEach(function (slot) {
+        if (slot.firstChild) slot.innerHTML = "";
+        slot.__jbInboxControls = "";
+        slot.__jbInboxIncidents = "";
+      });
+      markSignedOut(true);
+      announceStatus();
+      return;
+    }
+    if (!wasLive) {
+      /* The next session: nothing the ended one left is drawn. */
+      forgetSession();
+      wasLive = true;
+    }
+    markSignedOut(false);
     var markup = html();
     var problems = incidentsHtml();
     incidentSlots().forEach(function (slot) {
@@ -296,7 +358,9 @@
     if (view.nightlyAsked || !inbox || !inbox.runs.available()) return;
     if (view.settingsFailedAt && Date.now() - view.settingsFailedAt < SETTINGS_RETRY_MS) return;
     view.nightlyAsked = true;
+    var mine = generation;
     inbox.runs.getSettings().then(function (res) {
+      if (mine !== generation) return;
       if (res && res.ok && res.settings) {
         view.nightly = !!res.settings.nightly;
         view.settingsFailedAt = 0;
@@ -314,7 +378,9 @@
     view.busy = "prepare";
     setNote("");
     render();
+    var mine = generation;
     var res = await inbox.runs.prepareNow();
+    if (mine !== generation) return;
     view.busy = "";
     setNote(res.ok ? res.message : res.reason, res.ok ? "info" : "warn");
     if (view.logOpen) await loadLog();
@@ -364,7 +430,9 @@
     view.busy = "nightly";
     view.nightly = on;
     render();
+    var mine = generation;
     var res = await inbox.runs.setNightly(on);
+    if (mine !== generation) return;
     view.busy = "";
     if (res.ok) {
       view.nightly = !!(res.settings && res.settings.nightly);
