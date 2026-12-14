@@ -105,7 +105,7 @@ InboxItem = {
   editTab?: "drafts" | "application",
   sends: false,
   facts?: {               // data the provider holds, beside its sentences (never parsed from them)
-    requirements?: { backed, gaps, total },          // application; whole numbers, backed + gaps <= total, left out when total is 0
+    requirements?: { backed, gaps, total },          // application; whole numbers, backed + gaps === total, left out when total is 0
     form?: "checked" | "unreadable" | "not-checked", // application
     nextFollowUp?: "YYYY-MM-DD",                     // follow-up; the local day its approveEffect names
     daysSinceApplied?: n                             // let-go

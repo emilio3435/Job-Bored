@@ -712,7 +712,7 @@
     var f = it && it.facts && typeof it.facts === "object" ? it.facts : {};
     var out = { requirements: null, form: null, nextFollowUp: null, daysSinceApplied: null };
     var r = f.requirements;
-    if (r && typeof r === "object" && whole(r.backed) && whole(r.gaps) && whole(r.total) && r.total > 0 && r.backed + r.gaps <= r.total) {
+    if (r && typeof r === "object" && whole(r.backed) && whole(r.gaps) && whole(r.total) && r.total > 0 && r.backed + r.gaps === r.total) {
       out.requirements = { backed: r.backed, gaps: r.gaps, total: r.total };
     }
     if (typeof f.form === "string" && FORM_STATES[f.form]) out.form = f.form;

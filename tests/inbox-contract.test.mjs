@@ -218,7 +218,9 @@ describe("item.facts (UX Today take A)", () => {
   it("names each malformed fact", () => {
     const cases = [
       [{ facts: "7 of 8" }, /facts must be an object/],
-      [{ facts: { requirements: { backed: 7, gaps: 2, total: 8 } } }, /backed \+ gaps must not be above total/],
+      [{ facts: { requirements: { backed: 7, gaps: 2, total: 8 } } }, /backed \+ gaps must equal total/],
+      /* ux-today-B3: counts below total do not add up either. */
+      [{ facts: { requirements: { backed: 3, gaps: 1, total: 5 } } }, /backed \+ gaps must equal total/],
       [{ facts: { requirements: { backed: 0, gaps: 0, total: 0 } } }, /left out when total is 0/],
       [{ facts: { requirements: { backed: -1, gaps: 0, total: 8 } } }, /requirements\.backed must be a whole number/],
       [{ facts: { requirements: { backed: 7.5, gaps: 0, total: 8 } } }, /requirements\.backed must be a whole number/],

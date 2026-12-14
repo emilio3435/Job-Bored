@@ -1100,6 +1100,8 @@ describe("W1-PROV · item.facts from the helper's answer and the Sheet row (UX T
       serverItems: (roleOf) => [
         serverItem(roleOf(NORTHWIND), { fit: { backed: 0, gaps: 0, total: 0 } }),
         serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", fit: { backed: 6, gaps: 3, total: 8 } }),
+        /* ux-today-B3: below total does not add up either. */
+        serverItem(roleOf("https://example.invalid/jobs/preview-market-operations"), { title: "Market Operations Manager", company: "Harbor Array", fit: { backed: 3, gaps: 1, total: 5 } }),
       ],
     });
     await h.load();

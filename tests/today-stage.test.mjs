@@ -410,7 +410,7 @@ describe("UX Today A · the stage draws item.facts, and only item.facts", () => 
 
   it("should follow facts, never the sentences, when the two disagree", () => {
     const t = mountPage({ inbox: createInboxProvider({ items: [
-      APP({ facts: { requirements: { backed: 3, gaps: 1, total: 5 }, form: "checked" },
+      APP({ facts: { requirements: { backed: 3, gaps: 2, total: 5 }, form: "checked" },
         summary: "Résumé and cover letter are written and checked. JobBored could not read the application form.",
         detail: "Your résumé backs 7 of 8 requirements; 1 gap to address." }),
       FOLLOW({ facts: { nextFollowUp: "2027-01-04" }, approveEffect: "Saves today as your last contact and sets the next follow-up for Dec 20 in your Sheet. Nothing is sent." }),
@@ -422,6 +422,16 @@ describe("UX Today A · the stage draws item.facts, and only item.facts", () => 
     assert.equal(app.querySelector("[data-morning-form]"), null, "form checked: no notice, whatever the summary says");
     assert.match(go(t, "f1").querySelector(".ms-next").textContent, /Jan 4/);
     assert.equal(go(t, "l1").querySelector(".ms-silence").getAttribute("data-morning-days"), "33");
+  });
+
+  /* ux-today-B3: the counts must add up (backed + gaps === total), as the server's dossier-fit.mjs requires. */
+  it("should draw no pips for requirement counts that do not add up", () => {
+    for (const requirements of [{ backed: 3, gaps: 1, total: 5 }, { backed: 0, gaps: 0, total: 4 }, { backed: 4, gaps: 2, total: 5 }]) {
+      const t = mountPage({ inbox: createInboxProvider({ items: [APP({ facts: { requirements } })] }) });
+      assert.equal(!!t.current().querySelector(".ms-pips"), false, JSON.stringify(requirements));
+      assert.equal(t.current().querySelectorAll(".ms-pip").length, 0);
+      assert.equal(t.w.JobBoredMorning.data.factsOf({ facts: { requirements } }).requirements, null);
+    }
   });
 
   it("should ignore a malformed fact rather than draw it", () => {

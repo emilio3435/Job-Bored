@@ -359,15 +359,15 @@
   }
 
   /** The helper's fit as data (UX Today take A, item.facts.requirements):
-   *  whole numbers, backed + gaps within total, left out when there is no
-   *  total. The same object fitLine turns into the detail sentence. */
+   *  whole numbers, backed + gaps equal to total (as server/dossier-fit.mjs
+   *  requires), left out when there is no total or the counts do not add up. The same object fitLine turns into the detail sentence. */
   function requirementsOf(fit) {
     if (!fit) return undefined;
     var whole = function (n) { return typeof n === "number" && isFinite(n) && n >= 0 && Math.floor(n) === n; };
     var backed = fit.backed;
     var gaps = fit.gaps == null ? 0 : fit.gaps;
     var total = fit.total;
-    if (!whole(backed) || !whole(gaps) || !whole(total) || total === 0 || backed + gaps > total) return undefined;
+    if (!whole(backed) || !whole(gaps) || !whole(total) || total === 0 || backed + gaps !== total) return undefined;
     return { backed: backed, gaps: gaps, total: total };
   }
 

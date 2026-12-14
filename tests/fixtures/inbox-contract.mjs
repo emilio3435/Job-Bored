@@ -103,7 +103,7 @@ export function validateInboxFacts(facts, kind, where = "item.facts") {
       }
       if (REQUIREMENT_KEYS.every((key) => isCount(r[key]))) {
         if (r.total === 0) errors.push(`${at} must be left out when total is 0`);
-        if (r.backed + r.gaps > r.total) errors.push(`${at}.backed + gaps must not be above total`);
+        if (r.backed + r.gaps !== r.total) errors.push(`${at}.backed + gaps must equal total`);
       }
     }
     if (kind !== "application") errors.push(`${at} belongs to an application only`);
