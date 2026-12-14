@@ -70,6 +70,12 @@
     return !!target && target.session != null && target.session !== sessionEpoch;
   }
 
+  /* The answer to a save or Put back whose session ended: nothing is sent
+     for it any more and nothing is shown. */
+  function sessionGone() {
+    return { ok: false, code: "signed_out", message: "Your Google session ended." };
+  }
+
   function fetchSheets(url, options) {
     const fixture = workflowFixture();
     return fixture ? fixture.fetch(url, options) : fetch(url, options);
@@ -206,9 +212,16 @@ function rowsSharingKey(rows, target) {
  *  write even when the role still sits on its loaded row (F1). A dossier
  *  role is found by its row metadata, which moves with the row. */
 async function resolveTargets(targets, sid) {
+  /* No read goes out for a target whose session ended (Put back across a sign-out). */
+  const live = () => {
+    if (targets.some(endedSession)) throw Object.assign(new Error("Your Google session ended."), { ended: true });
+  };
+  live();
   if (targets.some((target) => target.roleId)) {
     const gridId = await workflowGridId(sid);
+    live();
     const metadata = await workflowMetadata(sid, WORKFLOW_ROLE_METADATA);
+    live();
     for (const target of targets) {
       if (!target.roleId) continue;
       const locations = metadata.filter((item) => item.metadataValue === target.roleId &&
@@ -452,10 +465,8 @@ function describeLanded(landed) {
 }
 
 function incidentMessage(incident) {
-  if (incident.ended) {
-    return `A save started before you signed out landed on row ${incident.landed.row} of your Sheet, ` +
-      "not on the role it was for. Open the Sheet to check that row.";
-  }
+  /* A caller may show this message: an ended session's names no row. */
+  if (incident.ended) return sessionGone().message;
   const meant = [incident.intended.company, incident.intended.title].filter(Boolean).join(", ") || "this role";
   const cells = incident.cells
     .map((c) => `${COLUMN_NAMES[c.column] || "column " + c.column} set to “${c.wrote}”`)
@@ -485,8 +496,9 @@ function priorCellsFor(landedCells, rowsBefore) {
  *  save's own check read it, just before the write. */
 function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRow, rowsBefore) {
   /* The save started in a session that has ended (signed out, maybe in as
-     someone else): the owner still hears which row changed, but nothing
-     names a role, nothing is kept and no event carries it. */
+     someone else): nothing on the page says so, in any later state. No
+     toast, no announcement, no record and no event; only the console keeps
+     the row number and the columns. */
   if (endedSession(entry.target)) {
     const ended = {
       id: "wi-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8),
@@ -494,7 +506,6 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRo
       columns: Object.keys(entry.set), canPutBack: false, status: "open",
     };
     console.error("[JobBored] A save from an ended session landed on another row", { row: ended.landed.row, columns: ended.columns });
-    host().showToast(incidentMessage(ended), "error", true);
     return ended;
   }
   const cells = landedCells || [];
@@ -549,20 +560,25 @@ function recordWriteIncident(entry, landedCells, sid, valueInputOption, landedRo
   return incident;
 }
 
+/* A 401 answers the session that sent the request. When that session has
+   ended since, the 401 is not the live session's: no refresh, no retry. */
 async function postValuesBatch(sid, body, isRetry) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchUpdate`;
   const resp = await fetchSheets(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${host().getAccessToken()}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (resp.status === 401 && !isRetry && (await host().refreshAccessTokenSilently())) {
+  if (resp.status === 401 && !isRetry && session === sessionEpoch &&
+      (await host().refreshAccessTokenSilently()) && session === sessionEpoch) {
     return postValuesBatch(sid, body, true);
   }
   return resp;
 }
 
 async function putValuesCell(sid, range, value, valueInputOption, isRetry) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(range)}` +
     `?valueInputOption=${valueInputOption}&includeValuesInResponse=true&responseValueRenderOption=FORMATTED_VALUE`;
   const resp = await fetchSheets(url, {
@@ -570,7 +586,8 @@ async function putValuesCell(sid, range, value, valueInputOption, isRetry) {
     headers: { Authorization: `Bearer ${host().getAccessToken()}`, "Content-Type": "application/json" },
     body: JSON.stringify({ range, majorDimension: "ROWS", values: [[value]] }),
   });
-  if (resp.status === 401 && !isRetry && (await host().refreshAccessTokenSilently())) {
+  if (resp.status === 401 && !isRetry && session === sessionEpoch &&
+      (await host().refreshAccessTokenSilently()) && session === sessionEpoch) {
     return putValuesCell(sid, range, value, valueInputOption, true);
   }
   return resp;
@@ -595,6 +612,11 @@ async function commitRows(entries, opts) {
     return { ok: false, code, message };
   };
   if (!entries.length) return { ok: true, results: [], notes: [] };
+  /* A save whose session ended (signed out, maybe in as someone else) sends
+     no request of any kind (row check, write, 401 retry, rollback,
+     read-back) and shows nothing; checked again after every await. */
+  const ended = () => entries.some((e) => endedSession(e.target));
+  if (ended()) return sessionGone();
   if (!hasWriteAccess()) {
     host().showSheetAccessGate("signin");
     return { ok: false, code: "signed_out", message: "Sign in to update the Sheet." };
@@ -612,6 +634,7 @@ async function commitRows(entries, opts) {
     try {
       resolved = await resolveTargets(entries.map((e) => e.target), sid);
     } catch (err) {
+      if (ended()) return sessionGone();
       if (err && err.status === 401) {
         sessionEnded();
         return { ok: false, code: "signed_out", message: "Your Google session ended." };
@@ -619,6 +642,7 @@ async function commitRows(entries, opts) {
       const message = err && err.status ? `Update failed: ${err.message}` : "Update failed — check your connection";
       return fail("read_failed", message, () => host().showToast(message, "error"));
     }
+    if (ended()) return sessionGone();
   }
   const rowsBefore = resolved.rows || null;
   const refused = resolved.find((r) => r.status !== "found");
@@ -644,7 +668,8 @@ async function commitRows(entries, opts) {
   if (!o.rollback && sheetId() !== sid) {
     // The person switched Sheets while the row was checked: the verified
     // row belongs to the old Sheet, so write nowhere. A rollback still
-    // lands, on the spreadsheet its first half went to.
+    // lands, on the spreadsheet its first half went to, while its session
+    // is live; a rollback whose session ended does not go out (see above).
     console.warn("[JobBored] Sheet write dropped: the active Sheet changed");
     return { ok: false, code: "sheet_changed", message: SAVE_MESSAGES.sheetChanged };
   }
@@ -681,15 +706,19 @@ async function commitRows(entries, opts) {
       }, false);
     }
   } catch (err) {
+    if (ended()) return sessionGone();
     const message = "Update failed — check your connection";
     return fail("write_failed", message, () => host().showToast(message, "error"));
   }
+  // A 401 or a refusal for an ended session: no refresh, no sign-out, no toast.
+  if (!resp.ok && ended()) return sessionGone();
   if (resp.status === 401) {
     sessionEnded();
     return { ok: false, code: "signed_out", message: "Your Google session ended." };
   }
   if (!resp.ok) {
     const errData = await resp.json().catch(() => ({}));
+    if (ended()) return sessionGone();
     const message = "Update failed: " + (errData.error?.message || `HTTP ${resp.status}`);
     console.error("[JobBored] Sheet update failed:", message);
     return fail("write_failed", message, () => host().showToast(message, "error"));
@@ -701,6 +730,18 @@ async function commitRows(entries, opts) {
       return data ? (data.values && data.values[0]) || [] : null;
     });
   }
+  if (ended()) {
+    /* The write went out while its session was live; the answer came after
+       it ended. No read-back goes out and nothing is shown: a landing on
+       another row that the reply already shows is logged to the console
+       only (recordWriteIncident). */
+    entries.forEach((e, i) => {
+      if (landed[i] && !sameIdentity(landed[i], identityAfter(e.target.found.cells, e.set))) {
+        recordWriteIncident(e, landed[i], sid, valueInputOption, undefined, rowsBefore);
+      }
+    });
+    return sessionGone();
+  }
 
   // 4. Verify. A reply that did not echo the row (a one-cell request, or a
   //    proxy that dropped it) is checked by reading the row right after.
@@ -710,9 +751,11 @@ async function commitRows(entries, opts) {
       rowsAfter = (await sheetsValuesGet(PIPELINE_ALL, sid)).values || [];
       landed = landed.map((cells, i) => cells || rowsAfter[entries[i].target.found.row - 1] || []);
     } catch (_) {
+      if (ended()) return sessionGone();
       return fail("unverified", SAVE_MESSAGES.unverified, () =>
         host().showToast(SAVE_MESSAGES.unverified, "warning", true, { label: "Refresh", onClick: refreshFromSheet }));
     }
+    if (ended()) return sessionGone();
   }
   const wrong = [];
   entries.forEach((e, i) => {
@@ -873,8 +916,10 @@ async function checkRow(ref, expect) {
   try {
     [found] = await resolveTargets([ref], ref.sid);
   } catch (err) {
+    if (endedSession(ref)) return sessionGone();
     return { ok: false, code: "read_failed", message: err && err.status ? err.message : "Check your connection." };
   }
+  if (endedSession(ref)) return sessionGone();
   if (found.status !== "found") {
     return { ok: false, code: found.status, message: SAVE_MESSAGES[found.status] || SAVE_MESSAGES.missing };
   }
@@ -972,6 +1017,9 @@ async function putBackOnce(id) {
     return { ok: false, code: "missing", message };
   }
   const now = await checkRow(ref, {});
+  /* Put back started in a session that has ended since: it writes nothing
+     and shows nothing, whatever the check found. */
+  if (endedSession(ref)) return sessionGone();
   if (!now.ok) return now;
   /* Rows can move between the incident and the tap; name the row the role is on now, not the one it was on then. */
   const rowNow = (row) => describeLanded({ ...incident.landed, row: row || now.row || incident.landed.row });
@@ -999,6 +1047,7 @@ async function putBackOnce(id) {
     mergeNotes: false,
     exactExpect: true,
   });
+  if (endedSession(ref)) return sessionGone();
   if (!result.ok) return result;
   applySavedCells(ref, set, result.results[0].cells);
   /* Success means the Sheet now shows exactly the earlier values. Google re-reads typed text, so a value
@@ -1296,15 +1345,17 @@ async function sheetsValuesAppend(range, values, sid = sheetId(), isRetry = fals
 }
 
 async function sheetsValuesGet(range, sid = sheetId(), isRetry = false) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}`;
   const resp = await fetchSheets(url, {
     headers: { Authorization: `Bearer ${host().getAccessToken()}` },
   });
-  if (resp.status === 401 && !isRetry) {
+  // A 401 for a session that ended since: no refresh, no retry (postValuesBatch).
+  if (resp.status === 401 && !isRetry && session === sessionEpoch) {
     const ok = await host().refreshAccessTokenSilently();
-    if (ok) return sheetsValuesGet(range, sid, true);
+    if (ok && session === sessionEpoch) return sheetsValuesGet(range, sid, true);
   }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1348,12 +1399,15 @@ function activeWorkflow() {
 
 async function workflowSheetRequest(sid, suffix, body, retry = false) {
   if (!hasWriteAccess()) throw new Error("Sign in to verify the role in your Sheet.");
+  const session = sessionEpoch;
   const headers = { Authorization: `Bearer ${host().getAccessToken()}` };
   const options = body
     ? { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) }
     : { headers };
   const response = await fetchSheets(`https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(sid)}${suffix}`, options);
-  if (response.status === 401 && !retry && await host().refreshAccessTokenSilently()) {
+  // A 401 for a session that ended since: no refresh, no retry (postValuesBatch).
+  if (response.status === 401 && !retry && session === sessionEpoch &&
+      await host().refreshAccessTokenSilently() && session === sessionEpoch) {
     return workflowSheetRequest(sid, suffix, body, true);
   }
   if (!response.ok) throw new Error("Could not verify the Sheet (HTTP " + response.status + ").");
@@ -1944,11 +1998,14 @@ async function toggleFavorite(stableKey) {
     // intent persists in the cache; nothing to write.
     return true;
   }
+  const session = sessionEpoch;
   const ok = await updateMultipleCells(
     [{ range: `Pipeline!V${sheetRow}`, value: next ? "★" : "" }],
     false,
     { silent: true, guard: true },
   );
+  // Signed out since: the ended session's role is not named in a toast.
+  if (session !== sessionEpoch) return true;
   if (ok) {
     // Sheet now matches local intent — drop the cache entry.
     if (cacheKey) read.clearPendingFavorite(cacheKey);

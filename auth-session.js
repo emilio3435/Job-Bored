@@ -479,6 +479,15 @@ function endSessionPrivateState() {
   } catch (e) {
     /* best effort: the records module may not be on this page */
   }
+  // A lasting toast can name a role, its company and cell values (a Put back
+  // answer, a wrong-row incident with its Put back button). Every toast goes,
+  // so the "Signed out" or "Session expired" notice that follows is the only one.
+  try {
+    const toasts = document.getElementById("toastContainer");
+    while (toasts && toasts.firstChild) toasts.removeChild(toasts.firstChild);
+  } catch (e) {
+    /* best effort: a page without the container shows no toast */
+  }
   return dropped;
 }
 

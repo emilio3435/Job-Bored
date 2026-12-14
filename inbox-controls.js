@@ -323,9 +323,12 @@
   async function putBack(id) {
     var sw = sheetsWrite();
     if (!sw || typeof sw.putBackWriteIncident !== "function" || view.busy) return;
+    var mine = generation;
     view.busy = "incident:" + id;
     render();
     var res = await sw.putBackWriteIncident(id);
+    /* Reset (sign-out) while it ran: the answer is the ended session's. */
+    if (mine !== generation) return;
     view.busy = "";
     /* A cell changed again after the bad save keeps its newer value; the answer names both. */
     setNote(res && res.ok ? (res.kept ? res.message : "Put back. That row holds what it held before.") : (res && res.message) || "That did not save. Nothing changed.",
