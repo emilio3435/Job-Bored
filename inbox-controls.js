@@ -449,7 +449,10 @@
     if (!sw || typeof sw.putBackWriteIncident !== "function" || view.busy) return;
     view.busy = "incident:" + id;
     render();
+    var mine = generation;
     var res = await sw.putBackWriteIncident(id);
+    /* An answer for a session that has ended names its row and values: drop it. */
+    if (mine !== generation) return;
     view.busy = "";
     /* A cell changed again after the bad save keeps its newer value; the answer names both. */
     setNote(res && res.ok ? (res.kept ? res.message : "Put back. That row holds what it held before.") : (res && res.message) || "That did not save. Nothing changed.",

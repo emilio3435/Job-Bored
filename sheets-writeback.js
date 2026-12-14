@@ -590,8 +590,9 @@ async function commitRows(entries, opts) {
   const silent = !!o.silent;
   const sid = o.sid || (entries[0] && entries[0].target && entries[0].target.sid) || sheetId();
   const valueInputOption = o.valueInputOption === "RAW" ? "RAW" : "USER_ENTERED";
+  /* A save whose session ended while it waited on the Sheet shows nothing in the next one (ux-today-B1). */
   const fail = (code, message, toast) => {
-    if (!silent && toast) toast();
+    if (!silent && toast && !entries.some((e) => endedSession(e && e.target))) toast();
     return { ok: false, code, message };
   };
   if (!entries.length) return { ok: true, results: [], notes: [] };
@@ -938,6 +939,9 @@ function clearWriteIncidents() {
  *  onto the role the save landed on. A cell is restored only while it still
  *  holds what the save wrote; a cell changed since then keeps the newer value,
  *  and the answer names both (W1 B3). */
+/* What a Put back answers once the session that started it has ended: no row, no values. */
+const SESSION_ENDED_ANSWER = Object.freeze({ ok: false, code: "signed_out", message: "Your Google session ended." });
+
 /* One Put back per incident at a time: a second tap while the first is writing would write twice. */
 const putBacksInFlight = new Set();
 
@@ -971,7 +975,12 @@ async function putBackOnce(id) {
     host().showToast(message, "error", true, { label: "Refresh", onClick: refreshFromSheet });
     return { ok: false, code: "missing", message };
   }
+  /* The session that tapped Put back can end while the Sheet answers (sign-out, expiry, maybe in as
+     someone else). The write may still land, but its answer names the ended session's row and values:
+     nothing after an await may toast, redraw or copy cells into the page then (ux-today-B1). */
+  const ended = () => endedSession(ref);
   const now = await checkRow(ref, {});
+  if (ended()) return SESSION_ENDED_ANSWER;
   if (!now.ok) return now;
   /* Rows can move between the incident and the tap; name the row the role is on now, not the one it was on then. */
   const rowNow = (row) => describeLanded({ ...incident.landed, row: row || now.row || incident.landed.row });
@@ -999,6 +1008,7 @@ async function putBackOnce(id) {
     mergeNotes: false,
     exactExpect: true,
   });
+  if (ended()) return SESSION_ENDED_ANSWER;
   if (!result.ok) return result;
   applySavedCells(ref, set, result.results[0].cells);
   /* Success means the Sheet now shows exactly the earlier values. Google re-reads typed text, so a value

@@ -288,3 +288,121 @@ describe("Sol autopilot-w2-train-B1 · sign-out ends the inbox session on the pa
   });
 });
 
+
+/* ------------------------- ux-today-B1 -------------------------- */
+
+/* Review round 1 of UX Today take A, ux-today-B1: a Sheet "Put back" that
+   answers after the session that started it ended. The real writer
+   (sheets-writeback.js), the real run controls (inbox-controls.js) and the
+   real auth cleanup; only the Sheets network, the account records and
+   Google are fakes. */
+describe("ux-today-B1 · a Put back answer from an ended session stays silent in the next one", () => {
+  const COMPANY = "Example A";
+  const TITLE = "Fixture A";
+  const PRIOR = "Prior Contact Example";
+  const WRONG = "Wrong Contact Example";
+  const PRIVATE = [COMPANY, TITLE, PRIOR, WRONG];
+
+  function rows() {
+    return [
+      { status: "Researching", title: TITLE, company: COMPANY, link: "https://x.test/example-a", contact: WRONG, _rawIndex: 0 },
+      { status: "New", title: "Fixture B", company: "Example B", link: "https://x.test/example-b", _rawIndex: 1 },
+    ];
+  }
+
+  /* A save of this session that landed on Example A's row (row 2). */
+  function incident() {
+    return {
+      id: "wi-example", at: "2026-12-13T09:00:00.000Z", sheetId: "sheet-1", valueInputOption: "USER_ENTERED",
+      intended: { title: "Fixture B", company: "Example B" },
+      landed: { row: 2, title: TITLE, company: COMPANY, link: "https://x.test/example-a" },
+      cells: [{ column: "L", wrote: WRONG, shown: WRONG, lastSeen: PRIOR }],
+      before: { L: PRIOR }, beforeExact: true, canPutBack: true, status: "open",
+    };
+  }
+
+  function mount() {
+    const inbox = createInboxProvider({ items: [] });
+    inbox.provider.runs = {
+      available: () => true,
+      unavailableReason: () => "",
+      prepareNow: async () => ({ ok: true }),
+      getRunLog: async () => ({ ok: true, run: {}, events: [] }),
+      getSettings: async () => ({ ok: true, settings: { nightly: false } }),
+      setNightly: async (on) => ({ ok: true, settings: { nightly: on } }),
+    };
+    const t = mountPage({ rows, inbox, auth: true, bridge: true, controls: true });
+    /* owner-records.js, reduced to what the writer asks of it. */
+    t.w.JobBoredOwner = {
+      read: (key, store) => { const v = store.getItem(key); return v ? JSON.parse(v) : null; },
+      write: (key, value, store) => store.setItem(key, JSON.stringify(value)),
+    };
+    t.storage.setItem("jobBored:writeIncident:v1", JSON.stringify({ incidents: [incident()] }));
+    t.w.JobBoredApp.auth.setAccessToken("test-token-not-real");
+    t.repaint();
+    return { t, inbox };
+  }
+
+  const slot = (t) => t.q('#settings-panel-overnight [data-morning-slot="inbox-controls"]');
+  const leaks = (text) => PRIVATE.filter((s) => text.includes(s));
+
+  it("should put the row back and say so while the session is live (the fixture is real)", async () => {
+    const { t } = mount();
+    t.w.JobBoredInboxControls.render();
+    await settle(t);
+    t.q('[data-inbox-incident-put-back="wi-example"]').click();
+    await settle(t);
+    const write = t.net.calls.findIndex((c) => c.method === "POST");
+    assert.ok(write >= 0, "Put back sent its write");
+    t.net.ok(write);
+    await settle(t);
+    t.w.JobBoredInboxControls.render();
+    assert.match(slot(t).querySelector("[data-inbox-note]").textContent, /Put back/);
+    assert.ok(t.toasts.some((m) => m.includes(`Put back row 2 (${COMPANY}`)), "the writer's toast names the row");
+  });
+
+  for (const outcome of ["restored", "not exactly"]) {
+    it(`should draw no note and show no toast when the answer (${outcome}) lands after sign-out and the next sign-in`, async () => {
+      const { t } = mount();
+      t.w.JobBoredInboxControls.render();
+      await settle(t);
+      t.q('[data-inbox-incident-put-back="wi-example"]').click();
+      await settle(t);
+      const write = t.net.calls.findIndex((c) => c.method === "POST");
+      assert.ok(write >= 0, "Put back sent its write");
+      /* The session ends; a second synthetic account signs in. */
+      t.w.JobBoredApp.auth.signOut();
+      t.box.token = "";
+      t.flush();
+      t.w.JobBoredInboxControls.render();
+      t.w.JobBoredApp.auth.setAccessToken("test-token-not-real-2");
+      t.box.token = "test-token-not-real-2";
+      t.box.rows = rows();
+      t.repaint();
+      t.w.JobBoredInboxControls.render();
+      await settle(t);
+      const toastsBefore = t.toasts.length;
+      /* The pending response from the ended session lands now. */
+      if (outcome === "restored") {
+        t.net.ok(write);
+      } else {
+        /* Google re-read the typed value: the row shows something else. */
+        const c = t.net.calls[write];
+        c.resolve({ ok: true, status: 200, json: async () => ({
+          responses: c.body.data.map((d) => {
+            const cells = new Array(26).fill("");
+            cells[1] = TITLE; cells[2] = COMPANY; cells[4] = "https://x.test/example-a"; cells[11] = PRIOR.toUpperCase();
+            return { updatedData: { range: d.range, values: [cells] } };
+          }),
+        }) });
+      }
+      await settle(t);
+      t.w.JobBoredInboxControls.render();
+      await settle(t);
+      const note = slot(t).querySelector("[data-inbox-note]");
+      assert.equal(note ? note.textContent : "", "", "the next session's panel shows no note from the ended one");
+      assert.deepEqual(t.toasts.slice(toastsBefore), [], "and the writer shows no toast");
+      assert.deepEqual(leaks(slot(t).textContent), []);
+    });
+  }
+});
