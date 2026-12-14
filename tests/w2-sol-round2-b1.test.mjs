@@ -406,3 +406,79 @@ describe("ux-today-B1 · a Put back answer from an ended session stays silent in
     });
   }
 });
+
+/* ------------------------- ux-today-B2 -------------------------- */
+
+/* Review round 1 of UX Today take A, ux-today-B2: Today speaks company names
+   through jb-a11y.js's document-level live regions. With the real jb-a11y.js
+   and the real auth cleanup, the ended session's sentence must be gone from
+   the regions (and from the module's cache) once the session ends, while
+   the notice that belongs to the ending itself is still heard. */
+describe("ux-today-B2 · the screen-reader live regions forget the ended session", () => {
+  const PRIVATE = ["Example A", "Example B", "Fixture A", "Fixture B"];
+
+  function mount() {
+    const inbox = createInboxProvider({
+      items: [
+        inboxItem({ id: "a", roleId: "posting:https://x.test/example-a", title: "Fixture A", company: "Example A" }),
+        inboxItem({ id: "b", roleId: "posting:https://x.test/example-b", title: "Fixture B", company: "Example B" }),
+      ],
+    });
+    const rows = () => [
+      { status: "New", title: "Fixture A", company: "Example A", link: "https://x.test/example-a", _rawIndex: 0 },
+      { status: "New", title: "Fixture B", company: "Example B", link: "https://x.test/example-b", _rawIndex: 1 },
+    ];
+    const t = mountPage({ rows, inbox, auth: true, a11y: true });
+    t.w.JobBoredApp.auth.setAccessToken("test-token-not-real");
+    t.repaint();
+    return { t, inbox };
+  }
+
+  const regions = (t) => t.qa("[data-jb-a11y-live]").map((n) => n.textContent).join(" | ");
+  const leaks = (text) => PRIVATE.filter((s) => text.includes(s));
+
+  async function approveFirst(t, inbox) {
+    t.q('[data-morning-action="approve"][data-morning-item="a"]').click();
+    t.flush();
+    inbox.answer(0, { ok: true });
+    await settle(t);
+  }
+
+  it("should speak the company names while signed in (the fixture is real)", async () => {
+    const { t, inbox } = mount();
+    await approveFirst(t, inbox);
+    assert.match(regions(t), /Example A: .*Next: Example B\./);
+  });
+
+  it("should clear the regions at sign-out and still say Signed out", async () => {
+    const { t, inbox } = mount();
+    await approveFirst(t, inbox);
+    t.w.JobBoredApp.auth.signOut();
+    t.flush();
+    assert.deepEqual(leaks(regions(t)), [], "no company name stays in a live region");
+    assert.match(regions(t), /Signed out/, "the sign-out notice is announced after the clear");
+  });
+
+  it("should clear the regions when the session expires and still say Session expired", async () => {
+    const { t, inbox } = mount();
+    await approveFirst(t, inbox);
+    /* The expiry check's own order (auth-session.js scheduleTokenExpiryCheck). */
+    t.w.JobBoredApp.auth.clearSessionAuthState();
+    t.w.JobBoredApp.auth.showToast("Session expired — please sign in again", "error", true);
+    t.flush();
+    assert.deepEqual(leaks(regions(t)), []);
+    assert.match(regions(t), /Session expired — please sign in again/);
+  });
+
+  it("should empty the regions on the auth cleanup alone and forget the cached sentence", async () => {
+    const { t } = mount();
+    const said = "Example A: Approved. Next: Example B.";
+    t.w.JobBoredA11y.live.announce(said);
+    /* The auth cleanup alone (a 401 ends the session this way), with no notice of its own in between. */
+    t.w.JobBoredApp.auth.clearSessionAuthState();
+    t.flush();
+    assert.equal(regions(t).replace(/[ |]/g, ""), "", "the cleanup leaves the regions empty");
+    t.w.JobBoredA11y.live.announce(said);
+    assert.match(regions(t), /Example A: Approved/, "an identical sentence inside the debounce window is not swallowed by the ended session's cache");
+  });
+});

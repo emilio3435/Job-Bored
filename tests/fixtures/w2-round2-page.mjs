@@ -191,8 +191,10 @@ function fakeApplyCells() {
  *   adapter  the real pipeline-transitions.js + pipeline-transition-adapter.js
  *            over a faked applyCells, hosted as bridge-registry.js hosts it
  *   controls the real inbox-controls.js, drawing into the Settings slot
+ *   a11y     the real jb-a11y.js and its document-level live regions, in
+ *            place of the stub that only records what was announced
  */
-export function mountPage({ rows, inbox = null, auth = false, bridge = false, adapter = false, controls = false } = {}) {
+export function mountPage({ rows, inbox = null, auth = false, bridge = false, adapter = false, controls = false, a11y = false } = {}) {
   const env = createBoardEnv({ html: REGIONS });
   const w = env.window;
   w.URLSearchParams = URLSearchParams;
@@ -220,7 +222,13 @@ export function mountPage({ rows, inbox = null, auth = false, bridge = false, ad
   };
   w.JBRoleWorkflow = { roleIdFor, enabled: () => false };
   const announced = [];
-  w.JobBoredA11y = { live: { announce: (text) => announced.push(text) } };
+  if (a11y) {
+    vm.runInNewContext(read("jb-a11y.js"), w, { filename: "jb-a11y.js" });
+    const real = w.JobBoredA11y.live.announce;
+    w.JobBoredA11y.live.announce = (text, opts) => { announced.push(text); return real(text, opts); };
+  } else {
+    w.JobBoredA11y = { live: { announce: (text) => announced.push(text) } };
+  }
   w.JobBoredFlowing = { openRole: { set() {}, clear() {} }, views: { show() {} } };
   const host = {
     getPipelineData: () => box.rows,
