@@ -359,3 +359,76 @@ describe("UX Today A · Settings > Overnight preparation", () => {
     assert.match(st.lastRunLine, /5 roles chosen/);
   });
 });
+
+/* ------------------------------ item.facts ------------------------------ */
+
+describe("UX Today A · the stage draws item.facts, and only item.facts", () => {
+  const LET = (over = {}) => inboxItem({ id: "l1", kind: "let-go", roleId: "posting:https://x.test/market", title: "Market Operations Manager", company: "Harbor Array", verbs: ["approve", "skip"], approveLabel: "Let it go", approveEffect: "Moves this role to Passed in your Sheet. You can undo it right after. Nothing is sent.", editTab: undefined, summary: "Applied 41 days ago. No reply.", ...over });
+  const go = (t, id) => { t.q(`.ms-qrow[data-morning-stage-go="${id}"]`).click(); t.flush(); return t.current(); };
+
+  it("should draw the pips, the gap chip and the form notice from facts, keep the detail for a screen reader, and draw none of them without facts", () => {
+    const facts = { requirements: { backed: 6, gaps: 2, total: 8 }, form: "unreadable" };
+    const detail = "Your résumé backs 6 of 8 requirements; 2 gaps to address.";
+    const t = mountPage({ inbox: createInboxProvider({ items: [APP({ facts, detail }), APP2({ detail })] }) });
+    const card = t.current();
+    const pips = card.querySelector(".ms-pips");
+    assert.ok(pips, "the pips are drawn");
+    assert.equal(pips.getAttribute("data-morning-requirements"), "6/8");
+    assert.deepEqual(pips.querySelectorAll(".ms-pip").map((p) => p.classList.contains("ms-pip--gap")), [false, false, false, false, false, false, true, true]);
+    assert.equal(pips.getAttribute("role"), "img");
+    assert.equal(pips.getAttribute("aria-label"), "Requirements backed: 6 of 8, 2 gaps to address.");
+    assert.equal(card.querySelector('.ms-chip[data-tone="miss"]').textContent, "2 gaps");
+    assert.match(card.querySelector('[data-morning-form="unreadable"]').textContent, /Form could not be read/);
+    assert.equal(card.querySelector(".morning-card__detail"), null, "the detail sentence is not repeated beside the pips");
+    assert.ok(t.q('.ms-qrow[data-morning-stage-go="a1"] .ms-qflag'), "the queue row flags the form");
+    assert.equal(t.q('.ms-tok[data-morning-stage-go="a1"]').getAttribute("data-form"), "unreadable");
+
+    const bare = go(t, "a2");
+    for (const sel of [".ms-pips", ".ms-chip", "[data-morning-form]", ".ms-backs"]) assert.equal(bare.querySelector(sel), null, `no ${sel} without facts`);
+    assert.equal(bare.querySelector(".morning-card__detail").textContent, detail, "the sentence still shows");
+    assert.equal(t.q('.ms-qrow[data-morning-stage-go="a2"] .ms-qflag'), null);
+  });
+
+  it("should draw the next follow-up date and the days since applied from facts, and neither without facts", () => {
+    const t = mountPage({ inbox: createInboxProvider({ items: [
+      FOLLOW({ facts: { nextFollowUp: "2026-12-20" } }),
+      FOLLOW({ id: "f2", roleId: "posting:https://x.test/revops", company: "Cedar Relay", title: "Revenue Operations Lead" }),
+      LET({ facts: { daysSinceApplied: 41 } }),
+      LET({ id: "l2", roleId: "posting:https://x.test/growth", company: "Northwind Studio", title: "Growth Analyst" }),
+    ] }) });
+    const f1 = go(t, "f1");
+    assert.equal(f1.querySelector("[data-morning-next-follow-up]").getAttribute("data-morning-next-follow-up"), "2026-12-20");
+    assert.match(f1.querySelector(".ms-next").textContent, /Next follow-up\s*Dec 20/);
+    assert.match(f1.querySelector(".ms-ruler").textContent, /Next Dec 20/);
+    assert.equal(go(t, "f2").querySelector("[data-morning-next-follow-up]"), null);
+    const l1 = go(t, "l1");
+    assert.equal(l1.querySelector(".ms-silence").getAttribute("data-morning-days"), "41");
+    assert.match(t.q('.ms-qrow[data-morning-stage-go="l1"] .ms-days').textContent, /41d/);
+    assert.equal(go(t, "l2").querySelector(".ms-silence"), null);
+    assert.equal(t.q('.ms-qrow[data-morning-stage-go="l2"] .ms-days'), null);
+  });
+
+  it("should follow facts, never the sentences, when the two disagree", () => {
+    const t = mountPage({ inbox: createInboxProvider({ items: [
+      APP({ facts: { requirements: { backed: 3, gaps: 1, total: 5 }, form: "checked" },
+        summary: "Résumé and cover letter are written and checked. JobBored could not read the application form.",
+        detail: "Your résumé backs 7 of 8 requirements; 1 gap to address." }),
+      FOLLOW({ facts: { nextFollowUp: "2027-01-04" }, approveEffect: "Saves today as your last contact and sets the next follow-up for Dec 20 in your Sheet. Nothing is sent." }),
+      LET({ facts: { daysSinceApplied: 33 }, summary: "Applied 41 days ago. No reply." }),
+    ] }) });
+    const app = t.current();
+    assert.equal(app.querySelector(".ms-pips").getAttribute("data-morning-requirements"), "3/5");
+    assert.equal(app.querySelectorAll(".ms-pip").length, 5);
+    assert.equal(app.querySelector("[data-morning-form]"), null, "form checked: no notice, whatever the summary says");
+    assert.match(go(t, "f1").querySelector(".ms-next").textContent, /Jan 4/);
+    assert.equal(go(t, "l1").querySelector(".ms-silence").getAttribute("data-morning-days"), "33");
+  });
+
+  it("should ignore a malformed fact rather than draw it", () => {
+    const t = mountPage({ inbox: createInboxProvider({ items: [APP({ facts: { requirements: { backed: 9, gaps: 1, total: 8 }, form: "maybe" } })] }) });
+    const card = t.current();
+    assert.equal(card.querySelector(".ms-pips"), null);
+    assert.equal(card.querySelector("[data-morning-form]"), null);
+    assert.ok(t.w.JobBoredMorning.data.factsOf, "morning-data exposes the one reader of facts");
+  });
+});

@@ -2146,3 +2146,165 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-leads-stage .brief-lead__fa
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-leads-stage .brief-lead__fact-value {
   overflow-wrap: anywhere;
 }
+
+/* UX Today take A, item.facts: requirements backed, the form notice, the
+   next follow-up and days since applied. Drawn only from the provider's
+   facts; absent facts draw nothing here. */
+body.jb-v2 [data-region="morning"] .ms-vis--backs {
+  grid-template-columns: 132px minmax(150px, 1fr) auto;
+}
+body.jb-v2 [data-region="morning"] .ms-vis--backs.ms-vis--solo {
+  grid-template-columns: 132px minmax(0, 1fr);
+}
+body.jb-v2 [data-region="morning"] .ms-backs {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+body.jb-v2 [data-region="morning"] .ms-backs .ms-mono {
+  color: var(--jb-ink-3);
+}
+body.jb-v2 [data-region="morning"] .ms-backs__big {
+  margin: 8px 0 12px;
+  font: 600 30px/1 var(--jb-font-body);
+  letter-spacing: -0.02em;
+  color: var(--jb-ink);
+}
+body.jb-v2 [data-region="morning"] .ms-backs__big small {
+  margin-left: 6px;
+  font: 400 var(--jb-type-small) var(--jb-font-body);
+  letter-spacing: 0;
+  color: var(--jb-ink-2);
+}
+body.jb-v2 [data-region="morning"] .ms-pips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+body.jb-v2 [data-region="morning"] .ms-pip {
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--jb-mint);
+  border-radius: 4px;
+  background: var(--jb-mint);
+}
+body.jb-v2 [data-region="morning"] .ms-pip--gap {
+  border-style: dashed;
+  border-color: var(--jb-ink-3);
+  background: transparent;
+}
+body.jb-v2 [data-region="morning"] .ms-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+body.jb-v2 [data-region="morning"] .ms-backs--chips .ms-chips {
+  margin-top: 0;
+}
+body.jb-v2 [data-region="morning"] .ms-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 9px;
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-pill);
+  font: 500 11px var(--jb-font-mono);
+  letter-spacing: var(--jb-label-tracking);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+body.jb-v2 [data-region="morning"] .ms-chip[data-tone="miss"] {
+  border-style: dashed;
+  color: var(--jb-ink-2);
+}
+body.jb-v2 [data-region="morning"] .ms-chip[data-tone="warn"] {
+  border-color: var(--jb-warn);
+  background: var(--jb-warn-tint);
+  color: var(--jb-warn);
+}
+body.jb-v2 [data-region="morning"] .ms-chip .ms-icon {
+  width: 13px;
+  height: 13px;
+}
+body.jb-v2 [data-region="morning"] .ms-mk--next .ms-mk__shape {
+  border: 2px dashed var(--jb-ink-3);
+  background: var(--jb-paper-2);
+}
+body.jb-v2 [data-region="morning"] .ms-mk--next .ms-mk__t {
+  left: auto;
+  right: -6px;
+  transform: none;
+}
+body.jb-v2 [data-region="morning"] .ms-next {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+}
+body.jb-v2 [data-region="morning"] .ms-next .ms-mono {
+  color: var(--jb-ink-3);
+}
+body.jb-v2 [data-region="morning"] .ms-next b {
+  font: 600 var(--jb-type-body) var(--jb-font-body);
+  color: var(--jb-ink);
+}
+body.jb-v2 [data-region="morning"] .ms-qmetric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+body.jb-v2 [data-region="morning"] .ms-qflag {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: var(--jb-edge-w) solid var(--jb-warn);
+  border-radius: 50%;
+  background: var(--jb-warn-tint);
+  color: var(--jb-warn);
+}
+body.jb-v2 [data-region="morning"] .ms-qflag .ms-icon {
+  width: 13px;
+  height: 13px;
+}
+body.jb-v2 [data-region="morning"] .ms-tok[data-form="unreadable"] {
+  position: relative;
+}
+body.jb-v2 [data-region="morning"] .ms-tok[data-form="unreadable"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--jb-paper);
+  border-radius: 50%;
+  background: var(--jb-amber);
+}
+@media (max-width: 760px) {
+  body.jb-v2 [data-region="morning"] .ms-vis--backs {
+    grid-template-columns: 112px minmax(0, 1fr);
+  }
+  body.jb-v2 [data-region="morning"] .ms-pips {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+  body.jb-v2 [data-region="morning"] .ms-pip {
+    width: 13px;
+    height: 13px;
+  }
+  body.jb-v2 [data-region="morning"] .ms-backs__big {
+    margin: 6px 0 8px;
+    font-size: 26px;
+  }
+  /* A notice wraps inside the card rather than run past its edge. */
+  body.jb-v2 [data-region="morning"] .ms-chip {
+    max-width: 100%;
+    padding-block: 3px;
+    white-space: normal;
+    line-height: 1.3;
+  }
+}

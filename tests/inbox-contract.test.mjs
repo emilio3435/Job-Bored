@@ -201,3 +201,41 @@ describe("inbox contract · the provider object", () => {
     rejects(validateInboxProvider(provider(() => state({ items: [item({ sends: true })] }))), "sends");
   });
 });
+
+/* UX Today take A: optional item.facts, the provider's data beside its
+   sentences. A well-formed one is accepted; each malformed shape is
+   named, not just refused as an unknown key. */
+describe("item.facts (UX Today take A)", () => {
+  it("accepts well-formed facts on each kind, and an item without them", () => {
+    assert.deepEqual(validateInboxItem(item({ facts: { requirements: { backed: 7, gaps: 1, total: 8 }, form: "checked" } })), []);
+    assert.deepEqual(validateInboxItem(item({ facts: { form: "unreadable" } })), []);
+    assert.deepEqual(validateInboxItem(item({ facts: { form: "not-checked" } })), []);
+    assert.deepEqual(validateInboxItem(item({ kind: "follow-up", facts: { nextFollowUp: "2026-12-20" } })), []);
+    assert.deepEqual(validateInboxItem(item({ kind: "let-go", facts: { daysSinceApplied: 41 } })), []);
+    assert.deepEqual(validateInboxItem(item()), []);
+  });
+
+  it("names each malformed fact", () => {
+    const cases = [
+      [{ facts: "7 of 8" }, /facts must be an object/],
+      [{ facts: { requirements: { backed: 7, gaps: 2, total: 8 } } }, /backed \+ gaps must not be above total/],
+      [{ facts: { requirements: { backed: 0, gaps: 0, total: 0 } } }, /left out when total is 0/],
+      [{ facts: { requirements: { backed: -1, gaps: 0, total: 8 } } }, /requirements\.backed must be a whole number/],
+      [{ facts: { requirements: { backed: 7.5, gaps: 0, total: 8 } } }, /requirements\.backed must be a whole number/],
+      [{ facts: { requirements: { backed: 7, total: 8 } } }, /requirements\.gaps must be a whole number/],
+      [{ facts: { requirements: { backed: 7, gaps: 1, total: 8, extra: 1 } } }, /requirements\.extra is not part/],
+      [{ facts: { form: "read" } }, /form must be one of checked, unreadable, not-checked/],
+      [{ facts: { fit: 9 } }, /facts\.fit is not part/],
+      [{ kind: "follow-up", facts: { nextFollowUp: "Dec 20" } }, /nextFollowUp must be a YYYY-MM-DD day/],
+      [{ kind: "let-go", facts: { daysSinceApplied: -3 } }, /daysSinceApplied must be a whole number/],
+      [{ kind: "let-go", facts: { requirements: { backed: 1, gaps: 0, total: 2 } } }, /requirements belongs to an application only/],
+      [{ facts: { nextFollowUp: "2026-12-20" } }, /nextFollowUp belongs to a follow-up only/],
+      [{ kind: "follow-up", facts: { daysSinceApplied: 4 } }, /daysSinceApplied belongs to a let-go only/],
+    ];
+    for (const [over, pattern] of cases) {
+      const errors = validateInboxItem(item(over));
+      assert.ok(errors.some((e) => pattern.test(e)), `${JSON.stringify(over)} -> ${errors.join(" | ")}`);
+      assert.equal(errors.some((e) => /item\.facts is not part/.test(e)), false, "facts itself is part of the contract");
+    }
+  });
+});

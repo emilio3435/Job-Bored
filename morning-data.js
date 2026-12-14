@@ -657,9 +657,14 @@
    *               (editTab), so there are documents to show
    *   applied     days since the row's Applied Date
    *   due         the row's Follow-up Date against today: { diff, word }
+   * and from the item's optional facts (the provider's data, UX Today take A):
+   *   requirements  { backed, gaps, total } for the pips and the gap chip
+   *   form          "checked" | "unreadable" | "not-checked"
+   *   nextFollowUp  { day, label, diff } from facts.nextFollowUp (YYYY-MM-DD)
+   *   days          facts.daysSinceApplied, for a let-go
    * Each is null when its source is missing; the stage then leaves that
-   * visual out rather than guess it. The item's requirements-backed count
-   * is not drawn: the provider publishes it only as a sentence.
+   * visual out rather than guess it. Nothing here is read out of a
+   * sentence (summary, detail, approveEffect).
    */
   function visualOf(card, row, now) {
     var it = (card && card.item) || {};
@@ -682,6 +687,39 @@
       }
     }
     out.documents = it.kind === "application" && !out.working && (it.editTab === "drafts" || it.editTab === "application");
+    var f = factsOf(it);
+    out.requirements = it.kind === "application" && !out.working ? f.requirements : null;
+    out.form = it.kind === "application" && !out.working ? f.form : null;
+    out.nextFollowUp = null;
+    if (it.kind === "follow-up" && f.nextFollowUp) {
+      var nd = dayOf(f.nextFollowUp);
+      var nextDate = new Date(nd);
+      out.nextFollowUp = { day: f.nextFollowUp, label: MONTHS[nextDate.getMonth()] + " " + nextDate.getDate(), diff: daysBetween(today, nd) };
+    }
+    out.days = it.kind === "let-go" ? f.daysSinceApplied : null;
+    return out;
+  }
+
+  var FORM_STATES = { checked: true, unreadable: true, "not-checked": true };
+
+  function whole(n) {
+    return typeof n === "number" && isFinite(n) && n >= 0 && Math.floor(n) === n;
+  }
+
+  /** The item's facts, each kept only when it is well formed; a malformed
+   *  one is treated as absent (the sentence still says it). */
+  function factsOf(it) {
+    var f = it && it.facts && typeof it.facts === "object" ? it.facts : {};
+    var out = { requirements: null, form: null, nextFollowUp: null, daysSinceApplied: null };
+    var r = f.requirements;
+    if (r && typeof r === "object" && whole(r.backed) && whole(r.gaps) && whole(r.total) && r.total > 0 && r.backed + r.gaps <= r.total) {
+      out.requirements = { backed: r.backed, gaps: r.gaps, total: r.total };
+    }
+    if (typeof f.form === "string" && FORM_STATES[f.form]) out.form = f.form;
+    if (typeof f.nextFollowUp === "string" && /^\d{4}-\d{2}-\d{2}$/.test(f.nextFollowUp) && Number.isFinite(dayOf(f.nextFollowUp))) {
+      out.nextFollowUp = f.nextFollowUp;
+    }
+    if (whole(f.daysSinceApplied)) out.daysSinceApplied = f.daysSinceApplied;
     return out;
   }
 
@@ -704,6 +742,7 @@
     currentOf: currentOf,
     progressOf: progressOf,
     visualOf: visualOf,
+    factsOf: factsOf,
     effectRestOf: effectRestOf,
     relativeDayOf: relativeDayOf,
     READY_CAP: READY_CAP,

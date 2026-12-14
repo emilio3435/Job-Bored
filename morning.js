@@ -280,6 +280,7 @@
     moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
     spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
     pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+    alert: '<path d="M12 4l9 16H3z"/><path d="M12 10v4.5M12 17.2v.3"/>',
   };
 
   function icon(name, cls) {
@@ -452,14 +453,45 @@
     ]);
   }
 
+  /* "Requirements backed": a pip per requirement, filled for each one the
+     résumé backs, dashed for a gap. From item.facts.requirements only; the
+     group's label carries what the detail sentence said, for a screen
+     reader, since the sentence is not repeated beside it. */
+  function backsVisual(v) {
+    var r = v.requirements;
+    var chips = [];
+    if (r && r.gaps) chips.push(el("span", { class: "ms-chip", "data-tone": "miss", text: r.gaps + (r.gaps === 1 ? " gap" : " gaps") }));
+    if (v.form === "unreadable") chips.push(formNotice());
+    if (!r) return chips.length ? el("div", { class: "ms-backs ms-backs--chips" }, el("div", { class: "ms-chips" }, chips)) : null;
+    var pips = [];
+    for (var i = 0; i < r.total; i++) pips.push(el("i", { class: "ms-pip" + (i < r.backed ? "" : " ms-pip--gap") }));
+    var label = "Requirements backed: " + r.backed + " of " + r.total +
+      (r.gaps ? ", " + r.gaps + (r.gaps === 1 ? " gap" : " gaps") + " to address" : "") + ".";
+    return el("div", { class: "ms-backs" }, [
+      el("span", { class: "ms-mono", "aria-hidden": "true", text: "Requirements backed" }),
+      el("div", { class: "ms-backs__big", "aria-hidden": "true" }, [String(r.backed), el("small", { text: "of " + r.total })]),
+      el("div", { class: "ms-pips", role: "img", "aria-label": label, "data-morning-requirements": r.backed + "/" + r.total }, pips),
+      chips.length ? el("div", { class: "ms-chips" }, chips) : null,
+    ]);
+  }
+
+  /* facts.form === "unreadable": the amber notice the mock shows. */
+  function formNotice() {
+    return el("span", { class: "ms-chip ms-formwarn", "data-tone": "warn", "data-morning-form": "unreadable" }, [
+      icon("alert"), "Form could not be read",
+    ]);
+  }
+
   function applicationVisual(card) {
     var v = card.visual || {};
     var working = v.working;
     var kids = [fitRing(working ? null : v.fit, "lg", "ms-ring--stage")];
+    var backs = working ? null : backsVisual(v);
+    if (backs) kids.push(backs);
     if (v.documents || working) {
       kids.push(el("div", { class: "ms-docs" }, [docThumb("Résumé", 0, working), docThumb("Cover letter", 1, working)]));
     }
-    return el("div", { class: "ms-vis ms-vis--application" + (v.documents || working ? "" : " ms-vis--solo") }, kids);
+    return el("div", { class: "ms-vis ms-vis--application" + (backs ? " ms-vis--backs" : "") + (v.documents || working ? "" : " ms-vis--solo") }, kids);
   }
 
   function rulerMark(cls, leftPct, label, labelCls) {
@@ -487,8 +519,15 @@
     if (v.applied != null && v.applied > 0) marks.push(rulerMark("ms-mk--applied", pos(-v.applied), v.applied > todayAt ? "Applied " + v.applied + "d" : "Applied", "ms-mk__t--dn"));
     if (due && due.diff !== 0) marks.push(rulerMark("ms-mk--due", pos(due.diff), "Due", "ms-mk__t--up"));
     marks.push(rulerMark(due && due.diff === 0 ? "ms-mk--due ms-mk--today" : "ms-mk--today", pos(0), "Today", due && due.diff === 0 ? "ms-mk__t--up" : "ms-mk__t--dn"));
-    if (due || v.applied != null) {
+    var next = v.nextFollowUp;
+    if (next) marks.push(rulerMark("ms-mk--next", pos(next.diff), "Next " + next.label, "ms-mk__t--dn"));
+    if (due || v.applied != null || next) {
       kids.push(el("div", { class: "ms-ruler", "aria-hidden": "true" }, [el("span", { class: "ms-ruler__base" })].concat(ticks, marks)));
+    }
+    if (next) {
+      kids.push(el("p", { class: "ms-next", "data-morning-next-follow-up": next.day }, [
+        el("span", { class: "ms-mono", text: "Next follow-up" }), el("b", { text: next.label }),
+      ]));
     }
     if (!kids.length) return null;
     return el("div", { class: "ms-vis ms-vis--follow-up" + (kids.length === 1 ? " ms-vis--solo" : "") }, kids);
@@ -496,19 +535,21 @@
 
   function letGoVisual(card) {
     var v = card.visual || {};
-    if (v.applied == null) return null;
-    var max = Math.max(45, v.applied + 4);
+    /* Days since applied, as the provider counted them (facts). */
+    if (v.days == null) return null;
+    var days = v.days;
+    var max = Math.max(45, days + 4);
     var pc = function (d) { return (Math.min(d, max) / max * 100).toFixed(2) + "%"; };
     return el("div", { class: "ms-vis ms-vis--let-go" }, [
-      el("div", { class: "ms-silence" }, [el("b", { text: String(v.applied) }), el("span", { class: "ms-mono", text: "Days" })]),
+      el("div", { class: "ms-silence", "data-morning-days": String(days) }, [el("b", { text: String(days) }), el("span", { class: "ms-mono", text: "Days" })]),
       el("div", { class: "ms-silbar", "aria-hidden": "true" }, [
         el("span", { class: "ms-silbar__track" }),
-        el("span", { class: "ms-silbar__fill", style: "width:" + pc(Math.min(v.applied, 30)) }),
-        v.applied > 30 ? el("span", { class: "ms-silbar__over", style: "left:" + pc(30) + ";width:calc(" + pc(v.applied) + " - " + pc(30) + ")" }) : null,
+        el("span", { class: "ms-silbar__fill", style: "width:" + pc(Math.min(days, 30)) }),
+        days > 30 ? el("span", { class: "ms-silbar__over", style: "left:" + pc(30) + ";width:calc(" + pc(days) + " - " + pc(30) + ")" }) : null,
         el("span", { class: "ms-silbar__line", style: "left:" + pc(30) }),
         el("span", { class: "ms-silbar__t", style: "left:" + pc(30) + ";top:0", text: "30 days" }),
         el("span", { class: "ms-silbar__t ms-silbar__t--start", text: "Applied" }),
-        el("span", { class: "ms-silbar__t", style: "left:" + pc(v.applied) + ";top:76px", text: "Today" }),
+        el("span", { class: "ms-silbar__t", style: "left:" + pc(days) + ";top:76px", text: "Today" }),
       ]),
     ]);
   }
@@ -615,7 +656,7 @@
       el("div", { class: "morning-card__lede" }, [
         summary,
         card.about ? el("p", { class: "morning-card__about", "data-morning-about": true, text: card.about }) : null,
-        it.detail && !working ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
+        it.detail && !working && !(card.visual && card.visual.requirements) ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
         card.urgent ? el("p", { class: "morning-card__urgent", "data-morning-urgent": true, text: card.urgent }) : null,
         it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + String(it.failure).replace(/[.\s]+$/, "") + "." }) : null,
         plan.note ? el("p", { class: "morning-card__note", text: plan.note }) : null,
@@ -686,15 +727,21 @@
     var v = card.visual || {};
     if (it.state === "working") return el("span", { class: "ms-writing", text: "Writing" });
     if (it.kind === "application") {
-      return v.fit ? el("span", { class: "ms-mini" }, [
+      var flag = v.form === "unreadable" ? el("span", { class: "ms-qflag", "data-tone": "warn", title: "Form could not be read" }, [
+        icon("alert"), el("span", { class: "ms-sr", text: ", form could not be read" }),
+      ]) : null;
+      var ring = v.fit ? el("span", { class: "ms-mini" }, [
         el("jb-fit-ring", { percent: String(v.fit.percent), size: "sm", label: String(v.fit.value), "aria-hidden": "true" }),
         el("span", { class: "ms-sr", text: ", fit " + v.fit.value + " of 10" }),
       ]) : null;
+      return flag || ring ? el("span", { class: "ms-qmetric" }, [flag, ring]) : null;
     }
     if (it.kind === "follow-up") {
       return el("span", { class: "ms-duechip" + (v.due && v.due.diff < 0 ? " ms-duechip--slip" : ""), text: "Due" });
     }
-    if (it.kind === "let-go" && v.applied != null) return el("span", { class: "ms-days", text: v.applied + "d" });
+    if (it.kind === "let-go" && v.days != null) {
+      return el("span", { class: "ms-days" }, [el("span", { "aria-hidden": "true", text: v.days + "d" }), el("span", { class: "ms-sr", text: ", " + v.days + " days since you applied" })]);
+    }
     return null;
   }
 
@@ -762,7 +809,8 @@
         "data-phase": x.entry.phase,
         "data-working": x.entry.working ? "" : null,
         "aria-current": x.entry.id === currentId ? "true" : null,
-        "aria-label": (it.company || "Role") + ", " + kindLabel(it.kind),
+        "aria-label": (it.company || "Role") + ", " + kindLabel(it.kind) + (x.card.visual && x.card.visual.form === "unreadable" ? ", form could not be read" : ""),
+        "data-form": x.card.visual && x.card.visual.form === "unreadable" ? "unreadable" : null,
       }, [el("span", { class: "ms-tok__c", text: initials(it.company) })]);
     }));
   }

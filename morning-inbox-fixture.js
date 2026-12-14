@@ -39,11 +39,42 @@
   }
 
   var APPLY = "Moves this role to Researching in your Sheet if it is still New and marks these documents as the ones you will use. You fill in the employer's form yourself. Nothing is sent to the employer.";
-  var FOLLOW = "Saves today as your last contact and sets your next follow-up date in your Sheet. Nothing is sent.";
+  var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var NEXT_FOLLOW_UP_DAYS = 7;
+
+  /* The next follow-up day, as inbox-data.js sets it: a week from today. */
+  function nextFollowUp() {
+    var d = new Date();
+    d.setDate(d.getDate() + NEXT_FOLLOW_UP_DAYS);
+    var m = d.getMonth() + 1;
+    var day = d.getDate();
+    return {
+      day: d.getFullYear() + "-" + (m < 10 ? "0" : "") + m + "-" + (day < 10 ? "0" : "") + day,
+      label: MONTHS[d.getMonth()] + " " + day,
+    };
+  }
+
+  function follow() {
+    return "Saves today as your last contact and sets the next follow-up for " + nextFollowUp().label + " in your Sheet. Nothing is sent.";
+  }
   var LET_GO = "Moves this role to Passed in your Sheet. You can undo it right after. Nothing is sent.";
   var WRITING = "JobBored is still working on this role.";
 
-  function application(slug, title, company, detail, working) {
+  /* Sample facts (UX Today take A, item.facts), the numbers of the brief's
+     fixture. The detail sentence says the same thing in words. */
+  function backs(backed, total) {
+    var gaps = total - backed;
+    return {
+      detail: "Your résumé backs " + backed + " of " + total + " requirements" +
+        (gaps ? "; " + gaps + (gaps === 1 ? " gap" : " gaps") + " to address." : "."),
+      requirements: { backed: backed, gaps: gaps, total: total },
+    };
+  }
+
+  function application(slug, title, company, fit, working, unreadable) {
+    var summary = "Résumé and cover letter are written and checked." + (unreadable ? " JobBored could not read the application form." : "");
+    var facts = { requirements: fit.requirements, form: unreadable ? "unreadable" : "checked" };
+    var detail = fit.detail;
     return {
       id: "preview-inbox:" + slug.replace(/^preview-/, ""),
       slug: slug,
@@ -51,14 +82,15 @@
       state: working ? "working" : "ready",
       title: title,
       company: company,
-      summary: working ? WRITING : "Résumé and cover letter are written and checked.",
+      summary: working ? WRITING : summary,
       detail: working ? "" : detail,
+      facts: working ? null : facts,
       verbs: working ? ["skip"] : ["approve", "edit", "skip"],
       approveLabel: "Use these documents",
       approveEffect: effect(APPLY),
       editTab: "drafts",
       /* What the run finishes it into, for Prepare now. */
-      later: { detail: detail },
+      later: { detail: detail, summary: summary, facts: facts },
     };
   }
 
@@ -67,16 +99,11 @@
      last three of them being written. */
   function sample(working) {
     return [
-      application("preview-growth-analyst", "Growth Analyst", "Northwind Studio",
-        "Your résumé backs 7 of 8 requirements; 1 gap to address.", false),
-      application("preview-revenue-operations", "Revenue Operations Lead", "Cedar Relay",
-        "Your résumé backs 6 of 8 requirements; 2 gaps to address. JobBored could not read the application form.", false),
-      application("preview-senior-product-analyst", "Senior Product Analyst", "Tidewater Labs",
-        "Your résumé backs 6 of 7 requirements; 1 gap to address.", working),
-      application("preview-lifecycle-marketing", "Lifecycle Marketing Manager", "Alder & Finch",
-        "Your résumé backs 5 of 8 requirements; 3 gaps to address.", working),
-      application("preview-marketing-operations", "Marketing Operations Manager", "Brightloop",
-        "Your résumé backs 4 of 8 requirements; 4 gaps to address.", working),
+      application("preview-growth-analyst", "Growth Analyst", "Northwind Studio", backs(7, 8), false),
+      application("preview-revenue-operations", "Revenue Operations Lead", "Cedar Relay", backs(6, 8), false, true),
+      application("preview-senior-product-analyst", "Senior Product Analyst", "Tidewater Labs", backs(6, 7), working),
+      application("preview-lifecycle-marketing", "Lifecycle Marketing Manager", "Alder & Finch", backs(5, 8), working),
+      application("preview-marketing-operations", "Marketing Operations Manager", "Brightloop", backs(4, 8), working),
       {
         id: "preview-inbox:customer-analytics",
         slug: "preview-customer-analytics",
@@ -87,7 +114,8 @@
         summary: "Follow up on your application.",
         verbs: ["approve", "skip"],
         approveLabel: "Done",
-        approveEffect: effect(FOLLOW),
+        approveEffect: effect(follow()),
+        facts: { nextFollowUp: nextFollowUp().day },
       },
       {
         id: "preview-inbox:data-strategy",
@@ -99,7 +127,8 @@
         summary: "Follow-up due today.",
         verbs: ["approve", "skip"],
         approveLabel: "Done",
-        approveEffect: effect(FOLLOW),
+        approveEffect: effect(follow()),
+        facts: { nextFollowUp: nextFollowUp().day },
       },
       {
         id: "preview-inbox:market-operations",
@@ -108,10 +137,11 @@
         state: "ready",
         title: "Market Operations Manager",
         company: "Harbor Array",
-        summary: "No reply since you applied.",
+        summary: "Applied 41 days ago. No reply.",
         verbs: ["approve", "skip"],
         approveLabel: "Let it go",
         approveEffect: effect(LET_GO),
+        facts: { daysSinceApplied: 41 },
       },
     ];
   }
@@ -192,6 +222,7 @@
       sends: false,
     };
     if (s.detail) out.detail = s.detail;
+    if (s.facts && s.state !== "working") out.facts = JSON.parse(JSON.stringify(s.facts));
     if (s.state === "working") out.summary = WRITING;
     if (s.approveLabel) out.approveLabel = s.approveLabel;
     if (s.editTab) out.editTab = s.editTab;
@@ -316,8 +347,9 @@
         if (s.state !== "working") return;
         s.state = "ready";
         s.verbs = ["approve", "edit", "skip"];
-        s.summary = "Résumé and cover letter are written and checked.";
+        s.summary = s.later ? s.later.summary : "Résumé and cover letter are written and checked.";
         s.detail = s.later ? s.later.detail : "";
+        s.facts = s.later ? s.later.facts : null;
       });
       run = { status: "ok", startedAt: run.startedAt, finishedAt: new Date().toISOString(), found: run.found, researched: writing.length, drafted: writing.length };
       runLog.push({ at: new Date().toISOString(), message: "Finished the sample run: " + writing.length + " with documents." });
