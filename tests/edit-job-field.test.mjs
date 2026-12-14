@@ -100,6 +100,7 @@ function makeHarness({ jobs, accessToken = "test-token", writeOk = true } = {}) 
     "writeTarget",
     "liveJob",
     "hasWriteAccess",
+    "endedSession",
     `${editFieldBlock}\nreturn editJobField;`,
   );
 
@@ -117,6 +118,8 @@ function makeHarness({ jobs, accessToken = "test-token", writeOk = true } = {}) 
     (target) => target.job,
     // Signed in (or the workflow fixture) is what lets a write start.
     () => !!accessToken,
+    // The session the write started in is still live (put-back-session-boundary covers an ended one).
+    () => false,
   );
 
   return { editJobField, jobs, updateCalls, renderCalls, toasts, gateCalls };

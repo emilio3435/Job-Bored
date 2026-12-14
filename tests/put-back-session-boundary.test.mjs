@@ -74,10 +74,13 @@ const json = (status, body) => ({ ok: status >= 200 && status < 300, status, jso
 function fakeSheets(grid) {
   const requests = [];
   const holds = [];
-  const rangeOf = (req) => (req.method === "POST"
+  const rangeOf = (req) => (req.method === "POST" || !req.url.includes("/values/")
     ? ""
     : decodeURIComponent(req.url.split("/values/")[1].split("?")[0]));
   function normal(req) {
+    if (req.method === "GET" && !req.url.includes("/values/")) {
+      return json(200, { sheets: [{ properties: { sheetId: 0, title: "Pipeline" } }, { properties: { sheetId: 7, title: "Blacklist" } }] });
+    }
     if (req.method === "GET") return json(200, { range: rangeOf(req), values: grid.map((r) => r.slice()) });
     if (req.method === "PUT") {
       const m = /^Pipeline!([A-Z])(\d+)$/.exec(rangeOf(req));
@@ -85,6 +88,7 @@ function fakeSheets(grid) {
       if (m && grid[Number(m[2]) - 1]) grid[Number(m[2]) - 1][m[1].charCodeAt(0) - 65] = String(value);
       return json(200, { updatedData: { range: rangeOf(req), values: [[value]] } });
     }
+    if (!req.body || !Array.isArray(req.body.data)) return json(200, {}); // an append or a batchUpdate
     return json(200, {
       responses: req.body.data.map((d) => {
         const row = Number(/^Pipeline!A(\d+):Z\1$/.exec(d.range)[1]);
@@ -142,7 +146,7 @@ async function settle() {
  * run controls, signed in as account A with ROLE on Sheet row 2 and OTHER
  * on row 3.
  */
-function mountPage({ grid } = {}) {
+function mountPage({ grid, role = {}, scripts = [] } = {}) {
   const env = createBoardEnv({
     html: '<div id="toastContainer"></div><button id="signInBtn"></button><div id="authUser"></div>' +
       '<div data-morning-slot="inbox-controls"></div>',
@@ -165,7 +169,7 @@ function mountPage({ grid } = {}) {
   const net = fakeSheets(grid || [new Array(26).fill(""), sheetRow(ROLE, { [COL.contact]: WROTE }), sheetRow(OTHER)]);
   w.fetch = net.fetch;
   const jobs = () => [
-    { ...ROLE, contact: WROTE, status: "", _rawIndex: 0 },
+    { ...ROLE, contact: WROTE, status: "", _rawIndex: 0, ...role },
     { ...OTHER, contact: "", status: "", _rawIndex: 1 },
   ];
   const box = { rows: jobs() };
@@ -200,10 +204,34 @@ function mountPage({ grid } = {}) {
   };
   /* inbox-data.js's sign-out hook, as it fires it: the run controls reset. */
   w.JobBoredInbox = { clearPrivateState: () => env.fire(env.document, "jb:inbox:reset", {}) };
-  for (const f of ["jb-a11y.js", "owner-records.js", "sheets-writeback.js", "auth-session.js", "inbox-controls.js"]) {
+  /* flowing-writes.js and the transition adapter toast through the page's showToast. */
+  w.showToast = (...args) => w.JobBoredApp.auth.showToast(...args);
+  w.JobBoredApp.pipelineController = {
+    applyPipelineCellPatches(key, patches) {
+      const job = box.rows[Number(key)];
+      for (const p of patches || []) if (job && p.column === "M") job.status = p.value;
+    },
+  };
+  for (const f of ["jb-a11y.js", "owner-records.js", "sheets-writeback.js", "auth-session.js", "inbox-controls.js", ...scripts]) {
     vm.runInNewContext(read(f), w, { filename: f });
   }
+  if (w.JobBoredPipelineTransitionAdapter) {
+    /* bridge-registry.js's adapter host: the row as the page holds it, and the writer's applyCells. */
+    w.JobBoredPipelineTransitionAdapter.host = {
+      getRow(jobKey) {
+        const job = box.rows[Number(jobKey)];
+        const sheetRow = w.JobBoredApp.sheetsWrite.getSheetRow(Number(jobKey));
+        if (!job || !sheetRow) return null;
+        return { sheetRow, status: job.status || "", notes: "", appliedDate: "", followUpDate: "", lastContact: "", dismissedAt: job.dismissedAt || "" };
+      },
+      patchApi: { applyCells: (patches, opts) => w.JobBoredApp.sheetsWrite.applyCells(patches, opts) },
+    };
+  }
   env.document.addEventListener("jb:write:incident", (e) => incidentEvents.push(e.detail));
+  const writeEvents = [];
+  for (const type of ["jb:write:succeeded", "jb:write:failed"]) {
+    env.document.addEventListener(type, (e) => writeEvents.push({ type, detail: e.detail }));
+  }
   const auth = w.JobBoredApp.auth;
   const sw = w.JobBoredApp.sheetsWrite;
   function signIn(token, account) {
@@ -228,7 +256,7 @@ function mountPage({ grid } = {}) {
     return out;
   }
   return {
-    env, w, net, box, counts, auth, sw, errors, incidentEvents, toastTexts, liveText, slot, leaks,
+    env, w, net, box, counts, auth, sw, errors, incidentEvents, writeEvents, toastTexts, liveText, slot, leaks,
     signIn,
     /** A's session ends and B signs in to the same Sheet. */
     switchToB() {
@@ -275,7 +303,7 @@ describe("1 · no Sheets request goes out for a target whose session ended", () 
     assert.equal(t.net.writes().length, 0, "nothing was written");
     assert.ok(t.net.requests.every((r) => r.auth === `Bearer ${TOKEN_A}`), "every request carried A's token");
     assert.equal(t.net.grid[1][COL.contact], WROTE, "the Sheet cell is untouched");
-    assert.deepEqual({ ...result }, { ok: false, code: "signed_out", message: "Your Google session ended." });
+    assert.deepEqual({ ...result }, { ok: false, code: "signed_out", message: "Your Google session ended.", ended: true });
     assert.equal(t.auth.getAccessToken(), TOKEN_B, "B is still signed in");
     assertOnlyNotice(t, "Signed out");
     assert.deepEqual(t.leaks(), []);
@@ -642,5 +670,206 @@ describe("5 · sign-out and expiry leave no earlier toast on screen", () => {
     t.env.flush();
     assertOnlyNotice(t, "Session expired — please sign in again");
     assert.deepEqual(t.leaks({ live: false }), []);
+  });
+});
+
+/* =================== second pass: the rest of the writer =================== */
+
+const unauthorized = () => json(401, { error: { message: "Request had invalid authentication credentials." } });
+const unavailable = () => json(503, { error: { message: "The service is currently unavailable." } });
+const isAppend = (req) => req.method === "POST" && /:append\?/.test(req.url);
+
+/** Start `start` under A with the request `match` held, switch to B, release with `answer`. */
+async function acrossSignOut(t, match, start, answer) {
+  const held = t.net.hold(match);
+  const pending = Promise.resolve().then(start).catch((err) => ({ thrown: err }));
+  await settle();
+  assert.ok(held.req, "the held request went out under A");
+  assert.equal(held.req.auth, `Bearer ${TOKEN_A}`);
+  t.switchToB();
+  const marks = { sent: t.net.requests.length, render: t.counts.render, events: t.writeEvents.length, live: t.liveText(), rows: JSON.stringify(t.box.rows) };
+  held.release(answer);
+  const result = await pending;
+  await settle();
+  return { result, marks };
+}
+
+/** After the release: nothing sent, nothing shown, nothing redrawn, B's copy untouched, B signed in. */
+function assertUntouched(t, marks, what) {
+  assert.equal(t.net.requests.length, marks.sent, `${what}: no request after the release`);
+  assert.equal(t.counts.refresh, 0, `${what}: no silent refresh`);
+  assert.equal(t.auth.getAccessToken(), TOKEN_B, `${what}: B is still signed in`);
+  assertOnlyNotice(t, "Signed out", `${what}: no toast`);
+  assert.equal(t.liveText(), marks.live, `${what}: nothing announced`);
+  assert.equal(t.counts.render, marks.render, `${what}: no redraw`);
+  assert.equal(t.writeEvents.length, marks.events, `${what}: no write event`);
+  assert.equal(JSON.stringify(t.box.rows), marks.rows, `${what}: B's copy of the roles is unchanged`);
+  assert.deepEqual(t.leaks(), []);
+}
+
+describe("2nd pass · item 1: every 401 path in sheets-writeback.js leaves B's session alone", () => {
+  const calls = {
+    sheetsBatchUpdate: (sw) => sw.sheetsBatchUpdate({ requests: [] }, SHEET),
+    sheetsValuesAppend: (sw) => sw.sheetsValuesAppend("Blacklist!A:F", [["x"]], SHEET),
+    sheetsValuesUpdate: (sw) => sw.sheetsValuesUpdate("Pipeline!R2", [["2026-12-11"]], SHEET),
+    "updateSheetCell (unguarded)": (sw) => sw.updateSheetCell("Pipeline!R2", "2026-12-11"),
+    "updateMultipleCells (unguarded)": (sw) => sw.updateMultipleCells([{ range: "Pipeline!R2", value: "2026-12-11" }], false),
+  };
+  for (const [name, call] of Object.entries(calls)) {
+    it(`${name}: a late 401 starts no refresh, sends no retry, ends nothing, shows nothing`, async () => {
+      const t = mountPage();
+      const { marks } = await acrossSignOut(t, isWrite, () => call(t.sw), unauthorized);
+      assertUntouched(t, marks, name);
+    });
+  }
+
+  it("control: updateSheetCell's live 401 still refreshes once and ends that session", async () => {
+    const t = mountPage();
+    const held = t.net.hold(isWrite);
+    const pending = t.sw.updateSheetCell("Pipeline!R2", "2026-12-11");
+    await settle();
+    held.release(unauthorized);
+    assert.equal(await pending, false);
+    assert.equal(t.counts.refresh, 1);
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.ok(t.toastTexts().includes("Your Google session ended — sign in again"));
+  });
+
+  it("control: sheetsBatchUpdate's live 401 still refreshes once", async () => {
+    const t = mountPage();
+    const held = t.net.hold(isWrite);
+    const pending = t.sw.sheetsBatchUpdate({ requests: [] }, SHEET).catch((err) => err);
+    await settle();
+    held.release(unauthorized);
+    assert.equal((await pending).status, 401);
+    assert.equal(t.counts.refresh, 1);
+  });
+});
+
+describe("2nd pass · item 2: callers that draw or revert show and change nothing after the session ended", () => {
+  const DISMISSED = { dismissedAt: "2026-12-01T09:00:00.000Z" };
+
+  it("dismissJob: the W write answered after B signed in", async () => {
+    const t = mountPage();
+    const { marks } = await acrossSignOut(t, isWrite, () => t.sw.dismissJob(0));
+    assertUntouched(t, marks, "dismissJob");
+  });
+
+  it("dismissJob: the Blacklist append answered after B signed in (no change to B's copy)", async () => {
+    const t = mountPage();
+    const { marks } = await acrossSignOut(t, isAppend, () => t.sw.dismissJob(0));
+    assertUntouched(t, marks, "dismissJob append");
+  });
+
+  it("dismissJob: the Blacklist append fails after B signed in: no rollback, no 'Couldn’t undo' toast", async () => {
+    const t = mountPage();
+    const { marks } = await acrossSignOut(t, isAppend, () => t.sw.dismissJob(0), unavailable);
+    assertUntouched(t, marks, "dismissJob rollback");
+  });
+
+  it("undoDismiss (the toast's Undo): its restore answered after B signed in", async () => {
+    const t = mountPage();
+    assert.equal(await t.sw.dismissJob(0), true, "the dismiss lands while A is signed in");
+    await settle();
+    const undo = t.env.document.querySelector("#toastContainer .toast-action-btn");
+    assert.ok(undo, "the Dismissed toast offers Undo");
+    const { marks } = await acrossSignOut(t, isWrite, () => undo.click());
+    assertUntouched(t, marks, "undoDismiss");
+  });
+
+  it("restoreJob: the W write answered after B signed in", async () => {
+    const t = mountPage({ role: DISMISSED });
+    const { marks } = await acrossSignOut(t, isWrite, () => t.sw.restoreJob(0));
+    assertUntouched(t, marks, "restoreJob");
+  });
+
+  it("restoreJob: the Blacklist read answered after B signed in (no 'Restored', B's role stays dismissed)", async () => {
+    const t = mountPage({ role: DISMISSED });
+    const { marks } = await acrossSignOut(t, (req) => isGet(req) && /Blacklist/.test(decodeURIComponent(req.url)), () => t.sw.restoreJob(0));
+    assertUntouched(t, marks, "restoreJob Blacklist");
+    assert.equal(t.box.rows[0].dismissedAt, DISMISSED.dismissedAt);
+  });
+
+  it("markStatusExpired: answered after B signed in", async () => {
+    const t = mountPage({ role: { status: "Applied" } });
+    const { marks } = await acrossSignOut(t, isWrite, () => t.sw.markStatusExpired(0));
+    assertUntouched(t, marks, "markStatusExpired");
+  });
+
+  it("editJobField: answered after B signed in", async () => {
+    const t = mountPage();
+    const { marks } = await acrossSignOut(t, isWrite, () => t.sw.editJobField(0, "title", "Renamed Analyst"));
+    assertUntouched(t, marks, "editJobField");
+  });
+
+  it("control: a live dismiss whose W write fails still says so and reverts", async () => {
+    const t = mountPage();
+    const held = t.net.hold(isWrite);
+    const pending = t.sw.dismissJob(0);
+    await settle();
+    held.release(unavailable);
+    assert.equal(await pending, false);
+    assert.ok(t.toastTexts().includes("Couldn't save dismiss — reverted"));
+    assert.equal(t.box.rows[0].dismissedAt, null);
+  });
+
+  it("control: a live markStatusExpired still saves and says so", async () => {
+    const t = mountPage({ role: { status: "Applied" } });
+    await t.sw.markStatusExpired(0);
+    await settle();
+    assert.ok(t.toastTexts().includes("Marked Expired"));
+    assert.equal(t.box.rows[0].status, "Expired");
+  });
+});
+
+describe("2nd pass · item 4: modules that pass the writer's answer on show nothing for an ended session", () => {
+  it("the ended-session answer is marked ended: true", async () => {
+    const t = mountPage();
+    const ref = t.sw.jobRefAt(0);
+    t.switchToB();
+    assert.deepEqual({ ...(await t.sw.commitRow(ref, { set: { R: "2026-12-11" } })) },
+      { ok: false, code: "signed_out", message: "Your Google session ended.", ended: true });
+  });
+
+  it("flowing-writes.js commitColumns: no jb:write:failed event and no toast", async () => {
+    const t = mountPage({ scripts: ["flowing-writes.js"] });
+    const ref = t.sw.jobRefAt(0);
+    const { marks } = await acrossSignOut(t, isWrite, () => t.w.JobBoredFlowing.writes.writeHeardBack("0", "2026-12-11", { jobRef: ref }));
+    assertUntouched(t, marks, "flowing-writes");
+  });
+
+  it("control: flowing-writes.js still reports a live failure", async () => {
+    const t = mountPage({ scripts: ["flowing-writes.js"] });
+    const ref = t.sw.jobRefAt(0);
+    const held = t.net.hold(isWrite);
+    const pending = t.w.JobBoredFlowing.writes.writeHeardBack("0", "2026-12-11", { jobRef: ref });
+    await settle();
+    held.release(unavailable);
+    await pending;
+    await settle();
+    assert.equal(t.writeEvents.filter((e) => e.type === "jb:write:failed").length, 1);
+    assert.match(t.toastTexts().join("\n"), /Couldn't save last contact/);
+  });
+
+  it("pipeline-transition-adapter.js (planner path): no 'Couldn't move …' toast naming B's role, no event", async () => {
+    const t = mountPage({ scripts: ["stage-registry.js", "pipeline-transitions.js", "pipeline-transition-adapter.js"] });
+    const ref = t.sw.jobRefAt(0);
+    const { result, marks } = await acrossSignOut(t, isWrite,
+      () => t.w.JobBoredPipelineTransitionAdapter.move({ jobKey: "0", jobRef: ref, fromStage: "new", toStage: "researching", source: "test" }));
+    assertUntouched(t, marks, "adapter");
+    assert.equal(result.ended, true);
+  });
+
+  it("control: the adapter still reports a live failed move", async () => {
+    const t = mountPage({ scripts: ["stage-registry.js", "pipeline-transitions.js", "pipeline-transition-adapter.js"] });
+    const ref = t.sw.jobRefAt(0);
+    const held = t.net.hold(isWrite);
+    const pending = t.w.JobBoredPipelineTransitionAdapter.move({ jobKey: "0", jobRef: ref, fromStage: "new", toStage: "researching", source: "test" });
+    await settle();
+    held.release(unavailable);
+    const result = await pending;
+    await settle();
+    assert.equal(result.ok, false);
+    assert.equal(t.writeEvents.filter((e) => e.type === "jb:write:failed").length, 1);
   });
 });

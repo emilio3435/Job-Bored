@@ -71,9 +71,15 @@
   }
 
   /* The answer to a save or Put back whose session ended: nothing is sent
-     for it any more and nothing is shown. */
+     for it any more and nothing is shown. `ended` tells it apart from a live
+     session's 401, so the modules that pass answers on show nothing. */
   function sessionGone() {
-    return { ok: false, code: "signed_out", message: "Your Google session ended." };
+    return { ok: false, code: "signed_out", message: "Your Google session ended.", ended: true };
+  }
+
+  /** Before a request: throw (err.ended) when the session `session` was pinned in has ended. */
+  function assertSession(session) {
+    if (session !== sessionEpoch) throw Object.assign(new Error(sessionGone().message), { ended: true });
   }
 
   function fetchSheets(url, options) {
@@ -1099,6 +1105,9 @@ async function updateSheetCell(range, value, isRetry, opts) {
   }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;
+  /* An answer for a session that has ended since starts no refresh, sends no
+     retry, ends no session and shows nothing. */
+  const session = sessionEpoch;
 
   try {
     const resp = await fetchSheets(url, {
@@ -1114,9 +1123,11 @@ async function updateSheetCell(range, value, isRetry, opts) {
       }),
     });
 
+    if (session !== sessionEpoch) return false;
     if (resp.status === 401) {
       if (!isRetry) {
         const refreshed = await host().refreshAccessTokenSilently();
+        if (session !== sessionEpoch) return false;
         if (refreshed) return updateSheetCell(range, value, true, { sid });
       }
       host().clearSessionAuthState();
@@ -1130,6 +1141,7 @@ async function updateSheetCell(range, value, isRetry, opts) {
 
     if (!resp.ok) {
       const errData = await resp.json().catch(() => ({}));
+      if (session !== sessionEpoch) return false;
       const errMsg = errData.error?.message || `HTTP ${resp.status}`;
       console.error("[JobBored] Sheet update failed:", errMsg);
       host().showToast("Update failed: " + errMsg, "error");
@@ -1139,6 +1151,7 @@ async function updateSheetCell(range, value, isRetry, opts) {
     return true;
   } catch (err) {
     console.error("[JobBored] Sheet update error:", err);
+    if (session !== sessionEpoch) return false;
     host().showToast("Update failed — check your connection", "error");
     return false;
   }
@@ -1166,6 +1179,8 @@ async function updateMultipleCells(updates, isRetry, opts) {
   }
 
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values:batchUpdate`;
+  // As updateSheetCell: an answer for an ended session does nothing.
+  const session = sessionEpoch;
 
   try {
     const resp = await fetchSheets(url, {
@@ -1184,9 +1199,11 @@ async function updateMultipleCells(updates, isRetry, opts) {
       }),
     });
 
+    if (session !== sessionEpoch) return false;
     if (resp.status === 401) {
       if (!isRetry) {
         const refreshed = await host().refreshAccessTokenSilently();
+        if (session !== sessionEpoch) return false;
         if (refreshed) return updateMultipleCells(updates, true, Object.assign({}, opts, { sid }));
       }
       host().clearSessionAuthState();
@@ -1200,6 +1217,7 @@ async function updateMultipleCells(updates, isRetry, opts) {
 
     if (!resp.ok) {
       const errData = await resp.json().catch(() => ({}));
+      if (session !== sessionEpoch) return false;
       const errMsg = errData.error?.message || `HTTP ${resp.status}`;
       if (!silent) host().showToast("Update failed: " + errMsg, "error");
       return false;
@@ -1207,6 +1225,7 @@ async function updateMultipleCells(updates, isRetry, opts) {
 
     return true;
   } catch (err) {
+    if (session !== sessionEpoch) return false;
     if (!silent) host().showToast("Update failed — check your connection", "error");
     return false;
   }
@@ -1295,6 +1314,7 @@ function providerKeyForUrl(raw) {
 }
 
 async function sheetsBatchUpdate(body, sid = sheetId(), isRetry = false) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}:batchUpdate`;
   const resp = await fetchSheets(url, {
     method: "POST",
@@ -1304,9 +1324,10 @@ async function sheetsBatchUpdate(body, sid = sheetId(), isRetry = false) {
     },
     body: JSON.stringify(body),
   });
-  if (resp.status === 401 && !isRetry) {
+  // A 401 for a session that ended since: no refresh, no retry (postValuesBatch).
+  if (resp.status === 401 && !isRetry && session === sessionEpoch) {
     const ok = await host().refreshAccessTokenSilently();
-    if (ok) return sheetsBatchUpdate(body, sid, true);
+    if (ok && session === sessionEpoch) return sheetsBatchUpdate(body, sid, true);
   }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1319,6 +1340,7 @@ async function sheetsBatchUpdate(body, sid = sheetId(), isRetry = false) {
 }
 
 async function sheetsValuesAppend(range, values, sid = sheetId(), isRetry = false) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`;
@@ -1330,9 +1352,10 @@ async function sheetsValuesAppend(range, values, sid = sheetId(), isRetry = fals
     },
     body: JSON.stringify({ values }),
   });
-  if (resp.status === 401 && !isRetry) {
+  // A 401 for a session that ended since: no refresh, no retry (postValuesBatch).
+  if (resp.status === 401 && !isRetry && session === sessionEpoch) {
     const ok = await host().refreshAccessTokenSilently();
-    if (ok) return sheetsValuesAppend(range, values, sid, true);
+    if (ok && session === sessionEpoch) return sheetsValuesAppend(range, values, sid, true);
   }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1367,6 +1390,7 @@ async function sheetsValuesGet(range, sid = sheetId(), isRetry = false) {
 }
 
 async function sheetsValuesUpdate(range, values, sid = sheetId(), isRetry = false) {
+  const session = sessionEpoch;
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${sid}/values/${encodeURIComponent(
     range,
   )}?valueInputOption=RAW`;
@@ -1378,9 +1402,10 @@ async function sheetsValuesUpdate(range, values, sid = sheetId(), isRetry = fals
     },
     body: JSON.stringify({ values }),
   });
-  if (resp.status === 401 && !isRetry) {
+  // A 401 for a session that ended since: no refresh, no retry (postValuesBatch).
+  if (resp.status === 401 && !isRetry && session === sessionEpoch) {
     const ok = await host().refreshAccessTokenSilently();
-    if (ok) return sheetsValuesUpdate(range, values, sid, true);
+    if (ok && session === sessionEpoch) return sheetsValuesUpdate(range, values, sid, true);
   }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
@@ -1519,7 +1544,19 @@ async function batchUpdateRow(requests, sid, row) {
   }, sid);
 }
 
-/** Which role a row batch landed on: from its reply, else a read right after. */
+/** A row batch answered after its session ended: no read-back, no cleanup,
+ *  nothing shown. A wrong-row landing the reply already shows goes to the
+ *  console only (recordWriteIncident). */
+function endedBatchReply(reply, gridId, ctx, set) {
+  const cells = rowFromSpreadsheetReply(reply, gridId);
+  if (cells && !sameIdentity(cells, identityAfter(ctx.found.cells, {}))) {
+    ctx.target.found = ctx.found;
+    recordWriteIncident({ target: ctx.target, set }, cells, ctx.target.sid, "USER_ENTERED", undefined, ctx.rowsBefore);
+  }
+}
+
+/** Which role a row batch landed on: from its reply, else a read right after.
+ *  Callers check first that the batch's session is still live. */
 async function landedRowAfterBatch(reply, gridId, row, sid) {
   const cells = rowFromSpreadsheetReply(reply, gridId);
   if (cells) return cells;
@@ -1537,10 +1574,13 @@ async function settleWrongRowBatch(wf, entry, ctx, ref, set, landed) {
   wf.settleSheetAction(entry, "rejected");
   const cleanup = [deleteMetadataRequest(WORKFLOW_RECEIPT_METADATA, entry.action.actionId)];
   if (ctx.needsRoleId) cleanup.push(deleteMetadataRequest(WORKFLOW_ROLE_METADATA, ctx.roleId));
-  try {
-    await sheetsBatchUpdate({ requests: cleanup }, ref.sid);
-  } catch (err) {
-    console.error("[JobBored] could not remove the markers of a misplaced save", err);
+  // The markers are removed only while the session the save was for is live.
+  if (!endedSession(ref)) {
+    try {
+      await sheetsBatchUpdate({ requests: cleanup }, ref.sid);
+    } catch (err) {
+      console.error("[JobBored] could not remove the markers of a misplaced save", err);
+    }
   }
   ctx.target.found = ctx.found;
   return recordWriteIncident({ target: ctx.target, set }, landed, ref.sid, "USER_ENTERED", undefined, ctx.rowsBefore);
@@ -1575,6 +1615,7 @@ async function workflowTarget(ref, wf) {
   if (!target) return null;
   const sid = target.sid;
   const resolved = await resolveTargets([target], sid);
+  assertSession(target.session); // no metadata read for a session that ended meanwhile
   const found = resolved[0];
   if (found.status !== "found") return null;
   let roleId = wf.roleIdFor(job);
@@ -1676,6 +1717,11 @@ function workflowFailure(code, message) {
   return { ok: false, code, message, patches: [] };
 }
 
+/** A workflow write whose session ended: signed_out, `ended`, shown nowhere. */
+function workflowEnded() {
+  return Object.assign(workflowFailure("signed_out", sessionGone().message), { ended: true });
+}
+
 async function verifyWorkflowResearching(ref) {
   const wf = activeWorkflow();
   const target = wf && liveJob(ref) && targetForJob(liveJob(ref));
@@ -1695,11 +1741,19 @@ async function applyWorkflowTransition(payload, ref, rollback) {
   }
   const key = wf.roleIdFor(ref.job) || ref.key;
   return wf.withLock(ref.sid + ":" + key, async () => {
-    if (ref.sid !== sheetId() || endedSession(ref)) return workflowFailure("stale_role", "The active Sheet changed.");
+    if (endedSession(ref)) return workflowEnded();
+    if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
     if (wf.statusFor(ref.job).uncertain) {
       return workflowFailure("write_uncertain", "JobBored is still checking the previous Sheet write for this role.");
     }
-    const ctx = await workflowTarget(ref, wf);
+    let ctx;
+    try {
+      ctx = await workflowTarget(ref, wf);
+    } catch (err) {
+      if (endedSession(ref)) return workflowEnded();
+      throw err;
+    }
+    if (endedSession(ref)) return workflowEnded();
     if (!ctx || ref.sid !== sheetId()) return workflowFailure("stale_role", "The role moved or appears more than once in the Sheet.");
     const row = plannerRowFromSheet(ctx.found);
     const from = effectiveStage(wf, row);
@@ -1730,7 +1784,8 @@ async function applyWorkflowTransition(payload, ref, rollback) {
     if (changed && (payload.receiptId || from === "Researching" || to === "Researching" ||
         wf.getRole(ctx.job) || wf.statusFor(ctx.job).queued)) {
       const gridId = await workflowGridId(ref.sid);
-      if (ref.sid !== sheetId() || endedSession(ref)) return workflowFailure("stale_role", "The active Sheet changed.");
+      if (endedSession(ref)) return workflowEnded();
+      if (ref.sid !== sheetId()) return workflowFailure("stale_role", "The active Sheet changed.");
       const role = wf.snapshot({ ...ctx.job, title: ctx.found.cells[1], company: ctx.found.cells[2],
         location: ctx.found.cells[3], link: ctx.found.cells[4], source: ctx.found.cells[5], salary: ctx.found.cells[6] }, to);
       const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "transition", role, {
@@ -1744,6 +1799,8 @@ async function applyWorkflowTransition(payload, ref, rollback) {
       try {
         reply = await batchUpdateRow(requests, ref.sid, row.sheetRow);
       } catch (error) {
+        // Signed out meanwhile: sign-out dropped the queued action; nothing to settle or show.
+        if (endedSession(ref)) return workflowEnded();
         if (error.status >= 400 && error.status < 500 && error.status !== 408) {
           wf.settleSheetAction(entry, "rejected");
           return workflowFailure("write_failed", error.message);
@@ -1753,7 +1810,12 @@ async function applyWorkflowTransition(payload, ref, rollback) {
         wf.settleSheetAction(entry, "uncertain");
         return workflowFailure("write_uncertain", "The Sheet response was interrupted. JobBored is checking the exact write before starting work.");
       }
+      if (endedSession(ref)) {
+        endedBatchReply(reply, gridId, ctx, patchesAsSet(planned.patches));
+        return workflowEnded();
+      }
       const landed = await landedRowAfterBatch(reply, gridId, row.sheetRow, ref.sid);
+      if (endedSession(ref)) return workflowEnded();
       if (!landed) {
         // Committed, but which role it changed is not known yet: replay
         // checks the row-bound receipt before the workflow hears of it.
@@ -1762,6 +1824,7 @@ async function applyWorkflowTransition(payload, ref, rollback) {
       }
       if (!sameIdentity(landed, identityAfter(ctx.found.cells, {}))) {
         const incident = await settleWrongRowBatch(wf, entry, ctx, ref, patchesAsSet(planned.patches), landed);
+        if (endedSession(ref)) return workflowEnded();
         return workflowFailure("wrong_row", incidentMessage(incident));
       }
       saveRoleId(ctx, ref);
@@ -1771,6 +1834,7 @@ async function applyWorkflowTransition(payload, ref, rollback) {
       const result = ref.sid === sheetId() ? await commitRows([{ target: ctx.target, set: patchesAsSet(planned.patches) }], {
         sid: ref.sid, silent: true, found: [ctx.found], mergeNotes: false,
       }) : { ok: false };
+      if (result.ended || endedSession(ref)) return workflowEnded();
       if (!result.ok) {
         return workflowFailure(result.code === "wrong_row" ? "wrong_row" : "write_failed",
           result.code === "wrong_row" ? result.message : "The Sheet did not accept the change.");
@@ -1782,12 +1846,14 @@ async function applyWorkflowTransition(payload, ref, rollback) {
   });
 }
 
-async function ensureBlacklistTab(sid) {
+async function ensureBlacklistTab(sid, session = sessionEpoch) {
   // Create the Blacklist tab + header row. Called only on the
   // "Unable to parse range" failure path, so we know the tab is missing.
+  assertSession(session);
   await sheetsBatchUpdate({
     requests: [{ addSheet: { properties: { title: "Blacklist" } } }],
   }, sid);
+  assertSession(session);
   await sheetsValuesUpdate("Blacklist!A1:F1", [
     ["URL", "Dismissed At", "Title", "Company", "Reason", "Provider ID"],
   ], sid);
@@ -1796,6 +1862,7 @@ async function ensureBlacklistTab(sid) {
 async function appendBlacklistRow({ url, dismissedAt, title, company }, pinnedSid) {
   if (!hasWriteAccess()) throw new Error("Not signed in");
   const sid = pinnedSid || sheetId();
+  const session = sessionEpoch; // each later request goes out only while this session is live
   const normalized = normalizeLeadUrlClient(url || "");
   const row = [
     normalized,
@@ -1811,7 +1878,8 @@ async function appendBlacklistRow({ url, dismissedAt, title, company }, pinnedSi
   } catch (err) {
     const msg = String(err?.message || "");
     if (/Unable to parse range/i.test(msg)) {
-      await ensureBlacklistTab(sid);
+      await ensureBlacklistTab(sid, session);
+      assertSession(session);
       await sheetsValuesAppend("Blacklist!A:F", [row], sid);
       return;
     }
@@ -1831,6 +1899,7 @@ function blacklistRowProviderKey(cells) {
 async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
   if (!hasWriteAccess()) throw new Error("Not signed in");
   const sid = pinnedSid || sheetId();
+  const session = sessionEpoch; // each later request goes out only while this session is live
   const wantUrls = (urls || []).map((u) => normalizeLeadUrlClient(u || "")).filter(Boolean);
   const wantKeys = (providerKeys || []).filter(Boolean);
   if (!wantUrls.length && !wantKeys.length) return false;
@@ -1851,6 +1920,7 @@ async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
     if ((url && wantUrls.includes(url)) || (key && wantKeys.includes(key))) rows.push(i);
   }
   if (!rows.length) return false;
+  assertSession(session);
   // Look up the sheetId for "Blacklist"
   const metaResp = await fetchSheets(
     `https://sheets.googleapis.com/v4/spreadsheets/${sid}?fields=sheets.properties`,
@@ -1864,6 +1934,7 @@ async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
   if (!sheet) return false;
   // Read again right before deleting: a row added or removed since the
   // first read shifts the indexes onto someone else's block, so refuse.
+  assertSession(session);
   const again = (await sheetsValuesGet("Blacklist!A:F", sid)).values || [];
   const same = (i) =>
     normalizeLeadUrlClient((again[i] || [])[0] || "") === normalizeLeadUrlClient((values[i] || [])[0] || "") &&
@@ -1873,6 +1944,7 @@ async function deleteBlacklistRows(urls, providerKeys, pinnedSid) {
     e.status = 409;
     throw e;
   }
+  assertSession(session);
   // Bottom-up, so each delete leaves the earlier row indexes in place.
   await sheetsBatchUpdate({
     requests: rows.reverse().map((rowIndex) => ({
@@ -2045,6 +2117,11 @@ async function putBack(range, value, target) {
   if (await updateMultipleCells([{ range, value }], false, opts)) {
     return;
   }
+  // Its session ended: the rollback did not go out, and the next session hears nothing of it.
+  if (endedSession(target)) {
+    console.warn("[JobBored] rollback not sent: the session it was for has ended", range);
+    return;
+  }
   console.error("[JobBored] rollback failed; the Sheet may hold half a change at", range);
   host().showToast(
     "Couldn’t undo the half that saved — refresh to check your Sheet",
@@ -2072,6 +2149,7 @@ async function persistDismiss(target, at, prevW) {
   // rollback restores the W the Sheet held, not this tab's older copy.
   const opts = { guard: true, sid: target.sid, targets: [target] };
   if (!(await updateMultipleCells([w], false, opts))) return false;
+  if (endedSession(target)) return false; // the Blacklist half goes out only while the session is live
   const sheetW = target.found && target.found.cells ? target.found.cells[W_INDEX] : prevW;
   if (!target.link) return true; // nothing to key a block on
   try {
@@ -2084,6 +2162,7 @@ async function persistDismiss(target, at, prevW) {
     return true;
   } catch (err) {
     console.error("[JobBored] dismiss: Blacklist write failed; putting W back", err);
+    if (endedSession(target)) return false;
     if (!(await pageStillHere())) return false;
     await putBack(w.range, String(sheetW || ""), target);
     return false;
@@ -2092,20 +2171,34 @@ async function persistDismiss(target, at, prevW) {
 
 async function persistWorkflowDismiss(wf, ref, at) {
   return wf.withLock(ref.sid + ":" + (wf.roleIdFor(ref.job) || ref.key), async () => {
-    const ctx = await workflowTarget(ref, wf);
+    /* No request and no toast once the session this dismiss started in has
+       ended: checked before the role is read and after every await. */
+    if (endedSession(ref)) return false;
+    let ctx;
+    try {
+      ctx = await workflowTarget(ref, wf);
+    } catch (err) {
+      if (endedSession(ref)) return false;
+      throw err;
+    }
+    if (endedSession(ref)) return false;
     if (!ctx || ref.sid !== sheetId()) return false;
     const row = plannerRowFromSheet(ctx.found);
     if (row.dismissedAt) return true;
     const from = effectiveStage(wf, row);
     const gridId = await workflowGridId(ref.sid);
+    if (endedSession(ref)) return false;
     const requests = [workflowPatchRequest({ column: "W", value: at }, gridId, row.sheetRow)];
     if (ctx.target.link) {
       let blacklistId = (await workflowTabs(ref.sid)).get("Blacklist");
+      if (endedSession(ref)) return false;
       if (!Number.isInteger(blacklistId)) {
         if (ref.sid !== sheetId()) return false;
-        await ensureBlacklistTab(ref.sid);
+        await ensureBlacklistTab(ref.sid, ref.session);
         workflowGrids.delete(ref.sid);
+        if (endedSession(ref)) return false;
         blacklistId = (await workflowTabs(ref.sid)).get("Blacklist");
+        if (endedSession(ref)) return false;
       }
       if (!Number.isInteger(blacklistId)) return false;
       const values = [ctx.target.link, at, ctx.found.cells[1], ctx.found.cells[2], "", providerKeyForUrl(ctx.target.link)];
@@ -2122,7 +2215,12 @@ async function persistWorkflowDismiss(wf, ref, at) {
     requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, rowLocation(gridId, row.sheetRow)));
     try {
       const reply = await batchUpdateRow(requests, ref.sid, row.sheetRow);
+      if (endedSession(ref)) {
+        endedBatchReply(reply, gridId, ctx, { W: at });
+        return false;
+      }
       const landed = await landedRowAfterBatch(reply, gridId, row.sheetRow, ref.sid);
+      if (endedSession(ref)) return false;
       if (!landed) {
         wf.settleSheetAction(entry, "uncertain");
         host().showToast("Checking whether your Sheet saved the dismissal.", "warning");
@@ -2136,6 +2234,7 @@ async function persistWorkflowDismiss(wf, ref, at) {
       wf.settleSheetAction(entry, "committed");
       return true;
     } catch (error) {
+      if (endedSession(ref)) return false; // sign-out dropped the action; nothing to settle or show
       const rejected = error.status >= 400 && error.status < 500 && error.status !== 408;
       wf.settleSheetAction(entry, rejected ? "rejected" : "uncertain");
       if (!rejected) host().showToast("Checking whether your Sheet saved the dismissal.", "warning");
@@ -2151,6 +2250,7 @@ async function persistRestore(targets, also) {
   const sid = list[0].sid;
   const ws = list.map((t) => ({ range: `Pipeline!W${t.row}`, value: "" }));
   if (!(await updateMultipleCells(ws, false, { guard: true, sid, targets: list }))) return false;
+  if (list.some(endedSession)) return false; // the Blacklist half goes out only while the session is live
   const prevWs = list.map((t) =>
     String((t.found && t.found.cells ? t.found.cells[W_INDEX] : t.job.dismissedAt) || ""),
   );
@@ -2164,6 +2264,7 @@ async function persistRestore(targets, also) {
     return true;
   } catch (err) {
     console.error("[JobBored] restore: Blacklist delete failed; putting W back", err);
+    if (list.some(endedSession)) return false;
     if (!(await pageStillHere())) return false;
     for (let i = 0; i < list.length; i++) await putBack(ws[i].range, prevWs[i], list[i]);
     return false;
@@ -2212,7 +2313,11 @@ async function dismissJob(stableKey) {
       },
     },
   );
-  if (await persisted) {
+  const saved = await persisted;
+  /* Signed out meanwhile: no toast, and the page's copy is left alone (by now it
+     may be the next session's copy of this role). */
+  if (endedSession(target)) return false;
+  if (saved) {
     setDismissedAt(target, now);
     return true;
   }
@@ -2224,7 +2329,9 @@ async function dismissJob(stableKey) {
 
 async function undoDismiss(target, dismissedAt) {
   setDismissedAt(target, null);
-  if (await persistRestore([target])) {
+  const restored = await persistRestore([target]);
+  if (endedSession(target)) return false; // signed out meanwhile: no toast, no change to any copy
+  if (restored) {
     recordWorkflowRestore(target);
     host().showToast("Restored", "success");
     return true;
@@ -2246,7 +2353,9 @@ async function restoreJob(stableKey) {
   const prev = job.dismissedAt;
   job.dismissedAt = null;
   host().renderPipeline();
-  if (await persistRestore([target])) {
+  const restored = await persistRestore([target]);
+  if (endedSession(target)) return false; // signed out meanwhile: no toast, no change to any copy
+  if (restored) {
     setDismissedAt(target, null);
     recordWorkflowRestore(target);
     host().showToast("Restored", "success");
@@ -2308,7 +2417,9 @@ async function restoreBlockedRole(entry) {
   }
   const prevs = targets.map((t) => t.job.dismissedAt || null);
   targets.forEach((t) => setDismissedAt(t, null));
-  if (await persistRestore(targets, { urls, providerKeys })) {
+  const restored = await persistRestore(targets, { urls, providerKeys });
+  if (targets.some(endedSession)) return false; // signed out meanwhile: no change to any copy
+  if (restored) {
     targets.forEach(recordWorkflowRestore);
     return true;
   }
@@ -2344,6 +2455,7 @@ async function markStatusExpired(stableKey) {
       false,
       { guard: true },
     );
+    if (endedSession(target)) return; // signed out meanwhile: no toast, no change to any copy
     if (!ok) throw new Error(`Pipeline M${sheetRow} write failed`);
     const live = liveJob(target);
     if (live && live !== job) {
@@ -2353,6 +2465,7 @@ async function markStatusExpired(stableKey) {
     host().showToast("Marked Expired", "info");
   } catch (err) {
     console.error("[JobBored] markStatusExpired failed", err);
+    if (endedSession(target)) return;
     (liveJob(target) || job).status = prevStatus;
     host().renderPipeline();
     host().showToast("Couldn't mark expired — reverted", "error");
@@ -2415,6 +2528,7 @@ async function editJobField(stableKey, field, value) {
   host().renderPipeline();
   try {
     const ok = await write;
+    if (endedSession(target)) return; // signed out meanwhile: no toast, no change to any copy
     if (!ok) throw new Error(`Pipeline ${col}${sheetRow} write failed`);
     const live = liveJob(target);
     if (live && live !== job) {
@@ -2425,6 +2539,7 @@ async function editJobField(stableKey, field, value) {
     host().showToast("Saved", "info");
   } catch (err) {
     console.error("[JobBored] editJobField failed", err);
+    if (endedSession(target)) return;
     const live = liveJob(target);
     for (const j of live && live !== job ? [job, live] : [job]) {
       j[field] = prevValue;
@@ -2828,6 +2943,8 @@ async function updateJobResponseFlag(dataIndex, value) {
   }
 
   Object.assign(sheetsWrite, {
+    /** True when a job ref's (jobRefAt) Google session has ended: its answers are shown nowhere. */
+    isSessionEnded: endedSession,
     updateSheetCell,
     updateMultipleCells,
     applyCells,
