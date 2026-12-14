@@ -7,6 +7,7 @@ import { normalizeWorkflowScope } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
 import { PDF_BROWSER_MISSING } from "./materials-pdf.mjs";
 import { createProbeGate } from "./probe-gate.mjs";
+import { fitFromDossier } from "./dossier-fit.mjs";
 
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
 /** @typedef {import("./autopilot-plan.mjs").Candidate} Candidate */
@@ -276,10 +277,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
     if (outcome === "ready") return `${label(row)}: documents and application ready for your approval.`;
     if (outcome === "documents_ready") return `${label(row)}: documents ready. ${detail}`;
     if (outcome === "researched") {
-      const dossier = role?.dossier;
-      const total = dossier?.requirements?.filter((entry) => entry.kind !== "preferred").length ?? 0;
-      const backed = dossier?.matches?.length ?? 0;
-      return total ? `${label(row)}: researched (${backed} of ${total} requirements backed by your résumé facts).` : `${label(row)}: researched.`;
+      const fit = fitFromDossier(role?.dossier);
+      return fit ? `${label(row)}: researched (${fit.backed} of ${fit.total} requirements backed by your résumé facts).` : `${label(row)}: researched.`;
     }
     return `${label(row)}: ${detail}`;
   }

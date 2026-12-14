@@ -11,7 +11,7 @@ const files = ["html", "pdf", "docx"].flatMap((format) => ["resume", "coverLette
 const dossier = {
   version: "dossier-1", status: "ready", reason: "", retryable: false,
   requirements: [{ id: "r1", kind: "must-have" }, { id: "r2", kind: "must-have" }, { id: "r3", kind: "preferred" }],
-  matches: [{ requirementId: "r1" }], gaps: [{ text: "gap" }], source: { status: "verified" }, role: { url: "https://jobs.example.com/1" },
+  matches: [{ requirementId: "r1" }], gaps: [{ requirementId: "r2", text: "gap" }], source: { status: "verified" }, role: { url: "https://jobs.example.com/1" },
 };
 const packet = { version: "packet-1", dossierVersion: "dossier-1", evidenceVersion: "ev-1", files };
 const handoff = { status: "ready-for-review", version: "handoff-1", destination: "https://jobs.example.com/1/apply", requiredGrants: ["profile"], ownerDecisions: [] };

@@ -1,3 +1,5 @@
+import { fitFromDossier } from "./dossier-fit.mjs";
+
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
 /** @typedef {import("./autopilot-store.mjs").InboxDecision} InboxDecision */
 /**
@@ -38,8 +40,7 @@ export function auditFailureMessage(audit) {
 function fitOf(role) {
   const dossier = role.dossier;
   if (!dossier || dossier.status !== "ready") return null;
-  const total = (dossier.requirements ?? []).filter((entry) => entry.kind !== "preferred").length;
-  return { backed: (dossier.matches ?? []).length, gaps: (dossier.gaps ?? []).length, total };
+  return fitFromDossier(dossier);
 }
 
 /**
