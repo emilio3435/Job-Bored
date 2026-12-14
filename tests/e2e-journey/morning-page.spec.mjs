@@ -350,3 +350,66 @@ test("should have one h1 and skip no heading level on a seeded page", async ({ p
     .filter((s) => !document.getElementById(s.getAttribute("aria-labelledby") || "")).map((s) => s.getAttribute("data-morning-section")));
   expect(unnamed).toEqual([]);
 });
+
+/* ux-today-B4 (UX Today take A review): on a phone the desktop queue is
+   hidden while a decision waits, and the strip leaves skipped items out.
+   The skipped disclosure and its Restore must stay reachable there. */
+test("should keep Restore reachable at 390px while another decision waits", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await bootSignedIn(page);
+  await page.evaluate(() => {
+    const rows = window.JobBored.getPipelineJobs();
+    const sid = window.JobBored.getSheetId();
+    const wf = window.JBRoleWorkflow;
+    const lumen = rows.findIndex((r) => r.company === "Lumen");
+    const lumenId = (wf && typeof wf.roleIdFor === "function" ? wf.roleIdFor(rows[lumen]) : "") || `r${lumen}`;
+    const now = new Date().toISOString();
+    const items = [
+      { id: "app-lumen", kind: "application", state: "ready", sheetId: sid, roleId: lumenId,
+        title: "Platform Engineer", company: "Lumen", summary: "Résumé and cover letter are drafted.", createdAt: now,
+        verbs: ["approve", "edit", "skip"], approveLabel: "Review",
+        approveEffect: "Opens Application prep, where you check the form yourself. Nothing is sent to the employer.",
+        editTab: "drafts", sends: false },
+      { id: "app-wrenfield", kind: "application", state: "skipped", sheetId: sid, roleId: "posting:https://jobs.example.test/wrenfield",
+        title: "Analytics Engineer", company: "Wrenfield", summary: "Skipped. Its documents are kept.", createdAt: now,
+        verbs: ["restore"], approveEffect: "Nothing to approve while it is skipped. Restore brings it back.", sends: false },
+    ];
+    window.__restored = [];
+    window.JobBoredInbox = {
+      version: 1,
+      getState: () => ({ status: "ready", updatedAt: now, items: items.map((x) => ({ ...x })) }),
+      refresh: () => Promise.resolve(),
+      act: (id, verb) => {
+        window.__restored.push(`${id}:${verb}`);
+        if (verb === "restore") {
+          const it = items.find((x) => x.id === id);
+          Object.assign(it, { state: "ready", summary: "Résumé and cover letter are drafted.", verbs: ["approve", "edit", "skip"], approveLabel: "Review",
+            approveEffect: "Opens Application prep, where you check the form yourself. Nothing is sent to the employer.", editTab: "drafts" });
+          setTimeout(() => document.dispatchEvent(new CustomEvent("jb:inbox:changed")), 0);
+        }
+        return Promise.resolve({ ok: true });
+      },
+    };
+    document.dispatchEvent(new CustomEvent("jb:inbox:changed"));
+  });
+  const ready = page.locator('[data-morning-section="ready"]');
+  await expect(ready.locator('.ms-stage [data-morning-card][data-morning-item="app-lumen"]')).toBeVisible();
+  const disclosure = ready.locator(".morning-ready__skipped > summary");
+  await expect(disclosure).toBeVisible();
+  await expect(disclosure).toHaveText("Done today (1)");
+  /* Not the whole desktop queue: no Up next list or progress bar. */
+  await expect(ready.locator(".ms-q__head")).toBeHidden();
+  await expect(ready.locator(".ms-progress")).toBeHidden();
+  await disclosure.click();
+  const restore = ready.locator('[data-morning-action="restore"][data-morning-item="app-wrenfield"]');
+  await expect(restore).toBeVisible();
+  const box = await restore.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await restore.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: ".lane-evidence/shots/ux-today-B4-restore-390.png" });
+  await restore.click();
+  await expect.poll(() => page.evaluate(() => window.__restored)).toEqual(["app-wrenfield:restore"]);
+  await expect(ready.locator('.ms-strip [data-morning-stage-go="app-wrenfield"]')).toBeVisible();
+  await expect(ready.locator(".morning-ready__skipped")).toHaveCount(0);
+});

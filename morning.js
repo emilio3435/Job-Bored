@@ -939,7 +939,11 @@
         ]));
         rows = rows.concat(writing.map(function (x) { return queueRow(x, currentId); }));
       }
-      queue = el("div", { class: "ms-queue" }, [
+      var done = doneToday(r, list);
+      /* On a phone the queue is hidden while a decision waits (the strip
+         stands in for it), but the strip leaves skipped items out: the
+         "Done today" disclosure, and its Restore, stay shown (ux-today-B4). */
+      queue = el("div", { class: "ms-queue", "data-morning-queue-done": done ? "" : null }, [
         el("p", { class: "ms-q__head ms-mono" }, ["Up next", el("b", { text: String(upNext) })]),
         rows.length ? el("ol", { class: "ms-q", "aria-label": "Decisions waiting" }, rows) : null,
         el("div", { class: "ms-qfoot" }, [
@@ -949,7 +953,7 @@
             ]),
             el("span", { text: progress.decided + " of " + progress.total + " decided" }),
           ]),
-          doneToday(r, list),
+          done,
         ]),
       ]);
     }

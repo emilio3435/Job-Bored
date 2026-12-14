@@ -1531,6 +1531,18 @@ body.jb-v2 [data-region="morning"] .ms-strip {
     display: flex;
     margin-top: var(--jb-space-4);
   }
+  /* The strip leaves skipped items out, so the queue's "Done today"
+     disclosure (and its Restore) stays; the rest of the queue does not. */
+  body.jb-v2 [data-region="morning"] .ms-queue[data-morning-queue-done] {
+    display: flex;
+  }
+  body.jb-v2 [data-region="morning"] .ms-queue[data-morning-queue-done] > :not(.ms-qfoot),
+  body.jb-v2 [data-region="morning"] .ms-queue[data-morning-queue-done] .ms-progress {
+    display: none;
+  }
+  body.jb-v2 [data-region="morning"] .ms-queue[data-morning-queue-done] .ms-qfoot {
+    padding-top: 0;
+  }
   body.jb-v2 [data-region="morning"] .ms-strip {
     display: flex;
     align-items: center;
