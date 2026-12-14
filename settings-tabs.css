@@ -991,3 +991,24 @@
     flex-wrap: wrap;
   }
 }
+
+/* UX Today take A: "Overnight preparation" is the longest tab name; it
+   wraps inside its button rather than run past the outline. */
+#settings-tab-overnight {
+  white-space: normal;
+}
+
+/* The run controls (inbox-controls.js) as the section's two rows. */
+.settings-overnight__controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  padding: var(--space-4);
+  border: var(--jb-edge-w) solid var(--jb-edge);
+  border-radius: var(--jb-radius-md);
+  background: var(--jb-paper);
+}
+.settings-overnight__controls:empty {
+  display: none;
+}

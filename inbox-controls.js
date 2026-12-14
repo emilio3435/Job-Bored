@@ -165,7 +165,9 @@
         '<label class="jb-inbox-controls__switch">' +
         '<input type="checkbox" role="switch" data-inbox-nightly' + (view.nightly ? " checked" : "") +
         (view.nightly === null || view.busy === "nightly" ? " disabled" : "") + ">" +
-        "<span>Find and prepare roles overnight</span></label>" +
+        "<span>Find and prepare roles overnight</span>" +
+        (view.nightly === null ? "" : '<b class="jb-inbox-controls__state" aria-hidden="true">' + (view.nightly ? "On" : "Off") + "</b>") +
+        "</label>" +
         '<p class="jb-inbox-controls__muted" data-inbox-nightly-copy>' +
         /* Says what the night does (decision D-2): the weekday search adds
            rows to the Sheet, so the copy no longer promises the Sheet is
@@ -189,9 +191,62 @@
     return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(SLOT)) : [];
   }
 
+  /* Today keeps the Sheet-save problems in view (they need the owner now);
+     the run controls themselves live in Settings' Overnight preparation. */
+  var INCIDENT_SLOT = '[data-inbox-slot="incidents"]';
+
+  function incidentSlots() {
+    var doc = root.document;
+    return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(INCIDENT_SLOT)) : [];
+  }
+
+  /** What Today's Overnight chip and its empty state need, read at call time. */
+  function status() {
+    var inbox = provider();
+    var state = null;
+    try { state = inbox ? inbox.getState() : null; } catch (_) { state = null; }
+    var available = false;
+    var reason = "Preparing applications is not available on this page.";
+    try {
+      available = !!(inbox && inbox.runs.available());
+      if (inbox && !available) reason = String(inbox.runs.unavailableReason() || reason);
+    } catch (_) { available = false; }
+    var run = state && state.lastRun;
+    return {
+      provider: !!inbox,
+      available: available,
+      reason: available ? "" : reason,
+      running: !!(run && run.status === "running") || view.busy === "prepare",
+      nightly: view.nightly,
+      lastRunLine: inbox ? lastRunLine(run) : "",
+      note: view.note,
+      noteTone: view.noteTone,
+    };
+  }
+
+  var lastStatus = "";
+  function announceStatus() {
+    var now = JSON.stringify(status());
+    if (now === lastStatus) return;
+    lastStatus = now;
+    var doc = root.document;
+    if (!doc || typeof root.CustomEvent !== "function" || typeof doc.dispatchEvent !== "function") return;
+    try { doc.dispatchEvent(new root.CustomEvent("jb:inbox:controls", { detail: status() })); } catch (_) { /* */ }
+  }
+
   function render() {
     var found = slots();
     var markup = html();
+    var problems = incidentsHtml();
+    incidentSlots().forEach(function (slot) {
+      if (slot.__jbInboxIncidents === problems) return;
+      slot.innerHTML = problems;
+      slot.__jbInboxIncidents = problems;
+      if (!slot.__jbInboxBound) {
+        slot.addEventListener("click", onClick);
+        slot.__jbInboxBound = true;
+      }
+    });
     found.forEach(function (slot) {
       if (slot.__jbInboxControls === markup) return;
       var active = root.document.activeElement;
@@ -210,6 +265,7 @@
       }
     });
     maybeLoadSettings();
+    announceStatus();
     return found.length;
   }
 
@@ -367,5 +423,11 @@
     else if (typeof root.setTimeout === "function") root.setTimeout(render, 0);
   }
 
-  root.JobBoredInboxControls = { render: render };
+  root.JobBoredInboxControls = {
+    render: render,
+    status: status,
+    /* Today's empty state offers Prepare now as its next action; it is the
+       same run, the same busy rule and the same note as the Settings one. */
+    prepareNow: function () { return prepareNow(); },
+  };
 })(typeof window !== "undefined" ? window : globalThis);

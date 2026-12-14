@@ -28,7 +28,10 @@ export const SEAMS = Object.freeze({
   // Every section W2 lists. "ready" is hidden while the inbox holds nothing,
   // so it must exist but need not be visible; the rest are drawn on samples.
   morningSections: Object.freeze(["changed", "ready", "needs", "fresh", "week", "letgo"]),
-  morningVisibleSections: Object.freeze(["changed", "needs", "fresh", "week", "letgo"]),
+  // UX Today take A cut "Let these go": its root stays (the section contract),
+  // shown only while it holds rows of its own; let-go decisions are on the
+  // approval stage.
+  morningVisibleSections: Object.freeze(["changed", "needs", "fresh", "week"]),
   // One role = one card; JobBoredToday.data.getOwnership names the owner.
   morningCard: "[data-morning-card]",
   morningRoleAttr: "data-morning-role",

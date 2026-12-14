@@ -353,17 +353,22 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     assert.doesNotMatch(ready.textContent, /Nothing is waiting/);
   });
 
-  it("should keep W1's run-controls slot, and what was drawn in it, across re-renders", () => {
+  /* UX Today take A: the run controls moved to Settings > Overnight
+     preparation (tests/today-overnight.test.mjs pins them there); Today keeps
+     the Sheet-save problems inbox-controls.js draws, in a slot that is moved,
+     never rebuilt, the way the run controls' slot was. */
+  it("should keep the Sheet-save problems' slot, and what was drawn in it, across re-renders, and no run controls on Today", () => {
     const env = createBoardEnv({ html: "" });
     const t = mountPage({ rows: seededRows(env.window), config: { jobBoredRuntime: "desktop" } });
-    const slot = t.q('[data-morning-section="ready"] [data-morning-slot="inbox-controls"]');
+    assert.equal(t.document.querySelectorAll('[data-region="morning"] [data-morning-slot="inbox-controls"]').length, 0, "the run controls are not on Today");
+    const slot = t.q('[data-morning-section="ready"] [data-inbox-slot="incidents"]');
     assert.ok(slot, "the slot sits in the Ready section");
-    slot.innerHTML = '<button type="button" data-inbox-prepare-now>Prepare now</button>';
+    slot.innerHTML = '<button type="button" data-inbox-incident-dismiss="wi-1">Dismiss</button>';
     emit(t, "jb:write:succeeded", {});
-    const again = t.q('[data-morning-section="ready"] [data-morning-slot="inbox-controls"]');
+    const again = t.q('[data-morning-section="ready"] [data-inbox-slot="incidents"]');
     assert.ok(again === slot, "the same node, moved, not rebuilt");
-    assert.ok(again.querySelector("[data-inbox-prepare-now]"));
-    assert.equal(t.document.querySelectorAll('[data-morning-slot="inbox-controls"]').length, 1);
+    assert.ok(again.querySelector("[data-inbox-incident-dismiss]"));
+    assert.equal(t.document.querySelectorAll('[data-inbox-slot="incidents"]').length, 1);
   });
 
   it("should show the provider's reason when it reports unavailable", () => {
@@ -404,7 +409,8 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     await Promise.resolve();
     t.flush();
     assert.equal(t.q('[data-morning-section="ready"]').getAttribute("data-morning-state"), "empty");
-    assert.match(t.q('[data-morning-section="ready"]').textContent, /Nothing is waiting for your approval\./);
+    /* UX Today take A: the empty Ready is a calm card, "Nothing to approve". */
+    assert.match(t.q('[data-morning-section="ready"]').textContent, /Nothing to approve/);
   });
 
   it("should say nothing is waiting, with the last run, when the provider lists nothing", () => {
@@ -415,7 +421,7 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const ready = t.q('[data-morning-section="ready"]');
     assert.equal(ready.getAttribute("data-morning-state"), "empty");
     assert.equal(ready.getAttribute("data-morning-count"), "0");
-    assert.match(ready.textContent, /Nothing is waiting for your approval\./);
+    assert.match(ready.textContent, /Nothing to approve/);
     assert.match(ready.textContent, /found 4, researched 2, drafted 0/);
     assert.match(ready.textContent, /Nothing here is sent to an employer\./);
   });
@@ -470,7 +476,8 @@ describe("W2-S4 · the Ready host and its states (PLAN 4.1, defect W2-1)", () =>
     const t = mountPage({ rows: seededRows(env.window), inbox: provider(state), roleIdFor });
     const ready = t.q('[data-morning-section="ready"]');
     assert.equal(ready.getAttribute("data-morning-count"), "0");
-    assert.equal(ready.querySelector("details.morning-ready__skipped summary").textContent, "Skipped (1)");
+    /* UX Today take A: decided and skipped items share one closed "Done today (n)". */
+    assert.equal(ready.querySelector("details.morning-ready__skipped summary").textContent, "Done today (1)");
     assert.deepEqual({ ...t.w.JobBoredMorning.readyKeys() }, { 2: "skipped" });
   });
 
@@ -526,11 +533,12 @@ describe("W2-S6 · page states, the sync bar, headings and one primary per group
     assert.deepEqual(order(t), ["region-morning", "jbSyncBar", "region-today", "region-dawn"]);
   });
 
-  it("should title the Brief's goals card \"Your goals this week\", apart from the repaint's \"Your week\" recap", () => {
+  /* UX Today take A: the goals and the week's counts are one tile, "This week". */
+  it("should title the Brief's goals card \"This week\", apart from the repaint's \"Your week\" recap", () => {
     const env = createBoardEnv({ html: "" });
     const t = mountPage({ rows: seededRows(env.window) });
     const h2 = t.q("#morning-section-week-title");
-    assert.equal(h2.textContent, "Your goals this week");
+    assert.equal(h2.textContent, "This week");
     assert.doesNotMatch(t.q('[data-region="dawn"]').textContent, /Your week(?! )/);
   });
 

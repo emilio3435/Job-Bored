@@ -117,6 +117,18 @@
               type="button"
               role="tab"
               class="settings-tablist__btn"
+              id="settings-tab-overnight"
+              data-tab-id="overnight"
+              aria-controls="settings-panel-overnight"
+              aria-selected="false"
+              tabindex="-1"
+            >
+              Overnight preparation
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="settings-tablist__btn"
               id="settings-tab-upgrades"
               data-tab-id="upgrades"
               aria-controls="settings-panel-upgrades"
@@ -806,6 +818,29 @@
                   placeholder="https://…"
                 />
               </div>
+            </div>
+
+            <!-- ── Overnight preparation tab ─────────────────────────
+                 UX Today take A: the run controls Today used to carry.
+                 inbox-controls.js draws Prepare now, the last run, Show
+                 log and the nightly switch into the slot; Today keeps an
+                 "Overnight · On|Off" chip that opens this tab. -->
+            <div
+              role="tabpanel"
+              id="settings-panel-overnight"
+              class="settings-tab-panel settings-overnight"
+              aria-labelledby="settings-tab-overnight"
+              hidden
+            >
+              <h4 class="settings-tab-panel__title">Overnight preparation</h4>
+              <p class="settings-tab-panel__lede">
+                JobBored can find new roles and draft documents for the best
+                ones while you are away. Nothing is ever sent to an employer.
+              </p>
+              <div
+                class="settings-overnight__controls"
+                data-morning-slot="inbox-controls"
+              ></div>
             </div>
 
             <!-- ── Upgrades tab ───────────────────────────────────────

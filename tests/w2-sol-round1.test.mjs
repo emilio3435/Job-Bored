@@ -580,13 +580,15 @@ describe("Sol autopilot-w2-train-S1 · a repaint keeps the Skipped list open and
     assert.ok(t.document.activeElement === t.q('[data-morning-action="restore"][data-morning-item="two"]'), "focus is on Restore");
   });
 
-  it("should keep focus on a control inside W1's run-controls slot across a repaint", () => {
+  /* UX Today take A: the run controls moved to Settings; the slot Today
+     keeps (Sheet-save problems) is moved, not rebuilt, the same way. */
+  it("should keep focus on a control inside W1's Sheet-save problems slot across a repaint", () => {
     const inbox = createInboxProvider({ items: [open()] });
     const t = mountPage({ rows, inbox });
-    const slot = t.q('[data-morning-slot="inbox-controls"]');
+    const slot = t.q('[data-inbox-slot="incidents"]');
     const btn = t.document.createElement("button");
-    btn.setAttribute("data-inbox-prepare-now", "");
-    btn.textContent = "Prepare now";
+    btn.setAttribute("data-inbox-incident-dismiss", "wi-1");
+    btn.textContent = "Dismiss";
     slot.appendChild(btn);
     btn.focus();
     inbox.setItems([open()], t.document);

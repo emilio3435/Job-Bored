@@ -36,7 +36,14 @@
   var scheduled = false;
   var wired = false;
   var bodyObserver = null;
-  var showAllReady = false;
+  /* The decision on the stage (UX Today, take A), by item id. A verb that
+     succeeds sets advanceFrom; once the provider reports that item decided,
+     the stage moves to the next open one. */
+  var stageCurrent = null;
+  var advanceFrom = null;
+  /* The item whose full effect sentence the owner opened with the info
+     button; at phone width it is open by default (morning.css). */
+  var effectOpenFor = null;
   /* The Skipped disclosure as the owner left it; a repaint rebuilds it. */
   var skippedOpen = false;
   var retrying = false;
@@ -48,9 +55,10 @@
   /* The last answer that offered Undo, for when its card has already left
      the list (a let-go moves the role out of the inbox at once). */
   var lastUndo = null;
-  /* W1's run controls live in this node; it is moved, never rebuilt, so
-     what inbox-controls.js drew survives every re-render. */
-  var controlsSlot = null;
+  /* Sheet-save problems (inbox-controls.js draws them) live in this node;
+     it is moved, never rebuilt, so what was drawn survives every re-render.
+     The run controls themselves moved to Settings > Overnight preparation. */
+  var incidentSlot = null;
   /* Per item id: the job ref of the row its card was drawn for (Sol B2).
      A click resolves the role through it, so a reorder before the repaint
      cannot hand the tap to whatever row now sits at the drawn index. */
@@ -257,6 +265,41 @@
 
   /* ---------------- drawing ---------------- */
 
+  /* Inline SVG icons (static markup, no data): drawn through innerHTML so
+     the browser parses them as SVG, aria-hidden, at the parent's colour. */
+  var ICONS = {
+    doc: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/>',
+    clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    hand: '<path d="M18 11V6a2 2 0 0 0-4 0v4"/><path d="M14 10V4a2 2 0 0 0-4 0v6"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.3l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/>',
+    lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.6v.4"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    left: '<path d="M15 6l-6 6 6 6"/>',
+    right: '<path d="M9 6l6 6-6 6"/>',
+    down: '<path d="M6 9l6 6 6-6"/>',
+    moon: '<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>',
+    spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/>',
+    pen: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
+  };
+
+  function icon(name, cls) {
+    var span = el("span", { class: "ms-icon" + (cls ? " " + cls : ""), "aria-hidden": "true" });
+    span.innerHTML = '<svg viewBox="0 0 24 24" focusable="false">' + (ICONS[name] || "") + "</svg>";
+    return span;
+  }
+
+  var KIND_ICON = { application: "doc", "follow-up": "clock", "let-go": "hand" };
+
+  function kindLabel(kind) {
+    var d = data();
+    return (d && d.KIND_LABEL && d.KIND_LABEL[kind]) || "Item";
+  }
+
+  function initials(name) {
+    var d = data();
+    return d && typeof d.initialsOf === "function" ? d.initialsOf(name) : String(name || "?").slice(0, 2);
+  }
+
   function sectionTitle(id, text, extra) {
     return el("h2", { class: "morning-section__title", id: "morning-section-" + id + "-title", tabindex: "-1" }, [text].concat(extra || []));
   }
@@ -265,17 +308,52 @@
     return el("button", { type: "button", class: cls, "data-morning-jump": section }, label);
   }
 
-  function headHtml(model) {
-    var summary;
-    if (model.summary.jumps.length) {
-      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true },
-        model.summary.jumps.map(function (j) { return jumpButton(j.section, j.label, "morning-head__jump jb-btn jb-btn--secondary jb-btn--sm"); }));
-    } else {
-      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true, text: model.summary.text });
-    }
-    return el("header", { class: "morning-head" }, [
-      el("h1", { class: "morning-head__title", id: "jb-view-morning-title", tabindex: "-1", text: model.title }),
-      summary,
+  /* A count in the head: a weighted numeral over its label, and still one
+     button whose text reads "8 ready for approval". */
+  function countButton(j) {
+    var label = j.label.slice(String(j.n).length);
+    return el("button", {
+      type: "button",
+      class: "morning-head__jump ms-count" + (j.section === "needs" ? " ms-count--due" : ""),
+      "data-morning-jump": j.section,
+    }, [
+      el("span", { class: "ms-count__n", text: String(j.n) }),
+      el("span", { class: "ms-count__l", text: label }),
+    ]);
+  }
+
+  function controls() {
+    var c = root.JobBoredInboxControls;
+    if (!c || typeof c.status !== "function") return null;
+    try { return c.status(); } catch (_) { return null; }
+  }
+
+  /* The overnight chip: a status and a door to Settings' Overnight
+     preparation. Its state word is said only when it is known. */
+  function overnightChip(model) {
+    var st = controls();
+    var word = st && st.running ? "Working…" : st && st.nightly === true ? "On" : st && st.nightly === false ? "Off" : "";
+    var lines = [];
+    if (st && st.lastRunLine) lines.push(st.lastRunLine);
+    var run = model.changed.lines.filter(function (l) { return l.id === "run"; })[0];
+    if (run) lines.push(run.text);
+    if (!lines.length) lines.push("Prepare now, the last run and the overnight switch are in Settings.");
+    return el("div", { class: "ms-night" }, [
+      el("button", {
+        type: "button",
+        class: "ms-night__chip",
+        "data-morning-overnight": "",
+        "data-state": st && st.running ? "running" : word ? word.toLowerCase() : "unknown",
+        "aria-label": "Overnight settings" + (word ? ": " + word : ""),
+        "aria-describedby": "ms-night-pop",
+      }, [
+        st && st.running ? el("span", { class: "ms-spin", "aria-hidden": "true" }) : icon("moon"),
+        el("span", { class: "ms-night__label", text: "Overnight" }),
+        word ? el("b", { class: "ms-night__word", text: word }) : null,
+        icon("right", "ms-night__chev"),
+      ]),
+      el("div", { class: "ms-night__pop", id: "ms-night-pop", role: "tooltip" },
+        lines.map(function (t) { return el("p", { text: t }); })),
     ]);
   }
 
@@ -285,13 +363,18 @@
        read them the recap is unknown, and unknown is not "nothing new". */
     var hidden = model.pageState !== "ready" || c.state === "loading";
     var body = null;
+    var JUMP_ICON = { "new-roles": "spark", replies: "clock", drafted: "pen" };
     if (hidden) {
       /* Nothing to say yet, not even in a hidden node. */
     } else if (c.lines.length) {
       body = el("ul", { class: "morning-changed__list" }, c.lines.map(function (line) {
         var attrs = { class: "morning-changed__item", "data-morning-change": line.id };
         if (line.tone) attrs["data-tone"] = line.tone;
-        if (line.jump) return el("li", attrs, jumpButton(line.jump, line.text, "morning-changed__jump jb-btn jb-btn--ghost jb-btn--sm"));
+        if (line.jump) {
+          var b = jumpButton(line.jump, line.text, "morning-changed__jump");
+          b.insertBefore(icon(JUMP_ICON[line.id] || "spark"), b.firstChild);
+          return el("li", attrs, b);
+        }
         attrs.text = line.text;
         return el("li", attrs);
       }));
@@ -308,27 +391,169 @@
       "aria-labelledby": "morning-section-changed-title",
       hidden: hidden,
     }, [
-      sectionTitle("changed", "What changed ", c.sinceLabel ? [el("span", { class: "morning-section__since", text: c.sinceLabel })] : []),
+      sectionTitle("changed", el("span", { class: "ms-sr", text: "What changed " }),
+        c.sinceLabel ? [el("span", { class: "morning-section__since", text: c.sinceLabel })] : []),
       body,
     ]);
   }
 
-  function inboxCard(card) {
+  function headHtml(model) {
+    var summary;
+    if (model.summary.jumps.length) {
+      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true },
+        model.summary.jumps.map(countButton));
+    } else {
+      summary = el("p", { class: "morning-head__summary", "data-morning-summary": true, text: model.summary.text });
+    }
+    var ready = model.pageState === "ready";
+    /* The head's box is laid out by .ms-top's grid (display: contents), so
+       What changed can sit under the date while staying its own section,
+       outside the head and its counts. */
+    return el("header", { class: "morning-head" }, [
+      el("h1", { class: "morning-head__title", id: "jb-view-morning-title", tabindex: "-1", text: model.title }),
+      el("div", { class: "morning-head__side" }, [
+        summary,
+        ready && !model.ready.hidden ? overnightChip(model) : null,
+      ]),
+    ]);
+  }
+
+  /* ---- the stage card's visuals ---- */
+
+  function fitRing(fit, size, cls) {
+    if (!fit) {
+      return el("span", { class: "ms-ring ms-ring--none " + (cls || ""), role: "img", "aria-label": "No fit score in your Sheet" }, [
+        el("span", { class: "ms-ring__track", "aria-hidden": "true" }),
+        el("span", { class: "ms-ring__c", "aria-hidden": "true" }, [el("b", { text: "—" })]),
+      ]);
+    }
+    return el("span", { class: "ms-ring " + (cls || ""), role: "img", "aria-label": "Fit " + fit.value + " of 10" }, [
+      el("jb-fit-ring", { percent: String(fit.percent), size: size || "lg", label: " ", "aria-hidden": "true" }),
+      el("span", { class: "ms-ring__c", "aria-hidden": "true" }, [
+        el("b", {}, [String(fit.value), el("small", { text: "/10" })]),
+        cls === "ms-ring--stage" ? el("span", { class: "ms-mono", text: "Fit" }) : null,
+      ]),
+    ]);
+  }
+
+  function docThumb(label, n, blank) {
+    var bars = n === 0
+      ? ["h", "w45", "s", "", "w88", "w92", "s", "", "w76", "w84", ""]
+      : ["w40", "w30", "gap", "w50 strong", "", "w94", "w88", "gap", "", "w90", "w60"];
+    return el("div", { class: "ms-doc" + (blank ? " ms-doc--blank" : ""), "data-morning-doc": n === 0 ? "resume" : "letter" }, [
+      el("div", { class: "ms-doc__sheet", "aria-hidden": "true" },
+        (blank ? [] : [el("span", { class: "ms-doc__tag", text: "Drafted" })]).concat(bars.map(function (b) {
+          return el("i", { class: b ? b.split(" ").map(function (x) { return "ms-bar--" + x; }).join(" ") : null });
+        }))),
+      el("span", { class: "ms-doc__label" }, [blank ? null : icon("check"), label]),
+    ]);
+  }
+
+  function applicationVisual(card) {
+    var v = card.visual || {};
+    var working = v.working;
+    var kids = [fitRing(working ? null : v.fit, "lg", "ms-ring--stage")];
+    if (v.documents || working) {
+      kids.push(el("div", { class: "ms-docs" }, [docThumb("Résumé", 0, working), docThumb("Cover letter", 1, working)]));
+    }
+    return el("div", { class: "ms-vis ms-vis--application" + (v.documents || working ? "" : " ms-vis--solo") }, kids);
+  }
+
+  function rulerMark(cls, leftPct, label, labelCls) {
+    return el("div", { class: "ms-mk " + cls, style: "left:" + leftPct + "%" }, [
+      el("span", { class: "ms-mk__shape" }),
+      label ? el("span", { class: "ms-mk__t " + (labelCls || "ms-mk__t--dn"), text: label }) : null,
+    ]);
+  }
+
+  function followUpVisual(card) {
+    var v = card.visual || {};
+    var due = v.due;
+    var kids = [];
+    if (due) {
+      kids.push(el("div", { class: "ms-due" }, [el("span", { class: "ms-mono", text: "Due" }), el("b", { text: due.word })]));
+    }
+    /* A ruler of the days around today: the due day, and the day applied
+       when the row has it. Only dates from the Sheet row are placed. */
+    var span = 16;
+    var todayAt = 10;
+    var marks = [];
+    var ticks = [];
+    for (var i = 0; i <= span; i++) ticks.push(el("i", { class: "ms-tk", style: "left:" + (i / span * 100).toFixed(2) + "%" }));
+    var pos = function (offset) { return Math.max(0, Math.min(span, todayAt + offset)) / span * 100; };
+    if (v.applied != null && v.applied > 0) marks.push(rulerMark("ms-mk--applied", pos(-v.applied), v.applied > todayAt ? "Applied " + v.applied + "d" : "Applied", "ms-mk__t--dn"));
+    if (due && due.diff !== 0) marks.push(rulerMark("ms-mk--due", pos(due.diff), "Due", "ms-mk__t--up"));
+    marks.push(rulerMark(due && due.diff === 0 ? "ms-mk--due ms-mk--today" : "ms-mk--today", pos(0), "Today", due && due.diff === 0 ? "ms-mk__t--up" : "ms-mk__t--dn"));
+    if (due || v.applied != null) {
+      kids.push(el("div", { class: "ms-ruler", "aria-hidden": "true" }, [el("span", { class: "ms-ruler__base" })].concat(ticks, marks)));
+    }
+    if (!kids.length) return null;
+    return el("div", { class: "ms-vis ms-vis--follow-up" + (kids.length === 1 ? " ms-vis--solo" : "") }, kids);
+  }
+
+  function letGoVisual(card) {
+    var v = card.visual || {};
+    if (v.applied == null) return null;
+    var max = Math.max(45, v.applied + 4);
+    var pc = function (d) { return (Math.min(d, max) / max * 100).toFixed(2) + "%"; };
+    return el("div", { class: "ms-vis ms-vis--let-go" }, [
+      el("div", { class: "ms-silence" }, [el("b", { text: String(v.applied) }), el("span", { class: "ms-mono", text: "Days" })]),
+      el("div", { class: "ms-silbar", "aria-hidden": "true" }, [
+        el("span", { class: "ms-silbar__track" }),
+        el("span", { class: "ms-silbar__fill", style: "width:" + pc(Math.min(v.applied, 30)) }),
+        v.applied > 30 ? el("span", { class: "ms-silbar__over", style: "left:" + pc(30) + ";width:calc(" + pc(v.applied) + " - " + pc(30) + ")" }) : null,
+        el("span", { class: "ms-silbar__line", style: "left:" + pc(30) }),
+        el("span", { class: "ms-silbar__t", style: "left:" + pc(30) + ";top:0", text: "30 days" }),
+        el("span", { class: "ms-silbar__t ms-silbar__t--start", text: "Applied" }),
+        el("span", { class: "ms-silbar__t", style: "left:" + pc(v.applied) + ";top:76px", text: "Today" }),
+      ]),
+    ]);
+  }
+
+  function visualFor(card) {
+    var kind = card.item.kind;
+    if (kind === "application") return applicationVisual(card);
+    if (kind === "follow-up") return followUpVisual(card);
+    if (kind === "let-go") return letGoVisual(card);
+    return null;
+  }
+
+  function monogram(company, kind, working, extra) {
+    return el("span", {
+      class: "ms-mg" + (kind === "let-go" ? " ms-mg--quiet" : "") + (extra ? " " + extra : ""),
+      "aria-hidden": "true",
+      "data-kind": kind,
+      "data-working": working ? "" : null,
+    }, [
+      initials(company),
+      el("span", { class: "ms-badge", "data-kind": kind, "data-working": working ? "" : null }, [icon(KIND_ICON[kind] || "doc")]),
+    ]);
+  }
+
+  function safeId(id) {
+    return String(id).replace(/[^a-zA-Z0-9_-]/g, "-");
+  }
+
+  function inboxCard(card, current) {
     var it = card.item;
     var id = String(it.id || "");
     var tap = acts[id] || null;
     var saving = !!tap && tap.phase === "saving";
     var plan = card.actions || { buttons: [], note: "" };
+    var effId = "ms-eff-" + safeId(id);
+    var hasApprove = plan.buttons.some(function (b) { return b.verb === "approve"; });
     var buttons = plan.buttons.map(function (b) {
       /* aria-disabled, not disabled, while saving: a disabled button drops
          focus to <body>, and the pressed button is where the dossier's
          Close must bring focus back to. The click handler ignores it. */
       return el("button", {
         type: "button",
-        class: "morning-card__action jb-btn " + (b.primary ? "jb-btn--primary morning-card__action--primary" : "jb-btn--secondary"),
+        class: "morning-card__action jb-btn " + (b.primary ? "jb-btn--primary morning-card__action--primary"
+          : b.verb === "skip" ? "jb-btn--ghost morning-card__action--quiet" : "jb-btn--secondary"),
         "data-morning-action": b.verb,
         "data-morning-item": id,
         "data-morning-role": b.verb === "open" && !b.disabled ? card.key : null,
+        "aria-describedby": b.verb === "approve" ? effId : null,
         disabled: b.disabled,
         "aria-disabled": saving && !b.disabled ? "true" : null,
       }, b.label);
@@ -342,34 +567,68 @@
       }, "Undo"));
     }
     var status = saving ? "Saving…" : tap ? tap.line : "";
+    var working = it.state === "working";
+    var canOpen = card.key != null && !card.listedTwice;
+    var kind = it.kind;
+    var effectOpen = effectOpenFor === id;
+    /* At rest the card shows at most two short lines: the summary and the
+       effect's last sentence; the whole effect is a hover, focus or tap
+       away, and is always in the document for assistive tech. */
+    var summary = working
+      ? el("p", { class: "morning-card__summary ms-summary--working", text: "JobBored is still working on this role." })
+      : it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null;
+    var effect = hasApprove ? el("div", { class: "ms-effect", "data-open": effectOpen ? "true" : null }, [
+      el("p", { class: "ms-effect__rest", "aria-hidden": "true" }, [icon("lock"), data().effectRestOf(it.approveEffect)]),
+      el("p", { class: "morning-card__effect", id: effId, text: it.approveEffect }),
+    ]) : null;
     return el("article", {
-      class: "morning-card jb-card",
+      class: "morning-card ms-card",
       role: "listitem",
       "data-morning-card": true,
       "data-morning-owner": "ready",
       "data-morning-role": card.role,
       "data-morning-item": id,
-      "data-morning-kind": it.kind,
+      "data-morning-kind": kind,
       "data-morning-item-state": it.state,
+      "data-morning-current": current ? "true" : null,
       "data-morning-act": tap ? (tap.phase === "failed" ? "failed-action" : tap.phase) : null,
+      "data-openable": canOpen ? "true" : null,
       "aria-busy": saving ? "true" : null,
+      hidden: !current,
     }, [
+      el("div", { class: "ms-ident" }, [
+        monogram(it.company, kind, working),
+        el("div", { class: "ms-ident__who" }, [
+          el("span", { class: "morning-card__eyebrow", text: it.company || "" }),
+          el("h3", { class: "morning-card__title" }, [
+            canOpen
+              ? el("a", { class: "ms-title-link", href: "#role=" + encodeURIComponent(card.key), "data-morning-open": id, text: it.title || "Untitled role" })
+              : it.title || "Untitled role",
+          ]),
+        ]),
+        el("span", { class: "ms-kchip", "data-kind": kind, "data-working": working ? "" : null, text: working ? "Writing" : kindLabel(kind) }),
+      ]),
+      visualFor(card),
       el("div", { class: "morning-card__lede" }, [
-        el("span", { class: "morning-card__eyebrow", text: it.company || "" }),
-        el("h3", { class: "morning-card__title", text: it.title || "Untitled role" }),
+        summary,
         card.about ? el("p", { class: "morning-card__about", "data-morning-about": true, text: card.about }) : null,
-        /* A card still being drafted says so once, in this page's words,
-           rather than beside the provider's sentence that says the same. */
-        it.state === "working"
-          ? el("p", { class: "morning-card__summary", text: "Still drafting. This card updates when it is ready." })
-          : it.summary ? el("p", { class: "morning-card__summary", text: it.summary }) : null,
-        it.detail ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
+        it.detail && !working ? el("p", { class: "morning-card__detail", text: it.detail }) : null,
         card.urgent ? el("p", { class: "morning-card__urgent", "data-morning-urgent": true, text: card.urgent }) : null,
         it.state === "failed" && it.failure ? el("p", { class: "morning-card__detail", text: "The draft did not finish: " + String(it.failure).replace(/[.\s]+$/, "") + "." }) : null,
-        it.approveEffect ? el("p", { class: "morning-card__effect", text: it.approveEffect }) : null,
         plan.note ? el("p", { class: "morning-card__note", text: plan.note }) : null,
       ]),
-      buttons.length ? el("div", { class: "morning-card__acts" }, buttons) : null,
+      buttons.length ? el("div", { class: "ms-actrow" }, [
+        el("div", { class: "morning-card__acts" }, buttons),
+        hasApprove ? el("button", {
+          type: "button",
+          class: "ms-info jb-btn jb-btn--icon jb-btn--sm",
+          "data-morning-effect-toggle": id,
+          "aria-label": "What this does",
+          "aria-expanded": effectOpen ? "true" : "false",
+          "aria-controls": effId,
+        }, [icon("info")]) : null,
+      ]) : null,
+      effect,
       /* No live role: the one announcement goes through JobBoredA11y. */
       el("p", { class: "morning-card__status", "data-morning-status": true, "data-tone": tap && tap.phase === "failed" ? "warn" : null, text: status }),
     ]);
@@ -386,30 +645,205 @@
     ]);
   }
 
-  /* An Undo whose card has already left the list still needs a place. */
-  function undoLine() {
-    if (!lastUndo) return null;
-    return el("p", { class: "morning-ready__undo", "data-morning-undo-for": lastUndo.id }, [
-      el("span", { text: lastUndo.line + " " }),
+  /* An Undo whose card has already left the list, or whose card the stage
+     has moved past, still needs a place: the section head. */
+  function undoLine(stageId) {
+    if (lastUndo) {
+      return el("p", { class: "morning-ready__undo", "data-morning-undo-for": lastUndo.id }, [
+        el("span", { text: lastUndo.line + " " }),
+        el("button", {
+          type: "button",
+          class: "morning-card__action jb-btn jb-btn--secondary jb-btn--sm",
+          "data-morning-action": "undo",
+          "data-morning-item": lastUndo.id,
+          "aria-disabled": lastUndo.saving ? "true" : null,
+        }, lastUndo.saving ? "Undoing…" : "Undo"),
+      ]);
+    }
+    var ids = Object.keys(acts).filter(function (k) { return k !== stageId && acts[k].phase !== "saving" && typeof acts[k].undo === "function"; });
+    if (!ids.length) return null;
+    var id = ids[ids.length - 1];
+    var card = findCard(id);
+    var who = card && card.item.company ? card.item.company + ": " : "";
+    return el("p", { class: "morning-ready__undo", "data-morning-undo-for": id }, [
+      el("span", { text: who + (acts[id].line || "Done.") + " " }),
       el("button", {
         type: "button",
         class: "morning-card__action jb-btn jb-btn--secondary jb-btn--sm",
         "data-morning-action": "undo",
-        "data-morning-item": lastUndo.id,
-        "aria-disabled": lastUndo.saving ? "true" : null,
-      }, lastUndo.saving ? "Undoing…" : "Undo"),
+        "data-morning-item": id,
+      }, "Undo"),
+    ]);
+  }
+
+  /* ---- the queue, the day bar and the phone strip ---- */
+
+  function queueMetric(card) {
+    var it = card.item;
+    var v = card.visual || {};
+    if (it.state === "working") return el("span", { class: "ms-writing", text: "Writing" });
+    if (it.kind === "application") {
+      return v.fit ? el("span", { class: "ms-mini" }, [
+        el("jb-fit-ring", { percent: String(v.fit.percent), size: "sm", label: String(v.fit.value), "aria-hidden": "true" }),
+        el("span", { class: "ms-sr", text: ", fit " + v.fit.value + " of 10" }),
+      ]) : null;
+    }
+    if (it.kind === "follow-up") {
+      return el("span", { class: "ms-duechip" + (v.due && v.due.diff < 0 ? " ms-duechip--slip" : ""), text: "Due" });
+    }
+    if (it.kind === "let-go" && v.applied != null) return el("span", { class: "ms-days", text: v.applied + "d" });
+    return null;
+  }
+
+  function stageEntries(r) {
+    var byId = Object.create(null);
+    r.cards.concat(r.skipped).forEach(function (c) { byId[String(c.item.id)] = c; });
+    return (r.stage || []).map(function (e) { return { entry: e, card: byId[e.id] }; }).filter(function (x) { return !!x.card; });
+  }
+
+  function queueRow(x, currentId) {
+    var it = x.card.item;
+    var cur = x.entry.id === currentId;
+    return el("li", { class: "ms-q__li" }, el("button", {
+      type: "button",
+      class: "ms-qrow",
+      "data-morning-stage-go": x.entry.id,
+      "data-kind": it.kind,
+      "data-working": x.entry.working ? "" : null,
+      "aria-current": cur ? "true" : null,
+      title: (it.company || "") + ": " + (it.title || ""),
+    }, [
+      monogram(it.company, it.kind, x.entry.working, "ms-mg--sm"),
+      el("span", { class: "ms-qrow__who" }, [
+        el("span", { class: "ms-qrow__co" }, [cur ? el("span", { class: "ms-now", text: "Now" }) : null, it.company || ""]),
+        el("span", { class: "ms-qrow__ro", text: it.title || "Untitled role" }),
+      ]),
+      el("span", { class: "ms-qrow__met" }, [queueMetric(x.card)]),
+    ]));
+  }
+
+  function dayBar(list, currentId) {
+    var at = 0;
+    list.forEach(function (x, i) { if (x.entry.id === currentId) at = i; });
+    var steps = list.filter(function (x) { return x.entry.phase === "open"; }).length;
+    return el("div", { class: "ms-daybar" }, [
+      el("div", { class: "ms-segs", role: "group", "aria-label": "Today's decisions" }, list.map(function (x) {
+        var it = x.card.item;
+        return el("button", {
+          type: "button",
+          class: "ms-seg",
+          "data-morning-stage-go": x.entry.id,
+          "data-kind": it.kind,
+          "data-phase": x.entry.phase,
+          "data-working": x.entry.working ? "" : null,
+          "aria-current": x.entry.id === currentId ? "true" : null,
+          "aria-label": (it.company || "Role") + ", " + kindLabel(it.kind) + (x.entry.phase === "done" ? ", decided" : x.entry.phase === "skipped" ? ", skipped" : ""),
+        });
+      })),
+      el("span", { class: "ms-daybar__of", text: (at + 1) + " of " + list.length }),
+      el("span", { class: "ms-daybar__nav" }, [
+        el("button", { type: "button", class: "jb-btn jb-btn--icon jb-btn--sm", "data-morning-stage-step": "-1", "aria-label": "Previous item", disabled: steps < 1 || (steps === 1 && list[at].entry.phase === "open") }, [icon("left")]),
+        el("button", { type: "button", class: "jb-btn jb-btn--icon jb-btn--sm", "data-morning-stage-step": "1", "aria-label": "Next item", disabled: steps < 1 || (steps === 1 && list[at].entry.phase === "open") }, [icon("right")]),
+      ]),
+    ]);
+  }
+
+  function phoneStrip(list, currentId) {
+    return el("div", { class: "ms-strip", role: "group", "aria-label": "Today's decisions" }, list.map(function (x) {
+      var it = x.card.item;
+      return el("button", {
+        type: "button",
+        class: "ms-tok",
+        "data-morning-stage-go": x.entry.id,
+        "data-kind": it.kind,
+        "data-phase": x.entry.phase,
+        "data-working": x.entry.working ? "" : null,
+        "aria-current": x.entry.id === currentId ? "true" : null,
+        "aria-label": (it.company || "Role") + ", " + kindLabel(it.kind),
+      }, [el("span", { class: "ms-tok__c", text: initials(it.company) })]);
+    }));
+  }
+
+  /* The quiet card in the stage's place when nothing is open. */
+  function calmCard(kids) {
+    return el("div", { class: "ms-calm" }, [
+      el("span", { class: "ms-calm__ring", "aria-hidden": "true" }, [icon("check")]),
+    ].concat(kids));
+  }
+
+  function emptyStage(r) {
+    var st = controls();
+    var kids = [el("h3", { class: "ms-calm__title", text: "Nothing to approve" })];
+    if (r.runLine) kids.push(el("p", { class: "morning-ready__run", "data-tone": r.runLine.tone, text: r.runLine.text }));
+    else if (st && st.lastRunLine) kids.push(el("p", { class: "ms-calm__line", text: st.lastRunLine }));
+    var acts = [];
+    if (st && st.available) {
+      /* The one state where Prepare now is on Today: it is the next action. */
+      acts.push(el("button", {
+        type: "button",
+        class: "jb-btn jb-btn--primary",
+        "data-morning-action": "prepare-now",
+        disabled: st.running,
+        "aria-busy": st.running ? "true" : null,
+      }, st.running ? "Working…" : "Prepare now"));
+    } else if (st && st.reason) {
+      kids.push(el("p", { class: "ms-calm__line", text: st.reason }));
+    }
+    acts.push(el("button", { type: "button", class: "ms-link", "data-morning-overnight": "" }, [
+      icon("moon"),
+      "Find and prepare roles overnight" + (st && st.nightly === true ? " · On" : st && st.nightly === false ? " · Off" : ""),
+    ]));
+    kids.push(el("div", { class: "ms-calm__acts" }, acts));
+    if (st && st.note) kids.push(el("p", { class: "ms-calm__line", "data-tone": st.noteTone || null, text: st.note }));
+    return calmCard(kids);
+  }
+
+  function allClear(model) {
+    var needs = model.totals.needs;
+    var rows = [el("li", {}, [icon("check", "ms-ok"), el("span", {}, [el("b", { text: "Nothing to approve." })])])];
+    if (!needs) rows.push(el("li", {}, [icon("check", "ms-ok"), el("span", {}, [el("b", { text: "Nothing needs you today." })])]));
+    if (!model.totals.letgo) {
+      rows.push(el("li", {}, [icon("check", "ms-ok"), el("span", { text: "Nothing to let go. No application has sat 30+ days without a reply, a contact or a follow-up date." })]));
+    }
+    return el("ul", { class: "ms-clear" }, rows);
+  }
+
+  function doneToday(r, list) {
+    var done = list.filter(function (x) { return x.entry.phase === "done"; });
+    var skipCards = r.skipped;
+    var n = done.length + skipCards.length;
+    if (!n) return null;
+    return el("details", { class: "morning-ready__skipped", open: skippedOpen }, [
+      el("summary", { text: "Done today (" + n + ")" }),
+      done.length ? el("ul", { class: "ms-done" }, done.map(function (x) {
+        return el("li", {}, el("button", { type: "button", class: "ms-done__row", "data-morning-stage-go": x.entry.id }, [
+          el("span", { text: x.card.item.company || x.card.item.title || "Role" }),
+          el("span", { class: "ms-mono", text: "Decided" }),
+        ]));
+      })) : null,
+      skipCards.length ? el("div", { class: "morning-ready__list", role: "list" }, skipCards.map(function (c) {
+        return c.elsewhere ? elsewhereLine(c) : inboxCard(c, true);
+      })) : null,
     ]);
   }
 
   function readySection(model) {
     var r = model.ready;
-    var kids = [
-      sectionTitle("ready", "Ready for your approval", r.count ? [" ", el("span", { class: "morning-section__n", text: String(r.count) })] : []),
-      el("p", { class: "morning-ready__rule", text: "Nothing here is sent to an employer." }),
-    ];
-    if (r.line) kids.push(el("p", { class: "morning-ready__line", "data-tone": r.lineTone || (r.state === "failed" ? "warn" : null), text: r.line }));
+    var list = stageEntries(r);
+    var open = list.filter(function (x) { return x.entry.phase === "open"; });
+    var progress = data().progressOf(r.stage || []);
+    var currentId = stageCurrent;
+    var head = el("div", { class: "ms-sechead" }, [
+      sectionTitle("ready", "Ready for your approval", r.state === "ready" || r.state === "empty" ? [" ", el("span", { class: "morning-section__n", text: String(r.count) })] : []),
+      undoLine(currentId),
+      el("p", { class: "morning-ready__rule" }, [icon("lock"), "Nothing here is sent to an employer."]),
+    ]);
+    var status = [];
+    if (r.line && !(r.state === "empty" && !r.retry && !r.lineTone)) {
+      status.push(el("p", { class: "morning-ready__line", "data-tone": r.lineTone || (r.state === "failed" ? "warn" : null), text: r.line }));
+    }
     if (r.retry) {
-      kids.push(el("button", {
+      status.push(el("button", {
         type: "button",
         class: "morning-ready__retry jb-btn jb-btn--secondary",
         "data-morning-action": "inbox-retry",
@@ -417,36 +851,74 @@
         "aria-busy": retrying ? "true" : null,
       }, retrying ? "Trying again…" : "Try again"));
     }
-    if (r.runLine) kids.push(el("p", { class: "morning-ready__run", "data-tone": r.runLine.tone, text: r.runLine.text }));
-    if (r.checked) kids.push(el("p", { class: "morning-ready__checked", text: r.checked }));
-    var undo = undoLine();
-    if (undo) kids.push(undo);
+    if (r.checked) status.push(el("p", { class: "morning-ready__checked", text: r.checked }));
+
+    var stageKids = [];
+    var nonSkipped = list.filter(function (x) { return x.entry.phase !== "skipped"; });
     if (r.cards.length) {
-      var shown = showAllReady ? r.cards : r.cards.slice(0, r.cap);
-      kids.push(el("div", { class: "morning-ready__list", role: "list" }, shown.map(inboxCard)));
-      if (r.cards.length > r.cap) {
-        kids.push(el("button", {
-          type: "button",
-          class: "morning-more jb-btn jb-btn--ghost",
-          "data-morning-more": "ready",
-          "aria-expanded": showAllReady ? "true" : "false",
-        }, showAllReady ? "Show fewer" : "Show " + (r.cards.length - r.cap) + " more"));
-      }
+      stageKids.push(dayBar(list.filter(function (x) { return x.entry.phase !== "skipped"; }), currentId));
+      stageKids.push(el("div", { class: "morning-ready__list", role: "list" }, r.cards.map(function (c) {
+        return inboxCard(c, String(c.item.id) === currentId);
+      })));
+    } else if (r.state === "empty") {
+      stageKids.push(emptyStage(r));
+    } else if (status.length) {
+      stageKids.push(calmCard(status.splice(0)));
+      stageKids[0].classList.add("ms-calm--status");
     }
-    if (r.skipped.length) {
-      kids.push(el("details", { class: "morning-ready__skipped", open: skippedOpen }, [
-        el("summary", { text: "Skipped (" + r.skipped.length + ")" }),
-        el("div", { class: "morning-ready__list", role: "list" }, r.skipped.map(function (c) {
-          return c.elsewhere ? elsewhereLine(c) : inboxCard(c);
-        })),
+    if (r.cards.length && !open.length && !list.some(function (x) { return x.entry.id === currentId && x.entry.phase !== "open"; })) {
+      stageKids.push(calmCard([el("h3", { class: "ms-calm__title", text: progress.decided + " of " + progress.total + " decided" })]));
+    }
+
+    var queue;
+    if (r.state === "empty") {
+      queue = el("div", { class: "ms-queue ms-queue--clear" }, [
+        el("p", { class: "ms-q__head ms-mono", text: "All clear" }),
+        allClear(model),
+        r.skipped.length ? el("div", { class: "ms-qfoot" }, [doneToday(r, list)]) : null,
+      ]);
+    } else if (r.cards.length || r.skipped.length) {
+      var waiting = nonSkipped.filter(function (x) { return x.entry.phase === "open" && !x.entry.working; });
+      var writing = nonSkipped.filter(function (x) { return x.entry.phase === "open" && x.entry.working; });
+      var upNext = open.filter(function (x) { return x.entry.id !== currentId; }).length;
+      var rows = waiting.map(function (x) { return queueRow(x, currentId); });
+      if (writing.length) {
+        rows.push(el("li", { class: "ms-wdiv", "aria-hidden": "true" }, [
+          el("span", { class: "ms-spin" }), el("span", { class: "ms-mono", text: "Working…" }), el("b", { text: String(writing.length) }), el("span", { class: "ms-wdiv__ln" }),
+        ]));
+        rows = rows.concat(writing.map(function (x) { return queueRow(x, currentId); }));
+      }
+      queue = el("div", { class: "ms-queue" }, [
+        el("p", { class: "ms-q__head ms-mono" }, ["Up next", el("b", { text: String(upNext) })]),
+        rows.length ? el("ol", { class: "ms-q", "aria-label": "Decisions waiting" }, rows) : null,
+        el("div", { class: "ms-qfoot" }, [
+          el("div", { class: "ms-progress" }, [
+            el("span", { class: "ms-progress__bar", "aria-hidden": "true" }, [
+              el("i", { style: "width:" + (progress.total ? Math.round(progress.decided / progress.total * 100) : 0) + "%" }),
+            ]),
+            el("span", { text: progress.decided + " of " + progress.total + " decided" }),
+          ]),
+          doneToday(r, list),
+        ]),
+      ]);
+    }
+
+    var kids = [head];
+    if (status.length) kids.push(el("div", { class: "ms-status" }, status));
+    if (r.cards.length) kids.push(phoneStrip(list.filter(function (x) { return x.entry.phase !== "skipped"; }), currentId));
+    if (stageKids.length || queue) {
+      kids.push(el("div", { class: "ms-band" + (queue ? "" : " ms-band--solo") }, [
+        stageKids.length ? el("div", { class: "ms-stage" + (r.cards.length ? "" : " ms-stage--calm"), "data-kind": currentKind(r, currentId) }, stageKids) : null,
+        queue || null,
       ]));
     }
-    kids.push(slot());
+    kids.push(incidents());
     var attrs = {
       class: "morning-section morning-ready",
       "data-morning-section": "ready",
       "data-morning-state": r.state,
       "data-morning-count": String(r.count),
+      "data-morning-all-clear": r.state === "empty" ? "true" : null,
       "aria-labelledby": "morning-section-ready-title",
       hidden: r.hidden,
     };
@@ -454,18 +926,25 @@
     return el("section", attrs, kids);
   }
 
-  function slot() {
-    if (!controlsSlot) controlsSlot = el("div", { class: "morning-ready__controls", "data-morning-slot": "inbox-controls" });
-    return controlsSlot;
+  function currentKind(r, id) {
+    for (var i = 0; i < r.cards.length; i++) if (String(r.cards[i].item.id) === id) return r.cards[i].item.kind;
+    return null;
+  }
+
+  /* Sheet-save problems stay on Today (inbox-controls.js fills this node);
+     moved between renders, never rebuilt, like the controls slot was. */
+  function incidents() {
+    if (!incidentSlot) incidentSlot = el("div", { class: "morning-ready__incidents", "data-inbox-slot": "incidents" });
+    return incidentSlot;
   }
 
   /* A rebuild replaces every node but the controls slot: remember the
      focused control by its data attributes and put focus back on its twin. */
-  var FOCUS_ATTRS = ["data-morning-jump", "data-morning-more"];
+  var FOCUS_ATTRS = ["data-morning-jump", "data-morning-stage-go", "data-morning-stage-step", "data-morning-effect-toggle", "data-morning-overnight"];
   function captureFocus(region) {
     var ae = document.activeElement;
     if (!ae || !ae.getAttribute || !region.contains || !region.contains(ae) || ae === region) return null;
-    if (controlsSlot && controlsSlot.contains && controlsSlot.contains(ae)) return null;
+    if (incidentSlot && incidentSlot.contains && incidentSlot.contains(ae)) return null;
     var action = ae.getAttribute("data-morning-action");
     if (action) {
       var item = ae.getAttribute("data-morning-item");
@@ -476,7 +955,9 @@
       if (v != null) {
         /* Two jumps can name one section (the head and What changed); keep
            the one in the same part of the region. */
-        var part = ae.closest(".morning-head") ? ".morning-head " : ae.closest(".morning-changed") ? ".morning-changed " : "";
+        var part = "";
+        var PARTS = [".morning-changed", ".morning-head", ".ms-segs", ".ms-strip", ".ms-q", ".ms-done", ".ms-calm"];
+        for (var p = 0; p < PARTS.length; p++) if (ae.closest(PARTS[p])) { part = PARTS[p] + " "; break; }
         return part + "[" + FOCUS_ATTRS[i] + '="' + v + '"]';
       }
     }
@@ -519,7 +1000,7 @@
     var region = getRegion();
     if (!region) return;
     if (!shouldRun()) {
-      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      if (incidentSlot && incidentSlot.parentNode) incidentSlot.parentNode.removeChild(incidentSlot);
       region.innerHTML = "";
       region.removeAttribute("data-morning-page-state");
       return;
@@ -528,7 +1009,7 @@
     if (!sessionLive()) {
       /* Signed out: the region holds nothing, not even the run controls'
          slot, so no card, run summary or run log can be drawn into it. */
-      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      if (incidentSlot && incidentSlot.parentNode) incidentSlot.parentNode.removeChild(incidentSlot);
       region.innerHTML = "";
       region.removeAttribute("data-morning-page-state");
       return;
@@ -538,27 +1019,34 @@
     var focusSection = focusSel ? sectionOfFocus(region) : null;
     /* W1's run controls are moved, not rebuilt: the very node keeps focus. */
     var ae = document.activeElement;
-    var slotFocus = controlsSlot && ae && controlsSlot !== ae && controlsSlot.contains && controlsSlot.contains(ae) ? ae : null;
+    var slotFocus = incidentSlot && ae && incidentSlot !== ae && incidentSlot.contains && incidentSlot.contains(ae) ? ae : null;
     var skipped = region.querySelector("details.morning-ready__skipped");
     if (skipped) skippedOpen = skipped.hasAttribute("open");
     var model = buildModel();
     lastModel = model;
     pruneActs(model.ready);
     captureRefs(model.ready);
-    if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+    settleStage(model.ready);
+    if (incidentSlot && incidentSlot.parentNode) incidentSlot.parentNode.removeChild(incidentSlot);
     region.innerHTML = "";
     region.setAttribute("data-morning-page-state", model.pageState);
-    region.appendChild(headHtml(model));
-    region.appendChild(changedSection(model));
+    region.appendChild(el("div", { class: "ms-top" }, [headHtml(model), changedSection(model)]));
     region.appendChild(readySection(model));
     bind(region);
     if (slotFocus && typeof slotFocus.focus === "function" && document.contains && document.contains(slotFocus)) {
       slotFocus.focus();
     } else if (focusSel) {
       var next = region.querySelector(focusSel);
+      /* A control on a card the stage moved past is hidden: focus goes to
+         the card now on the stage instead. */
+      if (next && next.closest && next.closest("[hidden]")) {
+        next = null;
+        focusStageCard();
+        if (document.activeElement && document.activeElement !== document.body && region.contains(document.activeElement)) focusSection = null;
+      }
       if (next && typeof next.focus === "function" && !next.disabled) next.focus();
       /* The control left with its card: the section's heading, never body. */
-      if (document.activeElement !== next && focusSection) {
+      if (document.activeElement !== next && focusSection && !(document.activeElement && region.contains(document.activeElement) && document.activeElement !== region)) {
         var heading = document.getElementById("morning-section-" + focusSection + "-title");
         if (heading && !heading.closest("[hidden]") && typeof heading.focus === "function") heading.focus();
       }
@@ -632,6 +1120,84 @@
   }
 
   /* ---------------- acting ---------------- */
+
+  /* ---------------- the stage ---------------- */
+
+  /** Settle which decision is on the stage before a draw. */
+  function settleStage(ready) {
+    var d = data();
+    var list = (ready && ready.stage) || [];
+    stageCurrent = d.currentOf(list, stageCurrent, advanceFrom);
+    if (advanceFrom != null) {
+      var still = list.filter(function (e) { return e.id === advanceFrom; })[0];
+      if (!still || still.phase !== "open") advanceFrom = null;
+    }
+    if (effectOpenFor != null && effectOpenFor !== stageCurrent) effectOpenFor = null;
+  }
+
+  function focusStageCard() {
+    var region = getRegion();
+    var card = region && stageCurrent != null ? region.querySelector('[data-morning-card][data-morning-current="true"]') : null;
+    if (!card) return;
+    var first = card.querySelector(".morning-card__acts button") || card.querySelector(".ms-title-link");
+    if (first && typeof first.focus === "function") {
+      try { first.focus({ preventScroll: true }); } catch (_) { first.focus(); }
+    }
+  }
+
+  /** A queue row, a day-bar segment or a phone token: that item to the stage. */
+  function bringToStage(id, from) {
+    if (id == null) return;
+    var stay = from && from.closest && (from.closest(".ms-segs") || from.closest(".ms-strip")) ? true : false;
+    stageCurrent = String(id);
+    advanceFrom = null;
+    render();
+    /* From the queue, focus follows the item onto the stage; a segment or a
+       token keeps focus where it is, so arrowing along the bar still works. */
+    if (!stay) focusStageCard();
+  }
+
+  function stepStage(dir) {
+    var d = data();
+    var list = (lastModel && lastModel.ready && lastModel.ready.stage) || [];
+    var next = dir < 0 ? d.prevOpenOf(list, stageCurrent) : d.nextOpenOf(list, stageCurrent);
+    if (next != null) {
+      stageCurrent = next;
+      advanceFrom = null;
+      render();
+    }
+  }
+
+  function openOvernightSettings() {
+    var app = root.JobBoredApp;
+    var open = app && app.settings && typeof app.settings.openCommandCenterSettingsModal === "function"
+      ? function (o) { return app.settings.openCommandCenterSettingsModal(o); }
+      : typeof root.openCommandCenterSettingsModal === "function" ? root.openCommandCenterSettingsModal : null;
+    if (!open) return;
+    try { void open({ tab: "overnight" }); } catch (_) { /* Settings could not open; nothing changed */ }
+  }
+
+  /** The card body or its title: the role's dossier. */
+  function openCardRole(id) {
+    var card = id != null ? findCard(String(id)) : null;
+    if (!card || card.key == null || card.listedTwice) return;
+    var key = liveKeyOf(card);
+    if (key == null) {
+      acts[String(id)] = { phase: "failed", verb: "open", line: "This role is not in your Pipeline right now.", undo: null };
+      render();
+      return;
+    }
+    openRole(key);
+  }
+
+  function prepareNow() {
+    var c = root.JobBoredInboxControls;
+    if (!c || typeof c.prepareNow !== "function") return;
+    var out;
+    try { out = c.prepareNow(); } catch (_) { out = null; }
+    scheduleRender();
+    if (out && typeof out.then === "function") out.then(scheduleRender, scheduleRender);
+  }
 
   function prefersReducedMotion() {
     try { return !!(root.matchMedia && root.matchMedia("(prefers-reduced-motion: reduce)").matches); } catch (_) { return false; }
@@ -717,7 +1283,17 @@
         line: line,
         undo: r.ok && typeof r.undo === "function" ? r.undo : null,
       };
-      announce(line);
+      var spoken = line;
+      /* A decision made on the stage hands it to the next open one as soon
+         as the provider reports it decided; say which one comes next. */
+      if (r.ok && (verb === "approve" || verb === "skip") && id === stageCurrent) {
+        advanceFrom = id;
+        var list = (lastModel && lastModel.ready && lastModel.ready.stage) || [];
+        var nextId = data().nextOpenOf(list, id);
+        var next = nextId != null ? findCard(nextId) : null;
+        if (next) spoken = (card.item.company ? card.item.company + ": " : "") + line + " Next: " + (next.item.company || next.item.title || "the next role") + ".";
+      }
+      announce(spoken);
       scheduleRender();
     };
     var out;
@@ -781,11 +1357,36 @@
         jumpTo(jump.getAttribute("data-morning-jump"));
         return;
       }
-      var more = t.closest('[data-morning-more="ready"]');
-      if (more) {
+      var go = t.closest("[data-morning-stage-go]");
+      if (go) {
         e.preventDefault();
-        showAllReady = !showAllReady;
+        bringToStage(go.getAttribute("data-morning-stage-go"), go);
+        return;
+      }
+      var step = t.closest("[data-morning-stage-step]");
+      if (step) {
+        e.preventDefault();
+        if (!step.disabled) stepStage(Number(step.getAttribute("data-morning-stage-step")));
+        return;
+      }
+      var info = t.closest("[data-morning-effect-toggle]");
+      if (info) {
+        e.preventDefault();
+        var which = info.getAttribute("data-morning-effect-toggle");
+        effectOpenFor = effectOpenFor === which ? null : which;
         render();
+        return;
+      }
+      var night = t.closest("[data-morning-overnight]");
+      if (night) {
+        e.preventDefault();
+        openOvernightSettings();
+        return;
+      }
+      var title = t.closest("[data-morning-open]");
+      if (title) {
+        e.preventDefault();
+        openCardRole(title.getAttribute("data-morning-open"));
         return;
       }
       var act = t.closest("[data-morning-action]");
@@ -795,6 +1396,9 @@
       if (verb === "inbox-retry") {
         e.preventDefault();
         retryInbox();
+      } else if (verb === "prepare-now") {
+        e.preventDefault();
+        prepareNow();
       } else if (verb === "open") {
         var card = id != null ? findCard(id) : null;
         if (card && act.getAttribute("data-morning-role")) {
@@ -809,6 +1413,7 @@
           }
           openItem(key, card.item.editTab || null);
         }
+        return;
       } else if (verb === "undo" && id != null) {
         e.preventDefault();
         runUndo(id);
@@ -816,6 +1421,16 @@
         e.preventDefault();
         runVerb(id, verb);
       }
+    });
+    /* The card body opens the role's dossier: a click on the stage card
+       outside its buttons, links and disclosures. */
+    region.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || typeof t.closest !== "function" || e.defaultPrevented) return;
+      if (t.closest("button") || t.closest("a") || t.closest("summary") || t.closest("details")) return;
+      var card = t.closest('[data-morning-card][data-openable="true"]');
+      if (!card || card.hasAttribute("hidden")) return;
+      openCardRole(card.getAttribute("data-morning-item"));
     });
   }
 
@@ -839,6 +1454,8 @@
     "jb:workflow:changed",
     "jb:inbox:changed",
     "jb:brief:rendered",
+    /* inbox-controls.js: the overnight switch, a run starting or ending. */
+    "jb:inbox:controls",
   ];
 
   /* Today and the Brief draw "N in Ready for your approval" pointers (C-4)
@@ -914,19 +1531,21 @@
     drawnRefs = Object.create(null);
     lastUndo = null;
     lastModel = null;
-    showAllReady = false;
+    stageCurrent = null;
+    advanceFrom = null;
+    effectOpenFor = null;
     skippedOpen = false;
     retrying = false;
     matchMemo = { state: null, updatedAt: null, rows: null, sheet: null, items: null, matches: [] };
     var region = getRegion();
     if (region) {
-      if (controlsSlot && controlsSlot.parentNode) controlsSlot.parentNode.removeChild(controlsSlot);
+      if (incidentSlot && incidentSlot.parentNode) incidentSlot.parentNode.removeChild(incidentSlot);
       region.innerHTML = "";
       region.removeAttribute("data-morning-page-state");
     }
     /* The run controls drew the ended session's run and log into this node;
        the next session gets a new, empty one. */
-    controlsSlot = null;
+    incidentSlot = null;
     if (shouldRun()) scheduleRender();
   }
 

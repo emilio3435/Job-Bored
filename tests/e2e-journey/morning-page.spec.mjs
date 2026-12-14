@@ -4,7 +4,7 @@
  * first-run, loading, failed), the narrow layout, and the keyboard and
  * heading checks of W2 3.12. Also the wave-2 screenshot fixes: the sync bar
  * heads the page instead of sitting between Ready and Needs, the Brief's
- * goals card is "Your goals this week", and every button group has at most
+ * goals card is "This week" (UX Today take A), and every button group has at most
  * one solid primary.
  *
  * Hermetic: the harness fence answers Google, Sheets and every host path;
@@ -213,10 +213,11 @@ test("should head the page with the sync bar, not put it between Ready and Needs
   await expect(page.locator("#jbSyncBar").getByRole("button", { name: "Refresh from your Google Sheet" })).toBeVisible();
 });
 
-test("should title the Brief's goals card \"Your goals this week\" and keep one solid primary per group", async ({ page }) => {
+/* UX Today take A: the goals and the week's counts are one "This week" tile. */
+test("should title the Brief's goals card \"This week\" and keep one solid primary per group", async ({ page }) => {
   await bootSignedIn(page);
   await registerInbox(page);
-  await expect(page.locator("#morning-section-week-title")).toHaveText("Your goals this week");
+  await expect(page.locator("#morning-section-week-title")).toHaveText("This week");
   await expect(page.locator(DAWN).getByRole("heading", { name: "Your week", exact: true })).toHaveCount(0);
 
   /* "Solid" is what the owner sees: a filled background in the action

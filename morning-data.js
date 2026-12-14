@@ -305,6 +305,12 @@
     if (card.listedTwice) {
       return { buttons: [], note: "This role is listed twice in your Sheet. Open it from Pipeline." };
     }
+    /* An item still being written offers Skip only (owner decision, UX
+       Today take A): there is nothing to approve, edit or open yet. */
+    if (it.state === "working") {
+      if (has("skip")) buttons.push({ verb: "skip", label: "Skip", primary: false, disabled: false });
+      return { buttons: buttons, note: "" };
+    }
     if (it.sends !== false) {
       note = "Open it to review. This page never sends anything.";
       buttons.push({ verb: "open", label: "Open", primary: false, disabled: !canOpen });
@@ -403,7 +409,7 @@
    */
   function readyOf(opts) {
     var o = opts || {};
-    var base = { hidden: false, state: "empty", count: 0, line: "", lineTone: null, retry: false, cards: [], skipped: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
+    var base = { hidden: false, state: "empty", count: 0, line: "", lineTone: null, retry: false, cards: [], skipped: [], stage: [], byKind: kindCountsOf([]), cap: READY_CAP, runLine: null, checked: "" };
     if (!o.provider) {
       if (o.required) {
         base.state = "failed";
@@ -485,13 +491,17 @@
         about: m.key != null ? aboutLineOf(rows[Number(m.key)]) : "",
       };
       card.actions = cardActionsOf(card);
+      card.visual = visualOf(card, m.key != null ? rows[Number(m.key)] : null, o.now);
       if (it.state === "skipped") base.skipped.push(card);
       else base.cards.push(card);
     });
     base.cards = byKindOrder(base.cards);
     base.skipped = byKindOrder(base.skipped);
+    base.stage = stageOf(base);
     base.byKind = kindCountsOf(base.cards);
-    base.count = base.cards.length;
+    /* Waiting for a decision: an approved item stays listed by the
+       provider (Done today) but is no longer ready for approval. */
+    base.count = base.cards.filter(function (c) { return c.item.state !== "approved"; }).length;
     base.state = base.cards.length ? "ready" : "empty";
     if (inbox.applications === "failed") {
       /* The helper's part failed (W1 publishes "ready" with the people
@@ -517,8 +527,185 @@
     return base;
   }
 
+  /* ---------------- the stage (UX Today, take A) ----------------
+     One decision on the stage, the rest in a queue beside it. Every value
+     here comes from the provider's item state or from the Sheet row the
+     item matched; nothing is read out of a sentence. */
+
+  var KIND_LABEL = { application: "Application", "follow-up": "Follow-up", "let-go": "Let go" };
+
+  /** "Northwind Studio" -> "NS", "Brightloop" -> "Br", "Alder & Finch" -> "AF". */
+  function initialsOf(name) {
+    var words = textOf(name).replace(/&/g, " ").split(/\s+/).filter(Boolean);
+    if (!words.length) return "?";
+    if (words.length > 1) return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
+    var w = words[0];
+    return w.charAt(0).toUpperCase() + (w.length > 1 ? w.charAt(1).toLowerCase() : "");
+  }
+
+  /**
+   * The decisions in stage order, each { id, kind, phase, working }:
+   *   phase "open"     waiting for a decision (ready, working or failed)
+   *         "done"     the provider reports it approved
+   *         "skipped"  the provider reports it skipped
+   * Ready items come first in the provider's kind order, then the ones still
+   * being written (so a run in progress never blocks a decision), then the
+   * decided ones. Skipped items whose role moved to another section are left
+   * out: that section draws them.
+   */
+  function stageOf(ready) {
+    var r = ready || {};
+    var first = [];
+    var writing = [];
+    var done = [];
+    var skipped = [];
+    (r.cards || []).forEach(function (c) {
+      var it = c.item || {};
+      var entry = { id: String(it.id), kind: it.kind, working: it.state === "working", phase: it.state === "approved" ? "done" : "open" };
+      if (entry.phase === "done") done.push(entry);
+      else if (entry.working) writing.push(entry);
+      else first.push(entry);
+    });
+    (r.skipped || []).forEach(function (c) {
+      if (c.elsewhere) return;
+      skipped.push({ id: String(c.item.id), kind: c.item.kind, working: false, phase: "skipped" });
+    });
+    return first.concat(writing, done, skipped);
+  }
+
+  /** The next open decision after `fromId`, wrapping round; null when none. */
+  function nextOpenOf(entries, fromId) {
+    var list = Array.isArray(entries) ? entries : [];
+    var n = list.length;
+    if (!n) return null;
+    var at = -1;
+    for (var i = 0; i < n; i++) if (list[i].id === fromId) { at = i; break; }
+    for (var k = 1; k <= n; k++) {
+      var e = list[(at + k + n) % n];
+      if (e.phase === "open" && e.id !== fromId) return e.id;
+    }
+    return null;
+  }
+
+  /** The open decision before `fromId`, wrapping round; null when none. */
+  function prevOpenOf(entries, fromId) {
+    var list = Array.isArray(entries) ? entries : [];
+    return nextOpenOf(list.slice().reverse(), fromId);
+  }
+
+  /**
+   * Which decision is on the stage.
+   *   current      the id the owner left on the stage (or null)
+   *   advanceFrom  the id a verb just went through on, or null: once the
+   *                provider reports it decided, the stage moves to the next
+   *                open one; until then it stays (nothing moves on a click)
+   * A current id that is still listed stays, decided or not (the owner may
+   * have brought a decided one back to look at it); else the first open one;
+   * else the first listed; null for an empty list.
+   */
+  function currentOf(entries, current, advanceFrom) {
+    var list = Array.isArray(entries) ? entries : [];
+    if (!list.length) return null;
+    var byId = Object.create(null);
+    list.forEach(function (e) { byId[e.id] = e; });
+    if (advanceFrom != null && byId[advanceFrom] && byId[advanceFrom].phase !== "open") {
+      return nextOpenOf(list, advanceFrom) || advanceFrom;
+    }
+    if (current != null && byId[current]) return current;
+    for (var i = 0; i < list.length; i++) if (list[i].phase === "open") return list[i].id;
+    return list[0].id;
+  }
+
+  /** How many of the listed decisions are made: { decided, total }. */
+  function progressOf(entries) {
+    var list = Array.isArray(entries) ? entries : [];
+    var decided = list.filter(function (e) { return e.phase !== "open"; }).length;
+    return { decided: decided, total: list.length };
+  }
+
+  var DAY = 86400000;
+
+  /* A Sheet date: "2026-12-05" is that local calendar day; anything else
+     that Date can read is taken as is. NaN when it is not a date. */
+  function dayOf(value) {
+    var s = textOf(value == null ? "" : String(value));
+    if (!s) return NaN;
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+    var ms = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() : Date.parse(s);
+    if (!Number.isFinite(ms)) return NaN;
+    var d = new Date(ms);
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  }
+
+  function daysBetween(fromDay, toDay) {
+    return Math.round((toDay - fromDay) / DAY);
+  }
+
+  /** "Yesterday", "Today", "Tomorrow", "3 days ago", "In 3 days". */
+  function relativeDayOf(diff) {
+    if (diff === 0) return "Today";
+    if (diff === -1) return "Yesterday";
+    if (diff === 1) return "Tomorrow";
+    return diff < 0 ? -diff + " days ago" : "In " + diff + " days";
+  }
+
+  /**
+   * What the stage can draw for a card beyond its words, from structured
+   * sources only:
+   *   fit         the matched row's Fit Score (0 to 10), for the ring
+   *   documents   true when the item names a tab to edit its documents on
+   *               (editTab), so there are documents to show
+   *   applied     days since the row's Applied Date
+   *   due         the row's Follow-up Date against today: { diff, word }
+   * Each is null when its source is missing; the stage then leaves that
+   * visual out rather than guess it. The item's requirements-backed count
+   * is not drawn: the provider publishes it only as a sentence.
+   */
+  function visualOf(card, row, now) {
+    var it = (card && card.item) || {};
+    var out = { kind: it.kind, working: it.state === "working", fit: null, documents: false, applied: null, due: null };
+    var nowDate = new Date(Number.isFinite(now) ? now : Date.now());
+    var today = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate()).getTime();
+    if (row && typeof row === "object") {
+      var raw = row.fitScore;
+      var n = raw === "" || raw == null ? NaN : Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        var ten = n > 10 ? n / 10 : n;
+        if (ten <= 10) out.fit = { value: Math.round(ten), percent: Math.round(ten * 10) };
+      }
+      var applied = dayOf(row.appliedDate);
+      if (Number.isFinite(applied) && applied <= today) out.applied = daysBetween(applied, today);
+      var due = dayOf(row.followUpDate);
+      if (Number.isFinite(due)) {
+        var diff = daysBetween(today, due);
+        out.due = { diff: diff, word: relativeDayOf(diff) };
+      }
+    }
+    out.documents = it.kind === "application" && !out.working && (it.editTab === "drafts" || it.editTab === "application");
+    return out;
+  }
+
+  /** The effect's last sentence, for the one line shown at rest; the full
+   *  sentence is a tap, a hover or a focus away and is never cut. */
+  function effectRestOf(effect) {
+    var s = textOf(effect);
+    if (!s) return "";
+    var parts = s.match(/[^.!?]+[.!?]+/g);
+    return parts && parts.length ? parts[parts.length - 1].trim() : s;
+  }
+
   root.JobBoredMorning = root.JobBoredMorning || {};
   root.JobBoredMorning.data = {
+    KIND_LABEL: KIND_LABEL,
+    initialsOf: initialsOf,
+    stageOf: stageOf,
+    nextOpenOf: nextOpenOf,
+    prevOpenOf: prevOpenOf,
+    currentOf: currentOf,
+    progressOf: progressOf,
+    visualOf: visualOf,
+    effectRestOf: effectRestOf,
+    relativeDayOf: relativeDayOf,
     READY_CAP: READY_CAP,
     titleFor: titleFor,
     clockOf: clockOf,

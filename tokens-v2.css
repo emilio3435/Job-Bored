@@ -38,6 +38,11 @@
      a fixed light sheet in both themes, never the theme's paper or the
      system Canvas (which turns dark under color-scheme: dark). */
   --jb-doc-sheet:      #FFFFFF;
+  /* The grey text bars drawn on a document thumbnail (Today's stage). The
+     sheet is printed paper in both themes, so its ink is too: one value,
+     not flipped by Night shift. */
+  --jb-doc-line:        rgba(0, 56, 81, 0.16);
+  --jb-doc-line-strong: rgba(0, 56, 81, 0.42);
 
   /* Lines */
   --jb-line:        #D6CDB8;

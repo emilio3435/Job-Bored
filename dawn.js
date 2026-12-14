@@ -144,8 +144,10 @@
    *  the stepper to that index. */
   function leadQueueRowHtml(lead, idx) {
     var fit = Number.isFinite(lead.fitScore) ? lead.fitScore : null;
+    /* A mini fit ring (UX Today take A), its number the Sheet's score. */
+    var ten = fit != null ? Math.round(fit > 10 ? fit / 10 : fit) : null;
     var fitBadge = fit != null
-      ? '<span class="brief-leads-queue__fit">' + fit + '/10</span>'
+      ? '<span class="brief-leads-queue__fit"><jb-fit-ring percent="' + Math.max(0, Math.min(100, ten * 10)) + '" size="sm" label="' + ten + '" aria-hidden="true"></jb-fit-ring><span class="brief-sr"> fit ' + fit + '/10</span></span>'
       : '<span class="brief-leads-queue__fit brief-leads-queue__fit--empty">—</span>';
     return [
       '<button type="button" class="brief-leads-queue__row" data-leads-jump="', idx, '">',
@@ -201,7 +203,9 @@
   }
 
   var FRESH_TITLE = 'Apply while it\u2019s fresh';
-  var WEEK_TITLE = 'Your goals this week';
+  /* UX Today take A: one "This week" tile holds the goals and the week's
+     found and applied counts (jb-recap.js draws those into its host here). */
+  var WEEK_TITLE = 'This week';
 
   /* Pass and Start researching, keyed by the role (refId of its job ref),
      never by its index: { action, sentKey, ref, opId } while the stage move
@@ -462,16 +466,21 @@
         '      <button type="button" class="brief-goal__btn" data-goal-id="', key, ':1" aria-label="Raise goal">+</button>',
         '    </span>',
         '  </div>',
-        '  <div class="brief-goal__bar" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', Math.min(it.done, it.goal), '"',
-        ' aria-valuetext="', escapeHtml(it.done + " of " + it.goal), '" aria-label="', escapeHtml(it.label), '"><span style="width:', pct, '%"></span></div>',
+        /* A ring now (UX Today take A); the same progressbar underneath. */
+        '  <div class="brief-goal__bar brief-goal__ring" role="progressbar" aria-valuemin="0" aria-valuemax="', it.goal, '" aria-valuenow="', Math.min(it.done, it.goal), '"',
+        ' aria-valuetext="', escapeHtml(it.done + " of " + it.goal), '" aria-label="', escapeHtml(it.label), '" style="--brief-goal-pct:', pct, '"><span style="width:', pct, '%"></span>',
+        '<b class="brief-goal__ring-n" aria-hidden="true">', escapeHtml(String(it.done)), '<small>/', escapeHtml(String(it.goal)), '</small></b></div>',
         '  <div class="brief-goal__label">', escapeHtml(it.label), vs ? ' <span class="brief-goal__vs">· ' + escapeHtml(vs) + '</span>' : '', '</div>',
         '</div>',
       ].join("");
     }).join("");
     return [
       '<div class="brief-card brief-momentum-card"', sectionAttrs("week", rows ? "ready" : "empty"), '>', head,
-      rows,
+      rows ? '<div class="brief-goals">' + rows + '</div>' : '',
       '  <p class="brief-momentum__msg">', escapeHtml(m.message || ""), '</p>',
+      /* The week's found and applied counts and Save as picture: jb-recap.js
+         draws into the first recap host, which is this one on Today. */
+      '  <div class="brief-week__recap jb-host-recap" data-jb-host="recap"></div>',
       '</div>',
     ].join("");
   }
@@ -842,8 +851,12 @@
         (inInbox ? readyPointerHtml(inInbox) : "");
     }
     var owned = (letGo && Number.isFinite(letGo.total)) ? letGo.total : all.length;
+    /* UX Today take A cut this widget: let-go decisions are on the approval
+       stage. It is drawn only while it holds rows of its own (no inbox, or
+       one closing now), so no role the page owns here goes unseen. */
+    var cut = !items.length && !letGoEntries.length;
     return [
-      '<div class="brief-card brief-letgo-card"', sectionAttrs("letgo", items.length || letGoEntries.length ? "ready" : "empty", owned), '>',
+      '<div class="brief-card brief-letgo-card"', sectionAttrs("letgo", items.length || letGoEntries.length ? "ready" : "empty", owned), cut ? ' hidden' : '', '>',
       '  <h2', sectionTitleAttrs("letgo", "brief-stats-card__eyebrow"), '>Let these go</h2>',
       items.length ? '  <p class="brief-letgo__lede">No reply, no contact and no follow-up for 30+ days. Close to half of applications never get an answer, so this says nothing about you. Clear them and keep your attention on live threads.</p>' : '',
       body,

@@ -168,7 +168,10 @@ describe("W1-INT · in the Mac app the Ready section has its provider", () => {
     assert.doesNotMatch(ready.textContent, /Approvals did not load/);
     assert.notEqual(ready.getAttribute("data-morning-state"), "failed");
     assert.equal(ready.hasAttribute("hidden"), false);
-    assert.ok(ready.querySelector('[data-morning-slot="inbox-controls"] [data-inbox-run]'), "the run controls are drawn in W2's slot");
+    /* UX Today take A: the run controls moved to Settings > Overnight
+       preparation; Today keeps the Sheet-save problems' slot. */
+    assert.ok(ready.querySelector('[data-inbox-slot="incidents"]'), "the Sheet-save problems' slot is in Ready");
+    assert.equal(ready.querySelector('[data-morning-slot="inbox-controls"]'), null, "no run controls on Today");
   });
 
   it("without inbox-data.js the same page says Approvals did not load (the check can fail)", async () => {

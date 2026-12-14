@@ -339,7 +339,9 @@
 
   var start = safe(function () {
     if (!doc || typeof doc.addEventListener !== "function") return;
-    ["jb:data:loaded", "jb:pipeline:rendered", "jb:themechange"].forEach(function (name) {
+    /* jb:brief:rendered: the Brief's This week tile holds a recap host
+       (UX Today take A) and a repaint of the Brief replaces it. */
+    ["jb:data:loaded", "jb:pipeline:rendered", "jb:themechange", "jb:brief:rendered"].forEach(function (name) {
       doc.addEventListener(name, schedule);
     });
     doc.addEventListener("jb:write:succeeded", function (e) { if (!foreign(e)) schedule(); });

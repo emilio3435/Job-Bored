@@ -16,6 +16,9 @@
     ATS_SCORING: "ats_scoring",
     AI: "ai",
     UPGRADES: "upgrades",
+    // UX Today take A: Prepare now, the last run, its log and the nightly
+    // switch left the Today page for their own section here.
+    OVERNIGHT: "overnight",
   });
 
   const TAB_ORDER = [
@@ -24,6 +27,7 @@
     SETTINGS_TAB_IDS.FIT_PROFILE,
     SETTINGS_TAB_IDS.SCRAPING,
     SETTINGS_TAB_IDS.ATS_SCORING,
+    SETTINGS_TAB_IDS.OVERNIGHT,
     SETTINGS_TAB_IDS.UPGRADES,
   ];
 
@@ -61,6 +65,12 @@
     // The one-flow's power-up shelf (ONE-FLOW-ONBOARDING-SPEC §7): what the
     // retired enhancements wizard used to walk people through, as a page
     // they visit when they want it rather than a track they must finish.
+    [SETTINGS_TAB_IDS.OVERNIGHT]: {
+      id: SETTINGS_TAB_IDS.OVERNIGHT,
+      label: "Overnight preparation",
+      panelId: "settings-panel-overnight",
+      buttonId: "settings-tab-overnight",
+    },
     [SETTINGS_TAB_IDS.UPGRADES]: {
       id: SETTINGS_TAB_IDS.UPGRADES,
       label: "Upgrades",
