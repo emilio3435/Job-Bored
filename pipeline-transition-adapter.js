@@ -234,6 +234,19 @@
     return wf && wf.enabled() && wf;
   }
 
+  /* A move or Undo whose Google session ended while it ran (the writer marks
+     its answer `ended`, or the job ref's session is gone): the next session
+     hears nothing of it. No toast, no event, no local change. */
+  function endedAnswer(res, ref) {
+    var sw = sheetsWrite();
+    return !!((res && res.ended) ||
+      (ref && sw && typeof sw.isSessionEnded === "function" && sw.isSessionEnded(ref)));
+  }
+
+  function silentlyEnded(payload) {
+    return { ok: false, handled: true, code: "signed_out", ended: true, payload: payload };
+  }
+
   function roleIdFor(ref) {
     var wf = workflow();
     return wf && ref ? wf.roleIdFor(ref.job) : "";
@@ -389,6 +402,7 @@
           : writer.applyUndo(planned.rollback, patchApi);
       })
       .then(function (res) {
+        if (endedAnswer(res, ref)) return silentlyEnded(payload);
         if (res && res.ok) {
           var key = currentKey(ref, payload.jobKey);
           if (key != null) syncLocal(key, planned.rollback.patches);
@@ -409,6 +423,7 @@
         return res || { ok: false, code: "undo_failed" };
       })
       .catch(function (err) {
+        if (endedAnswer(err, ref)) return silentlyEnded(payload);
         toast("Couldn't undo. The Sheet did not accept the change.", "error");
         return { ok: false, code: "undo_failed", message: (err && err.message) || String(err) };
       });
@@ -523,6 +538,7 @@
         if (!result || typeof result !== "object") {
           return { ok: true, mocked: false, handled: true, payload: payload };
         }
+        if (endedAnswer(result, ref)) return silentlyEnded(payload);
         if (result.ok) {
           result.handled = true;
           return settleSuccess(payload, result, ref, pin);
@@ -549,6 +565,7 @@
         return reportFailure(payload, code, result.message);
       })
       .catch(function (err) {
+        if (endedAnswer(err, ref)) return silentlyEnded(payload);
         return reportFailure(payload, "write_failed", (err && err.message) || String(err));
       });
   }

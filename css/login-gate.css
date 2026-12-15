@@ -499,3 +499,39 @@ html.auth-prepaint-dashboard #sheetAccessGateScreen {
 .card-actions--anon {
   padding-top: var(--space-1);
 }
+
+/* ============================================
+   SESSION ENDED (auth-session.js coverEndedPage)
+   One page holds one Google session. Once it ends, the page shows only
+   this static cover until it reloads to the sign-in screen: late toasts,
+   dialogs and live-region text are neither displayed nor announced.
+   ============================================ */
+/* The id outranks every other !important display rule here, including the
+   pre-paint guard's `html.auth-prepaint-dashboard #dashboard`. */
+html[data-session-ended] body > :not(#jbSessionCover) {
+  display: none !important;
+}
+
+.session-cover {
+  min-height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--jb-space-6);
+  background: var(--jb-paper);
+  color: var(--jb-ink);
+}
+
+.session-cover__inner {
+  width: 100%;
+  max-width: 22rem;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--jb-space-5);
+  text-align: center;
+}
+
+.session-cover__title {
+  margin: 0;
+}

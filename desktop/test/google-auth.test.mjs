@@ -357,6 +357,39 @@ test("Sol B3: sign-out while a refresh is in flight does not bring the access to
   assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
 });
 
+test("session-reload: the kept sign-in is gone before Google answers the revoke", async () => {
+  // The page reloads when its session ends and its next boot asks status(): a slow revoke must not report the old sign-in.
+  const google = gatedGoogle();
+  /** @type {((value: any) => void) | null} */
+  let answerRevoke = null;
+  /** @type {any} */
+  const fetchImpl = (/** @type {string} */ url, /** @type {any} */ init) => {
+    if (url !== GOOGLE_ENDPOINTS.revoke) return google.fetch(url, init);
+    google.calls.push({ url, form: new URLSearchParams(String(init.body)) });
+    return new Promise((resolve) => {
+      answerRevoke = resolve;
+    });
+  };
+  const store = createMemoryStore();
+  const t = setup({ store, google: /** @type {any} */ ({ ...google, fetch: fetchImpl }) });
+  const { state, pending } = await begin(t);
+  t.listener.hit(`/?state=${state}&code=c`);
+  await flush();
+  google.held[0].release(CODE_ANSWER("kept"));
+  assert.equal((await pending).ok, true);
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: true });
+  const out = t.auth.signOut();
+  await flush();
+  assert.ok(answerRevoke, "the revoke is still waiting on Google");
+  assert.equal(await store.load(), null, "nothing is kept while Google is told");
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+  assert.deepEqual(await t.auth.getAccessToken({ interactive: false }), { ok: false, reason: "signed_out" });
+  /** @type {any} */ (answerRevoke)({ ok: true, status: 200, json: async () => ({}) });
+  assert.deepEqual(await out, { ok: true });
+  assert.equal(google.calls.filter((c) => c.url === GOOGLE_ENDPOINTS.revoke).at(-1)?.form.get("token"), "1//kept");
+  assert.deepEqual(core(await t.auth.status()), { configured: true, signedIn: false });
+});
+
 test("Sol B3: sign-out while the sign-in is being saved ends signed out on disk too", async () => {
   const google = gatedGoogle();
   const store = slowStore();

@@ -451,7 +451,7 @@
     render();
     var mine = generation;
     var res = await sw.putBackWriteIncident(id);
-    /* An answer for a session that has ended names its row and values: drop it. */
+    /* Reset (sign-out) while it ran: the answer is the ended session's. */
     if (mine !== generation) return;
     view.busy = "";
     /* A cell changed again after the bad save keeps its newer value; the answer names both. */

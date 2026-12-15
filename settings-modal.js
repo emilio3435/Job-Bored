@@ -1950,7 +1950,9 @@ async function performSettingsClearOverrides() {
       /* best-effort revoke */
     }
     try {
-      host().clearSessionAuthState();
+      // Terminal for this page (no token is accepted again) but no reload of
+      // its own: this function reloads once the wipe below is done.
+      host().clearSessionAuthState({ kind: "cleared" });
     } catch (_) {}
     try {
       host().clearPersistedOAuthSession();

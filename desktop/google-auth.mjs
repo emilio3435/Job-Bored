@@ -687,6 +687,9 @@ export function createGoogleAuth({
       // Nothing that answers from here on may bring the sign-in back.
       generation += 1;
       cached = null;
+      // Forgotten here before Google is told: the page reloads when its session ends, and a
+      // slow revoke must not let its next status() find the old sign-in.
+      await clearSession();
       if (token) {
         try {
           await postForm(endpoints.revoke, { token });
@@ -694,6 +697,7 @@ export function createGoogleAuth({
           log("google: revoke did not reach Google (signed out here anyway)");
         }
       }
+      // Again, for a save that was in progress when sign-out began.
       await clearSession();
       log("google: signed out");
       return { ok: true };

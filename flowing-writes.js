@@ -799,6 +799,9 @@
   }
 
   function reportFailure(jobKey, kinds, result, label, opts) {
+    /* The writer's answer for a save whose Google session ended: the next
+       session hears nothing of it (no event, no toast). */
+    if (result && result.ended) return;
     var msg = (result && result.message) || "The Sheet did not take the change.";
     for (var i = 0; i < kinds.length; i++) {
       emitResult("failed", tagged({ jobKey: jobKey, kind: kinds[i], error: msg, code: result && result.code }, jobKey, opts));

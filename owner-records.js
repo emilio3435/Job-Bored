@@ -70,6 +70,7 @@
     { key: "jobBored:writeIncident:v1" },       // sheets-writeback.js: a save that landed on another row
     { key: "jb-v2-flowing-recents" },           // flowing-store.js: recently opened roles
     { prefix: "jobBored:inbox:skip:v1:" },      // inbox-data.js: today's skips, by posting link
+    { key: "jobbored.favorites.pending" },     // sheets-read-load.js: stars not yet in the Sheet, by link and Sheet
   ];
   var EVENT = "jb:owner:changed";
   /* The preview Sheet has no Google account; its records are the preview's. */
