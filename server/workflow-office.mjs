@@ -61,7 +61,7 @@ export { loadWorkflowEvidence, buildWorkflowResume };
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
 /** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
 /** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, reviewContract?: number, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
-/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, template?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, template?:string, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}, chrome?: {resume: string[], coverLetter: string[]}}>, loadMarks?: (names: string[]) => Promise<Array<{slug: string, src: string, alt: string, shape?: string}>>}} DraftOptions */
+/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, template?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, template?:string, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}, chrome?: {resume: string[], coverLetter: string[]}, headedAbove?: number[]}>, loadMarks?: (names: string[]) => Promise<Array<{slug: string, src: string, alt: string, shape?: string}>>}} DraftOptions */
 
 const REVIEW = "Review.json";
 const REVIEW_CONTRACT = "jobbored.workflow-review.v1";
@@ -79,8 +79,10 @@ function recordSpan(text, claimId, kind, sourceRefs) {
  *   repeats on page two (the name header, a continued employer's heading)
  * @param {{resume: string[], coverLetter: string[]}} [chrome] approved text the
  *   template family repeats as page furniture in the HTML and PDF copies
+ * @param {number[]} [headedAbove] experience entries (by position) printed
+ *   under the employer heading above them: that employer's name prints once
  */
-function buildClaimMap(prepared, brief, evidence, continuation = { page: [], word: [] }, chrome = { resume: [], coverLetter: [] }) {
+function buildClaimMap(prepared, brief, evidence, continuation = { page: [], word: [] }, chrome = { resume: [], coverLetter: [] }, headedAbove = []) {
   const { candidate, resume, letter } = prepared;
   const identity = recordSpan(candidate.name, "candidate:identity", "candidate", [evidence.identityRef]);
   const contacts = Object.entries(candidate.contact).map(([key, value]) => recordSpan(value, `candidate:contact:${key}`, "candidate", evidence.contactRefs));
@@ -90,8 +92,11 @@ function buildClaimMap(prepared, brief, evidence, continuation = { page: [], wor
     if (key === "linkedin" || key === "portfolio") return [value];
     return [];
   });
-  const roleEntries = [...resume.experience, ...resume.projects];
-  const roleSpans = roleEntries.flatMap((entry) => [entry.organizationSpan, entry.titleSpan, entry.datesSpan, ...entry.bullets]);
+  const shared = new Set(headedAbove);
+  const roleSpans = [
+    ...resume.experience.flatMap((entry, index) => [...(shared.has(index) ? [] : [entry.organizationSpan]), entry.titleSpan, entry.datesSpan, ...entry.bullets]),
+    ...resume.projects.flatMap((entry) => [entry.organizationSpan, entry.titleSpan, entry.datesSpan, ...entry.bullets]),
+  ];
   const delivery = {
     resume: [identity, ...contacts, resume.headlineSpan, ...(resume.summary ? [resume.summary] : []), ...roleSpans, ...resume.skills, ...resume.recognition, ...resume.education, ...resume.languages],
     coverLetter: [identity, ...contacts, resume.headlineSpan, recordSpan(letter.recipient.organization, "target:organization", "recipient", [brief.source]),
@@ -251,7 +256,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   signal?.throwIfAborted();
   requirePacketFiles(rendered.files);
   const files = await Promise.all(rendered.files.map(async ({ id, name, format, kind }) => ({ id, name, format, kind, sha256: workflowSha256(await readWorkflowFile(workDir, name)) })));
-  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence, rendered.continuation, rendered.chrome);
+  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence, rendered.continuation, rendered.chrome, rendered.headedAbove);
   const selectedProof = prepared.review.selectedProof.map(({ id, refs }) => ({ id, sourceRefs: refs }));
   const review = {
     contract: REVIEW_CONTRACT, packetId, packetVersion: version, mode: brief.mode, audience: brief.audience,

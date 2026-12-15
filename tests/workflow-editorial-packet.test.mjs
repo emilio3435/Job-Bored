@@ -9,7 +9,7 @@ import { buildRunRecord } from "../server/materials-package.mjs";
 import { openPdfSession, pdfPageCount, pdfType3FontCount } from "../server/materials-pdf.mjs";
 import { renderDocument, runsToText } from "../server/materials-render.mjs";
 import { resolveFamily, resolveRunFamily } from "../server/materials-templates.mjs";
-import { buildEditorialRenderModel, prepareEditorialMaster, renderEditorialMaster, renderWorkflowPacket } from "../server/workflow-editorial-packet.mjs";
+import { buildEditorialRenderModel, prepareEditorialMaster, renderEditorialMaster, renderWorkflowPacket, resumeCuts } from "../server/workflow-editorial-packet.mjs";
 
 const claims = [
   { id: "role-one", employerId: "beacon", kind: "operations", text: "Led weekly reporting for three regional service teams." },
@@ -194,4 +194,70 @@ test("a long targeted résumé fills page one before it continues, splitting a s
   assert.match(pageTwo, /data-section="experience"/, "the experience section continues under its heading on page two");
   const xml = zipEntry(word, "word/document.xml");
   for (const entry of experience) assert.ok(xml.includes(entry.organization));
+});
+
+test("Folio continues a role cut by the page break under its employer, title and dates", async (context) => {
+  const probe = await openPdfSession();
+  if (!probe) return context.skip("Local Chromium is unavailable");
+  await probe.close();
+  const work = await mkdtemp(join(tmpdir(), "jobbored-folio-roles-"));
+  context.after(() => rm(work, { recursive: true, force: true }));
+  /* Two roles at one employer; the first alone is longer than a page. */
+  const experience = ["Operations Manager", "Operations Analyst"].map((title, index) => ({
+    id: `role-${index + 1}`,
+    organization: "Synthetic Employer",
+    title,
+    dates: `${2020 - index * 4}–${2024 - index * 4}`,
+    scope: "employment",
+    bullets: Array.from({ length: 24 }, (_, line) => ({
+      text: `Ran synthetic reporting task ${line + 1} as ${title} and wrote down how each weekly count was produced for the team.`,
+      claimId: `claim-${index + 1}-${line + 1}`,
+    })),
+  }));
+  const long = { ...prepared, resume: { ...prepared.resume, experience, projects: [] } };
+  const packet = await renderWorkflowPacket({ workDir: join(work, "packet"), prepared: long, template: "folio" });
+  assert.equal(packet.family, "folio");
+  assert.deepEqual(packet.headedAbove, [1], "the second role sits under the first role's employer heading");
+  /* The page ends inside one of the two roles: page two repeats the employer, then that role's title and dates. */
+  const [, splitTitle] = packet.continuation.word;
+  const split = experience.findIndex((entry) => entry.title === splitTitle);
+  assert.ok(split >= 0, `the page break falls inside a role (${JSON.stringify(packet.continuation.word)})`);
+  assert.deepEqual(packet.continuation.word, ["Synthetic Employer", experience[split].title, experience[split].dates]);
+  assert.deepEqual(packet.continuation.page, ["Avery Linden", ...packet.continuation.word]);
+  const [html, word] = await Promise.all([readFile(join(work, "packet", "Resume.html"), "utf8"), readFile(join(work, "packet", "Resume.docx"))]);
+  const [pageOne, pageTwo] = html.split(/data-page="2"/);
+  const count = (/** @type {string} */ text, /** @type {RegExp | string} */ pattern) => text.split(pattern).length - 1;
+  assert.equal(count(pageOne, /class="company-name[^"]*">Synthetic Employer/), 1);
+  assert.equal(count(pageTwo, /class="company-name[^"]*">Synthetic Employer/), 1, "page two names the employer again");
+  assert.equal(count(pageOne, '<article class="role">'), split + 1, "page one carries only the roles it prints");
+  assert.equal(count(pageTwo, '<article class="role">'), 2 - split, "page two starts with the role it continues");
+  assert.equal(count(html, 'data-claim="claim-'), 48, "every bullet prints once");
+  const xml = zipEntry(word, "word/document.xml");
+  assert.equal(count(xml, "Synthetic Employer"), 2, "Word names the employer on each page too");
+  for (const [index, entry] of experience.entries()) assert.equal(count(xml, `${entry.title} | ${entry.dates}`), index === split ? 2 : 1);
+  /* Editorial keeps one heading per role. */
+  const entries = (/** @type {string | undefined} */ template) => buildEditorialRenderModel(long, { template }).documents.resume.sections[0].entries;
+  assert.deepEqual(entries(undefined).map((entry) => [entry.seat, entry.roles]), experience.map((entry) => [entry.title, undefined]));
+  assert.deepEqual(entries("folio").map((entry) => [entry.seat, entry.roles.length]), [[undefined, 2]]);
+});
+
+test("a grouped employer can continue between two roles, even beside a role with no bullets", () => {
+  const bullet = (/** @type {string} */ id) => ({ text: `Ran synthetic reporting task ${id}.`, claimId: id });
+  const experience = [
+    { id: "lead", organization: "Synthetic Employer", title: "Operations Lead", dates: "2024–2026", scope: "employment", bullets: [] },
+    { id: "manager", organization: "Synthetic Employer", title: "Operations Manager", dates: "2020–2024", scope: "employment", bullets: [bullet("m-1"), bullet("m-2")] },
+    { id: "analyst", organization: "Synthetic Employer", title: "Operations Analyst", dates: "2016–2020", scope: "employment", bullets: [bullet("a-1")] },
+  ];
+  const model = buildEditorialRenderModel({ ...prepared, resume: { ...prepared.resume, experience, projects: [], skills: [], recognition: [], education: [], languages: [] } }, { template: "folio" });
+  const sections = model.documents.resume.sections;
+  assert.equal(sections.length, 1);
+  const seats = (/** @type {any[]} */ page) => (page[0]?.entries[0].roles || []).map((/** @type {{seat: string}} */ role) => role.seat);
+  const lines = (/** @type {any[]} */ page) => (page[0]?.entries[0].bullets || []).map((/** @type {{claimId: string}} */ line) => line.claimId);
+  assert.deepEqual(resumeCuts(sections).map(({ pages, repeated }) => [seats(pages[0]), lines(pages[0]), seats(pages[1]), lines(pages[1]), repeated]), [
+    [["Operations Lead"], [], ["Operations Manager", "Operations Analyst"], ["m-1", "m-2", "a-1"], ["Synthetic Employer"]],
+    [["Operations Lead", "Operations Manager"], ["m-1"], ["Operations Manager", "Operations Analyst"], ["m-2", "a-1"], ["Synthetic Employer", "Operations Manager", "2020–2024"]],
+    [["Operations Lead", "Operations Manager"], ["m-1", "m-2"], ["Operations Analyst"], ["a-1"], ["Synthetic Employer"]],
+  ]);
+  /* Each side of every cut is a page the renderer accepts. */
+  for (const { pages } of resumeCuts(sections)) assert.match(renderDocument(model, "resume", { resumePages: pages }), /data-page="2"/);
 });

@@ -55,6 +55,47 @@ function familyChrome(family, prepared, resumePages) {
   const foot = [prepared.candidate.name, typeof site === "string" ? site : site?.text].filter(/** @returns {value is string} */ value => Boolean(value));
   return { resume: Array.from({ length: resumePages }, () => foot).flat(), coverLetter: [...foot] };
 }
+/* Families that print consecutive roles at one employer under a single
+   employer heading. Editorial keeps one heading per role. */
+const GROUPED_FAMILIES = new Set(["folio"]);
+
+/**
+ * Experience entries in order, consecutive ones at the same employer
+ * together. The employer must be written identically: the one printed
+ * heading then stands for every role's approved employer name. A role joins
+ * the heading above only when both it and the role before it have a title,
+ * and that role prints dates or a line beneath its title: two titles never
+ * print back to back, where the audit could read them as one phrase. A
+ * family that does not group keeps each entry alone.
+ * @param {PreparedEntry[]} entries @param {{ id: string }} family @returns {PreparedEntry[][]}
+ */
+function employerRuns(entries, family) {
+  /** @type {PreparedEntry[][]} */
+  const runs = [];
+  for (const entry of entries) {
+    const run = runs.at(-1);
+    const above = run?.at(-1);
+    const same = run && above && Boolean(entry.organization) && run[0].organization === entry.organization && (run[0].scope || "") === (entry.scope || "");
+    const separated = above && Boolean(entry.title && above.title && (above.dates || above.bullets?.length));
+    if (same && separated && GROUPED_FAMILIES.has(family.id)) run.push(entry);
+    else runs.push([entry]);
+  }
+  return runs;
+}
+
+/**
+ * The experience entries (by position) whose employer name the heading
+ * above already prints, so the audit expects that name once per heading.
+ * @param {PreparedEntry[]} entries @param {{ id: string }} family
+ */
+function headedAbove(entries, family) {
+  let index = 0;
+  return employerRuns(entries, family).flatMap((run) => {
+    const start = index;
+    index += run.length;
+    return run.slice(1).map((_entry, offset) => start + offset + 1);
+  });
+}
 const CONTACT_KINDS = /** @type {const} */ ([
   ["location", "location"], ["phone", "phone"], ["email", "email"],
   ["linkedin", "linkedin"], ["portfolio", "site"],
@@ -113,24 +154,46 @@ function approvedMark(logo, organization) {
   return monogramLogo(organization);
 }
 
-/** @param {PreparedEntry[]} entries @param {string} kind @param {string} label @returns {Section} */
-function careerSection(entries, kind, label) {
+/**
+ * @param {PreparedEntry[]} entries @param {string} kind @param {string} label
+ * @param {{ id: string }} family several roles at one employer print under
+ *   one heading in a family that groups them: the entry then carries no
+ *   seat or dates of its own, and each role names its bullets
+ * @returns {Section}
+ */
+function careerSection(entries, kind, label, family) {
+  const runs = kind === "experience" ? employerRuns(entries, family) : entries.map(entry => [entry]);
+  let index = 0;
   return {
     kind, label,
-    entries: entries.map((entry, index) => ({
-      employerId: `${kind}-${index + 1}-${entry.id || "entry"}`,
-      org: entry.organization,
-      scope: entry.scope && SCOPES.has(entry.scope) ? entry.scope : kind === "experience" ? "employment" : "project",
-      meta: [entry.dates].filter(/** @returns {value is string} */ value => Boolean(value)),
-      ...(entry.title ? { seat: entry.title } : {}),
-      logo: approvedMark(entry.logo, entry.organization),
-      ...(entry.bullets?.length ? {
-        bullets: entry.bullets.map(span => ({
-          ...supported(span),
-          ...(span.supportClaimIds?.length ? { supportClaimIds: span.supportClaimIds } : {}),
-        })),
-      } : {}),
-    })),
+    entries: runs.map((run) => {
+      const [entry] = run;
+      const several = run.length > 1;
+      const at = index;
+      index += run.length;
+      const bullets = run.flatMap(role => role.bullets || []);
+      return {
+        employerId: `${kind}-${at + 1}-${entry.id || "entry"}`,
+        org: entry.organization,
+        scope: entry.scope && SCOPES.has(entry.scope) ? entry.scope : kind === "experience" ? "employment" : "project",
+        meta: several ? [] : [entry.dates].filter(/** @returns {value is string} */ value => Boolean(value)),
+        ...(!several && entry.title ? { seat: entry.title } : {}),
+        logo: approvedMark(run.find(role => role.logo)?.logo, entry.organization),
+        ...(bullets.length ? {
+          bullets: bullets.map(span => ({
+            ...supported(span),
+            ...(span.supportClaimIds?.length ? { supportClaimIds: span.supportClaimIds } : {}),
+          })),
+        } : {}),
+        ...(several ? {
+          roles: run.map(role => ({
+            seat: role.title || "",
+            meta: [role.dates].filter(/** @returns {value is string} */ value => Boolean(value)),
+            claimIds: (role.bullets || []).map(span => supported(span).claimId),
+          })),
+        } : {}),
+      };
+    }),
   };
 }
 
@@ -180,8 +243,8 @@ export function buildEditorialRenderModel(prepared, { master = false, template }
   const resume = prepared.resume;
   /** @type {Section[]} */
   const sections = [];
-  if (resume.experience?.length) sections.push(careerSection(resume.experience, "experience", "Professional Experience"));
-  if (resume.projects?.length) sections.push(careerSection(resume.projects, "projects", "Projects"));
+  if (resume.experience?.length) sections.push(careerSection(resume.experience, "experience", "Professional Experience", family));
+  if (resume.projects?.length) sections.push(careerSection(resume.projects, "projects", "Projects", family));
   const details = /** @type {const} */ ([
     ["skills", "skills", "Skills"],
     ["recognition", "recognition", "Recognition & Results"],
@@ -301,24 +364,44 @@ export async function rasterizeMarks(model, session) {
  * role and dates), between entries inside a career section (the continued
  * section repeats its heading), and between sections. Each cut holds the
  * first and second page section lists and the employer heading text page
- * two repeats.
+ * two repeats. An employer with several roles keeps on each page the roles
+ * printed there and may also continue between two roles, even where a role
+ * has no bullets: page two repeats the employer's name, and the title and
+ * dates of a role only when the cut falls inside that role. The entry's
+ * bullets follow its roles in order, so a role's bullets are the next
+ * `claimIds.length` of them.
  * @param {Section[]} sections @returns {{pages: [Section[], Section[]], repeated: string[]}[]}
  */
-function resumeCuts(sections) {
+export function resumeCuts(sections) {
   /** @type {{pages: [Section[], Section[]], repeated: string[]}[]} */
   const cuts = [];
   sections.forEach((section, index) => {
     const entries = section.entries || [];
     entries.forEach((entry, at) => {
       const bullets = entry.bullets || [];
-      for (let line = 1; line < bullets.length; line++) {
-        cuts.push({
-          pages: [
-            [...sections.slice(0, index), { ...section, entries: [...entries.slice(0, at), { ...entry, bullets: bullets.slice(0, line) }] }],
-            [{ ...section, entries: [{ ...entry, bullets: bullets.slice(line) }, ...entries.slice(at + 1)] }, ...sections.slice(index + 1)],
-          ],
-          repeated: [entry.org, typeof entry.seat === "string" ? entry.seat : "", ...(entry.meta || [])].filter(Boolean),
+      /** @param {number} line @param {Partial<typeof entry>} first @param {Partial<typeof entry>} rest @param {string[]} repeated */
+      const within = (line, first, rest, repeated) => cuts.push({
+        pages: [
+          [...sections.slice(0, index), { ...section, entries: [...entries.slice(0, at), { ...entry, ...(entry.bullets ? { bullets: bullets.slice(0, line) } : {}), ...first }] }],
+          [{ ...section, entries: [{ ...entry, ...(entry.bullets ? { bullets: bullets.slice(line) } : {}), ...rest }, ...entries.slice(at + 1)] }, ...sections.slice(index + 1)],
+        ],
+        repeated: repeated.filter(Boolean),
+      });
+      const roles = entry.roles || [];
+      if (roles.length) {
+        let start = 0;
+        roles.forEach((role, r) => {
+          const end = start + role.claimIds.length;
+          for (let line = start + 1; line < end; line++) {
+            within(line, { roles: roles.slice(0, r + 1) }, { roles: roles.slice(r) }, [entry.org, typeof role.seat === "string" ? role.seat : "", ...role.meta]);
+          }
+          if (r + 1 < roles.length) within(end, { roles: roles.slice(0, r + 1) }, { roles: roles.slice(r + 1) }, [entry.org]);
+          start = end;
         });
+      } else {
+        for (let line = 1; line < bullets.length; line++) {
+          within(line, {}, {}, [entry.org, typeof entry.seat === "string" ? entry.seat : "", ...(entry.meta || [])]);
+        }
       }
       if (at + 1 < entries.length) {
         cuts.push({
@@ -443,6 +526,9 @@ async function renderPacket({ workDir, prepared, template, signal }, { master = 
       continuation: resume.pages > 1
         ? { page: [prepared.candidate?.name || "", ...(resume.repeated || [])].filter(Boolean), word: [...(resume.repeated || [])] }
         : { page: [], word: [] },
+      /* Roles printed under the employer heading above them, by position in
+         the experience list: the audit expects that employer's name once. */
+      headedAbove: headedAbove(prepared.resume.experience || [], resolveFamily(model.template.family, model.template.version)),
       /* Approved text the family repeats as page furniture (HTML and PDF only). */
       chrome: familyChrome(resolveFamily(model.template.family, model.template.version), prepared, resume.pages),
     };
