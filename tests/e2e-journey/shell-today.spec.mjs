@@ -285,7 +285,9 @@ test("should put Add job in the top bar and open the link intake from any view",
 
 test("should open the manual entry, warned, when the top-bar link intake cannot open (C5)", async ({ page }) => {
   await bootSignedIn(page);
-  /* The link path fails: the pipeline's URL dialog is not in the page. */
+  /* The link path fails: the pipeline's URL dialog is not in the page. Wait for the board to have
+     drawn it first; removed before that, it is drawn afterwards and the link path works. */
+  await expect(page.locator(`${PIPELINE} [data-pipeline-url-modal]`)).toBeAttached();
   await page.evaluate(() => {
     document.querySelectorAll("[data-pipeline-url-modal]").forEach((n) => n.remove());
   });
