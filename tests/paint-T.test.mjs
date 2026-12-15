@@ -248,6 +248,35 @@ describe("milestones: once per stage kind", () => {
 /* ------------------------------------------------------------------ */
 
 describe("recap: real weekly numbers or nothing", () => {
+  it("keeps one recap in the page: when the Brief adds its own host, the page's host is emptied", () => {
+    /* The page's host is painted first (the dashboard showed before the Brief drew); the Brief then
+       adds a host ahead of it. Later paints go to the Brief's host, so the page's must not keep a
+       stale copy. */
+    const rows = [];
+    for (let i = 0; i < 3; i += 1) rows.push({ dateFound: "2026-12-07", status: "New", appliedDate: "" });
+    const env = makeWindow({ JobBored: { getPipelineJobs: () => rows }, JobBoredApp: { brief: { getBriefStats: () => ({}) } } });
+    env.Date = pinnedDate(NOW);
+    const pageHost = env.hosts.recap;
+    const all = [pageHost];
+    const find = env.win.document.querySelector;
+    env.win.document.querySelector = (sel) => (/data-jb-host="recap"/.test(sel) ? all[0] : find(sel));
+    env.win.document.querySelectorAll = (sel) => (/data-jb-host="recap"/.test(sel) ? all.slice() : []);
+    load("jb-recap.js", env);
+    assert.match(pageHost.innerHTML, /data-stat="found"[^]*>3</, "painted into the page's host while it is the only one");
+    const briefHost = fakeHost();
+    all.unshift(briefHost);
+    rows.push({ dateFound: "2026-12-08", status: "New", appliedDate: "" });
+    env.fire("jb:brief:rendered");
+    env.flush();
+    assert.match(briefHost.innerHTML, /data-stat="found"[^]*>4</, "the Brief's host holds the current recap");
+    assert.equal(pageHost.innerHTML, "", "the page's host is emptied, not left with last paint's numbers");
+    /* The Brief's host goes away again (a repaint without the week tile): the page's host takes over. */
+    all.shift();
+    env.fire("jb:brief:rendered");
+    env.flush();
+    assert.match(pageHost.innerHTML, /data-stat="found"[^]*>4</);
+  });
+
   it("renders nothing without found and applied", () => {
     for (const app of [undefined, { brief: {} }, { brief: { getBriefStats: () => ({}) } }, { brief: { getBriefStats: () => { throw new Error("no rows"); } } }]) {
       const env = makeWindow({ JobBoredApp: app });

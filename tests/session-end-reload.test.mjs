@@ -600,6 +600,90 @@ describe("account switch: a held session takes a token only after Google names t
     assert.deepEqual(bExposure(t, []), []);
   });
 
+  it("a lookup that outlasts its refresh never puts its older token over a newer one", async () => {
+    const OLDER = "token-reload-older-not-real";
+    const NEWER = "token-reload-newer-not-real";
+    const t = mountPage();
+    await t.signIn();
+    t.who.hold = true;
+    const first = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: OLDER, expires_in: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.who.held.length, 1, "the first refresh's lookup is held");
+    t.env.advance(25_000);
+    assert.equal(await first, false, "the first refresh ran out of time");
+    const heldFirst = t.who.held.splice(0);
+    t.who.hold = false;
+    const second = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: NEWER, expires_in: 3600, scope: SCOPES });
+    assert.equal(await second, true);
+    await settle();
+    assert.equal(t.auth.getAccessToken(), NEWER);
+    const expiresAt = t.auth.getTokenExpiresAt();
+    for (const go of heldFirst) go();
+    await settle();
+    assert.equal(t.auth.getAccessToken(), NEWER, "the late answer for the older token is dropped");
+    assert.equal(t.auth.getTokenExpiresAt(), expiresAt, "and the newer token's expiry stands");
+    assert.equal(t.reloads.length, 0);
+  });
+
+  it("a token's lifetime counts from when Google sent it, not from when the lookup answered", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.who.hold = true;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    const sentAt = t.w.Date.now();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await settle();
+    t.env.advance(10_000);
+    t.who.hold = false;
+    releaseLookups(t);
+    assert.equal(await refreshed, true);
+    assert.equal(t.auth.getAccessToken(), TOKEN_B);
+    assert.equal(t.auth.getTokenExpiresAt(), sentAt + 3600 * 1000);
+  });
+
+  it("the app (W3-S3): after an account change the next page asks for a sign-in; it does not restore from the app", async () => {
+    const t = mountPage({ desktop: "settles" });
+    t.auth.initAuth();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_A, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    t.who.byToken[TOKEN_B] = SUB_B;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_B, expiresIn: 3600, scope: SCOPES });
+    assert.equal(await refreshed, false);
+    await settle();
+    assert.equal(t.reloads.length, 1, "the first page reloaded");
+    /* The next page lifetime, with what the first left in sessionStorage; the app still holds B. */
+    const next = mountPage({ desktop: "settles", session: t.w.sessionStorage.dump() });
+    next.who.sub = SUB_B;
+    next.auth.initAuth();
+    await settle();
+    assert.equal(next.bridge.tokenCalls, 0, "the app is not asked for a token");
+    assert.equal(next.auth.getAccessToken(), null);
+    assert.equal(next.counts.load, 0, "nothing loads");
+    assert.ok(next.counts.gate >= 1, "the sign-in gate is shown");
+    /* A manual reload before signing in asks again. */
+    const again = mountPage({ desktop: "settles", session: next.w.sessionStorage.dump() });
+    again.auth.initAuth();
+    await settle();
+    assert.equal(again.bridge.tokenCalls, 0);
+    /* The user signs in themselves: the requirement is met and forgotten. */
+    again.who.sub = SUB_B;
+    void again.auth.signIn();
+    await settle();
+    again.bridge.answer({ ok: true, accessToken: TOKEN_B, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(again.auth.getAccessToken(), TOKEN_B);
+    const after = mountPage({ desktop: "settles", session: { ...again.w.sessionStorage.dump(), [RUNTIME_KEY]: undefined } });
+    after.w.sessionStorage.removeItem(RUNTIME_KEY);
+    after.auth.initAuth();
+    await settle();
+    assert.equal(after.bridge.tokenCalls, 1, "a later launch restores from the app as before");
+  });
+
   it("the seam: a fixture without location.reload installs at once, as before", async () => {
     const t = mountPage({ reload: false });
     await t.signIn();

@@ -62,6 +62,8 @@ let oauthPendingOp = null;
 let tokenRefreshTimer = null;
 /** A1: the one silent refresh in flight. Concurrent 401s share it. */
 let silentRefreshPromise = null;
+/** Counts token answers that reached the account check: a lookup that returns after a later answer is stale. */
+let tokenAnswerSeq = 0;
 /**
  * Each request gets its own GIS token client, whose callback and
  * error_callback close over the op that asked, so every reply and every
@@ -89,6 +91,8 @@ let oauthErrorHandler = null;
  */
 const SESSION_END_NOTICE_KEY = "jobbored.sessionEnd.notice";
 const SESSION_END_RELOADED_KEY = "jobbored.sessionEnd.reloadedAt";
+/** Set when the session ended because another account answered: the next page waits for a sign-in the user starts. */
+const SESSION_END_SIGN_IN_KEY = "jobbored.sessionEnd.signInRequired";
 /** A second session-end reload this soon is a loop (the app may hand back a rejected token). */
 const SESSION_END_LOOP_MS = 30_000;
 /** How long the app's own sign-out may take before the reload goes ahead anyway. */
@@ -208,6 +212,38 @@ function forgetSessionEndReload() {
 }
 
 /**
+ * Another account answered for this page's session. In the app the next page
+ * would ask the app whether it is signed in and silently take that account:
+ * it waits for a sign-in the user starts instead.
+ */
+function requireSignInAfterReload() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.setItem(SESSION_END_SIGN_IN_KEY, "1");
+  } catch (_) {
+    /* without the record the next page restores as a new launch does */
+  }
+}
+
+function signInRequiredAfterReload() {
+  if (!canUseSessionStorage()) return false;
+  try {
+    return sessionStorage.getItem(SESSION_END_SIGN_IN_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function forgetSignInRequired() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.removeItem(SESSION_END_SIGN_IN_KEY);
+  } catch (_) {
+    /* the record only ever asks for a sign-in */
+  }
+}
+
+/**
  * The held session ended and its cleanup has run: the page goes terminal and
  * reloads. `kind` is a key of SESSION_END_NOTICES, or "cleared" (Clear
  * settings: terminal only; settings-modal.js reloads once its wipe is done).
@@ -224,6 +260,7 @@ function endHeldSession(kind, dropped) {
   if (kind === "cleared") return true;
   coverEndedPage(kind);
   writeSessionEndNotice(kind, dropped);
+  if (kind === "account_changed") requireSignInAfterReload();
   if (sessionEndReloadLooping()) return true;
   const pending = desktopSignOutPending;
   if (!pending) {
@@ -996,6 +1033,11 @@ function refreshAccessTokenSilently() {
 
 /** Asks the app whether it is signed in; if so, restores silently through it. */
 function restoreFromDesktopApp() {
+  if (signInRequiredAfterReload()) {
+    // The last page ended because the app answered with another account: no silent restore of it.
+    if (host().getOAuthClientId()) host().showSheetAccessGate("signin");
+    return;
+  }
   const google = desktopGoogle();
   Promise.resolve(google ? google.status() : null)
     .catch(() => null)
@@ -1677,6 +1719,7 @@ function handleTokenResponse(tokenResponse, asked) {
   // not known yet (the first lookup never answered), the token is installed
   // at once as before and settleOwner ends the session after the fact.
   // A page without location.reload (same-page fixtures) keeps the old path.
+  tokenAnswerSeq += 1;
   if (sessionHeld && !sessionOver && sessionAccount && canReloadPage()) {
     void confirmSameAccount(tokenResponse, pending);
     return;
@@ -1694,6 +1737,8 @@ const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
 async function confirmSameAccount(tokenResponse, pending) {
   const candidate = String(tokenResponse.access_token || "");
   const heldFor = sessionAccount;
+  const answer = tokenAnswerSeq;
+  const receivedAt = Date.now();
   let tag = "";
   try {
     const resp = await fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${candidate}` } });
@@ -1711,11 +1756,12 @@ async function confirmSameAccount(tokenResponse, pending) {
     if (pending?.finish) pending.finish(false);
     else if (oauthPendingOp === pending) oauthPendingOp = null;
   };
-  // The session this was confirming for ended meanwhile, or another op took its place: drop it.
+  // The session this was confirming for ended meanwhile, another op took its place, or a later
+  // token answer arrived while Google was asked (its op may already be done): drop it.
   const superseded = interactive
     ? oauthPendingOp !== pending
     : oauthPendingOp !== pending && !!oauthPendingOp;
-  if (sessionOver || !sessionHeld || sessionAccount !== heldFor || superseded) {
+  if (sessionOver || !sessionHeld || sessionAccount !== heldFor || superseded || answer !== tokenAnswerSeq) {
     failOp("cancelled");
     return;
   }
@@ -1736,18 +1782,21 @@ async function confirmSameAccount(tokenResponse, pending) {
     clearSessionAuthState({ kind: "account_changed" });
     return;
   }
-  installToken(tokenResponse, pending);
+  installToken(tokenResponse, pending, receivedAt);
 }
 
-/** The token is this page's now: install it and finish the op that asked (unchanged from before the gate). */
-function installToken(tokenResponse, pending) {
+/**
+ * The token is this page's now: install it and finish the op that asked.
+ * `receivedAt` is when Google's answer arrived, when a lookup came between.
+ */
+function installToken(tokenResponse, pending, receivedAt) {
   accessToken = tokenResponse.access_token;
   holdSession();
   grantedOauthScopes = normalizeOauthScopes(
     tokenResponse.scope || GOOGLE_SIGNIN_SCOPES,
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
-  tokenExpiresAt = Date.now() + expiresIn * 1000;
+  tokenExpiresAt = (Number(receivedAt) || Date.now()) + expiresIn * 1000;
   // Any new token may be anyone's until Google says; a refresh keeps the session's records, unread until then.
   if (pending?.kind === "silent-refresh") refreshOwnerSession();
   else beginOwnerSession();
@@ -1780,7 +1829,10 @@ function installToken(tokenResponse, pending) {
   oauthPendingOp = null;
   if (pending?.finish) pending.finish({ ok: true });
   // The user signed in themselves: no loop to break, so their next sign-out reloads by itself.
-  if (pending?.kind === "interactive") forgetSessionEndReload();
+  if (pending?.kind === "interactive") {
+    forgetSessionEndReload();
+    forgetSignInRequired();
+  }
 
   fetchUserEmail();
   updateAuthUI();

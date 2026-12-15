@@ -305,9 +305,29 @@
     return doc && typeof doc.querySelector === "function" ? doc.querySelector('[data-jb-host="recap"]') : null;
   }
 
+  /** Every recap host in the page, in document order. The Brief's This week
+   *  tile holds one (UX Today take A), ahead of the page's own. */
+  function hostEls() {
+    if (doc && typeof doc.querySelectorAll === "function") {
+      return Array.prototype.slice.call(doc.querySelectorAll('[data-jb-host="recap"]'));
+    }
+    var one = hostEl();
+    return one ? [one] : [];
+  }
+
+  function emptyHost(host) {
+    if (!host._jbToyMarkup && !host.firstChild) return;
+    host.innerHTML = "";
+    host._jbToyMarkup = "";
+    host._jbRecapModel = null;
+  }
+
   var render = safe(function () {
     var host = hostEl();
     if (!host) return;
+    /* One recap in the page: a host painted before the Brief added its own
+       would keep that paint's numbers, since later paints go to the first. */
+    hostEls().forEach(function (other) { if (other !== host) emptyHost(other); });
     var m = authed() ? model(stats(), Date.now()) : null;
     var markup = html(m);
     if (host._jbToyMarkup === markup && (host.firstChild || !markup)) return;
@@ -333,8 +353,7 @@
   /** Signed out (or session ended): empty the host now, drop the queued refresh. */
   var clear = safe(function () {
     if (pending) { root.clearTimeout(pending); pending = null; }
-    var host = hostEl();
-    if (host) { host.innerHTML = ""; host._jbToyMarkup = ""; host._jbRecapModel = null; }
+    hostEls().forEach(emptyHost);
   });
 
   var start = safe(function () {
