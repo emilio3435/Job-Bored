@@ -182,17 +182,19 @@
     fit();
   });
 
-  /* The top bar has fixed room. Step the strip down until no top-bar
-     control spills off the screen: full (bean, count, dots) -> mini (bean,
-     count) -> count -> none (screen-reader text only). */
+  /* The top bar has fixed room. Step the strip down until neither a top-bar
+     control nor the group around them spills into the bar's side margin:
+     full (bean, count, dots) -> mini (bean, count) -> count -> none
+     (screen-reader text only). */
   var LEVELS = ["full", "mini", "count", "none"];
   function barOverflows(bar) {
     var vw = doc.documentElement ? doc.documentElement.clientWidth : 0;
     if (!vw) return false;
-    var els = bar.querySelectorAll("a, button, .jb-momentum");
+    var edge = vw - (parseFloat(root.getComputedStyle(bar).paddingRight) || 0);
+    var els = bar.querySelectorAll("a, button, .page-top__actions, .jb-momentum");
     for (var i = 0; i < els.length; i += 1) {
       var r = els[i].getBoundingClientRect();
-      if (r.width && (r.left < -0.5 || r.right > vw + 0.5)) return true;
+      if (r.width && (r.left < -0.5 || r.right > edge + 0.5)) return true;
     }
     return false;
   }

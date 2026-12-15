@@ -199,7 +199,10 @@ html body.jb-v2[data-jb-view]:not([data-jb-view="today"]) [data-jb-host="recap"]
   display: none;
 }
 
-body.jb-v2 [data-jb-host="recap"]:not(:empty) {
+/* The page's own full-width host only. The Brief's This week tile carries the
+   same attribute (dawn.js); this edge-to-edge paint there would lay a band
+   over the tiles beside it. :where() keeps the specificity as it was. */
+body.jb-v2 [data-jb-host="recap"]:not(:empty):where(:not(.brief-week__recap)) {
   display: block;
   box-sizing: border-box;
   width: var(--jb-flow-content-width, min(1220px, calc(100% - 32px)));

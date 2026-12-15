@@ -79,6 +79,7 @@
     returnTo: null,
     narrowMq: null,
     onNarrow: null,
+    fitObserver: null,
     onKeydown: null,
     onSearchHotkey: null,
     onRoleOpened: null,
@@ -354,6 +355,57 @@
       }
     });
     if (!narrow) setMenuOpen(false);
+  }
+
+  /* Between the phone layout and a laptop the one-row bar is wider than the
+     window. Give up room a step at a time, only as far as it needs
+     (flowing-chrome.css, data-squeeze): 1 short "Run" and closer spacing,
+     2 Add job as its plus, 3 the bean without the wordmark, 4 a second row.
+     No control is ever hidden. The width needed depends on what shows
+     (account, review count, live-run dot), so this measures instead of
+     naming widths. The momentum strip is left out: jb-momentum.js gives
+     that up before any label goes. */
+  var SQUEEZE_ATTR = "data-squeeze";
+  var MAX_SQUEEZE = 4;
+
+  function rowFits(top, shell) {
+    var strip = shell.querySelector('[data-jb-host="momentum"]');
+    var stripWidth = strip ? strip.getBoundingClientRect().width : 0;
+    var gutter = parseFloat(root.getComputedStyle(top).paddingRight) || 0;
+    var room = top.getBoundingClientRect().right - gutter;
+    return shell.getBoundingClientRect().right - stripWidth <= room + 0.5;
+  }
+
+  function fitRow() {
+    var top = state.top;
+    var shell = top && top.querySelector(".page-top__actions");
+    if (!shell) return;
+    top.removeAttribute(SQUEEZE_ATTR);
+    for (var step = 1; step <= MAX_SQUEEZE && !rowFits(top, shell); step++) {
+      top.setAttribute(SQUEEZE_ATTR, String(step));
+    }
+    /* Every time, not only when the step changed: a control that appears
+       can take the strip's room without costing a label. */
+    var momentum = root.JobBoredPaint && root.JobBoredPaint.momentum;
+    if (momentum && typeof momentum.fit === "function") momentum.fit();
+  }
+
+  /* A window resize refits before paint, so no frame is too wide. A change
+     inside the bar (a control appears, a font loads) refits on the next
+     frame: resizing the group that reported it, from its own callback, is
+     the "ResizeObserver loop" error. */
+  function watchRow() {
+    if (typeof root.ResizeObserver !== "function") return;
+    state.fitObserver = new root.ResizeObserver(function (entries) {
+      var resized = entries.some(function (entry) { return entry.target === state.top; });
+      if (resized) fitRow();
+      else root.requestAnimationFrame(fitRow);
+    });
+    state.fitObserver.observe(state.top);
+    Array.prototype.forEach.call(
+      state.top.querySelectorAll(".page-top__brand, .page-nav, .page-top__actions"),
+      function (node) { state.fitObserver.observe(node); }
+    );
   }
 
   function restoreActions() {
@@ -951,6 +1003,7 @@
       else if (typeof state.narrowMq.addListener === "function") state.narrowMq.addListener(state.onNarrow);
     }
     placeSecondary();
+    watchRow();
     state.onDocClick = handleDocClick;
     state.onResize = handleResize;
     state.onKeydown = handleKeydown;
@@ -988,6 +1041,8 @@
     state.onRoleClosed = null;
     state.narrowMq = null;
     state.onNarrow = null;
+    if (state.fitObserver) state.fitObserver.disconnect();
+    state.fitObserver = null;
     restoreActions();
     if (state.skip && state.skip.parentNode) state.skip.parentNode.removeChild(state.skip);
     state.skip = null;
