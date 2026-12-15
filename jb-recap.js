@@ -225,8 +225,25 @@
     return out + "</svg>";
   }
 
-  function cssVar(name) {
-    try { return root.getComputedStyle(doc.documentElement).getPropertyValue(name).trim(); } catch (_) { return ""; }
+  function cssVar(name, el) {
+    try { return root.getComputedStyle(el || doc.documentElement).getPropertyValue(name).trim(); } catch (_) { return ""; }
+  }
+
+  /** The picture's colours: the recap's own values (jb-toys.css, per theme) and
+   *  the theme's tokens. Never the painted card: the Brief's This week tile
+   *  takes its fill and border away (morning.css) and darkens its labels. */
+  function pictureColors(recap) {
+    var ink = cssVar("--jb-recap-ink", recap);
+    return {
+      page: cssVar("--jb-paper-2"),
+      bg: cssVar("--jb-recap-bg", recap),
+      ink: ink,
+      accent: cssVar("--jb-recap-accent", recap),
+      soft: ink,
+      edge: cssVar("--jb-edge"),
+      // --jb-shade is an "r, g, b" triplet for the solid shadow.
+      shade: "rgba(" + cssVar("--jb-shade") + ", 0.18)",
+    };
   }
 
   var save = safe(function (host) {
@@ -234,22 +251,9 @@
     // STEP F: the picture is the card on screen, not a fresh recompute.
     var m = host && host._jbRecapModel;
     if (!m) return;
-    var card = host.querySelector(".jb-recap__card");
-    var title = host.querySelector(".jb-recap__title");
-    var label = host.querySelector(".jb-recap__label");
-    var cs = root.getComputedStyle(card);
-    var ts = root.getComputedStyle(title);
-    var ls = label ? root.getComputedStyle(label) : cs;
-    var colors = {
-      page: cssVar("--jb-paper-2") || cs.backgroundColor,
-      bg: cs.backgroundColor,
-      ink: cs.color,
-      accent: ts.color,
-      soft: ls.color,
-      edge: cs.borderTopColor,
-      // --jb-shade is an "r, g, b" triplet for the solid shadow.
-      shade: cssVar("--jb-shade") ? "rgba(" + cssVar("--jb-shade") + ", 0.18)" : cs.borderTopColor,
-    };
+    var cs = root.getComputedStyle(host.querySelector(".jb-recap__card"));
+    var ts = root.getComputedStyle(host.querySelector(".jb-recap__title"));
+    var colors = pictureColors(host.querySelector(".jb-recap"));
     var fonts = { display: ts.fontFamily, body: cs.fontFamily };
     var beanApi = root.JobBoredBean;
     var bean = beanApi && typeof beanApi.markup === "function" ? resolveVars(beanApi.markup("proud"), cssVar) : "";

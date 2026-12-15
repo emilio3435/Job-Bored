@@ -311,6 +311,35 @@ describe("recap: real weekly numbers or nothing", () => {
     for (const t of ["Your week", ">9<", ">4<", "found", "applied"]) assert.ok(svg.includes(t), t);
     assert.doesNotMatch(svg, /repl|offer/i);
   });
+
+  it("draws the picture in the recap's own colours, not the flattened card's", () => {
+    /* In the This week tile the on-screen card has no fill or border and dark labels (morning.css).
+       The picture is a card of its own, so none of that may reach it. */
+    const vars = {
+      ".jb-recap": { "--jb-recap-bg": "#101010", "--jb-recap-ink": "#f0f0f0", "--jb-recap-accent": "#20c020" },
+      root: { "--jb-paper-2": "#e0e0d0", "--jb-edge": "#304050", "--jb-shade": "0, 56, 81" },
+    };
+    const flat = { backgroundColor: "rgba(0, 0, 0, 0)", borderTopColor: "rgb(1, 2, 3)", color: "rgb(1, 2, 3)", fontFamily: "Geist" };
+    const env = makeWindow({ JobBored: { getPipelineJobs: () => [{ dateFound: "2026-12-10", appliedDate: "2026-12-11" }] } });
+    env.Date = pinnedDate(NOW);
+    const host = env.hosts.recap;
+    host.querySelector = (sel) => ({ sel });
+    env.win.document.documentElement = { sel: "root" };
+    env.win.getComputedStyle = (el) => ({ ...flat, getPropertyValue: (name) => (vars[el.sel] || {})[name] || "" });
+    let src = "";
+    env.win.Image = class { set src(v) { src = v; } };
+    load("jb-recap.js", env).recap.save(host);
+    assert.deepEqual(env.warnings, []);
+
+    const svg = decodeURIComponent(src);
+    const rects = [...svg.matchAll(/<rect [^>]*fill="([^"]*)"(?: stroke="([^"]*)")?/g)].map((m) => [m[1], m[2]]);
+    assert.deepEqual(rects, [["#e0e0d0", undefined], ["rgba(0, 56, 81, 0.18)", undefined], ["#101010", "#304050"]], "page, shadow, card");
+    const texts = [...svg.matchAll(/<text [^>]*fill="([^"]*)">([^<]*)</g)].map((m) => [m[2], m[1]]);
+    assert.deepEqual(texts, [
+      ["Your week", "#20c020"], ["Dec 5 to Dec 11", "#f0f0f0"],
+      ["1", "#f0f0f0"], ["found", "#f0f0f0"], ["1", "#f0f0f0"], ["applied", "#f0f0f0"],
+    ]);
+  });
 });
 
 /* ------------------------------------------------------------------ */

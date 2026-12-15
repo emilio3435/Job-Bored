@@ -9,10 +9,14 @@
  * so a signed-out preview never showed it. Only a real engine can see this:
  * the spec measures the recap's paint and where its parts land.
  *
+ * "Save as picture" draws a card of its own. The tile flattens the card on
+ * screen, so the spec also reads the pixels of the downloaded PNG.
+ *
  * Run:
  *   npm run test:e2e-smoke
  */
 
+import { readFileSync } from "node:fs";
 import { test, expect } from "@playwright/test";
 import {
   installHermeticNetworkFence,
@@ -115,4 +119,66 @@ for (const theme of ["day", "night"]) {
       expect(seen.outside, "counts and Save as picture sit inside the tile").toEqual([]);
     });
   }
+}
+
+/* What the picture must be painted with: the recap's own tokens per theme. */
+const PICTURE = {
+  day: { page: [248, 243, 230], card: [0, 56, 81], edge: [0, 56, 81], ink: [255, 253, 246], title: [89, 203, 137] },
+  night: { page: [10, 33, 45], card: [14, 42, 56], edge: [90, 127, 147], ink: [246, 241, 226], title: [89, 203, 137] },
+};
+
+for (const theme of ["day", "night"]) {
+  test(`Save as picture downloads a filled, readable card (${theme})`, async ({ page }, testInfo) => {
+    await openToday(page, theme);
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator(`${HOST} .jb-recap__save`).click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/^jobbored-week-\d{4}-\d{2}-\d{2}\.png$/);
+    const file = testInfo.outputPath(`week-${theme}.png`);
+    await download.saveAs(file);
+
+    const seen = await page.evaluate(async ({ b64, want }) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(img, 0, 0);
+      // The PNG is drawn at twice buildSvg's units; these take those units.
+      const W = canvas.width / 2;
+      const H = canvas.height / 2;
+      const at = (x, y) => Array.from(ctx.getImageData(x * 2, y * 2, 1, 1).data.slice(0, 3));
+      const count = (x, y, w, h, [r, g, b]) => {
+        const d = ctx.getImageData(x * 2, y * 2, w * 2, h * 2).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) {
+          if (Math.abs(d[i] - r) + Math.abs(d[i + 1] - g) + Math.abs(d[i + 2] - b) < 12) n += 1;
+        }
+        return n;
+      };
+      return {
+        page: at(8, 8),
+        card: at(40, 40),
+        edges: [at(20, H / 2), at(W - 28, H / 2), at(W / 2, 20), at(W / 2, H - 28)],
+        shadow: [at(W - 24, H / 2), at(W / 2, H - 24)],
+        title: count(48, 40, 200, 40, want.title),
+        numbers: count(48, 138, 200, 36, want.ink),
+        labels: count(48, 184, 200, 20, want.ink),
+      };
+    }, { b64: readFileSync(file).toString("base64"), want: PICTURE[theme] });
+
+    const want = PICTURE[theme];
+    expect(seen.page).toEqual(want.page);
+    expect(seen.card, "the card is filled").toEqual(want.card);
+    expect(seen.edges, "the outline runs around the card").toEqual([want.edge, want.edge, want.edge, want.edge]);
+    expect(seen.shadow[0], "the shadow shows past the card's right side").not.toEqual(want.page);
+    expect(seen.shadow[0]).not.toEqual(want.card);
+    expect(seen.shadow[1], "and the same below it").toEqual(seen.shadow[0]);
+    expect(seen.title, "title in the accent colour").toBeGreaterThan(200);
+    expect(seen.numbers, "numbers in the card's ink").toBeGreaterThan(400);
+    expect(seen.labels, "labels in the card's ink").toBeGreaterThan(40);
+  });
 }
