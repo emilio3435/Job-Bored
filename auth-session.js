@@ -473,6 +473,14 @@ function endSessionPrivateState() {
   } catch (e) {
     /* best effort: the legacy brief may not be on this page */
   }
+  // ux-today-B2: the screen-reader live regions (jb-a11y.js) still hold the
+  // last sentence, which can name a role and its company. The notice that
+  // ends the session ("Signed out", "Session expired") is announced after this.
+  try {
+    window.JobBoredA11y?.live?.clear?.();
+  } catch (e) {
+    /* best effort: the a11y module may not be on this page */
+  }
   // WAVE8: every record an account owns goes too, and nothing owned is read until the next sign-in.
   try {
     ownerRecords()?.end?.();

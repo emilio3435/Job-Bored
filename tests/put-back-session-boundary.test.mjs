@@ -873,3 +873,59 @@ describe("2nd pass · item 4: modules that pass the writer's answer on show noth
     assert.equal(t.writeEvents.filter((e) => e.type === "jb:write:failed").length, 1);
   });
 });
+
+/* ============ third pass · session-B5: the live regions end with the session ============ */
+
+describe("3rd pass · session-B5: jb-a11y.js live regions hold nothing of an ended session", () => {
+  /** A live wrong-row save: its incident toast is announced assertively, naming both roles. */
+  async function announcedIncident(t) {
+    const write = t.net.hold(isWrite);
+    const pending = t.sw.commitRow(t.sw.jobRefAt(0), { set: { L: BEFORE, R: "2026-12-11" } });
+    await settle();
+    [t.net.grid[1], t.net.grid[2]] = [t.net.grid[2], t.net.grid[1]];
+    write.release();
+    assert.equal((await pending).code, "wrong_row");
+    const assertive = t.env.document.querySelector('[data-jb-a11y-live="assertive"]');
+    assert.ok(assertive && assertive.textContent.includes(OTHER.company), "the incident was announced, naming a role");
+  }
+  const region = (t, kind) => {
+    const node = t.env.document.querySelector(`[data-jb-a11y-live="${kind}"]`);
+    return node ? node.textContent : "";
+  };
+
+  it("Sign out: neither region keeps the incident; 'Signed out' is still announced", async () => {
+    const t = mountPage();
+    await announcedIncident(t);
+    t.auth.signOut();
+    t.env.flush();
+    assert.deepEqual(t.leaks(), [], "no role text in toasts, live regions or storage");
+    assert.equal(region(t, "assertive"), "", "the assertive region is empty");
+    assert.equal(region(t, "polite"), "Signed out", "the sign-out notice is announced");
+  });
+
+  it("…and after B signs in, still nothing of A in either region", async () => {
+    const t = mountPage();
+    await announcedIncident(t);
+    t.switchToB();
+    assert.deepEqual(t.leaks(), []);
+    assert.doesNotMatch(region(t, "assertive") + region(t, "polite"), /row 2|landed|Quillfeather|Mossbank/);
+  });
+
+  it("Expiry: neither region keeps the incident; 'Session expired' is still announced", async () => {
+    const t = mountPage();
+    await announcedIncident(t);
+    t.auth.clearSessionAuthState();
+    t.env.flush();
+    assert.equal(region(t, "assertive") + region(t, "polite"), "", "teardown empties both regions");
+    t.auth.showToast("Session expired — please sign in again", "error", true);
+    t.env.flush();
+    assert.deepEqual(t.leaks(), []);
+    assert.equal(region(t, "assertive"), "Session expired — please sign in again");
+  });
+
+  it("control: while signed in, the incident stays announced", async () => {
+    const t = mountPage();
+    await announcedIncident(t);
+    assert.match(region(t, "assertive"), /landed on row/);
+  });
+});
