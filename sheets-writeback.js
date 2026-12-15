@@ -2014,12 +2014,10 @@ async function listBlockedRoles() {
 async function flushPendingFavorites() {
   const read = sheetsRead();
   if (!read || !hasWriteAccess()) return 0;
-  let map = {};
-  try {
-    map = JSON.parse(localStorage.getItem("jobbored.favorites.pending") || "{}") || {};
-  } catch (_) {
-    map = {};
-  }
+  // session-B4: only this account's stars, kept for this Sheet.
+  const sid = sheetId();
+  const session = sessionEpoch;
+  const map = read.loadPendingFavorites(sid);
   const keys = Object.keys(map);
   if (!keys.length) return 0;
   const data = host().getPipelineData() || [];
@@ -2035,8 +2033,8 @@ async function flushPendingFavorites() {
   });
   if (!updates.length) return 0;
   const ok = await updateMultipleCells(updates, false, { silent: true, guard: true });
-  if (!ok) return 0;
-  for (const key of flushed) read.clearPendingFavorite(key);
+  if (!ok || session !== sessionEpoch) return 0;
+  for (const key of flushed) read.clearPendingFavorite(key, sid);
   host().showToast(
     flushed.length === 1 ? "Star saved to your Sheet" : `${flushed.length} stars saved to your Sheet`,
     "success",
@@ -2050,12 +2048,13 @@ async function toggleFavorite(stableKey) {
   const next = !job.favorite;
   const read = sheetsRead();
   const cacheKey = read.favoriteCacheKeyForJob(job);
+  const sid = sheetId();
 
   // Mutate the in-memory model + record the user's intent locally
   // BEFORE any network/auth check, so the chip stays correct across a
   // refresh even if the Sheet write never lands.
   job.favorite = next;
-  if (cacheKey) read.setPendingFavorite(cacheKey, next);
+  if (cacheKey) read.setPendingFavorite(cacheKey, next, sid);
   host().renderPipeline();
 
   if (!hasWriteAccess()) {
@@ -2080,7 +2079,7 @@ async function toggleFavorite(stableKey) {
   if (session !== sessionEpoch) return true;
   if (ok) {
     // Sheet now matches local intent — drop the cache entry.
-    if (cacheKey) read.clearPendingFavorite(cacheKey);
+    if (cacheKey) read.clearPendingFavorite(cacheKey, sid);
     host().showToast(next ? "Favorited" : "Unfavorited", "success");
     return true;
   }

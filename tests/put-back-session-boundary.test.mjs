@@ -929,3 +929,100 @@ describe("3rd pass · session-B5: jb-a11y.js live regions hold nothing of an end
     assert.match(region(t, "assertive"), /landed on row/);
   });
 });
+
+/* ============ third pass · session-B4: pending stars belong to their account and Sheet ============ */
+
+import { HEADERS, createFakeSheets, loadWriteback, pipelineRow } from "./holes-sheets-fake.mjs";
+
+describe("3rd pass · session-B4: a pending star is applied and flushed only for its account, on its Sheet", () => {
+  const SHEET_2 = "sheet-fictional-boundary-2";
+  const V = 21; // Pipeline column V (Favorite)
+
+  /** The real loader helpers and writer over a fake Sheet; nobody signed in yet. */
+  function starPage() {
+    const fake = createFakeSheets({
+      Pipeline: [HEADERS.slice(), pipelineRow({ ...ROLE, status: "New" }), pipelineRow({ ...OTHER, status: "New" })],
+    });
+    const box = { sheet: SHEET };
+    const env = loadWriteback(fake, { signedIn: false, host: { getActiveSheetId: () => box.sheet, getSheetId: () => box.sheet } });
+    const sent = [];
+    // The writer reads the token when it sends: record which session each request went out under.
+    fake.intercept(async (entry) => { sent.push({ method: entry.method, token: env.state.token }); return null; });
+    return {
+      fake, env, box, sent,
+      /** A sign-in (a new page or a relaunch: owner-records' begin), then the Sheet loads as runLoad does. */
+      signIn(token, account) {
+        env.state.token = token;
+        env.window.JobBoredOwner.begin(account);
+        this.load();
+      },
+      load() {
+        env.load();
+        env.sr.applyFavoriteCache(env.state.data);
+      },
+      job: () => env.state.data.find((j) => j.link === ROLE.link),
+      cellV: () => fake.rows("Pipeline").find((r) => r[4] === ROLE.link)[V],
+    };
+  }
+
+  /** A stars ROLE while the Sheet refuses the write: the star stays pending for A. */
+  async function pendingStarForA(p) {
+    p.signIn("token-a-1", "a:account-a-fictional");
+    p.fake.failWhen((e) => e.method !== "GET", 503, "The service is currently unavailable.");
+    assert.equal(p.job().favorite, false);
+    await p.env.sw.toggleFavorite(p.env.state.data.indexOf(p.job()));
+    assert.equal(p.cellV(), "", "the star did not reach the Sheet");
+  }
+
+  it("A's pending star is not applied to B's page, and B's flush sends nothing", async () => {
+    const p = starPage();
+    await pendingStarForA(p);
+    p.signIn(TOKEN_B, "a:account-b-fictional");
+    assert.equal(p.job().favorite, false, "B's copy is not starred by A's pending pick");
+    const before = p.sent.length;
+    assert.equal(await p.env.sw.flushPendingFavorites(), 0);
+    assert.deepEqual(p.sent.slice(before), [], "no request under B's token");
+    assert.equal(p.cellV(), "");
+  });
+
+  it("A returns on the same Sheet: the pending star is applied and flushed with A's new token", async () => {
+    const p = starPage();
+    await pendingStarForA(p);
+    p.signIn("token-a-2", "a:account-a-fictional");
+    assert.equal(p.job().favorite, true, "A sees the pick again");
+    const before = p.sent.length;
+    assert.equal(await p.env.sw.flushPendingFavorites(), 1);
+    assert.ok(p.sent.slice(before).length > 0 && p.sent.slice(before).every((r) => r.token === "token-a-2"));
+    assert.equal(p.cellV(), "★", "A's star reached the Sheet");
+    assert.equal(await p.env.sw.flushPendingFavorites(), 0, "and is no longer pending");
+  });
+
+  it("A on a different Sheet: the pending star is not applied or flushed there", async () => {
+    const p = starPage();
+    await pendingStarForA(p);
+    p.box.sheet = SHEET_2;
+    p.signIn("token-a-2", "a:account-a-fictional");
+    assert.equal(p.job().favorite, false, "a role with the same link on another Sheet is not starred");
+    const before = p.sent.length;
+    assert.equal(await p.env.sw.flushPendingFavorites(), 0);
+    assert.deepEqual(p.sent.slice(before), []);
+  });
+
+  it("a legacy ownerless entry (written before this change) is not replayed for whoever signs in", async () => {
+    const p = starPage();
+    p.env.context.localStorage.setItem("jobbored.favorites.pending", JSON.stringify({ [ROLE.link]: true }));
+    p.signIn("token-a-1", "a:account-a-fictional");
+    assert.equal(p.job().favorite, false, "the ownerless pick is not applied");
+    const before = p.sent.length;
+    assert.equal(await p.env.sw.flushPendingFavorites(), 0);
+    assert.deepEqual(p.sent.slice(before), [], "nothing is written for it");
+  });
+
+  it("control: a live star that saves is not left pending", async () => {
+    const p = starPage();
+    p.signIn("token-a-1", "a:account-a-fictional");
+    await p.env.sw.toggleFavorite(p.env.state.data.indexOf(p.job()));
+    assert.equal(p.cellV(), "★");
+    assert.equal(await p.env.sw.flushPendingFavorites(), 0);
+  });
+});

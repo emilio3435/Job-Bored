@@ -447,12 +447,16 @@
     return failure;
   }
 
-  // localStorage-backed pending favorites map. Keyed by the job link (or by a
+  // localStorage-backed pending favorites. Keyed by the job link (or by a
   // link-less synthetic key built from title|company so manually-entered rows
-  // without a link still persist). Survives across refresh so a user who
-  // clicked the star but hadn't yet signed in / whose Sheet write failed
-  // still sees their pick on next load. Cleared per-row once the Sheet write
-  // succeeds (canonical column V holds "★").
+  // without a link still persist). Survives across refresh so a user whose
+  // Sheet write failed still sees their pick on next load. Cleared per-row
+  // once the Sheet write succeeds (canonical column V holds "★").
+  // session-B4: the record is the signed-in account's (owner-records.js,
+  // WAVE8) and keeps each Sheet's stars apart: { owner, sheets: { [sid]: { [key]: bool } } }.
+  // Another account, or the same account on another Sheet, never sees or
+  // flushes them; nothing is kept while nobody is signed in. A map from an
+  // older build has no owner: owner-records drops it at boot, unread.
   const PENDING_FAVORITES_STORAGE_KEY = "jobbored.favorites.pending";
 
   function favoriteCacheKeyForJob(job) {
@@ -465,47 +469,82 @@
     return `synthetic::${company}::${title}`;
   }
 
-  function loadPendingFavorites() {
+  /* The Sheet pending stars are kept under: the one the writer writes to. */
+  function favoriteSheetId(sid) {
+    if (sid) return String(sid);
+    const fixture = window.JBRoleWorkflowFixture;
+    if (fixture && typeof fixture.enabled === "function" && fixture.enabled()) {
+      return String(fixture.sheetId || "");
+    }
+    const h = host();
+    return (
+      normalizeActiveSheetId(h.getActiveSheetId && h.getActiveSheetId()) ||
+      normalizeActiveSheetId(h.getSheetId && h.getSheetId())
+    );
+  }
+
+  function ownerRecords() {
+    return window.JobBoredOwner || null;
+  }
+
+  /* The signed-in account's record, or null (nobody signed in, or another account's). */
+  function readPendingRecord() {
+    const owner = ownerRecords();
+    if (!owner) return null;
     try {
-      const raw = localStorage.getItem(PENDING_FAVORITES_STORAGE_KEY);
-      if (!raw) return {};
-      const parsed = JSON.parse(raw);
-      return parsed && typeof parsed === "object" ? parsed : {};
+      return owner.read(PENDING_FAVORITES_STORAGE_KEY, localStorage);
     } catch {
-      return {};
+      return null;
     }
   }
 
-  function savePendingFavorites(map) {
+  /** This account's pending stars on Sheet `sid` (default: the active Sheet). */
+  function loadPendingFavorites(sid) {
+    const sheet = favoriteSheetId(sid);
+    const record = readPendingRecord();
+    if (!sheet || !record || !record.sheets || typeof record.sheets !== "object") return {};
+    const map = record.sheets[sheet];
+    return map && typeof map === "object" && !Array.isArray(map) ? { ...map } : {};
+  }
+
+  function savePendingFavorites(map, sid) {
+    const sheet = favoriteSheetId(sid);
+    const owner = ownerRecords();
+    if (!sheet || !owner) return;
+    const record = readPendingRecord();
+    const sheets = { ...((record && record.sheets) || {}) };
+    if (map && Object.keys(map).length) sheets[sheet] = map;
+    else delete sheets[sheet];
     try {
-      localStorage.setItem(PENDING_FAVORITES_STORAGE_KEY, JSON.stringify(map || {}));
+      if (Object.keys(sheets).length) owner.write(PENDING_FAVORITES_STORAGE_KEY, { sheets }, localStorage);
+      else if (record) localStorage.removeItem(PENDING_FAVORITES_STORAGE_KEY);
     } catch {
       // Quota exceeded or storage disabled — silent best-effort.
     }
   }
 
-  function setPendingFavorite(cacheKey, favorite) {
+  function setPendingFavorite(cacheKey, favorite, sid) {
     if (!cacheKey) return;
-    const map = loadPendingFavorites();
+    const map = loadPendingFavorites(sid);
     map[cacheKey] = !!favorite;
-    savePendingFavorites(map);
+    savePendingFavorites(map, sid);
   }
 
-  function clearPendingFavorite(cacheKey) {
+  function clearPendingFavorite(cacheKey, sid) {
     if (!cacheKey) return;
-    const map = loadPendingFavorites();
+    const map = loadPendingFavorites(sid);
     if (!(cacheKey in map)) return;
     delete map[cacheKey];
-    savePendingFavorites(map);
+    savePendingFavorites(map, sid);
   }
 
   /** Layer pending (unwritten / unsynced) favorites into freshly-parsed jobs.
    *  Called after parsePipelineCSV so a user whose Sheet write failed or who
    *  toggled while auth-gated still sees their pick after refresh. Entries
    *  that match the canonical Sheet state are dropped from the cache. */
-  function applyFavoriteCache(jobs) {
+  function applyFavoriteCache(jobs, sid) {
     if (!jobs || !jobs.length) return;
-    const map = loadPendingFavorites();
+    const map = loadPendingFavorites(sid);
     if (!map || !Object.keys(map).length) return;
     let dirty = false;
     for (const job of jobs) {
@@ -519,7 +558,7 @@
         job.favorite = pending;
       }
     }
-    if (dirty) savePendingFavorites(map);
+    if (dirty) savePendingFavorites(map, sid);
   }
 
   function parseCSV(text) {
@@ -1289,5 +1328,6 @@
     favoriteCacheKeyForJob,
     setPendingFavorite,
     clearPendingFavorite,
+    loadPendingFavorites,
   });
 })();
