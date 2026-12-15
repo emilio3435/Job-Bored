@@ -36,7 +36,17 @@
     settingsFailedAt: 0, // ms of the last refused settings read
   };
 
+  /* The morning page's signed-out truth (morning.js sessionLive): false
+     from sign-out until someone signs in again. A page without the morning
+     module has no session of its own to end. */
+  function live() {
+    var m = root.JobBoredMorning;
+    if (!m || typeof m.sessionLive !== "function") return true;
+    try { return !!m.sessionLive(); } catch (_) { return false; }
+  }
+
   function provider() {
+    if (!live()) return null;
     var inbox = root.JobBoredInbox;
     return inbox && inbox.runs ? inbox : null;
   }
@@ -165,7 +175,9 @@
         '<label class="jb-inbox-controls__switch">' +
         '<input type="checkbox" role="switch" data-inbox-nightly' + (view.nightly ? " checked" : "") +
         (view.nightly === null || view.busy === "nightly" ? " disabled" : "") + ">" +
-        "<span>Find and prepare roles overnight</span></label>" +
+        "<span>Find and prepare roles overnight</span>" +
+        (view.nightly === null ? "" : '<b class="jb-inbox-controls__state" aria-hidden="true">' + (view.nightly ? "On" : "Off") + "</b>") +
+        "</label>" +
         '<p class="jb-inbox-controls__muted" data-inbox-nightly-copy>' +
         /* Says what the night does (decision D-2): the weekday search adds
            rows to the Sheet, so the copy no longer promises the Sheet is
@@ -189,9 +201,114 @@
     return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(SLOT)) : [];
   }
 
+  var SIGNED_OUT = "Sign in to see overnight preparation.";
+
+  /* The line beside the slot that says why it is empty while signed out. */
+  function markSignedOut(out) {
+    var doc = root.document;
+    var lines = doc && typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("[data-overnight-signed-out]") : [];
+    for (var i = 0; i < lines.length; i++) {
+      if (out) lines[i].removeAttribute("hidden");
+      else lines[i].setAttribute("hidden", "");
+    }
+  }
+
+  /* Forget what this panel showed for the ended session, without drawing. */
+  var wasLive = true;
+  function forgetSession() {
+    generation += 1;
+    view.busy = "";
+    setNote("");
+    view.nightly = null;
+    view.nightlyAsked = false;
+    view.logOpen = false;
+    view.log = null;
+    view.logLoading = false;
+    view.settingsFailedAt = 0;
+  }
+
+  /* Today keeps the Sheet-save problems in view (they need the owner now);
+     the run controls themselves live in Settings' Overnight preparation. */
+  var INCIDENT_SLOT = '[data-inbox-slot="incidents"]';
+
+  function incidentSlots() {
+    var doc = root.document;
+    return doc && typeof doc.querySelectorAll === "function" ? Array.prototype.slice.call(doc.querySelectorAll(INCIDENT_SLOT)) : [];
+  }
+
+  /** What Today's Overnight chip and its empty state need, read at call time. */
+  function status() {
+    if (!live()) {
+      return {
+        provider: false, available: false, reason: SIGNED_OUT, running: false, nightly: null,
+        lastRunLine: "", note: "", noteTone: "info", signedOut: true,
+      };
+    }
+    var inbox = provider();
+    var state = null;
+    try { state = inbox ? inbox.getState() : null; } catch (_) { state = null; }
+    var available = false;
+    var reason = "Preparing applications is not available on this page.";
+    try {
+      available = !!(inbox && inbox.runs.available());
+      if (inbox && !available) reason = String(inbox.runs.unavailableReason() || reason);
+    } catch (_) { available = false; }
+    var run = state && state.lastRun;
+    return {
+      provider: !!inbox,
+      available: available,
+      reason: available ? "" : reason,
+      running: !!(run && run.status === "running") || view.busy === "prepare",
+      nightly: view.nightly,
+      lastRunLine: inbox ? lastRunLine(run) : "",
+      note: view.note,
+      noteTone: view.noteTone,
+    };
+  }
+
+  var lastStatus = "";
+  function announceStatus() {
+    var now = JSON.stringify(status());
+    if (now === lastStatus) return;
+    lastStatus = now;
+    var doc = root.document;
+    if (!doc || typeof root.CustomEvent !== "function" || typeof doc.dispatchEvent !== "function") return;
+    try { doc.dispatchEvent(new root.CustomEvent("jb:inbox:controls", { detail: status() })); } catch (_) { /* */ }
+  }
+
   function render() {
     var found = slots();
+    if (!live()) {
+      /* Signed out: every slot stays empty, whatever the provider still
+         holds or whichever event arrived (Sol B1). */
+      if (wasLive) forgetSession();
+      wasLive = false;
+      found.concat(incidentSlots()).forEach(function (slot) {
+        if (slot.firstChild) slot.innerHTML = "";
+        slot.__jbInboxControls = "";
+        slot.__jbInboxIncidents = "";
+      });
+      markSignedOut(true);
+      announceStatus();
+      return;
+    }
+    if (!wasLive) {
+      /* The next session: nothing the ended one left is drawn. */
+      forgetSession();
+      wasLive = true;
+    }
+    markSignedOut(false);
     var markup = html();
+    var problems = incidentsHtml();
+    incidentSlots().forEach(function (slot) {
+      if (slot.__jbInboxIncidents === problems) return;
+      slot.innerHTML = problems;
+      slot.__jbInboxIncidents = problems;
+      if (!slot.__jbInboxBound) {
+        slot.addEventListener("click", onClick);
+        slot.__jbInboxBound = true;
+      }
+    });
     found.forEach(function (slot) {
       if (slot.__jbInboxControls === markup) return;
       var active = root.document.activeElement;
@@ -210,6 +327,7 @@
       }
     });
     maybeLoadSettings();
+    announceStatus();
     return found.length;
   }
 
@@ -240,7 +358,9 @@
     if (view.nightlyAsked || !inbox || !inbox.runs.available()) return;
     if (view.settingsFailedAt && Date.now() - view.settingsFailedAt < SETTINGS_RETRY_MS) return;
     view.nightlyAsked = true;
+    var mine = generation;
     inbox.runs.getSettings().then(function (res) {
+      if (mine !== generation) return;
       if (res && res.ok && res.settings) {
         view.nightly = !!res.settings.nightly;
         view.settingsFailedAt = 0;
@@ -258,7 +378,9 @@
     view.busy = "prepare";
     setNote("");
     render();
+    var mine = generation;
     var res = await inbox.runs.prepareNow();
+    if (mine !== generation) return;
     view.busy = "";
     setNote(res.ok ? res.message : res.reason, res.ok ? "info" : "warn");
     if (view.logOpen) await loadLog();
@@ -308,7 +430,9 @@
     view.busy = "nightly";
     view.nightly = on;
     render();
+    var mine = generation;
     var res = await inbox.runs.setNightly(on);
+    if (mine !== generation) return;
     view.busy = "";
     if (res.ok) {
       view.nightly = !!(res.settings && res.settings.nightly);
@@ -325,7 +449,10 @@
     if (!sw || typeof sw.putBackWriteIncident !== "function" || view.busy) return;
     view.busy = "incident:" + id;
     render();
+    var mine = generation;
     var res = await sw.putBackWriteIncident(id);
+    /* Reset (sign-out) while it ran: the answer is the ended session's. */
+    if (mine !== generation) return;
     view.busy = "";
     /* A cell changed again after the bad save keeps its newer value; the answer names both. */
     setNote(res && res.ok ? (res.kept ? res.message : "Put back. That row holds what it held before.") : (res && res.message) || "That did not save. Nothing changed.",
@@ -367,5 +494,11 @@
     else if (typeof root.setTimeout === "function") root.setTimeout(render, 0);
   }
 
-  root.JobBoredInboxControls = { render: render };
+  root.JobBoredInboxControls = {
+    render: render,
+    status: status,
+    /* Today's empty state offers Prepare now as its next action; it is the
+       same run, the same busy rule and the same note as the Settings one. */
+    prepareNow: function () { return prepareNow(); },
+  };
 })(typeof window !== "undefined" ? window : globalThis);

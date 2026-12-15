@@ -308,12 +308,17 @@ describe("autopilot-w1-train-B5 residual B · nothing queued in an ended session
     h.net.holdSheetWrites = null;
     const result = await moving;
     await h.settle();
-    assert.equal(result.code, "wrong_row");
+    /* Put back session boundary (2nd pass): the move's answer arrived after its session ended, so it is
+       the ended-session answer, shown nowhere; the wrong-row landing goes to the console only. */
+    assert.equal(result.code, "signed_out");
+    assert.equal(result.ended, true);
     assert.deepEqual(storedRoleText(h), [], "no incident with role names is stored after sign-out");
     assert.equal(h.localStorage.getItem("jobBored:writeIncident:v1"), null);
     const said = h.shown.slice(mark).join("\n");
     assert.deepEqual(roleTextIn(said), [], "what the owner reads names no role");
-    assert.match(said, /landed on row 2 of your Sheet/, "but says which row changed");
+    /* Put back session boundary: an ended session's wrong-row landing is no
+       longer told on the page, not even its row (the console keeps it). */
+    assert.doesNotMatch(said, /row 2|landed/, "nor which row changed");
     assert.deepEqual(roleTextIn(JSON.stringify(h.events.slice(events).map(moveWords))), [], "no event's words carry role text");
     assert.deepEqual(outboxKeys(h), []);
   });

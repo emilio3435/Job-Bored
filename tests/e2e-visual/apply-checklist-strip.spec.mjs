@@ -345,7 +345,9 @@ for (const width of [1440, 375]) {
       await shoot(strip, testInfo, `checklist-mid-way-${width}`);
       await done.locator("summary").click();
       await expect(done.getByLabel("Check your portfolio and profile links")).toBeChecked();
-      await done.getByLabel("Check your portfolio and profile links").uncheck();
+      /* A click, not uncheck(): the untick moves the step out of this list, and uncheck() then waits
+         for a box that is gone to read as unticked. */
+      await done.getByLabel("Check your portfolio and profile links").click();
       await expect(strip.locator(".jb-cl__now")).toHaveAttribute("data-item", "links");
       await expect(strip.locator(".jb-cl__count")).toHaveText("5 steps remaining · 1 completed");
       expect(seen.puts.at(-1)).toEqual({ id: "links", done: false, contact: "" });

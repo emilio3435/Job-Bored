@@ -430,11 +430,17 @@
     <!-- W2 owns this block: the home page's head (the date, one h1),    -->
     <!-- "What changed" and "Ready for your approval" (see morning.js /  -->
     <!-- morning.css). Counts only; each points at the section that owns -->
-    <!-- those roles. W1's run controls draw into its                    -->
-    <!-- [data-morning-slot="inbox-controls"].                           -->
+    <!-- those roles. W1's run controls moved to Settings > Overnight    -->
+    <!-- preparation; Sheet-save problems draw into its                  -->
+    <!-- [data-inbox-slot="incidents"].                                  -->
     <section data-region="morning" id="region-morning" aria-label="This morning"></section>
     <!-- region:morning:end -->
 
+    <!-- UX Today take A: the lower band. Needs you today, Apply while it's
+         fresh and This week as three equal tiles on the morning page's
+         12-column grid (morning.css). Layout only: each region keeps its
+         own owner, script and hooks. -->
+    <div class="jb-home-band" data-home-band>
     <!-- region:today:start -->
     <!-- R3 owns this block: the Today attention queue.                -->
     <!-- Renders only when body.jb-v2 is set (see today.js / today.css). -->
@@ -451,6 +457,7 @@
     <!-- the legacy DOM read-only; no new fetches, no schema changes.   -->
     <section data-region="dawn" id="region-dawn" aria-label="Daily Brief"></section>
     <!-- region:dawn:end -->
+    </div>
     <!-- PAINT host (SPEC §3.4): the weekly recap (jb-recap.js, lane T). A
          sibling of the Dawn region, outside the element dawn.js renders. -->
     <div data-jb-host="recap" class="jb-host-recap"></div>

@@ -358,6 +358,32 @@
     return item;
   }
 
+  /** The helper's fit as data (UX Today take A, item.facts.requirements):
+   *  whole numbers, backed + gaps equal to total (as server/dossier-fit.mjs
+   *  requires), left out when there is no total or the counts do not add up. The same object fitLine turns into the detail sentence. */
+  function requirementsOf(fit) {
+    if (!fit) return undefined;
+    var whole = function (n) { return typeof n === "number" && isFinite(n) && n >= 0 && Math.floor(n) === n; };
+    var backed = fit.backed;
+    var gaps = fit.gaps == null ? 0 : fit.gaps;
+    var total = fit.total;
+    if (!whole(backed) || !whole(gaps) || !whole(total) || total === 0 || backed + gaps !== total) return undefined;
+    return { backed: backed, gaps: gaps, total: total };
+  }
+
+  /** Put facts on an item only when there is at least one. */
+  function setFacts(item, facts) {
+    var out = {};
+    var any = false;
+    for (var k in facts) {
+      if (Object.prototype.hasOwnProperty.call(facts, k) && facts[k] !== undefined) {
+        out[k] = facts[k];
+        any = true;
+      }
+    }
+    if (any) item.facts = out;
+  }
+
   function fitLine(fit) {
     if (!fit || !fit.total) return undefined;
     return "Your résumé backs " + fit.backed + " of " + fit.total + " requirements" +
@@ -391,6 +417,15 @@
     item.state = s.state;
     var detail = fitLine(s.fit);
     if (detail) item.detail = detail;
+    /* What the helper's answer holds as data: the fit, whether the form
+       was read, and whether the documents exist (a packet). The form is
+       known only once documents are written. A draft that failed has no
+       packet; documents a later check failed are still there (ux-today-B5). */
+    var form;
+    if (s.readiness === "documents") form = "unreadable";
+    else if (s.readiness === "application") form = "checked";
+    else if (s.state === "ready") form = "not-checked";
+    setFacts(item, { requirements: requirementsOf(s.fit), form: form, documents: !!s.packet });
     var mark = { kind: "application", server: s, index: row.index };
     if (s.state === "skipped") {
       item.summary = "Skipped. Its documents are kept.";
@@ -538,7 +573,10 @@
   function followUpItem(row, sid, verdict, nowMs, skips) {
     var id = "follow-up:" + row.identity;
     var item = base(id, "follow-up", row, sid, row.postingId || row.identity);
-    var next = shortDay(addDays(nowMs, NEXT_FOLLOW_UP_DAYS));
+    var nextMs = addDays(nowMs, NEXT_FOLLOW_UP_DAYS);
+    var next = shortDay(nextMs);
+    /* The day the approveEffect names, as a local YYYY-MM-DD. */
+    item.facts = { nextFollowUp: localDay(nextMs) };
     item.summary = text(verdict.headline, "Follow up");
     if (verdict.detail) item.detail = String(verdict.detail);
     item.approveLabel = "Done";
@@ -564,6 +602,7 @@
     var applied = Date.parse(String(row.job.appliedDate || ""));
     var days = isFinite(applied) ? Math.max(0, Math.round((nowMs - applied) / 86400000)) : null;
     item.summary = days == null ? "No reply since you applied." : "Applied " + days + " days ago. No reply.";
+    if (days != null) item.facts = { daysSinceApplied: days };
     item.approveLabel = "Let it go";
     item.approveEffect = "Moves this role to Passed in your Sheet. You can undo it right after. Nothing is sent.";
     item.verbs = ["approve", "skip"];

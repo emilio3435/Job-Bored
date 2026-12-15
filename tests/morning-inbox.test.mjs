@@ -175,8 +175,9 @@ describe("W2-S5 · cards drawn from JobBoredInbox.getState()", () => {
     ] });
     const t = mountPage({ inbox });
     const working = t.q('[data-morning-card][data-morning-item="w"]');
-    assert.equal(working.querySelector('[data-morning-action="open"]').textContent, "Open", "a plain Open stands in when the item lists no edit");
-    assert.match(working.textContent, /Still drafting\. This card updates when it is ready\./);
+    /* UX Today take A: an item still being written offers Skip only. */
+    assert.deepEqual(working.querySelectorAll(".morning-card__acts button").map((b) => b.textContent), ["Skip"]);
+    assert.match(working.textContent, /JobBored is still working on this role\./);
     const failed = t.q('[data-morning-card][data-morning-item="f"]');
     assert.deepEqual(failed.querySelectorAll(".morning-card__acts button").map((b) => b.textContent), ["Edit", "Try again"]);
     assert.equal(failed.querySelector(".jb-btn--primary").getAttribute("data-morning-action"), "retry");
@@ -219,6 +220,11 @@ describe("W2-X · a card offers the verbs its item lists, for every kind and sta
         assert.ok(card, `${item.id} drawn`);
         const buttons = card.querySelectorAll(".morning-card__acts button");
         const acts = buttons.map((b) => b.getAttribute("data-morning-action"));
+        /* UX Today take A: an item still being written offers Skip only. */
+        if (item.state === "working") {
+          assert.deepEqual(acts, item.verbs.includes("skip") ? ["skip"] : [], `${item.id}: Skip only while writing`);
+          continue;
+        }
         for (const verb of item.verbs) {
           const mine = buttons.filter((b) => b.getAttribute("data-morning-action") === verb);
           assert.equal(mine.length, 1, `${item.id}: one ${verb} button, got ${acts.join(",")}`);
@@ -366,7 +372,8 @@ describe("W2-S5 · skip, the closed Skipped list and Restore", () => {
     const details = t.q("details.morning-ready__skipped");
     assert.ok(details);
     assert.equal(details.hasAttribute("open"), false, "closed");
-    assert.equal(details.querySelector("summary").textContent, "Skipped (1)");
+    /* UX Today take A: decided and skipped items share one closed "Done today (n)". */
+    assert.equal(details.querySelector("summary").textContent, "Done today (1)");
     assert.equal(t.ready().getAttribute("data-morning-count"), "1", "a skipped item is not waiting");
     const restore = details.querySelector('[data-morning-action="restore"][data-morning-item="two"]');
     assert.equal(restore.textContent, "Restore");
@@ -708,17 +715,25 @@ describe("W2-S5 · morning-inbox-fixture.js registers only where PLAN 4.1 allows
 });
 
 describe("W2-S5 · the sample provider keeps the inbox contract and its promises", () => {
-  it("should pass the contract with three items over the preview rows", () => {
+  /* UX Today take A: eight fictional items of the three kinds (the UX
+     Today brief's fixture), all ready in the default preview state. */
+  it("should pass the contract with eight items of the three kinds", () => {
     const t = runFixture({ config: { roleWorkflowFixture: true } });
     assertInboxProvider(t.w.JobBoredInbox);
     const st = t.w.JobBoredInbox.getState();
-    assert.deepEqual(plain(st.items.map((i) => [i.kind, i.state, i.title])), [
-      ["application", "ready", "Growth Analyst"],
-      ["application", "working", "Revenue Operations Lead"],
-      ["follow-up", "ready", "Customer Analytics Lead"],
+    assert.deepEqual(plain(st.items.map((i) => [i.kind, i.state, i.company])), [
+      ["application", "ready", "Northwind Studio"],
+      ["application", "ready", "Cedar Relay"],
+      ["application", "ready", "Tidewater Labs"],
+      ["application", "ready", "Alder & Finch"],
+      ["application", "ready", "Brightloop"],
+      ["follow-up", "ready", "Fieldroom"],
+      ["follow-up", "ready", "Pinecrest Health"],
+      ["let-go", "ready", "Harbor Array"],
     ]);
-    assert.deepEqual([st.lastRun.found, st.lastRun.researched, st.lastRun.drafted], [4, 2, 1]);
+    assert.deepEqual([st.lastRun.found, st.lastRun.researched, st.lastRun.drafted], [5, 5, 5]);
     for (const i of st.items) assert.match(i.approveEffect, /nothing is saved to your Sheet or sent/);
+    for (const i of st.items) assert.equal(i.sends, false);
   });
 
   it("should approve after a tick, offer an Undo that puts it back, and still pass the contract", async () => {
@@ -747,12 +762,12 @@ describe("W2-S5 · the sample provider keeps the inbox contract and its promises
     const skip = p.act("preview-inbox:customer-analytics", "skip");
     t.flush();
     assert.equal((await skip).ok, true);
-    assert.equal(p.getState().items[2].state, "skipped");
-    assert.deepEqual([...p.getState().items[2].verbs], ["restore"]);
+    assert.equal(p.getState().items[5].state, "skipped");
+    assert.deepEqual([...p.getState().items[5].verbs], ["restore"]);
     const restore = p.act("preview-inbox:customer-analytics", "restore");
     t.flush();
     assert.equal((await restore).ok, true);
-    assert.equal(p.getState().items[2].state, "ready");
+    assert.equal(p.getState().items[5].state, "ready");
     const tabs = [];
     t.document.addEventListener("jb:role:action", (e) => tabs.push({ ...e.detail }));
     const edit = p.act("preview-inbox:growth-analyst", "edit", { tab: "drafts" });
@@ -765,11 +780,12 @@ describe("W2-S5 · the sample provider keeps the inbox contract and its promises
 
   it("should refuse a verb the item does not list", async () => {
     const t = runFixture({ config: { roleWorkflowFixture: true } });
-    const res = await t.w.JobBoredInbox.act("preview-inbox:revenue-operations", "approve");
+    /* A follow-up lists no edit. */
+    const res = await t.w.JobBoredInbox.act("preview-inbox:customer-analytics", "edit");
     assert.equal(res.ok, false);
   });
 
-  it("should fill Ready with its three cards on the preview rows", () => {
+  it("should fill Ready with its cards on the preview rows, one card per role", () => {
     const env = createBoardEnv({ html: REGIONS });
     const w = env.window;
     w.COMMAND_CENTER_CONFIG = { roleWorkflowFixture: true };
@@ -784,7 +800,11 @@ describe("W2-S5 · the sample provider keeps the inbox contract and its promises
     emit(env, "jb:data:loaded", { generation: 1 });
     emit(env, "jb:pipeline:rendered");
     const cards = env.document.querySelectorAll('[data-morning-section="ready"] [data-morning-card]');
-    assert.deepEqual(cards.map((c) => c.getAttribute("data-morning-role")), ["0", "1", "3"]);
+    /* The four preview rows each hold one card (in kind order: two
+       applications, the follow-up, the let-go); the four sample roles the
+       preview Sheet lacks are drawn unmatched (no role). */
+    assert.deepEqual(cards.map((c) => c.getAttribute("data-morning-role")).filter(Boolean), ["0", "1", "3", "2"]);
+    assert.equal(cards.length, 8);
     const roles = env.document.querySelectorAll("[data-morning-card]").map((n) => n.getAttribute("data-morning-role")).filter(Boolean);
     assert.deepEqual(roles.filter((k, i) => roles.indexOf(k) !== i), []);
   });

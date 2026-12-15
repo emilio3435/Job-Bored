@@ -62,6 +62,8 @@ let oauthPendingOp = null;
 let tokenRefreshTimer = null;
 /** A1: the one silent refresh in flight. Concurrent 401s share it. */
 let silentRefreshPromise = null;
+/** Counts token answers that reached the account check: a lookup that returns after a later answer is stale. */
+let tokenAnswerSeq = 0;
 /**
  * Each request gets its own GIS token client, whose callback and
  * error_callback close over the op that asked, so every reply and every
@@ -76,6 +78,237 @@ const liveOAuthOps = new Set();
 let oauthClientIdInUse = "";
 /** The error handler of the client in use (initAuth's, or the re-init's). */
 let oauthErrorHandler = null;
+
+/*
+ * session-B1..B3, B6..B9: one page lifetime holds at most one Google
+ * session. Once a session this page held ends (Sign out, a sign-out in
+ * another tab, expiry, a 401, another account answering for the token), the
+ * existing cleanup runs, the page goes terminal (no token is accepted again;
+ * a static cover hides everything else) and it reloads to the sign-in
+ * screen. The next page shows the notice from a fixed enum, once. A page
+ * that never held a session keeps the in-page behaviour, which is also what
+ * stops a reload loop after the reload itself.
+ */
+const SESSION_END_NOTICE_KEY = "jobbored.sessionEnd.notice";
+const SESSION_END_RELOADED_KEY = "jobbored.sessionEnd.reloadedAt";
+/** Set when the session ended because another account answered: the next page waits for a sign-in the user starts. */
+const SESSION_END_SIGN_IN_KEY = "jobbored.sessionEnd.signInRequired";
+/** A second session-end reload this soon is a loop (the app may hand back a rejected token). */
+const SESSION_END_LOOP_MS = 30_000;
+/** How long the app's own sign-out may take before the reload goes ahead anyway. */
+const DESKTOP_SIGN_OUT_WAIT_MS = 3000;
+/** The only notices a session end hands the next page; their sentences are this page's own. */
+const SESSION_END_NOTICES = {
+  signed_out: { line: "Signed out", type: "info", persistent: false, cover: "Signed out.", when: "at sign-out" },
+  signed_out_elsewhere: { line: "Signed out in another tab", type: "info", persistent: false, cover: "Signed out.", when: "at sign-out" },
+  expired: {
+    line: "Session expired — please sign in again", type: "error", persistent: true,
+    cover: "Your Google session ended.", when: "when your Google session ended",
+  },
+  account_changed: {
+    line: "Your Google account changed — sign in again", type: "error", persistent: true,
+    cover: "Your Google session ended.", when: "when your Google session ended",
+  },
+};
+/** True once a token was accepted or a kept session restored on this page. */
+let sessionHeld = false;
+/** True once that session ended: this page accepts no token again. */
+let sessionOver = false;
+/** The account Google first named for the held session ("a:..."). */
+let sessionAccount = "";
+/** The app's own sign-out (W3-S3), still settling. */
+let desktopSignOutPending = null;
+
+function holdSession() {
+  if (!sessionOver) sessionHeld = true;
+}
+
+function canReloadPage() {
+  try {
+    return typeof window !== "undefined" && !!window.location && typeof window.location.reload === "function";
+  } catch (_) {
+    return false;
+  }
+}
+
+function reloadPage() {
+  try {
+    window.location.reload();
+  } catch (_) {
+    /* the cover's Reload button is still there */
+  }
+}
+
+/** Static: no role, company, address or Sheet; nothing else on the page is shown or announced. */
+function coverEndedPage(kind) {
+  if (typeof document === "undefined" || !document.body) return;
+  const notice = SESSION_END_NOTICES[kind] || SESSION_END_NOTICES.signed_out;
+  try {
+    document.documentElement.dataset.sessionEnded = kind;
+    // The pre-paint guard (index.html) forces the dashboard visible; it no longer applies.
+    document.documentElement.classList.remove("auth-prepaint-dashboard");
+    for (const child of Array.from(document.body.childNodes)) {
+      if (child.nodeType !== 1) continue;
+      child.setAttribute("aria-hidden", "true");
+      child.setAttribute("inert", "");
+    }
+    const cover = document.createElement("main");
+    cover.id = "jbSessionCover";
+    cover.className = "session-cover";
+    const inner = document.createElement("div");
+    inner.className = "session-cover__inner";
+    const title = document.createElement("h1");
+    title.className = "login-gate__title session-cover__title";
+    title.textContent = notice.cover;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "login-gate__btn-google session-cover__reload";
+    button.textContent = "Reload";
+    button.addEventListener("click", reloadPage);
+    inner.appendChild(title);
+    inner.appendChild(button);
+    cover.appendChild(inner);
+    document.body.appendChild(cover);
+    if (typeof button.focus === "function") button.focus();
+  } catch (_) {
+    /* best effort: the reload still clears the page */
+  }
+}
+
+function writeSessionEndNotice(kind, dropped) {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.setItem(
+      SESSION_END_NOTICE_KEY,
+      JSON.stringify({ kind, dropped: Math.max(0, Math.floor(Number(dropped) || 0)) }),
+    );
+  } catch (_) {
+    /* the next page shows the gate without the notice */
+  }
+}
+
+/** True when a session-end reload happened within SESSION_END_LOOP_MS; records this one otherwise. */
+function sessionEndReloadLooping() {
+  if (!canUseSessionStorage()) return false;
+  const now = Date.now();
+  try {
+    const last = Number(sessionStorage.getItem(SESSION_END_RELOADED_KEY));
+    if (Number.isFinite(last) && last > 0 && now - last >= 0 && now - last < SESSION_END_LOOP_MS) return true;
+    sessionStorage.setItem(SESSION_END_RELOADED_KEY, String(now));
+  } catch (_) {
+    /* no record: reload */
+  }
+  return false;
+}
+
+/** Only a reload nobody asked for can loop: a sign-in the user started forgets the last one. */
+function forgetSessionEndReload() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.removeItem(SESSION_END_RELOADED_KEY);
+  } catch (_) {
+    /* the record only ever delays an automatic reload */
+  }
+}
+
+/**
+ * Another account answered for this page's session. In the app the next page
+ * would ask the app whether it is signed in and silently take that account:
+ * it waits for a sign-in the user starts instead.
+ */
+function requireSignInAfterReload() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.setItem(SESSION_END_SIGN_IN_KEY, "1");
+  } catch (_) {
+    /* without the record the next page restores as a new launch does */
+  }
+}
+
+function signInRequiredAfterReload() {
+  if (!canUseSessionStorage()) return false;
+  try {
+    return sessionStorage.getItem(SESSION_END_SIGN_IN_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function forgetSignInRequired() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.removeItem(SESSION_END_SIGN_IN_KEY);
+  } catch (_) {
+    /* the record only ever asks for a sign-in */
+  }
+}
+
+/**
+ * The held session ended and its cleanup has run: the page goes terminal and
+ * reloads. `kind` is a key of SESSION_END_NOTICES, or "cleared" (Clear
+ * settings: terminal only; settings-modal.js reloads once its wipe is done).
+ * Answers true when the page went terminal.
+ */
+function endHeldSession(kind, dropped) {
+  if (!sessionHeld || sessionOver || !canReloadPage()) return false;
+  sessionOver = true;
+  // Nothing still on its way may sign this page back in.
+  writeOffOAuthRequests();
+  settleInteractiveSignIn({ type: "cancelled" });
+  oauthPendingOp = null;
+  clearScheduledTokenRefresh();
+  if (kind === "cleared") return true;
+  coverEndedPage(kind);
+  writeSessionEndNotice(kind, dropped);
+  if (kind === "account_changed") requireSignInAfterReload();
+  if (sessionEndReloadLooping()) return true;
+  const pending = desktopSignOutPending;
+  if (!pending) {
+    reloadPage();
+    return true;
+  }
+  // The next boot asks the app whether it is signed in: let its sign-out land first.
+  let done = false;
+  const go = () => {
+    if (done) return;
+    done = true;
+    reloadPage();
+  };
+  setTimeout(go, DESKTOP_SIGN_OUT_WAIT_MS);
+  pending.then(go, go);
+  return true;
+}
+
+/** The notice a session end left for this page, read once; anything but the enum shows nothing. */
+function takeSessionEndNotice() {
+  if (!canUseSessionStorage()) return null;
+  let raw = null;
+  try {
+    raw = sessionStorage.getItem(SESSION_END_NOTICE_KEY);
+    if (raw != null) sessionStorage.removeItem(SESSION_END_NOTICE_KEY);
+  } catch (_) {
+    return null;
+  }
+  if (raw == null) return null;
+  let value = null;
+  try {
+    value = JSON.parse(raw);
+  } catch (_) {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (typeof value.kind !== "string" || !Object.prototype.hasOwnProperty.call(SESSION_END_NOTICES, value.kind)) return null;
+  if (!Number.isInteger(value.dropped) || value.dropped < 0) return null;
+  return { kind: value.kind, dropped: value.dropped };
+}
+
+function showSessionEndNotice() {
+  const notice = takeSessionEndNotice();
+  if (!notice) return;
+  const copy = SESSION_END_NOTICES[notice.kind];
+  showToast(copy.line, copy.type, copy.persistent);
+  if (notice.dropped > 0) showToast(droppedActionsLine(notice.dropped, copy.when), "warning");
+}
 
 function requestOAuthToken(op, request) {
   const oauth2 =
@@ -189,6 +422,22 @@ async function settleOwner(data, asked) {
   const records = ownerRecords();
   if (!records) return;
   const tag = await accountTagOf(data);
+  // 8c: the answer for this page's current token names an account other than
+  // the one this session held. That is another session: end this one.
+  let current = false;
+  try {
+    current = asked === records.question?.();
+  } catch (_) {
+    current = false;
+  }
+  if (tag && current && accessToken && !sessionOver) {
+    if (!sessionAccount) {
+      sessionAccount = tag;
+    } else if (tag !== sessionAccount && sessionHeld && canReloadPage()) {
+      clearSessionAuthState({ kind: "account_changed" });
+      return;
+    }
+  }
   try {
     if (tag) records.learn(tag, asked);
     else records.failed(asked);
@@ -383,9 +632,12 @@ function clearPersistedRuntimeOAuthSession() {
 
 /** End the session after expiry, a 401 or a failed refresh (does not revoke the token server-side):
  *  the token goes, then everything the session kept that names a role. */
-function clearSessionAuthState() {
+function clearSessionAuthState(options) {
+  // Expiry and every 401 caller pass nothing; Clear settings passes { kind: "cleared" }.
+  const kind = options && typeof options === "object" && typeof options.kind === "string" ? options.kind : "expired";
   const dropped = dropSessionAuthState();
   if (dropped > 0) showToast(droppedActionsLine(dropped, "when your Google session ended"), "warning");
+  endHeldSession(kind, dropped);
 }
 
 /** One plain line for the workflow actions a session end dropped (W1 B5). */
@@ -473,11 +725,28 @@ function endSessionPrivateState() {
   } catch (e) {
     /* best effort: the legacy brief may not be on this page */
   }
+  // ux-today-B2: the screen-reader live regions (jb-a11y.js) still hold the
+  // last sentence, which can name a role and its company. The notice that
+  // ends the session ("Signed out", "Session expired") is announced after this.
+  try {
+    window.JobBoredA11y?.live?.clear?.();
+  } catch (e) {
+    /* best effort: the a11y module may not be on this page */
+  }
   // WAVE8: every record an account owns goes too, and nothing owned is read until the next sign-in.
   try {
     ownerRecords()?.end?.();
   } catch (e) {
     /* best effort: the records module may not be on this page */
+  }
+  // A lasting toast can name a role, its company and cell values (a Put back
+  // answer, a wrong-row incident with its Put back button). Every toast goes,
+  // so the "Signed out" or "Session expired" notice that follows is the only one.
+  try {
+    const toasts = document.getElementById("toastContainer");
+    while (toasts && toasts.firstChild) toasts.removeChild(toasts.firstChild);
+  } catch (e) {
+    /* best effort: a page without the container shows no toast */
   }
   return dropped;
 }
@@ -705,7 +974,7 @@ function initTokenRefreshVisibilityListener() {
  * @returns {Promise<boolean>}
  */
 function refreshAccessTokenSilently() {
-  if (!tokenClient) return Promise.resolve(false);
+  if (!tokenClient || sessionOver) return Promise.resolve(false);
   // A1/A6: a sign-in the user started brings the new token. Wait for it
   // rather than replacing its op, which would leave its caller waiting.
   // The wait keeps the silent path's 25 s deadline, so a consent window
@@ -764,11 +1033,16 @@ function refreshAccessTokenSilently() {
 
 /** Asks the app whether it is signed in; if so, restores silently through it. */
 function restoreFromDesktopApp() {
+  if (signInRequiredAfterReload()) {
+    // The last page ended because the app answered with another account: no silent restore of it.
+    if (host().getOAuthClientId()) host().showSheetAccessGate("signin");
+    return;
+  }
   const google = desktopGoogle();
   Promise.resolve(google ? google.status() : null)
     .catch(() => null)
     .then((status) => {
-      if (accessToken || oauthPendingOp) return;
+      if (accessToken || oauthPendingOp || sessionOver) return;
       if (status && status.signedIn) {
         const op = { kind: "silent-restore" };
         oauthPendingOp = op;
@@ -780,9 +1054,12 @@ function restoreFromDesktopApp() {
 }
 
 function restoreOAuthSession() {
+  if (sessionOver) return;
   const runtimeSession = loadPersistedRuntimeOAuthSession();
   if (runtimeSession) {
     accessToken = runtimeSession.accessToken;
+    holdSession();
+    if (/^a:./.test(String(runtimeSession.owner || ""))) sessionAccount = runtimeSession.owner;
     tokenExpiresAt = runtimeSession.expiresAt;
     userEmail = runtimeSession.userEmail || null;
     userPictureUrl = runtimeSession.userPictureUrl || null;
@@ -853,6 +1130,8 @@ function restoreOAuthSession() {
 // ============================================
 
 function showToast(message, type = "success", persistent = false, action) {
+  // The session is over and the page covered (coverEndedPage): nothing more is drawn or announced.
+  if (document.documentElement?.dataset?.sessionEnded) return () => {};
   const container = document.getElementById("toastContainer");
   // A11Y-01a: mirror into the shared live region. Feature-detected — jb-a11y.js
   // is a separate script and this must never become a hard dependency.
@@ -1258,6 +1537,7 @@ function initDesktopAuth(google) {
 }
 
 function initAuth() {
+  showSessionEndNotice();
   const desktop = desktopGoogle();
   if (desktop) {
     initDesktopAuth(desktop);
@@ -1375,6 +1655,13 @@ function initAuth() {
  *   absent for the shared client (and test doubles): the current op.
  */
 function handleTokenResponse(tokenResponse, asked) {
+  if (sessionOver) {
+    // This page's session ended: no answer, late or new, signs it in again.
+    if (asked) liveOAuthOps.delete(asked);
+    settleInteractiveSignIn({ type: "cancelled" });
+    oauthPendingOp = null;
+    return;
+  }
   let pending = oauthPendingOp;
   if (asked) {
     // A3: written off — signed out here or in another tab, Clear settings,
@@ -1425,12 +1712,91 @@ function handleTokenResponse(tokenResponse, asked) {
     return;
   }
 
+  // A page holding a session whose account Google has named takes a new
+  // token (a refresh, a second sign-in, the app's answer) only once Google
+  // names the same account for it: until then it is neither installed nor
+  // handed to anyone waiting on the refresh. Residual: when the account is
+  // not known yet (the first lookup never answered), the token is installed
+  // at once as before and settleOwner ends the session after the fact.
+  // A page without location.reload (same-page fixtures) keeps the old path.
+  tokenAnswerSeq += 1;
+  if (sessionHeld && !sessionOver && sessionAccount && canReloadPage()) {
+    void confirmSameAccount(tokenResponse, pending);
+    return;
+  }
+  installToken(tokenResponse, pending);
+}
+
+const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
+
+/**
+ * Ask Google whose token `tokenResponse` holds, with that token and for that
+ * question only. The op stays pending meanwhile. Installs it (installToken)
+ * only when Google names the account this session holds.
+ */
+async function confirmSameAccount(tokenResponse, pending) {
+  const candidate = String(tokenResponse.access_token || "");
+  const heldFor = sessionAccount;
+  const answer = tokenAnswerSeq;
+  const receivedAt = Date.now();
+  let tag = "";
+  try {
+    const resp = await fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${candidate}` } });
+    if (resp && resp.ok) tag = await accountTagOf(await resp.json());
+  } catch (_) {
+    tag = "";
+  }
+  const interactive = pending?.kind === "interactive";
+  const failOp = (reason) => {
+    if (interactive) {
+      if (oauthPendingOp === pending) oauthPendingOp = null;
+      if (pending.finish) pending.finish({ ok: false, reason });
+      return;
+    }
+    if (pending?.finish) pending.finish(false);
+    else if (oauthPendingOp === pending) oauthPendingOp = null;
+  };
+  // The session this was confirming for ended meanwhile, another op took its place, or a later
+  // token answer arrived while Google was asked (its op may already be done): drop it.
+  const superseded = interactive
+    ? oauthPendingOp !== pending
+    : oauthPendingOp !== pending && !!oauthPendingOp;
+  if (sessionOver || !sessionHeld || sessionAccount !== heldFor || superseded || answer !== tokenAnswerSeq) {
+    failOp("cancelled");
+    return;
+  }
+  if (!tag) {
+    // Google did not say whose token it is: the old token stays; the refresh fails as any failed refresh does.
+    failOp("account_unconfirmed");
+    if (interactive) {
+      showToast(
+        "Google sign-in failed. Try again — and if it keeps failing, allow popups for this page and try once more.",
+        "error",
+      );
+    }
+    return;
+  }
+  if (tag !== heldFor) {
+    // Another account: never installed. Settled before the session ends, so waiters read a failed refresh.
+    failOp("account_changed");
+    clearSessionAuthState({ kind: "account_changed" });
+    return;
+  }
+  installToken(tokenResponse, pending, receivedAt);
+}
+
+/**
+ * The token is this page's now: install it and finish the op that asked.
+ * `receivedAt` is when Google's answer arrived, when a lookup came between.
+ */
+function installToken(tokenResponse, pending, receivedAt) {
   accessToken = tokenResponse.access_token;
+  holdSession();
   grantedOauthScopes = normalizeOauthScopes(
     tokenResponse.scope || GOOGLE_SIGNIN_SCOPES,
   );
   const expiresIn = Number(tokenResponse.expires_in) || 3600;
-  tokenExpiresAt = Date.now() + expiresIn * 1000;
+  tokenExpiresAt = (Number(receivedAt) || Date.now()) + expiresIn * 1000;
   // Any new token may be anyone's until Google says; a refresh keeps the session's records, unread until then.
   if (pending?.kind === "silent-refresh") refreshOwnerSession();
   else beginOwnerSession();
@@ -1462,6 +1828,11 @@ function handleTokenResponse(tokenResponse, asked) {
 
   oauthPendingOp = null;
   if (pending?.finish) pending.finish({ ok: true });
+  // The user signed in themselves: no loop to break, so their next sign-out reloads by itself.
+  if (pending?.kind === "interactive") {
+    forgetSessionEndReload();
+    forgetSignInRequired();
+  }
 
   fetchUserEmail();
   updateAuthUI();
@@ -1580,6 +1951,7 @@ function isGoogleSignInReady() {
  *   A6: Beat 1 awaits it, so a closed popup ends its wait at once.
  */
 function signIn(options = {}) {
+  if (sessionOver) return Promise.resolve({ ok: false, reason: "session_over" });
   if (desktopSignInGoesToBrowser()) {
     sendSignInToBrowser();
     return Promise.resolve({ ok: false, reason: "browser" });
@@ -1638,7 +2010,7 @@ function signOut() {
   if (desktop) {
     // The app revokes and forgets its long-lived sign-in; the page never held it.
     try {
-      void Promise.resolve(desktop.signOut()).catch(() => {});
+      desktopSignOutPending = Promise.resolve(desktop.signOut()).catch(() => {});
     } catch (_) {
       /* signed out here regardless */
     }
@@ -1651,13 +2023,13 @@ function signOut() {
       // Ignore revoke errors
     }
   }
-  endSessionLocally("Signed out");
+  endSessionLocally("Signed out", "signed_out");
   // A3: every other open tab holds its own token; tell them to drop it.
   postSessionMessage({ type: "signed-out" });
 }
 
 /** This tab's signed-out state, shared by signOut and a sign-out elsewhere (A3). */
-function endSessionLocally(message) {
+function endSessionLocally(message, kind) {
   // The rows and everything kept that names a role end with the token
   // (endSessionPrivateState); the dropped-actions notice follows "Signed out".
   const droppedActions = dropSessionAuthState();
@@ -1686,6 +2058,7 @@ function endSessionLocally(message) {
       host().showSheetAccessGate("no-oauth");
     }
   }
+  endHeldSession(kind, droppedActions);
 }
 
 /**
@@ -1726,7 +2099,7 @@ function handleSignOutElsewhere() {
     return;
   }
   closeAuthUserMenu();
-  endSessionLocally("Signed out in another tab");
+  endSessionLocally("Signed out in another tab", "signed_out_elsewhere");
 }
 
 function setupAuthUI() {
@@ -2302,7 +2675,11 @@ function isSignedIn() {
 }
   Object.assign(auth, {
     getAccessToken: () => accessToken,
-    setAccessToken: (v) => { accessToken = v; },
+    setAccessToken: (v) => {
+      if (v && sessionOver) return;
+      accessToken = v;
+      if (v) holdSession();
+    },
     getUserEmail: () => userEmail,
     setUserEmail: (v) => { userEmail = v; },
     getUserPictureUrl: () => userPictureUrl,

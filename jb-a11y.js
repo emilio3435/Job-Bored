@@ -165,6 +165,20 @@
     if (region) region.textContent = text;
   }
 
+  /**
+   * Empty both live regions and forget the last sentence. Sign-out and
+   * session expiry call it (auth-session.js): an announcement can name the
+   * ended session's roles and companies, and the regions are document-level
+   * nodes no page region resets. A notice announced after this is heard.
+   */
+  function clearLive() {
+    lastAnnouncement = { text: "", at: 0 };
+    ["polite", "assertive"].forEach(function (kind) {
+      var node = liveRegions[kind];
+      if (node) node.textContent = "";
+    });
+  }
+
   /* ============================================================
      toast — announce always, render when the host bridge exists
      ============================================================ */
@@ -1123,7 +1137,7 @@
         return openDialog(el, opts, true);
       },
     },
-    live: { announce: announce },
+    live: { announce: announce, clear: clearLive },
     toast: toast,
     tabs: { init: initTabs },
     field: { associate: associate, build: buildField },

@@ -17,6 +17,7 @@ const OTHER_HEADING = /^(?:about(?: the)?(?: role| team| us)?|benefits|compensat
 /** @typedef {{ revision?: string, filename?: string, claims?: EvidenceClaim[] }} EvidenceInput */
 /** @typedef {{ url: string, fetchedUrl: string, kind: string, status: string, checkedAt: string, checkedUrl?: string, verifiedAt: string, method: string, text: string, warnings: string[] }} Source */
 /** @typedef {{ requirementId?: string, text: string }} Gap */
+/** Non-preferred requirements compared with verified claims: backed + unbacked = total. @typedef {{ total: number, backed: number, unbacked: number }} Coverage */
 
 /** @param {unknown} value */
 function line(value) { return typeof value === "string" ? value.trim() : ""; }
@@ -145,10 +146,14 @@ function compareEvidence(requirements, evidence) {
       gaps.push({ requirementId: requirement.id, text: `Unconfirmed in approved evidence: ${requirement.text}` });
     }
   }
+  /* True counts over the non-preferred requirements, taken before the display lists are cut or given notes. */
+  const total = matches.length + gaps.length;
+  /** @type {Coverage | null} */
+  const coverage = indexed.length && total ? { total, backed: matches.length, unbacked: gaps.length } : null;
   if (!indexed.length) gaps.unshift({ text: "No approved evidence revision was available for this comparison." });
   else if (!requirements.length) gaps.unshift({ text: "No explicit requirements were found in the supplied text." });
   else if (!gaps.length) gaps.push({ text: "The excerpts show overlap. Check experience level and scope against the full posting." });
-  return { matches: matches.sort((a, b) => b.sharedTerms.length - a.sharedTerms.length).slice(0, 3), gaps: gaps.slice(0, 3) };
+  return { matches: matches.sort((a, b) => b.sharedTerms.length - a.sharedTerms.length).slice(0, 3), gaps: gaps.slice(0, 3), coverage };
 }
 
 /** @param {{ role: Required<RoleInput>, source: Source, facts: ReturnType<typeof sourceFacts>, evidence: EvidenceInput, now: string, previous?: {version?: string, createdAt?: string}, reason?: string, retryable?: boolean }} data */
@@ -157,6 +162,7 @@ function dossier({ role, source, facts, evidence, now, previous, reason = "", re
   const comparison = compareEvidence(requirements, evidence);
   if (!source.text) comparison.gaps.unshift({ text: "Read the posting or add its description to compare requirements." });
   const pinnedEvidence = { revision: line(evidence.revision), filename: line(evidence.filename) };
+  /* The version decides whether written documents are stale; `coverage` stays out of it, as do the gap notes. */
   const { checkedAt: _checkedAt, checkedUrl: _checkedUrl, verifiedAt: _verifiedAt, warnings: _warnings, ...stableSource } = source;
   const version = `dossier-${digest({ role: { ...role, url: source.url }, source: stableSource, facts, evidence: pinnedEvidence, matches: comparison.matches, requirements }).slice(0, 20)}`;
   return {

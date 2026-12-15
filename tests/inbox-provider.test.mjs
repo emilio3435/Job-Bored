@@ -23,7 +23,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
 import vm from "node:vm";
-import { INBOX_CHANGED_EVENT, assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
+import { INBOX_CHANGED_EVENT, assertInboxItem, assertInboxProvider, assertInboxState } from "./fixtures/inbox-contract.mjs";
 
 const scripts = [
   "owner-records.js", "stage-registry.js", "pipeline-transitions.js", "role-workflow.js", "role-workflow-fixture.js",
@@ -1062,5 +1062,100 @@ describe("autopilot-w1-train-B5 · nothing private survives sign-out", () => {
       "the token goes first, so nothing the inbox does on reset can read with it");
     assert.match(fn("clearSessionAuthState"), /dropSessionAuthState\(\)/, "expiry and a 401 end it this way");
     assert.match(fn("endSessionLocally"), /dropSessionAuthState\(\)/, "and so does sign-out");
+  });
+});
+
+/* UX Today take A: the provider puts what it holds as data on item.facts,
+   beside the sentences it already writes, which stay exactly as they were. */
+describe("W1-PROV · item.facts from the helper's answer and the Sheet row (UX Today take A)", () => {
+  const MONTH = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  it("an application carries the helper's fit as requirements, and its form state", async () => {
+    const MARKET = "https://example.invalid/jobs/preview-market-operations";
+    const h = harness({
+      serverItems: (roleOf) => [
+        serverItem(roleOf(NORTHWIND)),
+        serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", readiness: "documents", fit: { backed: 6, gaps: 2, total: 8 } }),
+        serverItem(roleOf(MARKET), { title: "Market Operations Manager", company: "Harbor Array", readiness: null, handoff: null, fit: null }),
+      ],
+    });
+    await h.load();
+    assertInboxState(h.inbox().getState());
+    const byId = (link) => h.inbox().getState().items.find((it) => it.id === "application:posting:" + link);
+    const checked = byId(NORTHWIND);
+    assert.deepEqual({ ...checked.facts, requirements: { ...checked.facts.requirements } }, { requirements: { backed: 4, gaps: 1, total: 5 }, form: "checked", documents: true });
+    assert.equal(checked.detail, "Your résumé backs 4 of 5 requirements; 1 gap to address.", "the sentence is unchanged");
+    const unreadable = byId(CEDAR);
+    assert.equal(unreadable.facts.form, "unreadable");
+    assert.deepEqual({ ...unreadable.facts.requirements }, { backed: 6, gaps: 2, total: 8 });
+    assert.equal(unreadable.summary, "Résumé and cover letter are written and checked. JobBored could not read the application form.");
+    const bare = byId(MARKET);
+    assert.equal(bare.facts.form, "not-checked");
+    assert.equal("requirements" in bare.facts, false, "no fit from the helper: no requirements");
+    assert.equal(bare.detail, undefined);
+  });
+
+  it("leaves requirements out when the helper's fit has no total, or does not add up", async () => {
+    const h = harness({
+      serverItems: (roleOf) => [
+        serverItem(roleOf(NORTHWIND), { fit: { backed: 0, gaps: 0, total: 0 } }),
+        serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", fit: { backed: 6, gaps: 3, total: 8 } }),
+        /* ux-today-B3: below total does not add up either. */
+        serverItem(roleOf("https://example.invalid/jobs/preview-market-operations"), { title: "Market Operations Manager", company: "Harbor Array", fit: { backed: 3, gaps: 1, total: 5 } }),
+      ],
+    });
+    await h.load();
+    assertInboxState(h.inbox().getState());
+    for (const it of h.inbox().getState().items.filter((x) => x.kind === "application")) {
+      assert.equal(it.facts && "requirements" in it.facts, false, it.id);
+      assert.equal(it.facts.form, "checked");
+    }
+  });
+
+  it("a follow-up carries its next follow-up day, the same day its approveEffect names", async () => {
+    const h = harness({ helper: "down" });
+    await h.load();
+    const item = h.item("follow-up:");
+    assert.equal(item.facts.nextFollowUp, localDay(Date.now() + 7 * DAY));
+    const [y, m, d] = item.facts.nextFollowUp.split("-").map(Number);
+    assert.ok(item.approveEffect.includes(`sets the next follow-up for ${MONTH[m - 1]} ${d} in your Sheet`), item.approveEffect);
+    assert.ok(y >= 2026);
+    assertInboxItem(item);
+  });
+
+  it("a let-go carries the days since applied the Sheet row gives", async () => {
+    const h = harness({ helper: "down" });
+    await h.load(addColdRow);
+    const item = h.item("let-go:");
+    /* Counted as the provider always has: from the Applied Date to now. */
+    const days = Math.max(0, Math.round((Date.now() - Date.parse(localDay(Date.now() - 40 * DAY))) / DAY));
+    assert.ok(days === 40 || days === 41);
+    assert.equal(item.facts.daysSinceApplied, days);
+    assert.equal(item.summary, `Applied ${days} days ago. No reply.`, "the sentence is unchanged and says the same number");
+    assertInboxItem(item);
+  });
+
+  /* ux-today-B5: the documents exist only when the helper holds a packet. A draft that failed wrote
+     none; documents written and then failed by a later check are still there. */
+  it("an application says whether its documents exist, from the helper's packet", async () => {
+    const MARKET = "https://example.invalid/jobs/preview-market-operations";
+    const h = harness({
+      serverItems: (roleOf) => [
+        serverItem(roleOf(NORTHWIND), { state: "failed", phase: "blocked", readiness: null, handoff: null, packet: null,
+          problem: { code: "draft_failed", message: "The draft did not finish.", step: "draft" } }),
+        serverItem(roleOf(CEDAR), { title: "Revenue Operations Lead", company: "Cedar Relay", state: "failed", phase: "blocked", readiness: null, handoff: null,
+          problem: { code: "audit_not_passed", message: "The fact check found wording it could not back up.", step: "check" } }),
+        serverItem(roleOf(MARKET), { title: "Market Operations Manager", company: "Harbor Array" }),
+      ],
+    });
+    await h.load();
+    assertInboxState(h.inbox().getState());
+    const byId = (link) => h.inbox().getState().items.find((it) => it.id === "application:posting:" + link);
+    const draftFailed = byId(NORTHWIND);
+    assert.equal(draftFailed.state, "failed");
+    assert.equal(draftFailed.editTab, "drafts", "Edit still opens the drafts tab");
+    assert.equal(draftFailed.facts.documents, false, "no packet: no documents");
+    assert.equal(byId(CEDAR).facts.documents, true, "written, then failed a later check: the documents are there");
+    assert.equal(byId(MARKET).facts.documents, true);
   });
 });

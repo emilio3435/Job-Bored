@@ -103,10 +103,19 @@ InboxItem = {
   approveLabel?,          // "Approve", "Done", "Let it go", "Use these documents", "Review"
   approveEffect,          // required sentence, written by W1, shown next to the button
   editTab?: "drafts" | "application",
-  sends: false
+  sends: false,
+  facts?: {               // data the provider holds, beside its sentences (never parsed from them)
+    requirements?: { backed, gaps, total },          // application; whole numbers, backed + gaps === total, left out when total is 0
+    form?: "checked" | "unreadable" | "not-checked", // application
+    documents?: boolean,                             // application; true when the résumé and cover letter exist (the helper holds a packet)
+    nextFollowUp?: "YYYY-MM-DD",                     // follow-up; the local day its approveEffect names
+    daysSinceApplied?: n                             // let-go
+  }
 }
 document event "jb:inbox:changed"
 ```
+
+- `facts` was added by UX Today take A so the stage can draw requirement pips, the form notice, the next follow-up date and days since applied. It extends the contract; `summary`, `detail` and `approveEffect` are unchanged and stay the accessible text and the fallback.
 
 - Shape validator: `tests/fixtures/inbox-contract.mjs` (W2, wave 1). W2's fixture provider and W1's real provider both pass it in their own tests.
 - **Replies stay in "Needs you today".** W1 does not produce a `reply` kind.

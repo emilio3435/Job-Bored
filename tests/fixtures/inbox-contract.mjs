@@ -26,12 +26,17 @@ export const ITEM_STATES = Object.freeze(["ready", "working", "failed", "approve
 export const ITEM_VERBS = Object.freeze(["approve", "edit", "skip", "retry", "restore"]);
 export const APPROVE_LABELS = Object.freeze(["Approve", "Done", "Let it go", "Use these documents", "Review"]);
 export const EDIT_TABS = Object.freeze(["drafts", "application"]);
+/* UX Today take A: what the provider knows as data, beside its sentences. */
+export const FORM_STATES = Object.freeze(["checked", "unreadable", "not-checked"]);
+const FACT_KEYS = ["requirements", "form", "documents", "nextFollowUp", "daysSinceApplied"];
+const REQUIREMENT_KEYS = ["backed", "gaps", "total"];
 
 const STATE_KEYS = ["status", "reason", "updatedAt", "applications", "lastRun", "items"];
 const RUN_KEYS = ["status", "startedAt", "finishedAt", "found", "researched", "drafted", "message"];
 const ITEM_KEYS = [
   "id", "kind", "state", "sheetId", "roleId", "jobRef", "title", "company", "summary",
   "detail", "failure", "createdAt", "verbs", "approveLabel", "approveEffect", "editTab", "sends",
+  "facts",
 ];
 
 const isPlainObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -79,6 +84,51 @@ function validateLastRun(run, where) {
   return errors;
 }
 
+/** Optional structured facts (UX Today take A). The sentences stay the
+ *  accessible text and the fallback; these only feed the visuals, and each
+ *  is what the provider holds as data, never a value read out of a sentence. */
+export function validateInboxFacts(facts, kind, where = "item.facts") {
+  const errors = [];
+  if (!isPlainObject(facts)) return [`${where} must be an object when present`];
+  unknownKeys(facts, FACT_KEYS, where, errors);
+  if (has(facts, "requirements")) {
+    const r = facts.requirements;
+    const at = `${where}.requirements`;
+    if (!isPlainObject(r)) {
+      errors.push(`${at} must be an object when present`);
+    } else {
+      unknownKeys(r, REQUIREMENT_KEYS, at, errors);
+      for (const key of REQUIREMENT_KEYS) {
+        if (!isCount(r[key])) errors.push(`${at}.${key} must be a whole number of 0 or more`);
+      }
+      if (REQUIREMENT_KEYS.every((key) => isCount(r[key]))) {
+        if (r.total === 0) errors.push(`${at} must be left out when total is 0`);
+        if (r.backed + r.gaps !== r.total) errors.push(`${at}.backed + gaps must equal total`);
+      }
+    }
+    if (kind !== "application") errors.push(`${at} belongs to an application only`);
+  }
+  if (has(facts, "form")) {
+    if (!FORM_STATES.includes(facts.form)) errors.push(`${where}.form must be one of ${FORM_STATES.join(", ")} (got ${show(facts.form)})`);
+    if (kind !== "application") errors.push(`${where}.form belongs to an application only`);
+  }
+  if (has(facts, "documents")) {
+    if (typeof facts.documents !== "boolean") errors.push(`${where}.documents must be true or false`);
+    if (kind !== "application") errors.push(`${where}.documents belongs to an application only`);
+  }
+  if (has(facts, "nextFollowUp")) {
+    const day = facts.nextFollowUp;
+    const ok = typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day));
+    if (!ok) errors.push(`${where}.nextFollowUp must be a YYYY-MM-DD day`);
+    if (kind !== "follow-up") errors.push(`${where}.nextFollowUp belongs to a follow-up only`);
+  }
+  if (has(facts, "daysSinceApplied")) {
+    if (!isCount(facts.daysSinceApplied)) errors.push(`${where}.daysSinceApplied must be a whole number of 0 or more`);
+    if (kind !== "let-go") errors.push(`${where}.daysSinceApplied belongs to a let-go only`);
+  }
+  return errors;
+}
+
 export function validateInboxItem(item, where = "item") {
   const errors = [];
   if (!isPlainObject(item)) return [`${where} must be an object`];
@@ -93,6 +143,7 @@ export function validateInboxItem(item, where = "item") {
   if (has(item, "jobRef") && !isPlainObject(item.jobRef)) errors.push(`${where}.jobRef must be an object when present`);
   optionalText(item, "detail", where, errors);
   optionalText(item, "failure", where, errors);
+  if (has(item, "facts")) errors.push(...validateInboxFacts(item.facts, item.kind, `${where}.facts`));
 
   if (!Array.isArray(item.verbs)) {
     errors.push(`${where}.verbs must be an array`);
