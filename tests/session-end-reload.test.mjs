@@ -86,11 +86,30 @@ function mountPage({ reload = true, session = {}, desktop = null, account = "sub
   };
   const reloads = [];
   if (reload) w.location.reload = () => reloads.push(env.window.Date.now());
-  const who = { sub: account };
+  /* Google's userinfo: `byToken` names a token's account (default `sub`);
+     `hold` holds the next lookups until the test releases them; `fail` makes
+     them answer 500, throw, or name nobody. Sheets answers 401 to a token
+     in `rejected`. */
+  const who = { sub: account, byToken: {}, hold: false, held: [], fail: "", rejected: new Set() };
   const fetches = [];
   w.fetch = (url, opts = {}) => {
-    fetches.push({ url: String(url), auth: (opts.headers || {}).Authorization || "" });
-    if (String(url).includes("/userinfo")) return Promise.resolve(json(200, { sub: who.sub, email: `${who.sub}@example.invalid` }));
+    const bearer = (opts.headers || {}).Authorization || "";
+    fetches.push({ url: String(url), auth: bearer });
+    const token = bearer.replace(/^Bearer /, "");
+    if (String(url).includes("/userinfo")) {
+      const answer = () => {
+        if (who.fail === "500") return json(500, { error: "backend" });
+        if (who.fail === "throw") throw new TypeError("Failed to fetch");
+        if (who.fail === "nobody") return json(200, {});
+        const sub = who.byToken[token] || who.sub;
+        return json(200, { sub, email: `${sub}@example.invalid` });
+      };
+      if (who.hold) return new Promise((resolve, reject) => who.held.push(() => { try { resolve(answer()); } catch (e) { reject(e); } }));
+      return new Promise((resolve) => resolve(answer()));
+    }
+    if (String(url).includes("sheets.googleapis.com") && who.rejected.has(token)) {
+      return Promise.resolve(json(401, { error: { message: "Request had invalid authentication credentials." } }));
+    }
     return Promise.resolve(json(200, { values: [] }));
   };
   const counts = { gate: 0, load: 0 };
@@ -412,29 +431,184 @@ describe("the app (W3-S3): sign-out waits for the app's own sign-out before the 
   });
 });
 
-describe("account switch: a different Google account answering for a held session ends it", () => {
-  it("a silent refresh whose token Google names as another account ends the session and reloads", async () => {
+describe("account switch: a held session takes a token only after Google names the same account", () => {
+  const SUB_A = "sub-account-a";
+  const SUB_B = "sub-account-b";
+  /** Every place B's token could be read or kept: the getter, every request but its userinfo lookups, both storages. */
+  function bExposure(t, seen) {
+    const out = [];
+    if (seen.includes(TOKEN_B)) out.push("getAccessToken");
+    for (const f of t.fetches) if (f.auth === `Bearer ${TOKEN_B}` && !f.url.includes("/userinfo")) out.push(`request ${f.url}`);
+    if (JSON.stringify(t.w.sessionStorage.dump()).includes(TOKEN_B)) out.push("sessionStorage");
+    if (JSON.stringify(t.w.localStorage.dump()).includes(TOKEN_B)) out.push("localStorage");
+    return out;
+  }
+  const releaseLookups = (t) => { const held = t.who.held.splice(0); for (const go of held) go(); };
+
+  it("a silent refresh answered by another account: nothing installed while Google is asked, then the session ends", async () => {
     const t = mountPage();
     await t.signIn();
-    t.who.sub = "sub-account-b";
+    t.who.byToken[TOKEN_B] = SUB_B;
+    t.who.hold = true;
+    const seen = [];
+    let settled = null;
     const refreshed = t.auth.refreshAccessTokenSilently();
+    refreshed.then((v) => { settled = v; });
     t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
-    await refreshed;
     await settle();
-    assert.equal(t.auth.getAccessToken(), null, "B's token is not kept on A's page");
+    seen.push(t.auth.getAccessToken());
+    assert.equal(t.auth.getAccessToken(), TOKEN_A, "A's token stays while the lookup is held");
+    assert.equal(settled, null, "the refresh is still pending");
+    assert.equal(t.who.held.length, 1, "exactly one userinfo lookup, with B's token");
+    assert.equal(t.fetches.filter((f) => f.auth === `Bearer ${TOKEN_B}`).length, 1);
+    assert.deepEqual(bExposure(t, seen), []);
+    releaseLookups(t);
+    await settle();
+    seen.push(t.auth.getAccessToken());
+    assert.equal(settled, false, "the refresh failed");
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.equal(t.reloads.length, 1);
+    assert.deepEqual(parsedNotice(t), { kind: "account_changed", dropped: 0 });
+    assert.deepEqual(bExposure(t, seen), [], "B's token was never readable, kept or used");
+  });
+
+  it("a 401 retrier: a write for A never goes out with B's token", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.who.rejected.add(TOKEN_A);
+    t.who.byToken[TOKEN_B] = SUB_B;
+    const write = t.w.JobBoredApp.sheetsWrite.updateSheetCell("Pipeline!L2", "Fictional value");
+    await settle();
+    assert.equal(t.gis.requests.filter((r) => r.prompt === "none").length, 1, "the 401 asked for a silent refresh");
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    assert.equal(await write, false);
+    await settle();
+    const sheetsWithB = t.fetches.filter((f) => f.url.includes("sheets.googleapis.com") && f.auth === `Bearer ${TOKEN_B}`);
+    assert.deepEqual(sheetsWithB, [], "no Sheets request carries B's token");
     assert.equal(t.reloads.length, 1);
     assert.deepEqual(parsedNotice(t), { kind: "account_changed", dropped: 0 });
   });
 
-  it("the same account after a refresh keeps the session", async () => {
+  it("the same account: installed only after Google answers; the refresh succeeds and the page stays", async () => {
     const t = mountPage();
     await t.signIn();
+    t.who.byToken[TOKEN_B] = SUB_A;
+    t.who.hold = true;
+    let settled = null;
     const refreshed = t.auth.refreshAccessTokenSilently();
+    refreshed.then((v) => { settled = v; });
     t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
-    assert.equal(await refreshed, true);
     await settle();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A, "not installed before the answer");
+    assert.equal(settled, null);
+    t.who.hold = false;
+    releaseLookups(t);
+    await settle();
+    assert.equal(settled, true);
     assert.equal(t.auth.getAccessToken(), TOKEN_B);
     assert.equal(t.reloads.length, 0);
+    assert.equal(t.ended(), undefined);
+    assert.equal(t.cover(), null);
+  });
+
+  for (const fail of ["500", "throw", "nobody"]) {
+    it(`the lookup fails (${fail}): not installed, the refresh fails, the session is not ended by this alone`, async () => {
+      const t = mountPage();
+      await t.signIn();
+      t.who.fail = fail;
+      const refreshed = t.auth.refreshAccessTokenSilently();
+      t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+      assert.equal(await refreshed, false);
+      await settle();
+      assert.equal(t.auth.getAccessToken(), TOKEN_A, "the old token stays as it was");
+      assert.equal(t.reloads.length, 0);
+      assert.equal(t.ended(), undefined);
+      assert.deepEqual(bExposure(t, []), []);
+    });
+  }
+
+  it("the session ends while the lookup is held: the candidate is dropped and nothing is installed after", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.who.byToken[TOKEN_B] = SUB_A;
+    t.who.hold = true;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await settle();
+    t.auth.signOut();
+    await settle();
+    t.who.hold = false;
+    releaseLookups(t);
+    assert.equal(await refreshed, false);
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.deepEqual(parsedNotice(t), { kind: "signed_out", dropped: 0 });
+    assert.deepEqual(bExposure(t, []), []);
+  });
+
+  it("a second interactive sign-in as another account on a held page: B is never installed; the session ends", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.who.byToken[TOKEN_B] = SUB_B;
+    t.who.hold = true;
+    const outcome = t.auth.signIn();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A);
+    releaseLookups(t);
+    assert.equal((await outcome).ok, false);
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.deepEqual(parsedNotice(t), { kind: "account_changed", dropped: 0 });
+    assert.deepEqual(bExposure(t, []), []);
+  });
+
+  it("the account is not known yet (the first lookup never answered): today's path (installed at once; settleOwner's after-the-fact check remains)", async () => {
+    const t = mountPage();
+    t.who.hold = true;
+    const first = t.auth.signIn();
+    t.auth.handleTokenResponse({ access_token: TOKEN_A, expires_in: 3600, scope: SCOPES });
+    await first;
+    await settle();
+    t.who.held.splice(0); // A's lookup never answers
+    t.who.hold = false;
+    t.who.byToken[TOKEN_B] = SUB_B;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    assert.equal(await refreshed, true, "installed at once, as before");
+    await settle();
+    // The refresh's own lookup is the first naming: B becomes the session's account. Nothing ends.
+    assert.equal(t.auth.getAccessToken(), TOKEN_B);
+    assert.equal(t.reloads.length, 0);
+  });
+
+  it("the app (W3-S3): a refresh the app answers with another kept account's token goes through the same gate", async () => {
+    const t = mountPage({ desktop: "settles" });
+    t.auth.initAuth();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_A, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A, "the app restored a held session; Google named A");
+    t.who.byToken[TOKEN_B] = SUB_B;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_B, expiresIn: 3600, scope: SCOPES });
+    assert.equal(await refreshed, false);
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.deepEqual(parsedNotice(t), { kind: "account_changed", dropped: 0 });
+    assert.deepEqual(bExposure(t, []), []);
+  });
+
+  it("the seam: a fixture without location.reload installs at once, as before", async () => {
+    const t = mountPage({ reload: false });
+    await t.signIn();
+    t.who.byToken[TOKEN_B] = SUB_B;
+    t.who.hold = true;
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    assert.equal(t.auth.getAccessToken(), TOKEN_B, "synchronous install");
+    assert.equal(await refreshed, true);
   });
 });
 

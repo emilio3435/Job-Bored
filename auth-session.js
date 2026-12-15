@@ -1670,6 +1670,77 @@ function handleTokenResponse(tokenResponse, asked) {
     return;
   }
 
+  // A page holding a session whose account Google has named takes a new
+  // token (a refresh, a second sign-in, the app's answer) only once Google
+  // names the same account for it: until then it is neither installed nor
+  // handed to anyone waiting on the refresh. Residual: when the account is
+  // not known yet (the first lookup never answered), the token is installed
+  // at once as before and settleOwner ends the session after the fact.
+  // A page without location.reload (same-page fixtures) keeps the old path.
+  if (sessionHeld && !sessionOver && sessionAccount && canReloadPage()) {
+    void confirmSameAccount(tokenResponse, pending);
+    return;
+  }
+  installToken(tokenResponse, pending);
+}
+
+const USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo";
+
+/**
+ * Ask Google whose token `tokenResponse` holds, with that token and for that
+ * question only. The op stays pending meanwhile. Installs it (installToken)
+ * only when Google names the account this session holds.
+ */
+async function confirmSameAccount(tokenResponse, pending) {
+  const candidate = String(tokenResponse.access_token || "");
+  const heldFor = sessionAccount;
+  let tag = "";
+  try {
+    const resp = await fetch(USERINFO_URL, { headers: { Authorization: `Bearer ${candidate}` } });
+    if (resp && resp.ok) tag = await accountTagOf(await resp.json());
+  } catch (_) {
+    tag = "";
+  }
+  const interactive = pending?.kind === "interactive";
+  const failOp = (reason) => {
+    if (interactive) {
+      if (oauthPendingOp === pending) oauthPendingOp = null;
+      if (pending.finish) pending.finish({ ok: false, reason });
+      return;
+    }
+    if (pending?.finish) pending.finish(false);
+    else if (oauthPendingOp === pending) oauthPendingOp = null;
+  };
+  // The session this was confirming for ended meanwhile, or another op took its place: drop it.
+  const superseded = interactive
+    ? oauthPendingOp !== pending
+    : oauthPendingOp !== pending && !!oauthPendingOp;
+  if (sessionOver || !sessionHeld || sessionAccount !== heldFor || superseded) {
+    failOp("cancelled");
+    return;
+  }
+  if (!tag) {
+    // Google did not say whose token it is: the old token stays; the refresh fails as any failed refresh does.
+    failOp("account_unconfirmed");
+    if (interactive) {
+      showToast(
+        "Google sign-in failed. Try again — and if it keeps failing, allow popups for this page and try once more.",
+        "error",
+      );
+    }
+    return;
+  }
+  if (tag !== heldFor) {
+    // Another account: never installed. Settled before the session ends, so waiters read a failed refresh.
+    failOp("account_changed");
+    clearSessionAuthState({ kind: "account_changed" });
+    return;
+  }
+  installToken(tokenResponse, pending);
+}
+
+/** The token is this page's now: install it and finish the op that asked (unchanged from before the gate). */
+function installToken(tokenResponse, pending) {
   accessToken = tokenResponse.access_token;
   holdSession();
   grantedOauthScopes = normalizeOauthScopes(
