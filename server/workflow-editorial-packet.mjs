@@ -32,6 +32,29 @@ const OUTPUTS = /** @type {const} */ ([
   { document: "coverLetter", name: "Cover-Letter.docx", format: "docx" },
 ]);
 const SCOPES = new Set(["employment", "project", "prior-project", "earlier-venture"]);
+/* Families whose every printed word the packet audit can map: approved
+   text, a structural label, or the chrome familyChrome lists. A draft that
+   asks for any other family prints Editorial. */
+const PACKET_FAMILIES = new Set(["editorial", "folio"]);
+
+/** @param {unknown} template */
+function packetFamily(template) {
+  const id = String(template || "").trim().toLowerCase();
+  return resolveFamily(PACKET_FAMILIES.has(id) ? id : "editorial");
+}
+
+/**
+ * Approved text a family prints a second time as page furniture, so the
+ * audit maps it instead of reporting a repeat. Folio's colophon repeats the
+ * name and the site at the foot of every page.
+ * @param {{ id: string }} family @param {PreparedPacket} prepared @param {number} resumePages
+ */
+function familyChrome(family, prepared, resumePages) {
+  if (family.id !== "folio") return { resume: [], coverLetter: [] };
+  const site = prepared.candidate.contact?.portfolio;
+  const foot = [prepared.candidate.name, typeof site === "string" ? site : site?.text].filter(/** @returns {value is string} */ value => Boolean(value));
+  return { resume: Array.from({ length: resumePages }, () => foot).flat(), coverLetter: [...foot] };
+}
 const CONTACT_KINDS = /** @type {const} */ ([
   ["location", "location"], ["phone", "phone"], ["email", "email"],
   ["linkedin", "linkedin"], ["portfolio", "site"],
@@ -147,11 +170,12 @@ function correspondence(letter, templateId) {
  * the HTML preview, print output and Word. Role relevance and selection have
  * already been decided upstream.
  * @param {PreparedPacket} prepared
- * @param {{ master?: boolean }} [options]
+ * @param {{ master?: boolean, template?: string }} [options] template: the
+ *   family to print in (PACKET_FAMILIES); anything else prints Editorial
  * @returns {RenderModel}
  */
-export function buildEditorialRenderModel(prepared, { master = false } = {}) {
-  const family = resolveFamily("editorial");
+export function buildEditorialRenderModel(prepared, { master = false, template } = {}) {
+  const family = packetFamily(template);
   const ids = templateIdsFor(family);
   const resume = prepared.resume;
   /** @type {Section[]} */
@@ -365,13 +389,13 @@ async function letterLayout(model, session) {
 }
 
 /**
- * @param {{ workDir:string, prepared:PreparedPacket, signal?:AbortSignal }} input
+ * @param {{ workDir:string, prepared:PreparedPacket, template?:string, signal?:AbortSignal }} input
  * @param {{ master?:boolean, openSession?:() => Promise<PdfSession|null> }} [options]
  */
-async function renderPacket({ workDir, prepared, signal }, { master = false, openSession = openPdfSession } = {}) {
+async function renderPacket({ workDir, prepared, template, signal }, { master = false, openSession = openPdfSession } = {}) {
   signal?.throwIfAborted();
   if (!master && !prepared.letter) throw renderError("A paired packet needs an approved letter.", "editorial_letter_missing");
-  const model = buildEditorialRenderModel(prepared, { master });
+  const model = buildEditorialRenderModel(prepared, { master, template });
   await applyWorkflowEditorialMarks(model);
   await mkdir(workDir, { recursive: true, mode: 0o700 });
   const stage = await mkdtemp(join(workDir, ".editorial-"));
@@ -419,6 +443,8 @@ async function renderPacket({ workDir, prepared, signal }, { master = false, ope
       continuation: resume.pages > 1
         ? { page: [prepared.candidate?.name || "", ...(resume.repeated || [])].filter(Boolean), word: [...(resume.repeated || [])] }
         : { page: [], word: [] },
+      /* Approved text the family repeats as page furniture (HTML and PDF only). */
+      chrome: familyChrome(resolveFamily(model.template.family, model.template.version), prepared, resume.pages),
     };
   } finally {
     await session?.close();

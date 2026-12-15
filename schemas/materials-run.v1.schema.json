@@ -302,6 +302,7 @@
           "enum": [
             "editorial",
             "dossier",
+            "folio",
             "signal"
           ]
         },
@@ -316,11 +317,11 @@
           "properties": {
             "resume": {
               "type": "string",
-              "pattern": "^(signal|dossier|editorial)\\.resume$"
+              "pattern": "^(signal|dossier|editorial|folio)\\.resume$"
             },
             "coverLetter": {
               "type": "string",
-              "pattern": "^(signal|dossier|editorial)\\.letter$"
+              "pattern": "^(signal|dossier|editorial|folio)\\.letter$"
             }
           }
         },

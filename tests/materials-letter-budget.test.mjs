@@ -26,7 +26,7 @@ import { scriptedMrevFetch as scriptedPipelineFetch } from "./materials-mrev-stu
  * ~/.jobbored/claim-ledger.json on 2026-09-27). */
 process.env.JOBBORED_PROFILE_PATH = join(mkdtempSync(join(tmpdir(), "jb-letter-budget-home-")), ".jobbored", "profile.json");
 
-const FAMILIES = ["signal", "dossier", "editorial"];
+const FAMILIES = ["signal", "dossier", "editorial", "folio"];
 
 /** @param {number} n */
 function words(n) {

@@ -61,7 +61,7 @@ export { loadWorkflowEvidence, buildWorkflowResume };
 /** @typedef {import("./workflow-office-evidence.mjs").WorkflowEvidence} WorkflowEvidence */
 /** @typedef {ReturnType<typeof composeWorkflowEditorial>} Prepared */
 /** @typedef {{version: string, id: string, dossierVersion: string, evidenceVersion: string, evidenceRevision: string, style: {id:string,revision:string,hash:string,scope:readonly string[]}, audience: string, family: string, templateVersion: string, files: PacketFile[], review: Record<string, any>, cacheKey:string, reviewContract?: number, edits?: Record<string, number>, preview?: Record<string, any>, revision?: Record<string, any>}} WorkflowPacket */
-/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}}>, loadMarks?: (names: string[]) => Promise<Array<{slug: string, src: string, alt: string, shape?: string}>>}} DraftOptions */
+/** @typedef {{role: Record<string, any>, dossier: Record<string, any>, input?: {audience?: unknown, styleId?: unknown, style?: unknown, template?: unknown, office?: {contentPath?: string, ledgerPath?: string, stylePath?: string, legacyVoicePath?: string}, packetVersion?: string, revision?: unknown}, signal?: AbortSignal, version?: string, packetId: string, workDir: string, renderPacket: (options:{workDir:string, packetId:string, role:Record<string, any>, dossier:Record<string, any>, brief:WorkflowBrief, prepared:Prepared, template?:string, signal?:AbortSignal}) => Promise<{family:string, templateVersion:string, files:PacketFile[], continuation?: {page: string[], word: string[]}, chrome?: {resume: string[], coverLetter: string[]}}>, loadMarks?: (names: string[]) => Promise<Array<{slug: string, src: string, alt: string, shape?: string}>>}} DraftOptions */
 
 const REVIEW = "Review.json";
 const REVIEW_CONTRACT = "jobbored.workflow-review.v1";
@@ -77,8 +77,10 @@ function recordSpan(text, claimId, kind, sourceRefs) {
  * @param {Prepared} prepared @param {WorkflowBrief} brief @param {WorkflowEvidence} evidence
  * @param {{page: string[], word: string[]}} [continuation] text a two-page résumé
  *   repeats on page two (the name header, a continued employer's heading)
+ * @param {{resume: string[], coverLetter: string[]}} [chrome] approved text the
+ *   template family repeats as page furniture in the HTML and PDF copies
  */
-function buildClaimMap(prepared, brief, evidence, continuation = { page: [], word: [] }) {
+function buildClaimMap(prepared, brief, evidence, continuation = { page: [], word: [] }, chrome = { resume: [], coverLetter: [] }) {
   const { candidate, resume, letter } = prepared;
   const identity = recordSpan(candidate.name, "candidate:identity", "candidate", [evidence.identityRef]);
   const contacts = Object.entries(candidate.contact).map(([key, value]) => recordSpan(value, `candidate:contact:${key}`, "candidate", evidence.contactRefs));
@@ -100,8 +102,8 @@ function buildClaimMap(prepared, brief, evidence, continuation = { page: [], wor
   const marginProof = letter.paragraphs[1]?.text.match(/^.{1,138}?[.!?](?=\s|$)/u)?.[0];
   const signatureContacts = contacts.filter((entry) => /:(?:email|phone|portfolio)$/.test(entry.claimId)).map((entry) => entry.text);
   const presentation = {
-    resume: { html: [...continuation.page], pdf: [...continuation.page], docx: [...continuation.word] },
-    coverLetter: { html: [resume.headline, ...signatureContacts, marginProof].filter(Boolean), pdf: [resume.headline, ...signatureContacts].filter(Boolean), docx: [] },
+    resume: { html: [...continuation.page, ...chrome.resume], pdf: [...continuation.page, ...chrome.resume], docx: [...continuation.word] },
+    coverLetter: { html: [resume.headline, ...signatureContacts, marginProof, ...chrome.coverLetter].filter(Boolean), pdf: [resume.headline, ...signatureContacts, ...chrome.coverLetter].filter(Boolean), docx: [] },
   };
   return { delivery, links, presentation };
 }
@@ -206,12 +208,15 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   /* An optional print goes to its own folder and replaces the kept files
      only once it succeeds, so a failed attempt never costs the good draft. */
   let attempts = 0;
+  /* The owner's template choice; the packet renderer falls back to Editorial
+     for a family the audit cannot map. */
+  const template = typeof input.template === "string" ? input.template : undefined;
   /** @param {any} candidate */
   const tryPrint = async (candidate) => {
     const side = join(workDir, `.attempt-${++attempts}`);
     try {
       await mkdir(side, { recursive: true, mode: 0o700 });
-      const result = await renderPacket({ workDir: side, packetId, role, dossier, brief, prepared: candidate, signal });
+      const result = await renderPacket({ workDir: side, packetId, role, dossier, brief, prepared: candidate, template, signal });
       return { result, side };
     } catch {
       signal?.throwIfAborted();
@@ -226,7 +231,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
     return result;
   };
   let prepared = attachMarks(full, marks, ambiguous);
-  let rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, signal });
+  let rendered = await renderPacket({ workDir, packetId, role, dossier, brief, prepared, template, signal });
   if (rendered.continuation?.page?.length) {
     for (const compact of compacts) {
       const attempt = await tryPrint(attachMarks(compact, marks, ambiguous));
@@ -246,7 +251,7 @@ export async function prepareWorkflowDraft({ role, dossier, input = {}, signal, 
   signal?.throwIfAborted();
   requirePacketFiles(rendered.files);
   const files = await Promise.all(rendered.files.map(async ({ id, name, format, kind }) => ({ id, name, format, kind, sha256: workflowSha256(await readWorkflowFile(workDir, name)) })));
-  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence, rendered.continuation);
+  const { delivery, links, presentation } = buildClaimMap(prepared, brief, evidence, rendered.continuation, rendered.chrome);
   const selectedProof = prepared.review.selectedProof.map(({ id, refs }) => ({ id, sourceRefs: refs }));
   const review = {
     contract: REVIEW_CONTRACT, packetId, packetVersion: version, mode: brief.mode, audience: brief.audience,

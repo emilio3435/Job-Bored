@@ -9,7 +9,8 @@ import { normalizeRequestBody } from "../server/materials-request.mjs";
 import { renderDocument } from "../server/materials-render.mjs";
 import { loadVoiceProfile } from "../server/materials-voice-profile.mjs";
 import { resolveVoicePath, saveVoice } from "../server/profile-voice.mjs";
-import { buildEditorialRenderModel } from "../server/workflow-editorial-packet.mjs";
+import { openPdfSession } from "../server/materials-pdf.mjs";
+import { buildEditorialRenderModel, renderWorkflowPacket } from "../server/workflow-editorial-packet.mjs";
 import { auditWorkflowPacket, loadWorkflowEvidence, prepareWorkflowDraft } from "../server/workflow-office.mjs";
 import { compileOfficeStyle, officeVoiceProfile } from "../server/workflow-office-style.mjs";
 
@@ -197,4 +198,45 @@ test("checks the actual Word copy even when a renderer changes an employment cla
   assert.equal(audit.issues.some(({ code }) => code === "file_changed"), false);
   assert.ok(audit.issues.some(({ code, claimId }) => code === "missing_claim_span" && claimId === "forecast"));
   assert.ok(audit.issues.some(({ code }) => code === "unmapped_rendered_text"));
+});
+
+test("a packet drafted in the Folio family prints in Folio and every copy passes the audit", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const { directory, office } = await fileInputs(t);
+  /* A site, so the colophon repeats both the name and the site. */
+  await writeFile(office.contentPath, JSON.stringify({ ...CONTENT, candidate: { ...CONTENT.candidate, contact: { ...CONTENT.candidate.contact, portfolio: "dananorth.example.com" } } }));
+  /* A dashed title: the dash is approved wording, so the masthead prints the title whole. */
+  const dashed = `${HEADLINE} — Attribution`;
+  await writeFile(office.ledgerPath, JSON.stringify({ ...LEDGER, employers: LEDGER.employers.map((employer) => employer.id === "work" ? { ...employer, title: dashed } : employer) }));
+  const evidence = await loadWorkflowEvidence(office);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "folio", evidence);
+  const workDir = join(directory, "folio");
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-folio", input: { office, template: "folio" }, workDir, renderPacket: renderWorkflowPacket });
+  const names = packet.files.map(({ name }) => name);
+  const html = await readFile(join(workDir, names.find((name) => /resume.*\.html$/i.test(name))), "utf8");
+  assert.match(html, /data-family="folio"/);
+  assert.match(html, /class="pagefoot"/, "the colophon is printed");
+  assert.equal((/<p class="tagline">([\s\S]*?)<\/p>/.exec(html) || [])[1], dashed, "a dashed title prints whole");
+  const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office, activeOffice: office });
+  assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
+});
+
+test("a family the packet audit cannot map prints in Editorial", async (t) => {
+  const { directory, office, evidence } = await fileInputs(t);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "fallback", evidence);
+  let prepared;
+  let asked;
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-fallback", input: { office, template: "dossier" }, workDir: join(directory, "fallback"), renderPacket: async (args) => {
+    prepared = args.prepared;
+    asked = args.template;
+    return renderWithoutPdf(args);
+  } });
+  assert.equal(asked, "dossier", "the draft hands the owner's choice to the renderer");
+  assert.equal(packet.family ?? "editorial", "editorial");
+  for (const template of ["dossier", "signal", "../folio", "", undefined]) {
+    assert.equal(buildEditorialRenderModel(prepared, { template }).template.family, "editorial");
+  }
+  assert.equal(buildEditorialRenderModel(prepared, { template: "Folio" }).template.family, "folio");
 });

@@ -1,0 +1,186 @@
+{{! folio.resume — slot-only template over materials.render-model.v1. No facts live here. }}
+{{! Whitespace between inline items is kept on purpose: text extraction reads a real space there, never "First ItemSecond Item" (rule 7). }}
+<article class="sheet page{{#if continuation}} continuation{{/if}}" data-page="{{pageNumber}}" {{sheetAttrs}}>
+
+  {{#if continuation}}
+  <header class="masthead masthead--continued">
+    <p class="name-continued">{{identity.name}}</p>
+    <div class="rule-pair" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+  </header>
+  {{else}}
+  <header class="masthead">
+    <h1 class="name" style="font-size:{{identity.nameFit.pt}}pt">{{identity.name}}</h1>
+    <p class="tagline">{{identity.targetLead}}{{#if identity.targetRest}} <span class="dot" aria-hidden="true"></span> <span class="it">{{identity.targetRest}}</span>{{/if}}</p>
+    <p class="contact">
+      {{#each identity.contact.items}}{{#if href}}<a href="{{href}}">{{text}}</a>{{else}}<span>{{text}}</span>{{/if}}{{#unless @last}} <span class="dot" aria-hidden="true"></span> {{/unless}}{{/each}}
+    </p>
+    <div class="rule-pair" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+  </header>
+
+  {{#if resume.statement.show}}
+  <section class="summary" data-section="summary">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">Summary</h2><span class="sec-num" data-folio="summary"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#if resume.intro}}
+    <p class="opener" data-node="{{resume.statement.nodeId}}"{{#if resume.statement.claimIds}} data-claims="{{resume.statement.claimIds}}"{{/if}}>{{resume.statement.html}}</p>
+    <p class="body" data-claims="{{resume.intro.claimIds}}" data-node="{{resume.intro.nodeId}}">{{resume.intro.html}}</p>
+    {{else}}
+    <div class="lede" data-node="{{resume.statement.nodeId}}"{{#if resume.statement.claimIds}} data-claims="{{resume.statement.claimIds}}"{{/if}}>
+      <p class="opener">{{resume.statement.leadHtml}}</p>
+      {{#if resume.statement.hasRest}}<p class="body">{{resume.statement.restHtml}}</p>{{/if}}
+    </div>
+    {{/if}}
+  </section>
+  {{else}}
+  <section data-section="summary" data-omitted="repeats-headline" hidden></section>
+  {{#if resume.intro}}<p class="body body--alone" data-claims="{{resume.intro.claimIds}}" data-node="{{resume.intro.nodeId}}">{{resume.intro.html}}</p>{{/if}}
+  {{/if}}
+  {{/if}}
+
+  {{#if resume.experience}}
+  <section class="experience" data-section="experience">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.experience.label}}</h2><span class="sec-num" data-folio="experience"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#each resume.experience.entries}}
+    <div class="company" data-claim-group="{{employerId}}"{{#if scope}} data-scope="{{scope}}"{{/if}}>
+      <div class="company-head">
+        {{#if logo}}{{#unless logo.isMonogram}}<img class="company-mark{{#if logo.isWordmark}} company-mark--wide{{/if}}" src="{{logo.src}}" alt="{{logo.alt}}" style="{{logo.style}}" />{{/unless}}{{/if}}
+        <h2 class="company-name{{#if orgIsDuplicate}} visually-dup{{/if}}">{{orgName}}{{#if orgNote}} <span class="it">{{orgNote}}</span>{{/if}}</h2>
+      </div>
+      {{#if hasRoles}}
+      {{#if metaText}}<p class="company-meta">{{#if place}}{{place}}{{#if dates}} <span class="dot" aria-hidden="true"></span> {{/if}}{{/if}}{{dates}}</p>{{/if}}
+      {{#if hasSeat}}<p class="company-seat" data-node="{{seatNodeId}}">{{seatHtml}}</p>{{/if}}
+      {{#each roles}}
+      <article class="role">
+        <header><h3>{{seatHtml}}</h3>{{#if dates}} <span class="dates">{{dates}}</span>{{/if}}</header>
+        {{#if hasBullets}}
+        <ul class="bullets">
+          {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>
+          {{/each}}
+        </ul>
+        {{/if}}
+      </article>
+      {{/each}}
+      {{else}}
+      {{#if place}}<p class="company-meta">{{place}}</p>{{/if}}
+      <article class="role">
+        <header>{{#if hasSeat}}<h3 data-node="{{seatNodeId}}">{{seatHtml}}</h3>{{/if}}{{#if dates}} <span class="dates">{{dates}}</span>{{/if}}</header>
+        {{#if hasBullets}}
+        <ul class="bullets">
+          {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>
+          {{/each}}
+        </ul>
+        {{else}}
+        {{#if line}}<ul class="bullets"><li data-claim="{{claimId}}" data-node="{{lineNodeId}}">{{line}}</li></ul>{{/if}}
+        {{/if}}
+      </article>
+      {{/if}}
+    </div>
+    {{/each}}
+    {{#each resume.earlier.entries}}
+    <div class="company company--earlier" data-claim-group="{{employerId}}">
+      <article class="role">
+        <header><h3>{{#if showOrg}}{{org}}{{/if}}{{#if hasSeat}}{{#if showOrg}} <span class="alt">· </span>{{/if}}<span class="alt" data-node="{{seatNodeId}}">{{seatHtml}}</span>{{/if}}</h3>{{#if dates}} <span class="dates">{{dates}}</span>{{/if}}</header>
+        {{#if line}}<ul class="bullets"><li data-claim="{{claimId}}" data-node="{{lineNodeId}}">{{line}}</li></ul>{{/if}}
+      </article>
+    </div>
+    {{/each}}
+  </section>
+  {{/if}}
+
+  {{#if resume.projects}}
+  <section class="projects" data-section="projects">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.projects.label}}</h2><span class="sec-num" data-folio="projects"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#each resume.projects.entries}}
+    <article class="project" data-claim-group="{{employerId}}"{{#if scope}} data-scope="{{scope}}"{{/if}}>
+      <header>
+        <h3 class="project-name">{{#if logo}}{{#unless logo.isMonogram}}<img class="project-mark{{#if logo.isWordmark}} project-mark--wide{{/if}}" src="{{logo.src}}" alt="{{logo.alt}}" />{{/unless}}{{/if}}{{orgName}}{{#if orgNote}} <span class="it">{{orgNote}}</span>{{/if}}{{#if hasSeat}} <span class="it">· <span data-node="{{seatNodeId}}">{{seatHtml}}</span></span>{{/if}}{{#if place}} <span class="it">· {{place}}</span>{{/if}}</h3>{{#if dates}} <span class="dates">{{dates}}</span>{{/if}}
+      </header>
+      {{#if hasBullets}}
+      <ul class="bullets">
+        {{#each bullets}}<li data-claim="{{claimId}}"{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</li>
+        {{/each}}
+      </ul>
+      {{/if}}
+      {{#if line}}<ul class="bullets"><li data-claim="{{claimId}}" data-node="{{lineNodeId}}">{{line}}</li></ul>{{/if}}
+    </article>
+    {{/each}}
+  </section>
+  {{/if}}
+
+  {{#if resume.ventures}}
+  <section class="projects ventures" data-section="ventures">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.ventures.label}}</h2><span class="sec-num" data-folio="ventures"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#each resume.ventures.entries}}
+    <article class="project" data-claim="{{claimId}}">
+      <header>
+        <h3 class="project-name">{{org}}{{#if hasSeat}} <span class="it">· <span data-node="{{seatNodeId}}">{{seatHtml}}</span></span>{{/if}}</h3>{{#if dates}} <span class="dates">{{dates}}</span>{{/if}}
+      </header>
+      {{#if line}}<ul class="bullets"><li data-node="{{lineNodeId}}">{{line}}</li></ul>{{/if}}
+    </article>
+    {{/each}}
+  </section>
+  {{/if}}
+
+  {{#if resume.recognition}}
+  <section class="recognition" data-section="recognition">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.recognition.label}}</h2><span class="sec-num" data-folio="recognition"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    <ul class="bullets">
+      {{#each resume.recognition.lines}}<li data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</li>
+      {{/each}}
+    </ul>
+  </section>
+  {{/if}}
+
+  {{#if resume.education}}
+  <section class="education" data-section="education">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.education.label}}</h2><span class="sec-num" data-folio="education"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#each resume.education.lines}}<p class="degree"{{#if claimId}} data-claim="{{claimId}}"{{/if}}{{#if nodeId}} data-node="{{nodeId}}"{{/if}}>{{html}}</p>
+    {{/each}}
+  </section>
+  {{/if}}
+
+  {{#if resume.additionalSkills}}
+  <section class="stack" data-section="skills">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.additionalSkills.label}}</h2><span class="sec-num" data-folio="skills"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#if resume.additionalSkills.inline}}
+    <p class="plain">{{#each resume.additionalSkills.lines}}<span data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</span>{{#unless @last}}, {{/unless}}{{/each}}</p>
+    {{else}}
+    {{#each resume.additionalSkills.lines}}<p class="plain" data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</p>
+    {{/each}}
+    {{/if}}
+  </section>
+  {{/if}}
+
+  {{#if resume.hasSkills}}
+  <section class="stack" data-section="skills">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.skillsLabel}}</h2><span class="sec-num" data-folio="toolkit"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    <dl class="rows">
+      {{#each resume.toolkit.groups}}<dt>{{label}}</dt> <dd data-node="{{nodeId}}">{{itemsText}}</dd>
+      {{/each}}
+      {{#each resume.skills}}{{#if resume.showSkillLabels}}<dt>{{label}}</dt> {{else}}<dt class="blank" aria-hidden="true"></dt>{{/if}}<dd>{{itemsText}}</dd>
+      {{/each}}
+    </dl>
+  </section>
+  {{/if}}
+
+  {{#if resume.languages}}
+  <section class="stack" data-section="languages">
+    <div class="sec-head"><span class="sec-mark" aria-hidden="true"></span><h2 class="sec-label">{{resume.languages.label}}</h2><span class="sec-num" data-folio="languages"></span></div>
+    <div class="sec-rule" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+    {{#each resume.languages.lines}}<p class="plain" data-claim="{{claimId}}" data-node="{{nodeId}}">{{html}}</p>
+    {{/each}}
+  </section>
+  {{/if}}
+
+  <footer class="pagefoot">
+    <p class="colophon">{{identity.name}} <span class="dot" aria-hidden="true"></span> {{docWord}}{{#if identity.contact.site}} <span class="dot" aria-hidden="true"></span> {{identity.contact.site.text}}{{/if}}</p>
+    <span class="pagenum" aria-hidden="true"><span class="dot"></span><span data-digits="{{pageFolio}}"></span></span>
+  </footer>
+</article>

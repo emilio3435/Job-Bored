@@ -22,7 +22,7 @@ import { cleanCaption, contactLink, fitName, inlineFontCss, materialsFontFaces, 
 import { resolveFamily } from "../server/materials-templates.mjs";
 import { NORTHWIND_RESUME_TEXT, NORTHWIND_WRITER_JSON } from "./fixtures/materials-northwind-sample.mjs";
 
-const FAMILIES = ["signal", "dossier", "editorial"];
+const FAMILIES = ["signal", "dossier", "editorial", "folio"];
 const repoRoot = join(import.meta.dirname, "..");
 
 /** @param {string} family */

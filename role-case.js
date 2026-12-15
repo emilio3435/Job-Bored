@@ -1352,6 +1352,21 @@
     return app.request(job, type, input, options);
   }
 
+  /* The saved materialsTemplate preference rides each draft as `template`.
+     The server prints the packet in it when the packet audit can map that
+     family, and in Editorial otherwise. */
+  function withTemplate(input) {
+    var uc = root.CommandCenterUserContent;
+    if (!uc || typeof uc.getPreferences !== "function") return Promise.resolve(input);
+    return Promise.resolve()
+      .then(function () { return uc.getPreferences(); })
+      .then(function (prefs) {
+        if (prefs && prefs.materialsTemplate) input.template = String(prefs.materialsTemplate);
+        return input;
+      })
+      .catch(function () { return input; });
+  }
+
   function workflowRole(jobKey) {
     var core = root.JobBoredApp && root.JobBoredApp.core;
     var app = root.JBRoleWorkflow;
@@ -1428,7 +1443,7 @@
         if (saved.letter) carried.letter = saved.letter;
         if (carried.resume || carried.letter) draftInput.revision = carried;
       }
-      request = workflowRequest(jobKey, "draft", draftInput);
+      request = withTemplate(draftInput).then(function (input) { return workflowRequest(jobKey, "draft", input); });
     } else if (action === "revise" || action === "revise-reset") {
       var review = button.closest("[data-doc-review]");
       var doc = button.getAttribute("data-doc");
@@ -1460,7 +1475,7 @@
       var payload = { audience: "job", style: "office-v3", dossierVersion: button.getAttribute("data-dossier-version"), basePacketVersion: button.getAttribute("data-packet-version") };
       if (revision.resume || revision.letter) payload.revision = revision;
       if (action === "revise") reviseDrafts[jobKey + "|" + doc] = { packet: payload.basePacketVersion, dossier: payload.dossierVersion, kind: doc, claimIds: doc === "resume" ? revision.resume.claimIds : null, paragraphs: doc === "resume" ? null : revision.letter.paragraphs };
-      request = workflowRequest(jobKey, "draft", payload, { slot: "draft:" + doc });
+      request = withTemplate(payload).then(function (input) { return workflowRequest(jobKey, "draft", input, { slot: "draft:" + doc }); });
     } else if (action === "clear-failed") {
       var runtime = root.JBRoleWorkflow;
       if (runtime && typeof runtime.clearFailures === "function") runtime.clearFailures(jobKey, button.getAttribute("data-action-id"));
