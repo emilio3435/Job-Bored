@@ -1,0 +1,501 @@
+/**
+ * One page lifetime holds at most one Google session (session-B1..B3, B6..B9).
+ *
+ * Once a session this page held ends (Sign out, a sign-out in another tab,
+ * expiry, a 401 from any caller of clearSessionAuthState, a different Google
+ * account answering for the token), the page runs its existing cleanup,
+ * becomes terminal (no token is accepted again, a static cover hides
+ * everything else) and reloads to the sign-in screen. The next page shows the
+ * notice from a fixed enum written to sessionStorage, once.
+ *
+ * A page that never held a session keeps today's in-page behaviour, and so
+ * does a fixture without window.location.reload (the same-page boundary
+ * tests in put-back-session-boundary*.test.mjs).
+ *
+ * Real modules: auth-session.js, owner-records.js, sheets-writeback.js,
+ * jb-a11y.js. Google, the app bridge and the clock are fakes. Every account,
+ * token and Sheet id here is fictional.
+ */
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import { createBoardEnv } from "./holes-board-dom.mjs";
+
+const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const read = (name) => readFileSync(join(repoRoot, name), "utf8");
+
+const SHEET = "sheet-fictional-reload-1";
+const TOKEN_A = "token-reload-a-not-real";
+const TOKEN_B = "token-reload-b-not-real";
+const NOTICE_KEY = "jobbored.sessionEnd.notice";
+const RELOADED_KEY = "jobbored.sessionEnd.reloadedAt";
+const RUNTIME_KEY = "command_center_oauth_runtime";
+const SCOPES = "https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/userinfo.email";
+
+function storage(seed = {}) {
+  const map = new Map(Object.entries(seed));
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v)),
+    removeItem: (k) => map.delete(k),
+    key: (i) => [...map.keys()][i] ?? null,
+    get length() { return map.size; },
+    dump: () => Object.fromEntries(map),
+  };
+}
+
+async function settle() {
+  for (let round = 0; round < 6; round++) {
+    for (let i = 0; i < 12; i++) await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
+const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+/**
+ * A page with the real auth session. `reload: false` leaves
+ * window.location.reload out (the seam for same-page fixtures).
+ * `desktop` installs the app bridge (W3-S3) with a sign-out the test settles.
+ */
+function mountPage({ reload = true, session = {}, desktop = null, account = "sub-account-a" } = {}) {
+  const env = createBoardEnv({
+    html: '<div id="toastContainer"></div><button id="signInBtn"></button><div id="authUser"></div>' +
+      '<button id="signOutBtn"></button><div id="dashboard"></div>',
+  });
+  const w = env.window;
+  const proto = Object.getPrototypeOf(env.document.createElement("span"));
+  if (!proto.after) {
+    proto.after = function after(...nodes) {
+      const next = this.parentNode.childNodes[this.parentNode.childNodes.indexOf(this) + 1] || null;
+      for (const n of nodes) this.parentNode.insertBefore(n, next);
+    };
+  }
+  w.URLSearchParams = URLSearchParams;
+  w.localStorage = storage();
+  w.sessionStorage = storage(session);
+  w.COMMAND_CENTER_CONFIG = {};
+  w.console = { ...console, log() {}, info() {}, warn() {}, error() {} };
+  const channels = [];
+  w.BroadcastChannel = class FakeChannel {
+    constructor(name) { this.name = name; this.onmessage = null; channels.push(this); }
+    postMessage() {}
+  };
+  const reloads = [];
+  if (reload) w.location.reload = () => reloads.push(env.window.Date.now());
+  const who = { sub: account };
+  const fetches = [];
+  w.fetch = (url, opts = {}) => {
+    fetches.push({ url: String(url), auth: (opts.headers || {}).Authorization || "" });
+    if (String(url).includes("/userinfo")) return Promise.resolve(json(200, { sub: who.sub, email: `${who.sub}@example.invalid` }));
+    return Promise.resolve(json(200, { values: [] }));
+  };
+  const counts = { gate: 0, load: 0 };
+  const host = {
+    getPipelineData: () => [],
+    setPipelineData() {},
+    setPipelineRawRows() {},
+    setDashboardDataHydrated() {},
+    getSheetId: () => SHEET,
+    getActiveSheetId: () => SHEET,
+    getSHEET_ID: () => SHEET,
+    getAccessToken: () => w.JobBoredApp.auth.getAccessToken(),
+    refreshAccessTokenSilently: () => w.JobBoredApp.auth.refreshAccessTokenSilently(),
+    clearSessionAuthState: (...args) => w.JobBoredApp.auth.clearSessionAuthState(...args),
+    showToast: (...args) => w.JobBoredApp.auth.showToast(...args),
+    renderPipeline() {},
+    showSheetAccessGate: () => { counts.gate += 1; },
+    maybeSyncSettingsModalModeAfterAuth() {},
+    setInitialSheetAccessResolved() {},
+    getOAuthClientId: () => "client-fictional",
+    setPendingSetupStarterSheetCreate() {},
+    getPendingSetupStarterSheetCreate: () => false,
+    loadAllData: () => { counts.load += 1; return Promise.resolve(false); },
+    revealDashboardShell() {},
+    revealSetupScreenAfterAuth() {},
+    renderAppsScriptDeployUi() {},
+    escapeHtml: (s) => String(s),
+  };
+  w.JobBoredApp = { core: { host } };
+  const bridge = { signOuts: 0, settle: null, statusCalls: 0, tokenCalls: 0 };
+  if (desktop) {
+    w.jobboredDesktop = {
+      info: { capabilities: { googleSignIn: true } },
+      google: {
+        status: () => { bridge.statusCalls += 1; return Promise.resolve({ configured: true, signedIn: true }); },
+        getAccessToken: () => {
+          bridge.tokenCalls += 1;
+          return new Promise((resolve) => { bridge.answer = resolve; });
+        },
+        cancelSignIn: () => Promise.resolve(),
+        signOut: () => {
+          bridge.signOuts += 1;
+          return desktop === "never" ? new Promise(() => {}) : new Promise((resolve) => { bridge.settle = () => resolve({ ok: true }); });
+        },
+        chooseClientFile: () => Promise.resolve({ ok: false }),
+      },
+    };
+  }
+  for (const f of ["jb-a11y.js", "owner-records.js", "sheets-writeback.js", "auth-session.js"]) {
+    vm.runInNewContext(read(f), w, { filename: f });
+  }
+  const auth = w.JobBoredApp.auth;
+  const gis = { requests: [] };
+  if (!desktop) auth.setTokenClient({ requestAccessToken: (req) => gis.requests.push(req || {}) });
+  const toastTexts = () => [...env.document.querySelectorAll("#toastContainer .toast-message")].map((n) => n.textContent.trim());
+  const notice = () => w.sessionStorage.getItem(NOTICE_KEY);
+  const ended = () => env.document.documentElement.dataset.sessionEnded;
+  const cover = () => env.document.querySelector(".session-cover");
+  return {
+    env, w, auth, gis, bridge, reloads,
+    /** Another tab signed out (auth-session.js's jb-session channel). */
+    signOutElsewhere() {
+      for (const c of channels) if (c.name === "jb-session" && c.onmessage) c.onmessage({ data: { type: "signed-out" } });
+    }, toastTexts, notice, ended, cover, counts, fetches, who,
+    /** A held session: the user signs in and Google answers with `token`. */
+    async signIn(token = TOKEN_A) {
+      const outcome = auth.signIn();
+      auth.handleTokenResponse({ access_token: token, expires_in: 3600, scope: SCOPES });
+      await settle();
+      return outcome;
+    },
+  };
+}
+
+function parsedNotice(t) {
+  const raw = t.notice();
+  return raw == null ? null : JSON.parse(raw);
+}
+
+describe("a held session ends: cleanup, terminal, notice enum, one reload", () => {
+  it("Sign out: the page is cleaned up, goes terminal, writes {kind:'signed_out'} and reloads once", async () => {
+    const t = mountPage();
+    await t.signIn();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A);
+    t.auth.signOut();
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null, "the token is gone (existing cleanup ran)");
+    assert.equal(t.w.sessionStorage.getItem(RUNTIME_KEY), null, "the runtime session is gone");
+    assert.equal(t.ended(), "signed_out", "the document is marked terminal");
+    assert.deepEqual(parsedNotice(t), { kind: "signed_out", dropped: 0 });
+    assert.equal(t.reloads.length, 1, "reloaded exactly once");
+  });
+
+  it("Sign out elsewhere: {kind:'signed_out_elsewhere'} and one reload", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.signOutElsewhere();
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.equal(t.ended(), "signed_out_elsewhere");
+    assert.deepEqual(parsedNotice(t), { kind: "signed_out_elsewhere", dropped: 0 });
+    assert.equal(t.reloads.length, 1);
+  });
+
+  it("Expiry after the silent refreshes fail: {kind:'expired'} and one reload", async () => {
+    const t = mountPage();
+    await t.signIn();
+    // The proactive refresh, its retry and the expiry check: Google never answers.
+    for (let step = 0; step < 8; step++) {
+      t.env.advance(15 * 60 * 1000);
+      await settle();
+    }
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.equal(t.ended(), "expired");
+    assert.deepEqual(parsedNotice(t), { kind: "expired", dropped: 0 });
+    assert.equal(t.reloads.length, 1);
+  });
+
+  it("A 401 caller (clearSessionAuthState with no argument): {kind:'expired'} and one reload", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.auth.clearSessionAuthState();
+    t.auth.showToast("Your Google session ended — sign in again", "error", true);
+    await settle();
+    assert.equal(t.ended(), "expired");
+    assert.deepEqual(parsedNotice(t), { kind: "expired", dropped: 0 });
+    assert.equal(t.reloads.length, 1);
+    assert.deepEqual(t.toastTexts(), [], "the caller's own toast draws nothing under the cover");
+  });
+
+  it("the notice carries the dropped count as a number and no free text", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.w.JBRoleWorkflow = { endSession: () => 2 };
+    t.auth.signOut();
+    await settle();
+    const n = parsedNotice(t);
+    assert.deepEqual(Object.keys(n).sort(), ["dropped", "kind"]);
+    assert.equal(n.dropped, 2);
+    assert.ok(!/@|token|sheet|fictional/i.test(t.notice()), "nothing but the enum and a count");
+  });
+
+  it("Clear settings (kind 'cleared'): terminal, but no notice and no reload of its own", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.auth.clearSessionAuthState({ kind: "cleared" });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.equal(t.notice(), null);
+    assert.equal(t.reloads.length, 0, "settings-modal.js reloads once its wipe is done");
+    assert.equal(await t.auth.signIn().then((r) => r.ok), false, "no token is accepted meanwhile");
+  });
+});
+
+describe("a page that never held a session keeps today's behaviour", () => {
+  it("clearSessionAuthState and signOut: no reload, no notice, not terminal", async () => {
+    const t = mountPage();
+    t.auth.clearSessionAuthState();
+    t.auth.signOut();
+    await settle();
+    assert.equal(t.reloads.length, 0);
+    assert.equal(t.notice(), null);
+    assert.equal(t.ended(), undefined);
+    assert.ok(t.toastTexts().includes("Signed out"), "the in-page notice still shows");
+  });
+
+  it("a fixture without location.reload keeps the in-page sign-out (the seam)", async () => {
+    const t = mountPage({ reload: false });
+    await t.signIn();
+    t.auth.signOut();
+    await settle();
+    assert.equal(t.ended(), undefined);
+    assert.equal(t.notice(), null);
+    assert.ok(t.toastTexts().includes("Signed out"));
+    await t.signIn(TOKEN_B);
+    assert.equal(t.auth.getAccessToken(), TOKEN_B, "B may still sign in on the same page");
+  });
+});
+
+describe("loop breaker: a second session-end reload within 30 s", () => {
+  it("does not reload again, but the page still goes terminal with the cover", async () => {
+    const t = mountPage();
+    t.w.sessionStorage.setItem(RELOADED_KEY, String(t.w.Date.now() - 10_000));
+    await t.signIn();
+    t.auth.clearSessionAuthState();
+    await settle();
+    assert.equal(t.reloads.length, 0, "no automatic reload");
+    assert.equal(t.ended(), "expired");
+    assert.ok(t.cover(), "the cover is up");
+    const button = t.cover().querySelector("button");
+    assert.equal(button.textContent.trim(), "Reload");
+    button.click();
+    assert.equal(t.reloads.length, 1, "the user's click reloads");
+  });
+
+  it("reloads again once 30 s have passed", async () => {
+    const t = mountPage();
+    t.w.sessionStorage.setItem(RELOADED_KEY, String(t.w.Date.now() - 31_000));
+    await t.signIn();
+    t.auth.clearSessionAuthState();
+    await settle();
+    assert.equal(t.reloads.length, 1);
+  });
+});
+
+describe("after the session is over, no token is accepted", () => {
+  async function over(opts) {
+    const t = mountPage(opts);
+    await t.signIn();
+    t.auth.clearSessionAuthState();
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    return t;
+  }
+
+  it("interactive sign-in refuses, and a late answer is dropped", async () => {
+    const t = await over();
+    const before = t.gis.requests.length;
+    const outcome = await t.auth.signIn();
+    assert.equal(outcome.ok, false);
+    assert.equal(t.gis.requests.length, before, "no Google request is made");
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+  });
+
+  it("silent refresh refuses", async () => {
+    const t = await over();
+    const before = t.gis.requests.length;
+    assert.equal(await t.auth.refreshAccessTokenSilently(), false);
+    assert.equal(t.gis.requests.length, before);
+  });
+
+  it("a persisted runtime session is not restored", async () => {
+    const t = await over();
+    t.w.sessionStorage.setItem(RUNTIME_KEY, JSON.stringify({
+      accessToken: TOKEN_B, expiresAt: t.w.Date.now() + 3_600_000, hasOauthSession: true, oauthClientId: "client-fictional",
+    }));
+    t.auth.restoreOAuthSession();
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+    assert.equal(t.counts.load, 1, "no load after the session was over (only the sign-in's)");
+  });
+
+  it("the app bridge's token answer is refused", async () => {
+    const t = mountPage({ desktop: "settles" });
+    t.auth.initAuth();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_A, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A, "the app restored a held session");
+    t.auth.clearSessionAuthState();
+    await settle();
+    t.auth.restoreOAuthSession();
+    await settle();
+    if (t.bridge.answer) t.bridge.answer({ ok: true, accessToken: TOKEN_B, expiresIn: 3600, scope: SCOPES });
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null);
+  });
+});
+
+describe("the app (W3-S3): sign-out waits for the app's own sign-out before the reload", () => {
+  it("reloads only after desktop.signOut() settles", async () => {
+    const t = mountPage({ desktop: "settles" });
+    t.auth.initAuth();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_A, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    t.auth.signOut();
+    await settle();
+    assert.equal(t.bridge.signOuts, 1);
+    assert.equal(t.ended(), "signed_out", "terminal and covered while it waits");
+    assert.equal(t.reloads.length, 0, "not before the app has signed out");
+    t.bridge.settle();
+    await settle();
+    assert.equal(t.reloads.length, 1);
+  });
+
+  it("reloads after 3 s if the app's sign-out never settles", async () => {
+    const t = mountPage({ desktop: "never" });
+    t.auth.initAuth();
+    await settle();
+    t.bridge.answer({ ok: true, accessToken: TOKEN_A, expiresIn: 3600, scope: SCOPES });
+    await settle();
+    t.auth.signOut();
+    await settle();
+    t.env.advance(2_900);
+    await settle();
+    assert.equal(t.reloads.length, 0);
+    t.env.advance(200);
+    await settle();
+    assert.equal(t.reloads.length, 1);
+  });
+});
+
+describe("account switch: a different Google account answering for a held session ends it", () => {
+  it("a silent refresh whose token Google names as another account ends the session and reloads", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.who.sub = "sub-account-b";
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    await refreshed;
+    await settle();
+    assert.equal(t.auth.getAccessToken(), null, "B's token is not kept on A's page");
+    assert.equal(t.reloads.length, 1);
+    assert.deepEqual(parsedNotice(t), { kind: "account_changed", dropped: 0 });
+  });
+
+  it("the same account after a refresh keeps the session", async () => {
+    const t = mountPage();
+    await t.signIn();
+    const refreshed = t.auth.refreshAccessTokenSilently();
+    t.auth.handleTokenResponse({ access_token: TOKEN_B, expires_in: 3600, scope: SCOPES });
+    assert.equal(await refreshed, true);
+    await settle();
+    assert.equal(t.auth.getAccessToken(), TOKEN_B);
+    assert.equal(t.reloads.length, 0);
+  });
+});
+
+describe("the next page shows the notice once, from the enum only", () => {
+  async function boot(seed) {
+    const t = mountPage({ session: seed });
+    t.auth.initAuth();
+    await settle();
+    return t;
+  }
+
+  it("signed_out: 'Signed out', then the key is gone", async () => {
+    const t = await boot({ [NOTICE_KEY]: JSON.stringify({ kind: "signed_out", dropped: 0 }) });
+    assert.deepEqual(t.toastTexts(), ["Signed out"]);
+    assert.equal(t.notice(), null);
+    t.auth.initAuth();
+    await settle();
+    assert.deepEqual(t.toastTexts(), ["Signed out"], "shown once");
+  });
+
+  it("signed_out_elsewhere and expired show their sentences", async () => {
+    let t = await boot({ [NOTICE_KEY]: JSON.stringify({ kind: "signed_out_elsewhere", dropped: 0 }) });
+    assert.deepEqual(t.toastTexts(), ["Signed out in another tab"]);
+    t = await boot({ [NOTICE_KEY]: JSON.stringify({ kind: "expired", dropped: 0 }) });
+    assert.deepEqual(t.toastTexts(), ["Session expired — please sign in again"]);
+  });
+
+  it("dropped > 0 adds the dropped-actions line", async () => {
+    const t = await boot({ [NOTICE_KEY]: JSON.stringify({ kind: "signed_out", dropped: 2 }) });
+    assert.deepEqual(t.toastTexts(), ["Signed out", "2 unsaved actions were dropped at sign-out and will not be sent."]);
+  });
+
+  it("an unknown kind, free text or a malformed value shows nothing and is removed", async () => {
+    for (const raw of [
+      JSON.stringify({ kind: "Harbor Analyst at Quillfeather Labs", dropped: 0 }),
+      JSON.stringify({ kind: "signed_out", dropped: "two" }),
+      JSON.stringify({ kind: "signed_out", dropped: -1 }),
+      JSON.stringify(["signed_out"]),
+      "{not json",
+    ]) {
+      const t = await boot({ [NOTICE_KEY]: raw });
+      assert.deepEqual(t.toastTexts(), [], raw);
+      assert.equal(t.notice(), null, raw);
+    }
+  });
+});
+
+describe("the cover hides everything else", () => {
+  it("cover copy has no account, role or Sheet data; other body children are hidden from the a11y tree", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.auth.showToast("Harbor Analyst at Quillfeather Labs saved", "success");
+    t.auth.signOut();
+    await settle();
+    const cover = t.cover();
+    assert.ok(cover);
+    assert.equal(cover.parentNode, t.env.document.body, "a direct child of body");
+    assert.match(cover.textContent, /^\s*Signed out\.\s*Reload\s*$/);
+    for (const child of t.env.document.body.childNodes) {
+      if (child === cover || child.nodeType !== 1) continue;
+      assert.equal(child.getAttribute("aria-hidden"), "true", `${child.id || child.tagName} is hidden`);
+    }
+    const css = read("css/login-gate.css");
+    assert.match(css, /html\[data-session-ended\]\s+body\s*>\s*:not\(#jbSessionCover\)\s*\{[^}]*display:\s*none\s*!important/);
+    assert.equal(cover.id, "jbSessionCover", "the id the rule keeps visible");
+  });
+
+  it("expiry cover copy", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.auth.clearSessionAuthState();
+    await settle();
+    assert.match(t.cover().textContent, /^\s*Your Google session ended\.\s*Reload\s*$/);
+  });
+
+  it("toasts and live regions are not written after the page is covered", async () => {
+    const t = mountPage();
+    await t.signIn();
+    t.auth.signOut();
+    await settle();
+    const before = t.toastTexts();
+    t.auth.showToast("Harbor Analyst at Quillfeather Labs saved", "error");
+    t.env.flush();
+    assert.deepEqual(t.toastTexts(), before, "no toast is added once covered");
+    assert.ok(!before.some((x) => /Quillfeather/.test(x)), "sign-out's cleanup removed the earlier one");
+    const live = [...t.env.document.querySelectorAll("[data-jb-a11y-live]")].map((n) => n.textContent).join("");
+    assert.doesNotMatch(live, /Quillfeather/);
+  });
+});
