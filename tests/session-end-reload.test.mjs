@@ -271,10 +271,21 @@ describe("a page that never held a session keeps today's behaviour", () => {
 });
 
 describe("loop breaker: a second session-end reload within 30 s", () => {
-  it("does not reload again, but the page still goes terminal with the cover", async () => {
+  /** The page after a session-end reload `agoMs` ago, holding a session restored without the user (the app handing a token back). */
+  function restoredPage(agoMs) {
     const t = mountPage();
-    t.w.sessionStorage.setItem(RELOADED_KEY, String(t.w.Date.now() - 10_000));
-    await t.signIn();
+    const now = t.w.Date.now();
+    t.w.sessionStorage.setItem(RELOADED_KEY, String(now - agoMs));
+    t.w.sessionStorage.setItem(RUNTIME_KEY, JSON.stringify({
+      accessToken: TOKEN_A, expiresAt: now + 3_600_000, hasOauthSession: true, oauthClientId: "client-fictional",
+    }));
+    t.auth.restoreOAuthSession();
+    assert.equal(t.auth.getAccessToken(), TOKEN_A, "a kept session was restored");
+    return t;
+  }
+
+  it("does not reload again, but the page still goes terminal with the cover", async () => {
+    const t = restoredPage(10_000);
     t.auth.clearSessionAuthState();
     await settle();
     assert.equal(t.reloads.length, 0, "no automatic reload");
@@ -287,12 +298,26 @@ describe("loop breaker: a second session-end reload within 30 s", () => {
   });
 
   it("reloads again once 30 s have passed", async () => {
-    const t = mountPage();
-    t.w.sessionStorage.setItem(RELOADED_KEY, String(t.w.Date.now() - 31_000));
-    await t.signIn();
+    const t = restoredPage(31_000);
     t.auth.clearSessionAuthState();
     await settle();
     assert.equal(t.reloads.length, 1);
+  });
+
+  it("a kept session restored without the user does not clear the record", () => {
+    const t = restoredPage(10_000);
+    assert.notEqual(t.w.sessionStorage.getItem(RELOADED_KEY), null);
+  });
+
+  it("a sign-in the user started clears the record, so their next sign-out reloads", async () => {
+    const t = mountPage();
+    t.w.sessionStorage.setItem(RELOADED_KEY, String(t.w.Date.now() - 10_000));
+    await t.signIn();
+    assert.equal(t.w.sessionStorage.getItem(RELOADED_KEY), null, "the user signed in: no loop to break");
+    t.auth.signOut();
+    await settle();
+    assert.equal(t.reloads.length, 1, "Sign out reloads by itself");
+    assert.equal(t.cover() != null, true);
   });
 });
 

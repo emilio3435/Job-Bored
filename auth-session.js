@@ -197,6 +197,16 @@ function sessionEndReloadLooping() {
   return false;
 }
 
+/** Only a reload nobody asked for can loop: a sign-in the user started forgets the last one. */
+function forgetSessionEndReload() {
+  if (!canUseSessionStorage()) return;
+  try {
+    sessionStorage.removeItem(SESSION_END_RELOADED_KEY);
+  } catch (_) {
+    /* the record only ever delays an automatic reload */
+  }
+}
+
 /**
  * The held session ended and its cleanup has run: the page goes terminal and
  * reloads. `kind` is a key of SESSION_END_NOTICES, or "cleared" (Clear
@@ -1698,6 +1708,8 @@ function handleTokenResponse(tokenResponse, asked) {
 
   oauthPendingOp = null;
   if (pending?.finish) pending.finish({ ok: true });
+  // The user signed in themselves: no loop to break, so their next sign-out reloads by itself.
+  if (pending?.kind === "interactive") forgetSessionEndReload();
 
   fetchUserEmail();
   updateAuthUI();
