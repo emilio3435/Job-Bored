@@ -417,6 +417,21 @@ body.jb-v2 .flow-section__inner {
    fits its window; each step keeps the ones before it. The phone layout
    below wraps instead, so it never needs one. */
 
+/* The fit reads widths right after changing them, so nothing in the bar may
+   ease a size. The reduced-motion reset (jb-v2.css, style.css) gives every
+   element a 0.01ms transition on all properties: the width read back was the
+   old one and the bar refitted on every frame. :where() keeps this at no
+   specificity, so a control that names its transitions keeps them. */
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *),
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *)::before,
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *)::after {
+  transition-property: none;
+}
+
+body.jb-v2 .page-top__actions .btn-google-signin {
+  transition-property: color, background-color, box-shadow;
+}
+
 /* 1 · "Run discovery" reads "Run", and the groups sit closer. */
 body.jb-v2 .page-top[data-squeeze] {
   gap: 12px;
@@ -464,9 +479,14 @@ body.jb-v2 .page-top[data-squeeze]:not([data-squeeze="1"]) .page-top__actions .b
   padding: 0;
 }
 
-/* 3 · The bean stands for the brand. */
+/* 3 · The bean stands for the brand. The closer tabs keep one row at 761px
+   where the type renders wider (Linux), with every control showing. */
 body.jb-v2 .page-top:is([data-squeeze="3"], [data-squeeze="4"]) .page-top__brand-wordmark {
   display: none;
+}
+
+body.jb-v2 .page-top:is([data-squeeze="3"], [data-squeeze="4"]) .page-nav__pill {
+  padding-inline: 8px;
 }
 
 /* 4 · Still too wide (larger text): the actions take a second row rather

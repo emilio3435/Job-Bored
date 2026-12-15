@@ -44,10 +44,10 @@ test.afterAll(async () => {
   if (app) await app.close();
 });
 
-async function openSignedIn(page, { theme, full }) {
+async function openSignedIn(page, { theme, full, motion = "reduce" }) {
   await installHermeticNetworkFence(page, { baseUrl: app.baseUrl });
   await stageSignedInDisposableAuth(page);
-  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.emulateMedia({ reducedMotion: motion });
   await page.goto(`${app.baseUrl}/?jb-v2=1`, { waitUntil: "load" });
   await page.evaluate(async () => {
     await globalThis.CommandCenterUserContent.completeInfraSetup();
@@ -178,3 +178,31 @@ test("the momentum strip makes room when a control appears and no label has to g
   expect(unchanged, "widths that kept their labels").toBeGreaterThan(0);
   expect(found, "widths where the new control pushed the bar out").toEqual({});
 });
+
+/* The reduced-motion reset gives every element a 0.01ms transition on every
+   property, so a width read right after a change was still the old one. The bar
+   then refitted on every frame for good, and only for readers who ask for less
+   motion. */
+for (const motion of ["reduce", "no-preference"]) {
+  test(`the top bar settles on one step and stays there (motion: ${motion})`, async ({ page }) => {
+    await page.setViewportSize({ width: LAST, height: 900 });
+    await openSignedIn(page, { theme: "day", full: true, motion });
+    const restless = {};
+    for (let width = 761; width <= 1261; width += 20) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.waitForTimeout(200);
+      const changes = await page.evaluate(async () => {
+        const bar = document.querySelector(".page-top");
+        const seen = new Set();
+        for (let i = 0; i < 12; i += 1) {
+          await new Promise((done) => requestAnimationFrame(done));
+          const strip = bar.querySelector(".jb-momentum");
+          seen.add(`${bar.getAttribute("data-squeeze")}/${strip && strip.getAttribute("data-fit")}/${bar.querySelector(".page-top__actions").getBoundingClientRect().width}`);
+        }
+        return [...seen];
+      });
+      if (changes.length > 1) restless[width] = changes;
+    }
+    expect(restless, "widths where the bar keeps changing").toEqual({});
+  });
+}
