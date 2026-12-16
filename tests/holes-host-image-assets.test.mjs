@@ -47,7 +47,7 @@ test("S11: blocking CI builds both hosted images and checks auth, templates and 
   const job = ci.match(/^  server-image-smoke:\n([\s\S]*?)(?=^  [\w-]+:\n|$(?![\s\S]))/m)?.[1];
   assert.ok(job, "server-image-smoke job exists");
   assert.doesNotMatch(job, /continue-on-error:/);
-  for (const text of ["node scripts/stage-server-image-assets.mjs", "server/Dockerfile.render", "docker build", "docker run", "/health", "401", "/api/materials/templates", "Authorization: Bearer", "/health?deep=1", "renderPdfIfPossible"]) {
+  for (const text of ["node scripts/stage-server-image-assets.mjs", "server/Dockerfile.render", "docker/build-push-action", "load: true", "docker run", "/health", "401", "/api/materials/templates", "Authorization: Bearer", "/health?deep=1", "renderPdfIfPossible"]) {
     assert.ok(job.includes(text), text);
   }
 });
@@ -67,11 +67,16 @@ test("S11: required test aggregate refuses failed, skipped or cancelled hosted i
   assert.ok(aggregate);
   const script = aggregate.split("run: |\n")[1].split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
   for (const image of ["failure", "skipped", "cancelled", "success"]) {
-    const run = spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD_RESULT: "success", IMAGE_RESULT: image } });
+    const run = spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD_RESULT: "success", COVERAGE_RESULT: "success", IMAGE_RESULT: image } });
     assert.equal(run.status === 0, image === "success", image);
   }
-  assert.match(aggregate, /needs: \[test-shard, server-image-smoke\]/);
-  assert.match(aggregate, /IMAGE_RESULT: \$\{\{ needs.server-image-smoke.result \}\}/);
+  for (const coverage of ["failure", "skipped", "cancelled"]) {
+    const run = spawnSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD_RESULT: "success", COVERAGE_RESULT: coverage, IMAGE_RESULT: "success" } });
+    assert.equal(run.status === 0, false, `coverage=${coverage}`);
+  }
+  assert.match(aggregate, /needs: \[test-shard, server-image-smoke, coverage\]/);
+  assert.match(aggregate, /IMAGE_RESULT: \$\{\{ needs\.server-image-smoke\.result \}\}/);
+  assert.match(aggregate, /COVERAGE_RESULT: \$\{\{ needs\.coverage\.result \}\}/);
 });
 
 test("S2: materials consumers load staged schemas, templates and fonts in isolation", async () => {
