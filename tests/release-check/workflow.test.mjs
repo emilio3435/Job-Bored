@@ -81,8 +81,8 @@ test("the release check drives the built app in packaged mode, after it is built
 });
 
 test("Playwright Chromium is cached on the installed @playwright/test version", () => {
-  const cache = steps.find((s) => String(s.uses ?? "").startsWith("actions/cache@"));
-  assert.ok(cache, "a cache step");
+  const cache = steps.find((s) => s.id === "pw-cache" && String(s.uses ?? "").startsWith("actions/cache@"));
+  assert.ok(cache, "a Playwright cache step");
   assert.equal(cache.with.path, "~/Library/Caches/ms-playwright");
   assert.match(cache.with.key, /steps\.pw\.outputs\.version/);
   const install = steps.find((s) => /npx playwright install chromium/.test(s.run ?? ""));
