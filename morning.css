@@ -2044,8 +2044,9 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap:empty {
 }
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap {
   display: flex;
+  flex-flow: row wrap;
   align-items: flex-end;
-  gap: var(--jb-space-6);
+  gap: var(--jb-space-3) var(--jb-space-6);
   margin: 0;
   padding: 12px 0 0;
   border: 0;
@@ -2055,7 +2056,7 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap {
   box-shadow: none;
 }
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__card {
-  flex: 1;
+  flex: 1 0 auto;
   display: block;
   margin: 0;
   padding: 0;
@@ -2064,9 +2065,13 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__card
   box-shadow: none;
 }
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__head,
-body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__bean,
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__stat:not([data-stat="found"]):not([data-stat="applied"]) {
   display: none;
+}
+/* jb-bean.js writes an inline display on the element, so this needs the
+   !important to win. */
+body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__bean {
+  display: none !important;
 }
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__stats {
   display: flex;
@@ -2084,6 +2089,7 @@ body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__labe
   color: var(--jb-ink-2);
 }
 body.jb-v2 .jb-home-band [data-region="dawn"] .brief-week__recap .jb-recap__save {
+  align-self: flex-end;
   margin-left: auto;
 }
 

@@ -412,6 +412,90 @@ body.jb-v2 .flow-section__inner {
   margin: 0 auto;
 }
 
+/* ---- One row between phone and laptop -------------------- */
+/* flowing-chrome.js sets data-squeeze to the first step at which the bar
+   fits its window; each step keeps the ones before it. The phone layout
+   below wraps instead, so it never needs one. */
+
+/* The fit reads widths right after changing them, so nothing in the bar may
+   ease a size. The reduced-motion reset (jb-v2.css, style.css) gives every
+   element a 0.01ms transition on all properties: the width read back was the
+   old one and the bar refitted on every frame. :where() keeps this at no
+   specificity, so a control that names its transitions keeps them. */
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *),
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *)::before,
+:where(body.jb-v2 .page-top, body.jb-v2 .page-top *)::after {
+  transition-property: none;
+}
+
+body.jb-v2 .page-top__actions .btn-google-signin {
+  transition-property: color, background-color, box-shadow;
+}
+
+/* 1 · "Run discovery" reads "Run", and the groups sit closer. */
+body.jb-v2 .page-top[data-squeeze] {
+  gap: 12px;
+}
+
+body.jb-v2 .page-top[data-squeeze] .page-nav {
+  gap: 4px;
+}
+
+body.jb-v2 .page-top[data-squeeze] .page-nav__pill {
+  padding-inline: 10px;
+  letter-spacing: 0.06em;
+}
+
+body.jb-v2 .page-top[data-squeeze] .page-top__actions {
+  gap: 4px;
+  padding: 3px;
+}
+
+body.jb-v2 .page-top[data-squeeze] .page-top__actions .page-top__action--primary {
+  padding: 0 10px;
+  font-size: 0;
+}
+
+body.jb-v2 .page-top[data-squeeze] .page-top__actions .page-top__action--primary::after {
+  content: "Run";
+  font-size: 11px;
+  letter-spacing: 0.12em;
+}
+
+/* 2 · Add job is its plus and sign-in is its mark; both keep their names
+   (aria-label, title). */
+body.jb-v2 .page-top[data-squeeze]:not([data-squeeze="1"]) .page-top__actions .page-top__action--add {
+  width: 40px;
+  padding: 0;
+}
+
+body.jb-v2 .page-top[data-squeeze]:not([data-squeeze="1"]) .page-top__add-label,
+body.jb-v2 .page-top[data-squeeze]:not([data-squeeze="1"]) .btn-google-signin span {
+  display: none;
+}
+
+body.jb-v2 .page-top[data-squeeze]:not([data-squeeze="1"]) .page-top__actions .btn-google-signin {
+  width: 36px;
+  padding: 0;
+}
+
+/* 3 · The bean stands for the brand. The closer tabs keep one row at 761px
+   where the type renders wider (Linux), with every control showing. */
+body.jb-v2 .page-top:is([data-squeeze="3"], [data-squeeze="4"]) .page-top__brand-wordmark {
+  display: none;
+}
+
+body.jb-v2 .page-top:is([data-squeeze="3"], [data-squeeze="4"]) .page-nav__pill {
+  padding-inline: 8px;
+}
+
+/* 4 · Still too wide (larger text): the actions take a second row rather
+   than run off the screen. */
+body.jb-v2 .page-top[data-squeeze="4"] {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
 /* ---- Mobile collapse ≤768px ----------------------------- */
 @media (max-width: 760px) { /* --jb-bp-md */
   body.jb-v2 .page-top {
