@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # One run per PR (or per branch on push); superseded PR runs are cancelled,
 # pushes to main always run to completion.
@@ -25,8 +26,41 @@ concurrency:
 # pushes, opens a release PR — does not block PR merges).
 
 jobs:
+  # Lightweight PR scope check on ubuntu-slim ($0.002/min): skips Draft PRs and
+  # avoids burning 8 advisory Playwright runners on docs-only or hermes-only PRs.
+  changes:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      run_advisory_e2e: ${{ steps.scope.outputs.run_advisory_e2e }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Scope advisory browser checks
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run_advisory_e2e=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if changed="$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null)" && [ -n "$changed" ] \
+             && ! printf '%s\n' "$changed" | grep -qvE '^(\.md$|.*\.md$|docs/|integrations/hermes-job-hunt/)'; then
+            echo "run_advisory_e2e=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_advisory_e2e=true" >> "$GITHUB_OUTPUT"
+          fi
+
   # Hosted server images must pass auth, assets and real Chromium PDF checks.
   server-image-smoke:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -43,7 +77,16 @@ jobs:
         with:
           node-version: '24'
       - run: node scripts/stage-server-image-assets.mjs
-      - run: docker build -t jobbored-server -f ${{ matrix.dockerfile }} ${{ matrix.context }}
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Build hosted server image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          tags: jobbored-server
+          load: true
+          cache-from: type=gha,scope=${{ matrix.dockerfile }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.dockerfile }}
       - name: Smoke hosted auth, templates and PDF
         env:
           SMOKE_TOKEN: ci-smoke-token
@@ -69,6 +112,7 @@ jobs:
           node -e "const fs=require('fs'); const h=JSON.parse(fs.readFileSync('/tmp/deep.json')); const p=h.checks.playwright; const probed=JSON.parse(fs.readFileSync('/tmp/probe.json')).checks.playwright; if(!h.ok||!p.ok||p.state!=='checked'||p.browser!=='system'||p.checkedAt!==probed.checkedAt)process.exit(1)"
           docker exec "$container" node --input-type=module -e "import {renderPdfIfPossible} from './materials-pdf.mjs'; import {readFileSync} from 'node:fs'; const p='/tmp/smoke.pdf'; const r=await renderPdfIfPossible('<h1>Hosted PDF smoke</h1>',p); if(r.skipped||readFileSync(p).subarray(0,5).toString()!=='%PDF-')process.exit(1)"
   contract-tests:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -80,10 +124,11 @@ jobs:
       - run: npm ci
       - run: npm run test:contract:all
 
-  # The unit gate runs as two parallel shards; the aggregate `test` job below
-  # keeps the ruleset's required check name. Each shard is a whole suite, so
-  # together they run exactly what the single job used to run.
+  # Typecheck and browser-use discovery run as parallel shards; the full unit
+  # suite runs once inside `coverage` (under c8) and feeds the `test` aggregate
+  # below so unit tests and Poppler setup are not duplicated on every PR.
   test-shard:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: test-shard (${{ matrix.suite }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -98,37 +143,35 @@ jobs:
           node-version: '24'
           cache: 'npm'
       - run: npm ci
-      # The workflow PDF audit reads exports with Poppler (pdftotext, pdfinfo).
-      - name: Install Poppler
-        if: matrix.suite == 'unit'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
       - name: Typecheck repository, server, and discovery worker
         if: matrix.suite == 'unit'
         run: npm run typecheck:repo
-      - if: matrix.suite == 'unit'
-        run: npm test
       - if: matrix.suite == 'discovery'
         run: npm run test:browser-use-discovery
 
   # Required by the branch ruleset under this exact name. Fails unless every
-  # shard succeeded (a skipped or cancelled shard also fails the check).
+  # shard, coverage unit run, and hosted image succeeded.
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
-    needs: [test-shard, server-image-smoke]
-    if: ${{ always() }}
+    needs: [test-shard, server-image-smoke, coverage]
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     steps:
-      - name: Require every test shard and hosted image to pass
+      - name: Require every test shard, unit coverage suite, and hosted image to pass
         env:
           SHARD_RESULT: ${{ needs.test-shard.result }}
           IMAGE_RESULT: ${{ needs.server-image-smoke.result }}
+          COVERAGE_RESULT: ${{ needs.coverage.result }}
         run: |
           echo "test-shard result: $SHARD_RESULT"
           test "$SHARD_RESULT" = "success"
+          echo "coverage (unit suite) result: $COVERAGE_RESULT"
+          test "$COVERAGE_RESULT" = "success"
           echo "server-image-smoke result: $IMAGE_RESULT"
           test "$IMAGE_RESULT" = "success"
 
   lint:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -144,6 +187,8 @@ jobs:
   # Gates A–D: hermetic fixtures are ready, but the required-CI switch waits
   # on the repair gate ledger. See docs/HERMETIC-BROWSER-GATE.md.
   e2e-smoke:
+    needs: changes
+    if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     continue-on-error: true
@@ -186,6 +231,8 @@ jobs:
   # packaged bundle; the packaged check in the Desktop (macOS) workflow is the
   # release gate.
   release-check-source:
+    needs: changes
+    if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -237,6 +284,8 @@ jobs:
   # Gates A–D: hermetic fixtures are ready, but the required-CI switch waits
   # on the repair gate ledger. See docs/HERMETIC-BROWSER-GATE.md.
   e2e-visual:
+    needs: changes
+    if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     name: e2e-visual (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -281,6 +330,8 @@ jobs:
   # Gates A–D. Hermetic disposable auth + network fence live in
   # tests/e2e-fixtures/hermetic-harness.mjs. See docs/HERMETIC-BROWSER-GATE.md.
   e2e-journey:
+    needs: changes
+    if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     name: e2e-journey (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -325,6 +376,7 @@ jobs:
   # enforced by `npm run test:coverage`. The lcov report is uploaded as the
   # `coverage-report` artifact for the coverage-comment workflow.
   coverage:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -350,6 +402,7 @@ jobs:
   # so a dev-dep vuln surfaces as a signal without holding up a merge. The
   # blocking prod-only gate is audit-prod below.
   audit-dev:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     continue-on-error: true
@@ -364,6 +417,7 @@ jobs:
   # Blocking: production-deps audit. High-severity production vulns fail the
   # required status check, so the merge is held until they are resolved.
   audit-prod:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

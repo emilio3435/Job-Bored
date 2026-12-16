@@ -36,6 +36,7 @@ on:
         required: true
         type: string
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "desktop/**"
       - ".github/workflows/desktop-mac.yml"
@@ -57,6 +58,7 @@ permissions:
 
 jobs:
   build-mac:
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: macos-15
     timeout-minutes: 60
     # The protected environment holds the credentials; PR jobs never attach it.
@@ -99,6 +101,16 @@ jobs:
           else
             echo "version=$(node -p 'require("./desktop/package.json").version')" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Cache Electron and electron-builder downloads
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: electron-${{ runner.os }}-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            electron-${{ runner.os }}-
 
       - name: Install root dependencies
         run: npm ci
