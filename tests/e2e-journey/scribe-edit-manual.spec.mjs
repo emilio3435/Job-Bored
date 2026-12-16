@@ -123,7 +123,7 @@ for (const which of ['resume', 'cover_letter']) {
         expect(h.calls.filter(c => c.method === 'POST' && /\/edits$/.test(c.path))).toHaveLength(0);
         if (width === 375) await h.desk.locator('button[data-seg="doc"]').click();
         await selectBlocks(page, [id], true); await toolbar.locator('[data-selection="shorten"]').click();
-        const request = page.waitForRequest(req => req.method === 'POST' && /\/edits$/.test(new URL(req.url()).pathname));
+        const request = page.waitForRequest(req => req.method() === 'POST' && /\/edits$/.test(new URL(req.url()).pathname));
         await h.composer.press('Enter'); expect((await request).postDataJSON().scope).toEqual([id]);
         await h.ready();
         await h.desk.locator('[data-review="reject-all"]').click();
@@ -132,7 +132,7 @@ for (const which of ['resume', 'cover_letter']) {
         await expect(h.desk.locator('.scribe__docscroll')).toHaveAttribute('aria-busy', 'false');
         await selectBlocks(page, multi);
         if (width === 375) await h.desk.locator('.scribe__selection-actions [data-selection="shorten"]').click();
-        const multiRequest = page.waitForRequest(req => req.method === 'POST' && /\/edits$/.test(new URL(req.url()).pathname));
+        const multiRequest = page.waitForRequest(req => req.method() === 'POST' && /\/edits$/.test(new URL(req.url()).pathname));
         await h.send(); expect((await multiRequest).postDataJSON().scope).toEqual(multi); await h.ready();
         const current = await (await fetch(`${h.service.baseUrl}${h.pkg.path}/versions/r0/model`)).json(); expect(current.model).toEqual(h.pkg.model);
         expect(h.fence.unexpectedExternal).toEqual([]); expect(h.fence.hostPathRequests).toEqual(h.hostPathsAtOpen);
@@ -145,7 +145,7 @@ for (const which of ['resume', 'cover_letter']) {
         const id = which === 'resume' ? 'line:beta' : 'p:p3';
         const text = which === 'resume' ? 'Tracked daily shipments.' : 'I welcome a conversation about improving daily operations.';
         const before = await (await fetch(`${h.service.baseUrl}${h.pkg.path}/versions/r0/model`)).json();
-        const requests = []; page.on('request', req => { if (req.method === 'POST' && /\/edits\/manual$/.test(new URL(req.url()).pathname)) requests.push(req.postDataJSON()); });
+        const requests = []; page.on('request', req => { if (req.method() === 'POST' && /\/edits\/manual$/.test(new URL(req.url()).pathname)) requests.push(req.postDataJSON()); });
         await typeBlock(page, id, text);
         if (width === 375) await h.desk.locator('button[data-seg="doc"]').click();
         expect(requests).toHaveLength(0);

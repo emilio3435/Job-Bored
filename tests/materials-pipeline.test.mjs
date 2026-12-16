@@ -146,7 +146,7 @@ describe("RESD R4 selected resume evidence accounting", () => {
 describe("MREV B1 pipeline", () => {
   let dir;
   beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "jb-mrev-b1-")); });
-  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
 
   it("publishes only requested documents in single-document render models", async () => {
     for (const [feature, doc] of [["resume", "resume"], ["cover_letter", "coverLetter"]]) {
@@ -532,7 +532,7 @@ describe("MREV B1 pipeline", () => {
 describe("GRADE backend pass persistence and adoption", () => {
   let dir;
   beforeEach(async () => { dir = await mkdtemp(join(tmpdir(), "grade-passes-")); });
-  afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+  afterEach(async () => { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   for (const newCheck of [false, true]) it(`GRADE-B FIX1-B10: ${newCheck ? "rejects a smaller failure set with a new check" : "chooses and publishes a still-FAIL strict improvement"}`, async () => {
     const gates = ids => ids.map(id => ({ id, kind: "hard", pass: false, reason: id, sentenceIds: [] }));
     await runPipeline(base(dir, testServices({ hardGate: () => gates(["a", "b", "c"]) }).services, "cover_letter", "held-root"));
@@ -600,5 +600,5 @@ it("GRADE-B D6: pipeline derives bounded requirements from the posting extractio
     assert.ok(calls.judge[0].sources.requirements.length > 0);
     assert.ok(calls.judge[0].sources.requirements.every(r => r.id && r.text && POSTING.includes(r.text)));
     assert.ok(calls.judge[0].sources.requirements.length <= 20);
-  } finally { await rm(dir, {recursive:true,force:true}); }
+  } finally { await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
 });
