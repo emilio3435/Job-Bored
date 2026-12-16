@@ -24,7 +24,7 @@ import {
 } from "../server/materials-templates.mjs";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const FAMILIES = ["editorial", "dossier", "signal"];
+const FAMILIES = ["editorial", "dossier", "folio", "signal"];
 
 /** @param {string} id */
 function familyJson(id) {
@@ -32,12 +32,12 @@ function familyJson(id) {
 }
 
 describe("template registry", () => {
-  it("should list editorial, dossier and signal, default first", () => {
+  it("should list editorial, dossier, folio and signal, default first", () => {
     assert.deepEqual(familyIds(), FAMILIES);
     assert.equal(DEFAULT_FAMILY, "editorial");
     const list = listFamilies();
     assert.deepEqual(list.map((f) => f.id), FAMILIES);
-    assert.deepEqual(list.map((f) => f.default), [true, false, false]);
+    assert.deepEqual(list.map((f) => f.default), [true, false, false, false]);
     for (const family of list) {
       assert.ok(family.label && family.description && family.version, `${family.id} summary is complete`);
     }
@@ -57,7 +57,7 @@ describe("template registry", () => {
         assert.equal(err.statusCode, 400);
         assert.equal(err.code, "unknown_template");
         assert.deepEqual(err.validTemplates, FAMILIES);
-        assert.match(err.message, /editorial, dossier, signal/);
+        assert.match(err.message, /editorial, dossier, folio, signal/);
         return true;
       },
     );
@@ -140,7 +140,7 @@ describe("vendored fonts (rule 5)", () => {
   });
 
   it("should ship the OFL license beside each vendored family a template uses", () => {
-    for (const dir of ["archivo", "martianmono", "bodonimoda", "sourcesans3", "jetbrainsmono", "caveat", "geist", "geistmono", "marcellus"]) {
+    for (const dir of ["archivo", "martianmono", "bodonimoda", "sourcesans3", "jetbrainsmono", "caveat", "geist", "geistmono", "marcellus", "lora"]) {
       const license = join(repoRoot, "vendor/fonts", dir, "OFL.txt");
       assert.ok(existsSync(license), `${dir}/OFL.txt`);
       assert.match(readFileSync(license, "utf8"), /SIL OPEN FONT LICENSE/i);

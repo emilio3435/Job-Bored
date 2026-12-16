@@ -67,6 +67,8 @@ export const TEMPLATE_SOURCES = Object.freeze(["default", "preference", "request
  *   tittle dots over the name, placed from the display face's metrics
  * @property {{ resume?: import("./materials-render.mjs").NameFitSpec, coverLetter?: import("./materials-render.mjs").NameFitSpec }} [nameFit]
  *   one-line name sizing per document
+ * @property {{ glyphs: string }} [folios] ornamental section and page
+ *   numerals, drawn as vector shapes from a face's outlines file
  * @property {FamilyFit} fit
  * @property {FamilyBudgets} budgets
  * @property {string[]} reads

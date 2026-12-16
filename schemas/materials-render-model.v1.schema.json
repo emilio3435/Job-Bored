@@ -22,7 +22,7 @@
     "textOrRuns": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/runs" }] },
     "family": {
       "description": "Template registry family. Adding a family adds a value here, a folder under templates/materials/<family>/, and a reference fixture under docs/materials-v3/mocks/.",
-      "enum": ["editorial", "dossier", "signal"]
+      "enum": ["editorial", "dossier", "folio", "signal"]
     },
     "logo": {
       "description": "An employer or school mark. Always produced by the brand-logo resolver (upload, then favicon, then monogram) and rendered unaltered: no recolouring, cropping, filters or stretching. Templates never embed their own logo files.",
@@ -115,7 +115,7 @@
           "required": ["templateId", "statement", "sections"],
           "additionalProperties": false,
           "properties": {
-            "templateId": { "description": "<family>.resume, matching template.family.", "type": "string", "pattern": "^(signal|dossier|editorial)\\.resume$" },
+            "templateId": { "description": "<family>.resume, matching template.family.", "type": "string", "pattern": "^(signal|dossier|editorial|folio)\\.resume$" },
             "statement": {
               "type": "object",
               "required": ["runs"],
@@ -239,7 +239,7 @@
           "required": ["templateId", "salutation", "paragraphs"],
           "additionalProperties": false,
           "properties": {
-            "templateId": { "description": "<family>.letter, matching template.family.", "type": "string", "pattern": "^(signal|dossier|editorial)\\.letter$" },
+            "templateId": { "description": "<family>.letter, matching template.family.", "type": "string", "pattern": "^(signal|dossier|editorial|folio)\\.letter$" },
             "index": { "type": "array", "items": { "type": "string" } },
             "headline": { "description": "Optional display line (editorial). Derived from the resume statement, never new wording that adds a claim.", "type": "string" },
             "pullQuote": {

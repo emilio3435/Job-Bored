@@ -9,7 +9,8 @@ import { normalizeRequestBody } from "../server/materials-request.mjs";
 import { renderDocument } from "../server/materials-render.mjs";
 import { loadVoiceProfile } from "../server/materials-voice-profile.mjs";
 import { resolveVoicePath, saveVoice } from "../server/profile-voice.mjs";
-import { buildEditorialRenderModel } from "../server/workflow-editorial-packet.mjs";
+import { openPdfSession } from "../server/materials-pdf.mjs";
+import { buildEditorialRenderModel, renderWorkflowPacket } from "../server/workflow-editorial-packet.mjs";
 import { auditWorkflowPacket, loadWorkflowEvidence, prepareWorkflowDraft } from "../server/workflow-office.mjs";
 import { compileOfficeStyle, officeVoiceProfile } from "../server/workflow-office-style.mjs";
 
@@ -197,4 +198,139 @@ test("checks the actual Word copy even when a renderer changes an employment cla
   assert.equal(audit.issues.some(({ code }) => code === "file_changed"), false);
   assert.ok(audit.issues.some(({ code, claimId }) => code === "missing_claim_span" && claimId === "forecast"));
   assert.ok(audit.issues.some(({ code }) => code === "unmapped_rendered_text"));
+});
+
+test("a packet drafted in the Folio family prints in Folio and every copy passes the audit", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const { directory, office } = await fileInputs(t);
+  /* A site, so the colophon repeats both the name and the site. */
+  await writeFile(office.contentPath, JSON.stringify({ ...CONTENT, candidate: { ...CONTENT.candidate, contact: { ...CONTENT.candidate.contact, portfolio: "dananorth.example.com" } } }));
+  /* A dashed title: the dash is approved wording, so the masthead prints the title whole. */
+  const dashed = `${HEADLINE} — Attribution`;
+  await writeFile(office.ledgerPath, JSON.stringify({ ...LEDGER, employers: LEDGER.employers.map((employer) => employer.id === "work" ? { ...employer, title: dashed } : employer) }));
+  const evidence = await loadWorkflowEvidence(office);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "folio", evidence);
+  const workDir = join(directory, "folio");
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-folio", input: { office, template: "folio" }, workDir, renderPacket: renderWorkflowPacket });
+  const names = packet.files.map(({ name }) => name);
+  const html = await readFile(join(workDir, names.find((name) => /resume.*\.html$/i.test(name))), "utf8");
+  assert.match(html, /data-family="folio"/);
+  assert.match(html, /class="pagefoot"/, "the colophon is printed");
+  assert.equal((/<p class="tagline">([\s\S]*?)<\/p>/.exec(html) || [])[1], dashed, "a dashed title prints whole");
+  const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office, activeOffice: office });
+  assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
+});
+
+test("Folio prints several roles at one employer under a single heading and every copy passes the audit", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const { directory, office } = await fileInputs(t);
+  /* Two roles at Juniper Labs, written as two ledger employers with the same name. */
+  const EARLIER = "Reporting Coordinator";
+  await writeFile(office.ledgerPath, JSON.stringify({ ...LEDGER,
+    employers: [LEDGER.employers[0], { id: "work-earlier", name: "Juniper Labs", scope: "employment", title: EARLIER, start: "2018", end: "2021" }, LEDGER.employers[1]],
+    claims: [...LEDGER.claims, { id: "earlier", kind: "achievement", verified: true, employerId: "work-earlier", text: "Built the weekly campaign attribution report for the growth team.", sourceRefs: ["resume#earlier"] }],
+  }));
+  const evidence = await loadWorkflowEvidence(office);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "grouped", evidence);
+  const count = (/** @type {string} */ text, /** @type {RegExp} */ pattern) => (text.match(pattern) || []).length;
+  for (const template of ["folio", "editorial"]) {
+    const workDir = join(directory, `grouped-${template}`);
+    const packet = await prepareWorkflowDraft({ role, dossier, packetId: `packet-grouped-${template}`, input: { office, template }, workDir, renderPacket: renderWorkflowPacket });
+    const html = await readFile(join(workDir, "Resume.html"), "utf8");
+    assert.ok(html.includes(`data-family="${template}"`), `prints in ${template}`);
+    for (const title of [HEADLINE, EARLIER]) assert.ok(html.includes(`>${title}<`), `${template} prints the ${title} role`);
+    const review = JSON.parse(await readFile(join(workDir, "Review.json"), "utf8"));
+    const names = review.claim_map.resume.filter((/** @type {{claimId: string}} */ span) => /^employer:work(?:-earlier)?:name$/.test(span.claimId));
+    if (template === "folio") {
+      assert.equal(count(html, /<h2 class="company-name[^"]*">Juniper Labs/g), 1, "the employer heads both roles once");
+      assert.equal(count(html, /<article class="role">/g), 2, "both roles sit under that heading");
+      assert.deepEqual(names.map((/** @type {{claimId: string}} */ span) => span.claimId), ["employer:work:name"], "the audit expects the employer's name once");
+    } else {
+      assert.equal(names.length, 2, "Editorial keeps one heading per role");
+    }
+    const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office, activeOffice: office });
+    assert.equal(audit.status, "verified", `${template}: ${JSON.stringify(audit.issues)}`);
+  }
+});
+
+test("Folio keeps a role with nothing under its title on its own heading, so two titles never read as a third", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const { directory, office } = await fileInputs(t);
+  /* "Design" has no dates, and its one line is the summary, so nothing prints under its title.
+     Printed straight above "Lead" it would read as Maple Studio's "Design Lead". */
+  await writeFile(office.ledgerPath, JSON.stringify({ ...LEDGER,
+    employers: [
+      { id: "design", name: "Juniper Labs", scope: "employment", title: "Design" },
+      { id: "lead", name: "Juniper Labs", scope: "employment", title: "Lead" },
+      { id: "maple", name: "Maple Studio", scope: "employment", title: "Design Lead", start: "2015", end: "2018" },
+    ],
+    claims: [
+      { id: "design-line", kind: "achievement", verified: true, employerId: "design", text: "Built weekly campaign attribution and reporting for the growth team.", sourceRefs: ["resume#design"] },
+      ...LEDGER.claims.filter((claim) => claim.employerId !== "project").map((claim) => claim.employerId === "work" ? { ...claim, employerId: claim.id === "support" ? "maple" : "lead" } : claim),
+    ],
+  }));
+  const evidence = await loadWorkflowEvidence(office);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "abutting", evidence);
+  const workDir = join(directory, "abutting");
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-abutting", input: { office, template: "folio" }, workDir, renderPacket: renderWorkflowPacket });
+  const html = await readFile(join(workDir, "Resume.html"), "utf8");
+  assert.ok(html.includes(">Design<") && html.includes(">Lead<") && html.includes(">Design Lead<"), "all three roles print");
+  assert.equal(html.split(/<h2 class="company-name[^"]*">Juniper Labs/).length - 1, 2, "each of the two roles keeps its employer heading");
+  const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office, activeOffice: office });
+  assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
+});
+
+test("a two-page Folio résumé continues a multi-role employer under its repeated name and passes the audit", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const { directory, office } = await fileInputs(t);
+  /* One employer, many roles: every place the résumé can continue is inside that employer. */
+  const roles = Array.from({ length: 16 }, (_, index) => ({ id: `role-${index + 1}`, name: "Juniper Labs", scope: "employment", title: index ? `Campaign Analyst ${index + 1}` : HEADLINE, start: String(2025 - index), end: String(2026 - index) }));
+  const claims = roles.flatMap((employer, index) => Array.from({ length: 3 }, (_, line) => ({
+    id: `${employer.id}-claim-${line + 1}`, kind: "achievement", verified: true, employerId: employer.id, sourceRefs: [`resume#${employer.id}-${line + 1}`],
+    text: `Reported weekly campaign attribution result ${line + 1} of year ${index + 1} to the growth team and wrote down how each count was produced.`,
+  })));
+  await writeFile(office.ledgerPath, JSON.stringify({ ...LEDGER, employers: [...roles, LEDGER.employers[1]], claims: [...claims, ...LEDGER.claims.filter((claim) => claim.employerId !== "work")] }));
+  const evidence = await loadWorkflowEvidence(office);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "continued", evidence);
+  const workDir = join(directory, "continued");
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-continued", input: { office, template: "folio" }, workDir, renderPacket: renderWorkflowPacket });
+  const html = await readFile(join(workDir, "Resume.html"), "utf8");
+  const [, pageTwo] = html.split(/data-page="2"/);
+  assert.ok(pageTwo, "the résumé continues on a second page");
+  assert.equal((html.match(/<h2 class="company-name[^"]*">Juniper Labs/g) || []).length, 2, "the employer is named once on each page");
+  const review = JSON.parse(await readFile(join(workDir, "Review.json"), "utf8"));
+  const repeated = review.presentation.resume.docx;
+  assert.equal(repeated[0], "Juniper Labs", "page two repeats the employer's name");
+  /* A role's title and dates repeat only when the page ends inside that role. */
+  const printedRoles = (html.match(/<article class="role">/g) || []).length;
+  const printedTitles = review.claim_map.resume.filter((/** @type {{claimId: string}} */ span) => /^employer:role-\d+:dates$/.test(span.claimId)).length;
+  assert.equal(printedRoles - printedTitles, repeated.length > 1 ? 1 : 0, "only a role cut by the page break prints twice");
+  const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office, activeOffice: office });
+  assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
+});
+
+test("a family the packet audit cannot map prints in Editorial", async (t) => {
+  const { directory, office, evidence } = await fileInputs(t);
+  const { role, dossier } = opportunity("job", "Polar Industries", "Growth Analyst", "Build weekly campaign attribution and reporting for the growth team.", "fallback", evidence);
+  let prepared;
+  let asked;
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet-fallback", input: { office, template: "dossier" }, workDir: join(directory, "fallback"), renderPacket: async (args) => {
+    prepared = args.prepared;
+    asked = args.template;
+    return renderWithoutPdf(args);
+  } });
+  assert.equal(asked, "dossier", "the draft hands the owner's choice to the renderer");
+  assert.equal(packet.family ?? "editorial", "editorial");
+  for (const template of ["dossier", "signal", "../folio", "", undefined]) {
+    assert.equal(buildEditorialRenderModel(prepared, { template }).template.family, "editorial");
+  }
+  assert.equal(buildEditorialRenderModel(prepared, { template: "Folio" }).template.family, "folio");
 });

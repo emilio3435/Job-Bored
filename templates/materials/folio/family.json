@@ -1,0 +1,34 @@
+{
+  "id": "folio",
+  "label": "Folio",
+  "description": "Cream paper, navy ink and gold rules. Serif headings over numbered sections, logo marks and a colophon.",
+  "version": "1.0",
+  "documents": { "resume": "resume.html", "coverLetter": "cover-letter.html" },
+  "stylesheet": "folio.css",
+  "fonts": ["Lora", "Lora Italic", "Geist", "Geist Mono"],
+  "accents": ["volt", "ink"],
+  "densities": ["standard"],
+  "nameFit": {
+    "resume": { "metrics": "lora-400-normal", "maxPt": 28, "minPt": 19, "boxPt": 511.2, "fullRowPt": 511.2, "letterSpacingEm": -0.012 },
+    "coverLetter": { "metrics": "lora-400-normal", "maxPt": 28, "minPt": 19, "boxPt": 511.2, "fullRowPt": 511.2, "letterSpacingEm": -0.012 }
+  },
+  "logos": {
+    "opticalSizesIn": { "mark": 0.222, "wordmark": 0.18, "lockup": 0.2 },
+    "hideNameBesideWordmark": false,
+    "monogramFallback": false
+  },
+  "folios": { "glyphs": "lora-400-italic" },
+  "fit": {
+    "bottomMarginIn": 0.3,
+    "resumeLadderTail": ["drop_section:ventures", "drop_intro"],
+    "letterLadder": ["css:tight-1", "css:tight-2", "css:tight-3"]
+  },
+  "budgets": { "visibleWords": [340, 540], "featuredEmployers": 3, "bulletsPerFeatured": [2, 5], "letterWords": [120, 200] },
+  "reads": ["logo", "intro", "ventures", "toolkit", "credentials", "projects", "recognition", "languages"],
+  "signatureMoves": [
+    "Cream paper, navy ink and one gold accent: a short gold rule beside a hairline under the name and under every section head.",
+    "Each section is numbered in gold italic numerals drawn as shapes, so they print and never enter the text layer.",
+    "The employer's mark sits beside its name on a soft gold wash; bullets hang on small gold dots.",
+    "A colophon foot on every page: the name, the document and the site."
+  ]
+}

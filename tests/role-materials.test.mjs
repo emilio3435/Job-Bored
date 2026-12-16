@@ -878,7 +878,7 @@ describe("materials rows in the case mount", () => {
     const html = rowsHtml(host);
     assert.match(html, /class="case__template" data-template-family="dossier">Template: <b>Dossier<\/b>/);
     const offered = [...html.matchAll(/data-action="materials-regenerate" data-template="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(offered, ["signal", "editorial"]);
+    assert.deepEqual(offered, ["signal", "editorial", "folio"]);
   });
 
   it("MREV D5 · should call a template switch 'Change template', a link apart from the Repair buttons", () => {

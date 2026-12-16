@@ -1,5 +1,5 @@
 {
-  "$comment": "Static instances for the materials PDFs (scripts/build-materials-fonts.py). One entry per face a template family actually paints; axes are pinned exactly, so each CSS weight/stretch a stylesheet asks for must appear here.",
+  "$comment": "Static instances for the materials PDFs (scripts/build-materials-fonts.py). One entry per face a template family actually paints; axes are pinned exactly, so each CSS weight/stretch a stylesheet asks for must appear here. internalName renames a modified instance of a Reserved Font Name family inside the file; glyphs writes outlines of the listed characters for vector numerals.",
   "instances": [
     { "family": "Marcellus", "axes": { "wght": 400 }, "metrics": true },
     { "family": "Geist", "axes": { "wght": 400 } },
@@ -19,6 +19,9 @@
     { "family": "Bodoni Moda", "axes": { "wght": 700, "opsz": 14 } },
     { "family": "Bodoni Moda", "axes": { "wght": 900, "opsz": 48 }, "metrics": true },
     { "family": "Bodoni Moda", "style": "italic", "axes": { "wght": 400, "opsz": 16 } },
-    { "family": "Bodoni Moda", "style": "italic", "axes": { "wght": 600, "opsz": 18 } }
+    { "family": "Bodoni Moda", "style": "italic", "axes": { "wght": 600, "opsz": 18 } },
+    { "family": "Lora", "axes": { "wght": 400 }, "metrics": true, "internalName": "Folio Serif" },
+    { "family": "Lora", "axes": { "wght": 700 }, "internalName": "Folio Serif" },
+    { "family": "Lora", "style": "italic", "axes": { "wght": 400 }, "glyphs": "0123456789/" }
   ]
 }

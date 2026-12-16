@@ -301,7 +301,7 @@ test("the run ledger stays inside the per-run LLM budget", () => {
 // ---------------------------------------------------------------------------
 
 /** Registry families, default first. Keep in sync with the render-model enum. */
-const FAMILIES = ["editorial", "dossier", "signal"];
+const FAMILIES = ["editorial", "dossier", "folio", "signal"];
 const DEFAULT_FAMILY = "editorial";
 const FAMILY_FILES = ["resume.html", "resume.pdf", "cover-letter.html", "cover-letter.pdf", "DESIGN.md"];
 const LOGO_DIR = join(repoRoot, "docs/materials-v3/mocks/assets/logos");

@@ -271,6 +271,13 @@
       default: false,
     }),
     Object.freeze({
+      id: "folio",
+      label: "Folio",
+      description:
+        "Cream paper, navy ink and gold rules. Serif headings over numbered sections, logo marks and a colophon.",
+      default: false,
+    }),
+    Object.freeze({
       id: "signal",
       label: "Signal",
       description:

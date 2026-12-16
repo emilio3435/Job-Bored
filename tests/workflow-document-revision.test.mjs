@@ -178,6 +178,28 @@ test("a long single-employer résumé continues between bullets and its two-page
   assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
 });
 
+test("a two-page Folio résumé repeats its colophon on both pages and passes the audit", async (t) => {
+  const probe = await openPdfSession();
+  if (!probe) return t.skip("Local Chromium is unavailable");
+  await probe.close();
+  const claims = Array.from({ length: 62 }, (_, index) => ({
+    id: `line-${index + 1}`, kind: "achievement", verified: true, employerId: "work",
+    text: `Ran synthetic weekly reporting task number ${index + 1} and documented how each campaign count was produced for the team.`,
+    sourceRefs: [`resume#line-${index + 1}`],
+  }));
+  const ledger = { ...LEDGER, employers: [LEDGER.employers[0]], claims: [...claims, LEDGER.claims[3]] };
+  const { directory, office, evidence } = await inputs(t, ledger);
+  const { role, dossier } = opportunity(evidence);
+  const workDir = join(directory, "folio-long");
+  const packet = await prepareWorkflowDraft({ role, dossier, packetId: "packet", input: { office, template: "folio", revision: { resume: { claimIds: claims.map((claim) => claim.id) } } }, workDir, renderPacket: renderWorkflowPacket });
+  assert.equal(packet.family, "folio");
+  assert.equal(pdfPageCount(await readFile(join(workDir, "Resume.pdf"))), 2);
+  const html = await readFile(join(workDir, "Resume.html"), "utf8");
+  assert.equal((html.match(/class="pagefoot"/g) || []).length, 2, "each page carries the colophon");
+  const audit = await auditWorkflowPacket({ role, dossier, packet, workDir, office });
+  assert.equal(audit.status, "verified", JSON.stringify(audit.issues));
+});
+
 test("round-1 repairs: raw paragraph length, bound resets, and no approval while new documents are made", () => {
   assert.throws(() => action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-1", revision: { letter: { paragraphs: [" " + "x".repeat(1500) + " "] } } }), /1,500 characters/);
   const reset = action("draft", { dossierVersion: "dossier-1", basePacketVersion: "packet-0" });

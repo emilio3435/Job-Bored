@@ -48,7 +48,7 @@
     { key: "ready", label: function () { return "Ready"; } },
   ];
   var CHIPS = ["Punchier", "Shorter", "Fit to 1 page", "Match JD keywords", "Quantify", "More formal"];
-  var FAMILY_LABEL = { signal: "Signal", dossier: "Dossier", editorial: "Editorial" };
+  var FAMILY_LABEL = { signal: "Signal", dossier: "Dossier", editorial: "Editorial", folio: "Folio" };
   var LOCK_PATH = "M5 7V5a3 3 0 1 1 6 0v2h1a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1h1Zm1.5 0h3V5a1.5 1.5 0 1 0-3 0v2Z";
   var SVG_NS = "http://www.w3.org/2000/svg";
 

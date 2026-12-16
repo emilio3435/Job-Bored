@@ -1,0 +1,38 @@
+{{! folio.letter — slot-only template over materials.render-model.v1. No facts live here. }}
+{{! Whitespace between inline items is kept on purpose: text extraction reads a real space there (rule 7). }}
+<article class="sheet page" data-page="1" {{sheetAttrs}}>
+
+  <header class="masthead">
+    <h1 class="name" style="font-size:{{identity.nameFit.pt}}pt">{{identity.name}}</h1>
+    <p class="tagline">{{identity.targetLead}}{{#if identity.targetRest}} <span class="dot" aria-hidden="true"></span> <span class="it">{{identity.targetRest}}</span>{{/if}}</p>
+    <p class="contact">
+      {{#each identity.contact.items}}{{#if href}}<a href="{{href}}">{{text}}</a>{{else}}<span>{{text}}</span>{{/if}}{{#unless @last}} <span class="dot" aria-hidden="true"></span> {{/unless}}{{/each}}
+    </p>
+    <div class="rule-pair" aria-hidden="true"><span class="rule-gold"></span><span class="rule-thin"></span></div>
+  </header>
+
+  {{#if letter.rail}}
+  <div class="recipient">
+    {{#if letter.date}}<p class="when">{{letter.date.linesText}}</p>{{/if}}
+    {{#if letter.to}}<p class="to">{{#if target.logo}}{{#unless target.logo.isMonogram}}<img class="target-mark" src="{{target.logo.src}}" alt="{{target.logo.alt}}" />{{/unless}}{{/if}}{{#each letter.to.lines}}<span class="to-line">{{this}}</span> {{/each}}</p>{{/if}}
+    {{#if letter.re}}<p class="jobtitle">{{letter.re.linesText}}</p>{{/if}}
+  </div>
+  {{/if}}
+
+  {{#if letter.headline}}<h2 class="headline">{{letter.headline}}</h2>{{/if}}
+
+  <section class="letter-body">
+    <p class="salute" data-node="{{letter.salutationNodeId}}">{{letter.salutation}}</p>
+    {{#each letter.paragraphs}}<p data-paragraph="{{id}}"{{#if claimId}} data-claim="{{claimId}}"{{/if}}{{#if supportClaimIds}} data-claims="{{supportClaimIds}}"{{/if}} data-node="{{nodeId}}">{{html}}</p>
+    {{/each}}
+    <div class="sign">
+      <p class="off">{{letter.signoff}}</p>
+      <p class="who">{{letter.signature}}</p>
+    </div>
+  </section>
+
+  <footer class="pagefoot">
+    <p class="colophon">{{identity.name}} <span class="dot" aria-hidden="true"></span> {{docWord}}{{#if identity.contact.site}} <span class="dot" aria-hidden="true"></span> {{identity.contact.site.text}}{{/if}}</p>
+    <span class="pagenum" aria-hidden="true"><span class="dot"></span><span data-digits="{{pageFolio}}"></span></span>
+  </footer>
+</article>

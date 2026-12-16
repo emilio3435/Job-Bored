@@ -22,6 +22,9 @@ Regenerate after changing instances.json:
 
     python3 -m pip install fonttools brotli   # any Python 3.9+
     python3 scripts/build-materials-fonts.py
+
+Add --missing-only when you only added instances: existing font files are
+left byte for byte and only the new ones are written.
 """
 
 from __future__ import annotations
@@ -108,6 +111,49 @@ def write_metrics(font: TTFont, path: Path) -> None:
     }, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def write_glyphs(font: TTFont, chars: str, path: Path) -> None:
+    """Outlines (SVG path data in font units, y up) and advances for a few
+    characters. A template draws ornamental numerals from these as vector
+    shapes, so they print but never enter the PDF text layer, where every
+    number must be approved text."""
+    from fontTools.pens.svgPathPen import SVGPathPen
+
+    upm = font["head"].unitsPerEm
+    cmap = font.getBestCmap()
+    hmtx = font["hmtx"]
+    glyphs = font.getGlyphSet()
+    out = {}
+    for ch in chars:
+        name = cmap[ord(ch)]
+        pen = SVGPathPen(glyphs, ntos=lambda v: str(int(round(v))))
+        glyphs[name].draw(pen)
+        out[ch] = {"d": pen.getCommands(), "advance": hmtx[name][0]}
+    hhea = font["hhea"]
+    path.write_text(json.dumps({
+        "unitsPerEm": upm,
+        "ascent": hhea.ascent,
+        "descent": -hhea.descent,
+        "glyphs": out,
+    }, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def rename_instance(font: TTFont, source_name: str, new_name: str) -> None:
+    """Give a modified face its own internal family name. A family licensed
+    with a Reserved Font Name (Lora) may be instanced and embedded, but the
+    modified file must not carry the reserved name (OFL 1.1, condition 3).
+    The CSS font-family the stylesheets ask for stays the same."""
+    table = font["name"]
+    compact_old, compact_new = source_name.replace(" ", ""), new_name.replace(" ", "")
+    for record in list(table.names):
+        if record.nameID in (1, 3, 4, 6, 16, 17, 21, 22, 25):
+            text = record.toUnicode()
+            # PostScript names (6, 25) take no spaces.
+            to = compact_new if record.nameID in (6, 25) else new_name
+            changed = text.replace(source_name, to).replace(compact_old, compact_new)
+            if changed != text:
+                table.setName(changed, record.nameID, record.platformID, record.platEncID, record.langID)
+
+
 def slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.lower())
 
@@ -117,6 +163,9 @@ def main() -> int:
     # file and materials-fonts.css as they are (re-saving would rewrite
     # identical fonts with new timestamps).
     metrics_only = "--metrics-only" in sys.argv[1:]
+    # --missing-only: write the font files that do not exist yet and leave
+    # the rest byte for byte, so adding an instance changes no other face.
+    missing_only = "--missing-only" in sys.argv[1:]
     spec = json.loads(SPEC.read_text(encoding="utf-8"))
     sources = variable_sources()
     rules: list[str] = [
@@ -153,11 +202,13 @@ def main() -> int:
                 ext = Path(src).suffix
                 fmt = {".woff2": "woff2", ".woff": "woff", ".ttf": "truetype", ".otf": "opentype"}[ext]
                 name = "-".join([slug(family), str(weight), style, subset]) + ext
-                if not metrics_only:
+                if not metrics_only and not (missing_only and (OUT / name).exists()):
                     shutil.copyfile(FONTS / src, OUT / name)
                 written += 1
                 if inst.get("metrics"):
                     write_metrics(font, OUT / ("-".join([slug(family), str(weight), style]) + ".metrics.json"))
+                if inst.get("glyphs") and subset in ("latin", "all"):
+                    write_glyphs(font, inst["glyphs"], OUT / ("-".join([slug(family), str(weight), style]) + ".glyphs.json"))
                 rules += [
                     f"/* {subset} */",
                     "@font-face {",
@@ -184,6 +235,8 @@ def main() -> int:
             except Exception:  # noqa: BLE001 - no usable STAT table
                 font = TTFont(FONTS / src)
                 static = instancer.instantiateVariableFont(font, pins)
+            if inst.get("internalName"):
+                rename_instance(static, family, inst["internalName"])
             static.flavor = "woff2"
             parts = [slug(family), str(weight)]
             if stretch is not None:
@@ -194,7 +247,9 @@ def main() -> int:
             name = "-".join(parts) + ".woff2"
             if inst.get("metrics") and subset == "latin":
                 write_metrics(static, OUT / ("-".join(parts[:-1]) + ".metrics.json"))
-            if not metrics_only:
+            if inst.get("glyphs") and subset == "latin":
+                write_glyphs(static, inst["glyphs"], OUT / ("-".join(parts[:-1]) + ".glyphs.json"))
+            if not metrics_only and not (missing_only and (OUT / name).exists()):
                 static.save(OUT / name)
             written += 1
             rules += [

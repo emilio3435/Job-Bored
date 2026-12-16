@@ -21,7 +21,7 @@ import {
 import { resolveFamily } from "../server/materials-templates.mjs";
 import { baseRenderModel, fullRenderModel, MOCK_DIR } from "./fixtures/materials-render-fixture.mjs";
 
-const FAMILIES = ["signal", "dossier", "editorial"];
+const FAMILIES = ["signal", "dossier", "editorial", "folio"];
 const DOCS = /** @type {const} */ (["resume", "coverLetter"]);
 const ledger = JSON.parse(readFileSync(`${MOCK_DIR}/claim-ledger.json`, "utf8"));
 const LEDGER_CLAIMS = new Set(ledger.claims.map((c) => c.id));

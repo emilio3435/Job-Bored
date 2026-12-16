@@ -137,6 +137,8 @@ const RENDER_MODEL_SCHEMA = resolvePath(__dirname, "..", "schemas", "materials-r
  *   family.json `headers`; unknown ids fall back to `defaultHeader`
  * @property {Section[][]} [resumePages] explicit section groups for a multi-page Editorial résumé
  * @property {number} [resumePageNumber] page number for a single Editorial résumé preview
+ * @property {number} [resumePageCount] how many pages the résumé prints on,
+ *   when known; a family with a page folio then prints "01 / 02"
  */
 
 /* ------------------------------------------------------------------ *
@@ -531,6 +533,140 @@ function displayMetrics(id) {
   return displayMetricsCache.get(id) || null;
 }
 
+/** @type {Map<string, { unitsPerEm: number, ascent: number, descent: number, glyphs: Record<string, { d: string, advance: number }> } | null>} */
+const displayGlyphsCache = new Map();
+
+/** @param {string} id e.g. "lora-400-italic" (vendor/fonts/materials/<id>.glyphs.json) */
+function displayGlyphs(id) {
+  if (!displayGlyphsCache.has(id)) {
+    let glyphs = null;
+    if (/^[a-z0-9-]+$/.test(id)) {
+      try {
+        glyphs = JSON.parse(readFileSync(join(FONTS_DIR, "materials", `${id}.glyphs.json`), "utf8"));
+      } catch {
+        glyphs = null;
+      }
+    }
+    displayGlyphsCache.set(id, glyphs);
+  }
+  return displayGlyphsCache.get(id) || null;
+}
+
+/**
+ * Ornamental numerals as vector shapes: an inline SVG of glyph outlines,
+ * sized in em so the stylesheet's font-size and color set it like text.
+ * It prints, and it puts nothing in the PDF text layer or in the HTML text
+ * (extractors skip SVG), where every number must be approved text.
+ * Returns "" for text the outlines cannot draw, so nothing half-prints.
+ *
+ * @param {string} text digits, "/" and spaces
+ * @param {string | undefined} glyphsId family.json `folios.glyphs`
+ * @returns {string}
+ */
+export function vectorNumerals(text, glyphsId) {
+  const font = glyphsId ? displayGlyphs(glyphsId) : null;
+  const value = String(text || "").trim();
+  if (!font || !value) return "";
+  const space = Math.round(font.unitsPerEm * 0.28);
+  let x = 0;
+  const paths = [];
+  for (const ch of value) {
+    if (ch === " ") { x += space; continue; }
+    const glyph = font.glyphs[ch];
+    if (!glyph) return "";
+    paths.push(`<path transform="translate(${x} 0)" d="${glyph.d}"/>`);
+    x += glyph.advance;
+  }
+  const height = font.ascent + font.descent;
+  const em = (/** @type {number} */ units) => (units / font.unitsPerEm).toFixed(3);
+  return `<svg class="vd" viewBox="0 0 ${x} ${height}" style="width:${em(x)}em;height:${em(height)}em;vertical-align:-${em(font.descent)}em" aria-hidden="true" focusable="false"><g transform="translate(0 ${font.ascent}) scale(1 -1)">${paths.join("")}</g></svg>`;
+}
+
+/** @param {number} n */
+const twoDigits = (n) => String(Math.max(0, Math.trunc(n))).padStart(2, "0");
+
+/**
+ * Fill a family's numeral slots. `data-folio="<key>"` slots are numbered
+ * from 00 in document order, one number per key, so a section continued on
+ * a second page keeps its number; `data-digits="<text>"` slots draw the
+ * text they carry (a page folio). Without outlines the slots stay empty.
+ *
+ * @param {string} html
+ * @param {string | undefined} glyphsId
+ * @returns {string}
+ */
+function fillNumerals(html, glyphsId) {
+  /** @type {Map<string, number>} */
+  const numbers = new Map();
+  return html
+    .replace(/(<[a-z]+\b[^>]*\sdata-folio="([a-z-]+)"[^>]*>)(<\/[a-z]+>)/g, (_all, open, key, close) => {
+      if (!numbers.has(key)) numbers.set(key, numbers.size);
+      return `${open}${vectorNumerals(twoDigits(numbers.get(key) || 0), glyphsId)}${close}`;
+    })
+    .replace(/(<[a-z]+\b[^>]*\sdata-digits="([0-9/ ]*)"[^>]*>)(<\/[a-z]+>)/g, (_all, open, text, close) => `${open}${vectorNumerals(text, glyphsId)}${close}`);
+}
+
+/**
+ * Split a headline at its first separator ("Lead · rest", "Lead | rest"),
+ * so a family can set the two halves apart. The separator itself is dropped,
+ * so only marks that carry no meaning split: a dash is part of the wording
+ * (the packet audit counts it), and a headline with one stays whole.
+ * @param {string} target
+ */
+function targetParts(target) {
+  const text = String(target || "").trim();
+  const at = /\s+[·|•]\s+/.exec(text);
+  if (!at || !at.index) return { lead: text, rest: "" };
+  return { lead: text.slice(0, at.index), rest: text.slice(at.index + at[0].length) };
+}
+
+/**
+ * A trailing parenthetical on an employer's name ("Acme (formerly Apex)")
+ * is a note about it, not the name.
+ * @param {string} org
+ */
+function orgParts(org) {
+  const text = String(org || "").trim();
+  const match = /^(.*\S)\s+(\([^()]+\))$/.exec(text);
+  return match ? { name: match[1], note: match[2] } : { name: text, note: "" };
+}
+
+/**
+ * The statement's first sentence and the rest, as runs, for families that
+ * set the opening line apart. A statement of one sentence is all lead.
+ * @param {Run[] | undefined} runs
+ * @returns {{ lead: Run[], rest: Run[] }}
+ */
+function leadAndRest(runs) {
+  const list = Array.isArray(runs) ? runs : [];
+  const text = runsToText(list);
+  const end = /[.!?](?=\s+\S)/.exec(text);
+  if (!end) return { lead: list, rest: [] };
+  const cut = end.index + 1;
+  /** @type {Run[]} */
+  const lead = [];
+  /** @type {Run[]} */
+  const rest = [];
+  let at = 0;
+  for (const run of list) {
+    const value = runText(run);
+    const key = typeof run.n === "string" ? "n" : typeof run.hl === "string" ? "hl" : "t";
+    if (at + value.length <= cut) lead.push(run);
+    else if (at >= cut) rest.push(run);
+    else {
+      lead.push({ [key]: value.slice(0, cut - at) });
+      rest.push({ [key]: value.slice(cut - at) });
+    }
+    at += value.length;
+  }
+  if (rest.length) {
+    const first = rest[0];
+    const key = typeof first.n === "string" ? "n" : typeof first.hl === "string" ? "hl" : "t";
+    rest[0] = { [key]: runText(first).replace(/^\s+/, "") };
+  }
+  return { lead, rest: rest.filter((run) => runText(run)) };
+}
+
 /**
  * Where to draw the colored tittle dots over a name (the wordmark motif),
  * in em of the name's font size from the top-left of its first line, or
@@ -810,6 +946,8 @@ function entryView(entry, family, nodeIds, options = {}) {
     seatNodeId: nodeIds.seats.get(entry) || "",
     lineNodeId: nodeIds.lines.get(entry) || "",
     org: entry.org,
+    orgName: orgParts(entry.org).name,
+    orgNote: orgParts(entry.org).note,
     orgIsDuplicate: Boolean(logo && logo.isWordmark && family.logos.hideNameBesideWordmark),
     logo,
     seatHtml: safe(runsToHtml(entry.seat)),
@@ -1085,11 +1223,15 @@ function resumeView(model, family, nodeIds) {
     : null;
 
   const statementText = runsToText(resume.statement?.runs);
+  const statementParts = leadAndRest(resume.statement?.runs);
   return {
     statement: {
       nodeId: nodeIds.statement,
       claimIds: (resume.statement.claimIds || []).join(" "),
       html: safe(runsToHtml(resume.statement?.runs)),
+      leadHtml: safe(runsToHtml(statementParts.lead)),
+      restHtml: safe(runsToHtml(statementParts.rest)),
+      hasRest: statementParts.rest.length > 0,
       text: statementText,
       /* A degraded draft falls back to the headline for its summary; the
          header already says it, so the sheet prints no summary at all. */
@@ -1245,6 +1387,9 @@ export function buildView(model, family, doc, options = {}) {
     header ? `data-header="${escapeHtml(header)}"` : "",
   ].filter(Boolean).join(" ");
   const docLabel = doc === "resume" ? "Resume" : "Cover letter";
+  const pageNumber = options.resumePageNumber || 1;
+  const pageCount = doc === "resume" ? options.resumePageCount || 0 : 1;
+  const headline = targetParts(identity.target);
   const targetCompany = String(options.target?.company || targetCompanyOf(model) || "").trim();
   const targetMark = options.target?.logo && typeof options.target.logo.src === "string" && options.target.logo.src
     ? {
@@ -1259,7 +1404,10 @@ export function buildView(model, family, doc, options = {}) {
     title: `${identity.name}: ${docLabel}`,
     nodeIdsEnabled: nodeIds.enabled,
     family: { id: family.id, label: family.label, version: family.version },
-    pageNumber: options.resumePageNumber || 1,
+    pageNumber,
+    /* "01 / 02" once the page count is known, else the page alone. */
+    pageFolio: pageCount ? `${twoDigits(pageNumber)} / ${twoDigits(pageCount)}` : twoDigits(pageNumber),
+    docWord: doc === "resume" ? "Résumé" : "Cover letter",
     continuation: doc === "resume" && (options.resumePageNumber || 1) > 1,
     sheetAttrs: safe(sheetAttrs),
     target: targetCompany ? { company: targetCompany, logo: targetMark } : null,
@@ -1280,6 +1428,8 @@ export function buildView(model, family, doc, options = {}) {
       nameLast,
       hasNameLast: Boolean(nameLast),
       target: identity.target,
+      targetLead: headline.lead,
+      targetRest: headline.rest,
       contact: contactView(identity.contact || []),
     },
     resume,
@@ -1302,7 +1452,9 @@ export function renderDocument(model, doc, options = {}) {
   const template = readFamilyFile(family, doc === "resume" ? family.documents.resume : family.documents.coverLetter);
   /** @param {RenderModel} pageModel @param {number} pageNumber */
   const renderPage = (pageModel, pageNumber) => {
-    const view = buildView(pageModel, family, doc, { ...options, resumePageNumber: pageNumber });
+    /* One page unless the caller split it or is previewing a later page alone. */
+    const resumePageCount = options.resumePageCount || options.resumePages?.length || (options.resumePageNumber ? 0 : 1);
+    const view = buildView(pageModel, family, doc, { ...options, resumePageNumber: pageNumber, resumePageCount });
     const body = renderTemplate(template, view);
     return view.nodeIdsEnabled ? body : body.replace(/ data-node="[^"]*"/g, "");
   };
@@ -1326,6 +1478,7 @@ export function renderDocument(model, doc, options = {}) {
       return fallback ? tag.replace(/\s*\/?\s*>$/, ` onerror="${escapeHtml(`this.onerror=null;this.src=${JSON.stringify(fallback)}`)}" />`) : tag;
     });
   }
+  if (family.folios) annotatedBody = fillNumerals(annotatedBody, family.folios.glyphs);
   const css = [inlineFontCss(family.fonts), BASE_CSS, readFamilyFile(family, family.stylesheet)].join("\n");
   return [
     "<!doctype html>",

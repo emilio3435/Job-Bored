@@ -590,6 +590,7 @@
     { id: "signal", label: "Signal" },
     { id: "dossier", label: "Dossier" },
     { id: "editorial", label: "Editorial" },
+    { id: "folio", label: "Folio" },
   ];
 
   function templateFamilies() {

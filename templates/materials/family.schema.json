@@ -39,7 +39,7 @@
     }
   },
   "properties": {
-    "id": { "enum": ["editorial", "dossier", "signal"] },
+    "id": { "enum": ["editorial", "dossier", "folio", "signal"] },
     "label": { "type": "string", "minLength": 1 },
     "description": { "type": "string", "minLength": 1, "maxLength": 140 },
     "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$" },
@@ -112,6 +112,15 @@
           "description": "Featured employers the resolver found no mark for print a generated monogram, so a column of marks has no holes. Families that set marks inline leave it off.",
           "type": "boolean"
         }
+      }
+    },
+    "folios": {
+      "description": "Ornamental numerals the renderer draws as vector shapes, never as text: section numbers in template slots marked data-folio=\"<key>\" (numbered from 00 in document order) and the text of slots marked data-digits. The outlines come from vendor/fonts/materials/<glyphs>.glyphs.json (scripts/build-materials-fonts.py, an instance with \"glyphs\").",
+      "type": "object",
+      "required": ["glyphs"],
+      "additionalProperties": false,
+      "properties": {
+        "glyphs": { "type": "string", "pattern": "^[a-z0-9-]+$" }
       }
     },
     "fit": {
