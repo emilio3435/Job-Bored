@@ -1,0 +1,30 @@
+name: CI Maintenance
+
+on:
+  schedule:
+    # Weekly Monday 14:15 UTC check on ubuntu-slim (~$0.0005/week).
+    - cron: "15 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ci-maintenance
+  cancel-in-progress: true
+
+jobs:
+  shard-weights-and-flakes:
+    name: Shard weight drift and flake report
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Audit quarantine, Playwright weight drift, and recent flakes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/ci-maintenance.mjs --report
