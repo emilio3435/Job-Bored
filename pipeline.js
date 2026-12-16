@@ -75,7 +75,7 @@
   var EMPTY_COPY = {
     "new":          "Newly discovered roles land here.",
     "researching":  "Drop a role here to start a thread.",
-    "applying":     "Move a researched role here to prepare its application.",
+    "applying":     "Move a role here to write its documents and prepare its application.",
     "applied":      "Submitted apps land here.",
     "phone-screen": "Recruiter call? Park it here.",
     "interviewing": "Loops in flight live here.",
@@ -1143,6 +1143,7 @@
     else if (local.error) label = local.error;
     else if (local.queued && local.offline) label = "Queued · resumes when the local API returns";
     else if (local.pendingType === "draft" || ["queued", "running"].includes(draft?.status)) label = "Drafting";
+    else if (!role?.packet && draft?.status === "failed") label = "Documents need attention";
     else if (stage === "applying") {
       var applyingStatus = role?.applying?.status;
       label = applyingStatus === "ready-for-review" ? "Ready for review"
@@ -1352,7 +1353,7 @@
     if (!A11y || !A11y.stageMenu || typeof A11y.stageMenu.attach !== "function") return;
     A11y.stageMenu.attach(el, {
       stages: boardStages().filter(function (s) {
-        return s.key !== "applying" || stageKey === "researching" || stageKey === "applying";
+        return s.key !== "applying" || stageKey === "new" || stageKey === "researching" || stageKey === "applying";
       }).map(function (s) { return { key: s.key, label: s.label }; }),
       current: stageKey,
       jobKey: card.jobKey == null ? "" : String(card.jobKey),

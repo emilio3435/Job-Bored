@@ -95,6 +95,21 @@ describe("the Template select and the request payload", () => {
   const materialsFeature = readFileSync(join(repoRoot, "materials-feature.js"), "utf8");
   const roleMaterials = readFileSync(join(repoRoot, "role-materials.js"), "utf8");
 
+  it("should date a template only when the owner picks one", async () => {
+    const { UC } = loadStore();
+    assert.equal(await UC.getChosenMaterialsTemplate(), null);
+    await UC.savePreferences({ tone: "warm", materialsTemplate: "editorial" });
+    assert.equal((await UC.getChosenMaterialsTemplate()).chosenAt, "", "the form sends the one it showed");
+    await UC.savePreferences({ tone: "warm", materialsTemplate: "folio" });
+    const picked = await UC.getChosenMaterialsTemplate();
+    assert.equal(picked.template, "folio");
+    assert.ok(picked.chosenAt);
+    await UC.savePreferences({ tone: "plain", materialsTemplate: "folio" });
+    assert.deepEqual(await UC.getChosenMaterialsTemplate(), picked);
+    await UC.savePreferences({ materialsTemplate: "editorial" });
+    assert.equal((await UC.getChosenMaterialsTemplate()).template, "editorial");
+  });
+
   it("should sit beside the other template selects in Profile & Materials", () => {
     const templatesGroup = partial.slice(partial.indexOf("Templates &amp; appearance"), partial.indexOf("Voice &amp; targeting"));
     assert.match(templatesGroup, /<label[\s\S]*?for="prefMaterialsTemplate"[\s\S]*?>Template<\/label/);

@@ -364,6 +364,12 @@
     var row = null;
     try { row = host && typeof host.getRow === "function" ? host.getRow(key) : null; } catch (_) { row = null; }
     if (!row) return false;
+    /* Applying is kept beside a Researching row, so the cells alone can't tell
+       the two apart: compare the stage the board shows. */
+    var wf = workflow();
+    var wrote = wf ? wf.stageOf(planned.toStage) : "";
+    if (wrote === "Applying" && planned.jobRef &&
+        wf.stageOf(wf.projectStage(Number(key), row.status)) !== wrote) return true;
     for (var i = 0; i < planned.patches.length; i++) {
       var p = planned.patches[i];
       var field = p && STAGE_FIELDS[p.column];
@@ -577,12 +583,46 @@
       if (!ref || !ref.job || !sw) {
         return reportFailure(payload, "not_researching", "Move the role to Researching before moving it to Applying.");
       }
-      var result = await wf.request(ref.job, type);
+      /* Applying is kept beside a Researching row, so a Discovered role moves
+         to Researching in the Sheet, and that one saved action also starts
+         Applying: a lost reply or a reload can't drop half of the move. */
+      if (entering && typeof sw.applyWorkflowTransition === "function" &&
+          wf.stageOf(payload.fromStage == null ? ref.job.status : payload.fromStage) === "New") {
+        var written;
+        try {
+          written = await sw.applyWorkflowTransition({ ...payload, toStage: "researching", applying: true }, ref);
+        } catch (err) {
+          if (endedAnswer(err, ref)) return silentlyEnded(payload);
+          return reportFailure(payload, "write_failed", (err && err.message) || String(err));
+        }
+        if (endedAnswer(written, ref)) return silentlyEnded(payload);
+        if (!written || !written.ok) {
+          return reportFailure(payload, (written && written.code) || "write_failed", written && written.message);
+        }
+        if (written.applying) {
+          written.handled = true;
+          written.toStage = "applying";
+          return settleSuccess(payload, written, ref, pin);
+        }
+        // The row was already in Researching: only Applying is left to save.
+        if (Object.prototype.hasOwnProperty.call(written, "currentStatus")) {
+          var stale = currentKey(ref, payload.jobKey);
+          if (stale != null) syncLocal(stale, [{ column: "M", value: written.currentStatus }]);
+        }
+        payload = { ...payload, fromStage: "researching" };
+      }
+      // The board may have reloaded since: ask for the role where it sits now.
+      var live = currentKey(ref, payload.jobKey);
+      if (live == null) return reportFailure(payload, "stale_role", "This role is no longer in the active Sheet.");
+      var result = await wf.request(live, type);
+      // Signed out while the second half ran: the next session hears nothing of it.
+      if (endedAnswer(result, ref)) return silentlyEnded(payload);
       if (!result.ok) {
         return reportFailure(payload, result.code, "Could not save the local Applying change. Refresh the role or retry.");
       }
       return settleSuccess(payload, { ok: true, handled: true, local: true, queued: result.queued }, ref, pin);
     } catch (error) {
+      if (endedAnswer(error, ref)) return silentlyEnded(payload);
       return reportFailure(payload, "not_researching", "Could not verify this role’s Researching stage in the Sheet.");
     }
   }

@@ -36,6 +36,9 @@ export function createWorkflowStore(directory) {
       action_id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, role_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL, created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS workflow_settings (
+      name TEXT PRIMARY KEY, value TEXT NOT NULL
+    );
   `);
   /** @template T @param {() => T} callback @returns {T} */
   function transaction(callback) {
@@ -74,6 +77,8 @@ export function createWorkflowStore(directory) {
   const putAction = db.prepare(`
     INSERT INTO workflow_actions (action_id, sheet_id, role_id, fingerprint, created_at) VALUES (?, ?, ?, ?, ?)
   `);
+  const getSetting = db.prepare("SELECT value FROM workflow_settings WHERE name = ?");
+  const putSetting = db.prepare("INSERT OR REPLACE INTO workflow_settings (name, value) VALUES (?, ?)");
   let closed = false;
   return {
     transaction,
@@ -98,6 +103,15 @@ export function createWorkflowStore(directory) {
     /** @param {import("./workflow-types.d.mts").WorkflowAction} action @param {string} fingerprint @param {string} now */
     addAction(action, fingerprint, now) {
       putAction.run(action.actionId, action.sheetId, action.roleId, fingerprint, now);
+    },
+    /** The owner's saved template family and when it was chosen; both "" before the page sent one. */
+    template() {
+      const saved = JSON.parse(String(getSetting.get("template")?.value ?? "{}"));
+      return { family: String(saved.family ?? ""), at: String(saved.at ?? "") };
+    },
+    /** @param {{ family: string, at: string }} template */
+    saveTemplate(template) {
+      putSetting.run("template", JSON.stringify(template));
     },
     close() {
       if (closed) return;

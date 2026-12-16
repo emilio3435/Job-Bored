@@ -48,7 +48,7 @@ function harness(storage = makeStorage(), store = { actions: new Map(), roles: n
         if (action.type === "transition" && action.from === "New" && action.to === "Researching" && !action.input.undo) {
           role.jobs.research = { status: "queued", actionId: action.actionId };
         }
-        if (action.type === "applying") role.applying = { status: "preparing" };
+        if (action.type === "applying" || action.input?.applying) role.applying = { status: "preparing" };
         if (action.type === "cancelApplying" || action.type === "dismiss") role.applying = { status: "superseded" };
         store.roles.set(action.roleId, role);
         return response({ role });
@@ -370,4 +370,161 @@ test("an Applied row with no dossier can ask for its posting; a built one cannot
   await h.runtime.sync();
   assert.deepEqual(plain(await h.runtime.request(row, "research", {})), { ok: false, code: "not_researching" });
   assert.equal(h.store.actions.size, 1);
+});
+
+test("dropping a Discovered role on Applying moves its row to Researching, then starts Applying in one action", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  const result = await h.move(0, "new", "applying", { opId: "drop-1" });
+  assert.equal(result.ok, true);
+  await h.runtime.sync();
+  await h.runtime.sync();
+  assert.equal(h.fixture.rows("Pipeline")[1][12], "Researching");
+  assert.equal(h.browser.writes, 1);
+  assert.deepEqual([...h.store.actions.values()].map((action) => [action.type, action.from || "", action.to || ""]), [["transition", "New", "Researching"]]);
+  assert.equal([...h.store.actions.values()][0].input.applying, true);
+  assert.equal(h.runtime.projectStage(jobs[0], "researching"), "applying");
+  const moved = h.events.filter((event) => event.type === "jb:write:succeeded").map((event) => [event.detail.toStage, event.detail.opId]);
+  assert.deepEqual(JSON.parse(JSON.stringify(moved)), [["applying", "drop-1"]], "one move, one answer");
+  assert.equal((await result.undo()).ok, true);
+  await h.runtime.sync();
+  assert.equal(h.fixture.rows("Pipeline")[1][12], "New");
+  assert.equal([...h.store.actions.values()].at(-1).input.undo, true);
+});
+
+test("Undo of Discovered to Applying is refused once the role left Applying", async () => {
+  const h = harness();
+  await h.load();
+  const first = await h.move(0, "new", "applying");
+  await h.runtime.sync();
+  assert.equal((await h.move(0, "applying", "researching")).ok, true);
+  await h.runtime.sync();
+  assert.equal((await first.undo()).code, "stale_undo");
+  assert.equal(h.fixture.rows("Pipeline")[1][12], "Researching");
+});
+
+test("B10: Discovered to Applying survives a lost Sheet reply and a reload", async () => {
+  const first = harness();
+  await first.load();
+  first.browser.loseReply = true;
+  first.browser.blockReceipts = true;
+  assert.equal((await first.move(0, "new", "applying")).code, "write_uncertain");
+  await first.runtime.sync();
+  assert.equal(first.store.actions.size, 0);
+  const next = harness(first.storage, first.store);
+  const jobs = await next.load();
+  await next.runtime.sync();
+  assert.deepEqual([...next.store.actions.values()].map((action) => [action.type, action.input.applying]), [["transition", true]]);
+  await next.runtime.sync();
+  assert.equal(next.runtime.projectStage(jobs[0], "researching"), "applying");
+});
+
+test("B10: Discovered to Applying survives the board reloading during the write", async () => {
+  const h = harness();
+  await h.load();
+  const send = h.fixture.fetch;
+  let reloaded = null;
+  h.fixture.fetch = async (url, options) => {
+    const result = await send(url, options);
+    if (options?.body?.includes("updateCells")) reloaded = await h.load();
+    return result;
+  };
+  assert.equal((await h.move(0, "new", "applying")).ok, true);
+  await h.runtime.sync();
+  await h.runtime.sync();
+  assert.equal(h.runtime.projectStage(reloaded[0], "researching"), "applying");
+});
+
+test("B10: a row already in Researching on the Sheet still starts Applying", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  await h.patchCell("Pipeline!M2", "Researching");
+  assert.equal((await h.move(0, "new", "applying")).ok, true);
+  await h.runtime.sync();
+  assert.deepEqual([...h.store.actions.values()].map((action) => action.type), ["applying"]);
+  assert.equal(h.runtime.projectStage(jobs[0], "researching"), "applying");
+});
+
+test("a refused Sheet write leaves a Discovered role where it was and starts nothing", async () => {
+  const h = harness();
+  const jobs = await h.load();
+  h.browser.reject = true;
+  const result = await h.move(0, "new", "applying", { opId: "drop-2" });
+  assert.equal(result.ok, false);
+  await h.runtime.sync();
+  assert.equal(jobs[0].status, "New");
+  assert.equal(h.store.actions.size, 0);
+  const failed = h.events.filter((event) => event.type === "jb:write:failed");
+  assert.equal(failed.length, 1, "one move, one answer");
+  assert.equal(failed[0].detail.opId, "drop-2");
+});
+
+test("the saved template is sent once per change, before the queued actions", async () => {
+  const h = harness();
+  await h.load();
+  const send = h.window.fetch;
+  const calls = [];
+  h.window.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (options?.method) calls.push(path.split("/").at(-1));
+    if (!path.endsWith("/preferences")) return send(url, options);
+    calls.push(options.method, JSON.parse(options.body).template);
+    return response({ template: "ok" });
+  };
+  let chosen = null;
+  h.window.CommandCenterUserContent = { getChosenMaterialsTemplate: async () => chosen };
+  await h.runtime.sync();
+  assert.deepEqual(calls, [], "a browser with no saved template says nothing");
+  chosen = { template: "folio", chosenAt: "2026-12-10T10:00:00.000Z" };
+  await h.move(0, "new", "researching");
+  await h.runtime.sync();
+  await h.runtime.sync();
+  assert.deepEqual(calls, ["preferences", "PUT", "folio", "actions"]);
+});
+
+test("B4/B6: a template that can't be saved holds the actions back, and one read after sign-out is never sent", async () => {
+  const h = harness();
+  await h.load();
+  const send = h.window.fetch;
+  const calls = [];
+  let status = 503;
+  h.window.fetch = async (url, options) => {
+    const path = new URL(url).pathname;
+    if (options?.method) calls.push(path.split("/").at(-1));
+    if (!path.endsWith("/preferences")) return send(url, options);
+    return status === 200 ? response({ template: "folio" }) : { ok: false, status, json: async () => ({}) };
+  };
+  let read = async () => ({ template: "folio", chosenAt: "" });
+  h.window.CommandCenterUserContent = { getChosenMaterialsTemplate: () => read() };
+  await h.move(0, "new", "researching");
+  await h.runtime.sync();
+  status = 401;
+  await h.runtime.sync();
+  assert.ok(calls.length >= 2 && calls.every((call) => call === "preferences"), "no action goes ahead of the template");
+  status = 200;
+  await h.runtime.sync();
+  assert.equal(calls.at(-1), "actions");
+
+  let release = () => {};
+  const held = new Promise((resolve) => { release = () => resolve(undefined); });
+  read = async () => { await held; return { template: "editorial", chosenAt: "later" }; };
+  const before = calls.length;
+  const syncing = h.runtime.sync();
+  await Promise.resolve();
+  h.runtime.endSession();
+  release();
+  await syncing;
+  assert.equal(calls.length, before);
+});
+
+test("B6: signing out during a move to Applying announces nothing", async () => {
+  const h = harness();
+  await h.load();
+  const writer = h.window.JobBoredApp.sheetsWrite;
+  let ended = false;
+  writer.isSessionEnded = () => ended;
+  writer.verifyWorkflowResearching = async () => { ended = true; h.runtime.endSession(); return false; };
+  const result = await h.move(2, "researching", "applying", { opId: "drop-3" });
+  assert.equal(result.ended, true);
+  assert.equal(h.events.filter((event) => event.type === "jb:write:failed").length, 0);
 });

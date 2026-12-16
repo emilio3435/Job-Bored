@@ -412,11 +412,14 @@
     if (!el || !families.length) return;
     const fallback = (families.find((f) => f.default) || families[0]).id;
     const value = families.some((f) => f.id === selected) ? selected : fallback;
+    const printable = Array.isArray(UC.ROLE_DOCUMENT_FAMILIES) ? UC.ROLE_DOCUMENT_FAMILIES : null;
     el.innerHTML = families
-      .map(
-        (f) =>
-          `<option value="${escapeHtml(f.id)}" title="${escapeHtml(f.description)}">${escapeHtml(f.label)}: ${escapeHtml(f.description)}</option>`,
-      )
+      .map((f) => {
+        const about = printable && !printable.includes(f.id)
+          ? f.description + " Documents JobBored drafts for a role print in Editorial instead."
+          : f.description;
+        return `<option value="${escapeHtml(f.id)}" title="${escapeHtml(about)}">${escapeHtml(f.label)}: ${escapeHtml(about)}</option>`;
+      })
       .join("");
     el.value = value;
   }

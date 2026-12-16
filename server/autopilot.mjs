@@ -252,6 +252,8 @@ export function createAutopilot({ service, store, clock = () => new Date(), inte
             const known = /** @type {{code?:string,message?:string,workflowError?:boolean}} */ (error);
             if (known?.code === "workflow_stage_changed") {
               step = { outcome: "left_alone", detail: "It left New and Researching, so it was left alone." };
+            } else if (known?.code === "workflow_draft_not_wanted") {
+              step = { outcome: "left_alone", detail: known.message ?? "" };
             } else {
               step = { outcome: "failed", detail: known?.workflowError && known.message ? known.message : `Unexpected error (${known?.code || "unknown"}).` };
             }

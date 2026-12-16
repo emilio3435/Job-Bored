@@ -142,15 +142,14 @@ test("does not publish late work after the role exits Researching", async (t) =>
 test("joins Applying with exact exports, preserves form on audit, and records an explicit matching receipt", async (t) => {
   const operations = createOperations();
   const { service } = await setup(t, operations);
+  /* The move to Researching asked for the documents, so Applying waits for them instead of for a click. */
   await service.act(newToResearch);
-  const dossier = await waitFor(() => service.get(sheetId, roleId)?.dossier);
   const entered = await service.act(item("test-applying-entry", "applying"));
   assert.equal(entered.role.stage, "Researching");
   assert.equal(entered.role.jobs.audit.error, "Waiting for draft");
   const form = await waitFor(() => service.get(sheetId, roleId)?.applying?.form);
   assert.equal(form.status, "verified");
   await assert.rejects(service.act(item("test-draft-stale-dossier", "draft", { input: { dossierVersion: "older" } })), { code: "workflow_dossier_changed" });
-  await service.act(item("test-draft-current-version", "draft", { input: { dossierVersion: dossier.version } }));
   const ready = await waitFor(() => {
     const current = service.get(sheetId, roleId);
     return current?.applying?.status === "ready-for-review" ? current : null;

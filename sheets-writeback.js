@@ -1774,6 +1774,8 @@ async function applyWorkflowTransition(payload, ref, rollback) {
     if (!planned.ok) return planned;
     const to = desired || from;
     const changed = from !== to;
+    // Discovered → Applying: the saved move carries both halves.
+    const startsApplying = payload.applying === true && !rollback && from === "New" && to === "Researching";
     planned.fromStage = from;
     planned.toStage = to;
     planned.roleId = ctx.roleId;
@@ -1790,9 +1792,10 @@ async function applyWorkflowTransition(payload, ref, rollback) {
       const role = wf.snapshot({ ...ctx.job, title: ctx.found.cells[1], company: ctx.found.cells[2],
         location: ctx.found.cells[3], link: ctx.found.cells[4], source: ctx.found.cells[5], salary: ctx.found.cells[6] }, to);
       const entry = wf.prepareSheetAction(ref.sid, ctx.roleId, "transition", role, {
-        from, to, input: { undo: Boolean(rollback), receiptId: payload.receiptId },
+        from, to, input: { undo: Boolean(rollback), receiptId: payload.receiptId, ...(startsApplying ? { applying: true } : {}) },
       });
       if (!entry) return workflowFailure("outbox_unavailable", "Local storage could not save the workflow action.");
+      if (startsApplying) planned.applying = true;
       const requests = planned.patches.map((patch) => workflowPatchRequest(patch, gridId, row.sheetRow));
       if (ctx.needsRoleId) requests.push(createRoleMetadata(ctx.roleId, gridId, row.sheetRow));
       requests.push(createMetadata(WORKFLOW_RECEIPT_METADATA, entry.action.actionId, rowLocation(gridId, row.sheetRow)));

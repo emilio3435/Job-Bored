@@ -6,6 +6,7 @@ import { workflowError } from "./workflow-store.mjs";
 /** @typedef {import("./workflow-types.d.mts").ActionType} ActionType */
 /** @typedef {import("./workflow-types.d.mts").JobKind} JobKind */
 /** @typedef {import("./workflow-types.d.mts").StoredRole} StoredRole */
+/** A role as the unattended run reads it, without its earlier packets. @typedef {Omit<StoredRole,"packetHistory">} RoleState */
 /** @typedef {import("./workflow-types.d.mts").ApprovedPaths} ApprovedPaths */
 /** @typedef {import("./workflow-types.d.mts").ApprovalOps} ApprovalOps */
 /** @typedef {import("./workflow-types.d.mts").WorkflowJob} WorkflowJob */
@@ -83,7 +84,11 @@ function normalizeInput(type, raw) {
   const input = isRecord(raw) ? raw : {};
   switch (type) {
     case "transition":
-      return { undo: input.undo === true, sourceSnapshotRef: text(input.sourceSnapshotRef, 300), receiptId: text(input.receiptId, 180) };
+      return {
+        undo: input.undo === true, sourceSnapshotRef: text(input.sourceSnapshotRef, 300), receiptId: text(input.receiptId, 180),
+        /* Only present when asked for, so a move saved before this existed keeps its fingerprint. */
+        ...(input.applying === true ? { applying: true } : {}),
+      };
     case "research": {
       const description = typeof input.description === "string" ? input.description : "";
       if (description.length > 60_000) throw workflowError("workflow_description_too_long", "Use a posting description of 60,000 characters or fewer.", 400);
@@ -173,7 +178,7 @@ function newRole(action, now) {
   return {
     sheetId: action.sheetId, roleId: action.roleId, snapshot: {},
     stage: action.from || (STAGES.has(action.snapshot.stage) ? action.snapshot.stage : "New"),
-    dossier: null, packet: null, packetHistory: [], applying: null, decision: null, receipt: null, prepare: null,
+    dossier: null, packet: null, packetHistory: [], applying: null, decision: null, receipt: null, prepare: null, autoDraft: null,
     jobs: { research: null, draft: null, form: null, audit: null },
     revision: 0, createdAt: now, updatedAt: now,
   };
@@ -182,20 +187,71 @@ function newRole(action, now) {
 /* A role prepared ahead by the unattended run stays New in the Sheet, so its
    research, drafting and checks run at New. Approval and receipts still need
    Researching, which only the owner's tap sets. */
-/** @param {StoredRole} role */
+/** @param {RoleState} role */
 export function workable(role) {
   return role.stage === "Researching" || (role.stage === "New" && Boolean(role.prepare));
 }
 
-/** @param {StoredRole} role */
+/** @param {RoleState} role */
 function canDraft(role) {
   return workable(role) && role.dossier?.status === "ready";
+}
+
+/** @param {WorkflowJob|null|undefined} job */
+const active = (job) => Boolean(job && ACTIVE_JOB.has(job.status));
+
+/** Draft action ids the service builds when a move asked for documents. */
+export const AUTO_DRAFT_PREFIX = "auto.";
+/** Action ids the unattended run builds (server/autopilot-plan.mjs). */
+const UNATTENDED_PREFIX = "ap.";
+
+/* Documents a move may write: none exist yet, or the saved ones came from an
+   earlier dossier and hold no edits of the owner's. Edited documents are only
+   updated when the owner asks. */
+/** @param {RoleState} role */
+function needsDocuments(role) {
+  return !role.packet || (role.packet.dossierVersion !== role.dossier?.version && !ownerEdited(role));
+}
+
+/** The current documents hold the owner's own changes. @param {RoleState|null|undefined} role */
+export const ownerEdited = (role) => Boolean(role?.packet?.revision?.resume || role?.packet?.revision?.letter);
+
+/** An action the app sends on its own: a draft a move asked for, or the unattended run's. @param {string} actionId */
+export const automatic = (actionId) => actionId.startsWith(AUTO_DRAFT_PREFIX) || actionId.startsWith(UNATTENDED_PREFIX);
+
+/** A move asked for documents and nothing they depend on is running or failed: a posting whose last read
+ *  failed is read again first, even when an older dossier is still saved. @param {RoleState} role */
+export function autoDraftDue(role) {
+  return Boolean(role.autoDraft) && role.decision !== "pass" && canDraft(role) && role.jobs.research?.status !== "failed" &&
+    !active(role.jobs.research) && !active(role.jobs.draft) && needsDocuments(role);
+}
+
+/** The one draft that answers the role's current request: it changes with the request and with each new reading
+ *  of the posting. @param {StoredRole} role */
+export function autoDraftId(role) {
+  const parts = [role.sheetId, role.roleId, role.autoDraft?.actionId ?? "", role.dossier?.version ?? "", role.jobs.research?.actionId ?? ""];
+  return AUTO_DRAFT_PREFIX + hashValue(parts.join("\0")).slice(0, 32);
+}
+
+/** Documents a move asked for are still on their way. @param {RoleState} role */
+export function documentsOnTheWay(role) {
+  return Boolean(role.autoDraft) && (active(role.jobs.research) || active(role.jobs.draft) || autoDraftDue(role));
+}
+
+/* A passed role asks for nothing, however late a move made before the Pass arrives. Choosing Apply again asks. */
+/** @param {StoredRole} role @param {{actionId:string}} action @param {string} now */
+function wantDocuments(role, action, now) {
+  if (!role.autoDraft && role.decision !== "pass") role.autoDraft = { actionId: action.actionId, at: now };
 }
 
 /** @param {StoredRole} role @param {JobKind} kind @param {{actionId:string,input?:ActionInput}} action @param {string} now @param {{replace?:boolean,input?:ActionInput,pinned?:ApprovedPaths|null}} [options] */
 function beginJob(role, kind, action, now, options = {}) {
   const current = role.jobs[kind];
   if (current && ACTIVE_JOB.has(current.status) && !options.replace) return false;
+  /* A draft answering a move is written from the posting as last read, so reading it again stops that draft. The
+     request stays, and the documents start over once the reading works. */
+  const draftId = role.jobs.draft?.actionId ?? "";
+  if (kind === "research" && role.autoDraft && automatic(draftId)) supersedeJobs(role, ["draft"], now);
   role.jobs[kind] = {
     kind, actionId: action.actionId, status: "queued", queuedAt: now, runs: 0,
     attemptId: ["form", "audit"].includes(kind) ? role.applying?.attemptId : null,
@@ -237,6 +293,40 @@ export function queueAudit(role, action, now) {
     role.jobs.audit = { kind: "audit", status: "blocked", error: "Waiting for draft", actionId: action.actionId, runs: 0, finishedAt: now };
     role.applying.audit = { status: "waiting-for-draft" };
   }
+}
+
+/* Families whose every printed word the packet audit can map. A role's documents asked for in any other family
+   print in Editorial; user-content-store.js says so beside the template picker. */
+export const PACKET_FAMILIES = new Set(["editorial", "folio"]);
+
+/** The family a role's documents print in when this one is asked for. @param {unknown} template */
+export function printedTemplate(template) {
+  const id = String(template || "").trim().toLowerCase();
+  return PACKET_FAMILIES.has(id) ? id : "editorial";
+}
+
+const FORM_WAITS = "Waiting for the posting";
+
+/** The form is found through the finished dossier, so its check waits for a posting being read. @param {StoredRole} role @param {{actionId:string}} action @param {string} now */
+function queueForm(role, action, now) {
+  // The form checked before is never reviewed once another check is due, even if that one is cut short.
+  if (role.applying) role.applying.form = null;
+  if (!active(role.jobs.research)) {
+    beginJob(role, "form", action, now, { replace: true, input: {} });
+    return;
+  }
+  role.jobs.form = { kind: "form", status: "blocked", error: FORM_WAITS, actionId: action.actionId, runs: 0, finishedAt: now };
+}
+
+/** The form check is waiting for the posting. @param {StoredRole} role */
+export const formWaits = (role) => role.jobs.form?.status === "blocked" && role.jobs.form.error === FORM_WAITS;
+
+/** A finished reading starts the form check that waited for it, or repeats one made from an earlier dossier.
+ *  @param {StoredRole} role @param {{actionId:string}} action @param {string} now */
+export function formAfterResearch(role, action, now) {
+  if (!role.applying || role.applying.status === "superseded") return;
+  const outdated = role.dossier?.status === "ready" && role.jobs.form?.context?.dossier?.version !== role.dossier.version;
+  if (formWaits(role) || outdated) queueForm(role, action, now);
 }
 
 /** @param {StoredRole} role */
@@ -309,6 +399,19 @@ function rowIsAnotherRole(existing, action) {
     stored[field] && posted[field] && identityText(stored[field]) !== identityText(posted[field]));
 }
 
+/** @param {StoredRole} role @param {WorkflowAction} action @param {string} now */
+function startApplying(role, action, now) {
+  if (role.applying && role.applying.status !== "superseded") return;
+  role.applying = { attemptId: action.actionId, status: "preparing", form: null, audit: null, handoff: null, approval: null, answers: [], startedAt: now };
+  /* A role can reach Applying before anything read its posting, or after a reading that failed or may work on
+     another try. */
+  const unread = !role.dossier || role.jobs.research?.status === "failed" || (role.dossier.status !== "ready" && role.dossier.retryable);
+  if (unread && !active(role.jobs.research)) beginJob(role, "research", action, now, { input: {} });
+  queueForm(role, action, now);
+  queueAudit(role, action, now);
+  wantDocuments(role, action, now);
+}
+
 /** @param {StoredRole|null} existing @param {WorkflowAction} action @param {string} now @param {ApprovalOps} [dependencies] @param {ApprovedPaths|null} [pinned] */
 export function applyWorkflowAction(existing, action, now, dependencies = {}, pinned = null) {
   if (rowIsAnotherRole(existing, action)) {
@@ -333,18 +436,25 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if (action.to === "Applied" && input.receiptId && role.receipt?.id === input.receiptId) {
         role.receipt = { ...role.receipt, status: "recorded", recordedAt: role.receipt.recordedAt ?? now };
       }
-      if (role.stage === action.to) break;
+      if (role.stage === action.to) {
+        if (input.applying && role.stage === "Researching") startApplying(role, action, now);
+        break;
+      }
       if (role.stage !== action.from && !(action.input.undo && role.stage === "Dismissed")) {
         throw workflowError("workflow_stage_changed", "A newer stage is already saved for this role.");
       }
       role.stage = action.to;
       if (action.to !== "Researching") {
         role.prepare = null;
+        role.autoDraft = null;
         supersedeJobs(role, JOB_KINDS, now);
         leaveApplying(role, now);
-      } else if (action.from === "New" && !input.undo && !(role.prepare && role.dossier?.status === "ready")) {
+      } else if (action.from === "New" && !input.undo) {
         /* Approving a prepared role keeps the dossier its documents came from. */
-        beginJob(role, "research", action, now);
+        if (!(role.prepare && role.dossier?.status === "ready")) beginJob(role, "research", action, now);
+        wantDocuments(role, action, now);
+        /* Discovered → Applying is one action, so neither half can be lost on its own. */
+        if (input.applying) startApplying(role, action, now);
       }
       break;
     case "prepare":
@@ -358,6 +468,7 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       break;
     case "dismiss":
       role.prepare = null;
+      role.autoDraft = null;
       role.stage = "Dismissed";
       supersedeJobs(role, JOB_KINDS, now);
       leaveApplying(role, now);
@@ -379,16 +490,29 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       if (input.revision && role.packet?.dossierVersion !== role.dossier?.version) {
         throw workflowError("workflow_revision_stale", "The research changed since these documents. Create updated documents, then edit them again.");
       }
+      /* Both automatic sources are checked against the role as it is now, not as it was when they were planned:
+         the owner may have passed, moved it or saved an edit in between. */
+      if (action.actionId.startsWith(AUTO_DRAFT_PREFIX) && !(autoDraftDue(role) && action.actionId === autoDraftId(role))) {
+        throw workflowError("workflow_draft_not_wanted", "These documents are no longer needed.");
+      }
+      if (action.actionId.startsWith(UNATTENDED_PREFIX)) {
+        if (role.decision === "pass" || ownerEdited(role)) {
+          throw workflowError("workflow_draft_not_wanted", "You passed on this role or edited its documents, so they were left alone.");
+        }
+        if (role.autoDraft || active(role.jobs.draft) || !needsDocuments(role)) {
+          throw workflowError("workflow_draft_not_wanted", "Its documents are already written or on their way, so they were left alone.");
+        }
+      }
+      /* A move's request stays until documents land or fail (settleRequest, draftFailed), whoever started them. */
       beginJob(role, "draft", action, now, { pinned });
       break;
     case "applying":
       requireResearching(role);
-      /* Preparation checks one finished packet; it waits for a draft in progress. */
-      if (role.jobs.draft && ACTIVE_JOB.has(role.jobs.draft.status)) throw workflowError("workflow_draft_running", "Wait for the new documents before preparing the application.");
-      if (role.applying && role.applying.status !== "superseded") break;
-      role.applying = { attemptId: action.actionId, status: "preparing", form: null, audit: null, handoff: null, approval: null, answers: [], startedAt: now };
-      beginJob(role, "form", action, now);
-      queueAudit(role, action, now);
+      /* Preparation checks one finished packet. A first draft, or one a move
+         asked for, is waited for (its audit starts when it lands); any other
+         that replaces saved documents has to finish first. */
+      if (role.packet && active(role.jobs.draft) && !role.autoDraft) throw workflowError("workflow_draft_running", "Wait for the new documents before preparing the application.");
+      startApplying(role, action, now);
       break;
     case "cancelApplying":
       leaveApplying(role, now);
@@ -417,9 +541,17 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
       }
       break;
     }
-    case "decision":
+    case "decision": {
+      const passed = role.decision === "pass";
       role.decision = input.decision ?? null;
+      if (role.decision === "pass") {
+        role.autoDraft = null;
+        if (automatic(role.jobs.draft?.actionId ?? "")) supersedeJobs(role, ["draft"], now);
+      } else if (passed && role.decision === "apply" && role.stage === "Researching") {
+        wantDocuments(role, action, now);
+      }
       break;
+    }
     case "answers":
       if (!role.applying || role.applying.status === "superseded") throw workflowError("workflow_applying_needed", "Open the Applying work before preparing answers.");
       if (JSON.stringify(role.applying.answers) !== JSON.stringify(input.answers)) {
@@ -457,8 +589,22 @@ export function applyWorkflowAction(existing, action, now, dependencies = {}, pi
   return role;
 }
 
+/** A draft that failed ends the move's request: the owner retries it. The unattended run's failure does not, since
+ *  the move asked after it. @param {StoredRole} role @param {{actionId:string}} job */
+export function draftFailed(role, job) {
+  if (!job.actionId.startsWith(UNATTENDED_PREFIX) && !active(role.jobs.research)) role.autoDraft = null;
+}
+
+/* A move's request ends when current or owner-edited documents answer it. */
+/** @param {StoredRole} role */
+export function settleRequest(role) {
+  if (!role.autoDraft || active(role.jobs.research) || active(role.jobs.draft)) return;
+  if (role.dossier?.status === "ready" && role.jobs.research?.status !== "failed" && !needsDocuments(role)) role.autoDraft = null;
+}
+
 /** @param {StoredRole} role @param {string} now */
 export function finalizeRole(role, now) {
+  settleRequest(role);
   role.updatedAt = now;
   role.revision += 1;
   return role;

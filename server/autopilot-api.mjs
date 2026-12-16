@@ -48,6 +48,14 @@ export function privateOriginAllowed(origin) {
   return (url.protocol === "http:" || url.protocol === "https:") && LOOPBACK_HOSTNAMES.has(url.hostname) && url.origin === origin;
 }
 
+/** Answer 403 to a page that is not JobBored on this Mac, and say whether it did. @param {Request} req @param {Response} res @param {string} error */
+export function refusedRemotePage(req, res, error) {
+  if (privateOriginAllowed(req.get("origin"))) return false;
+  res.removeHeader("Access-Control-Allow-Origin");
+  res.status(403).json({ error, code: "origin_not_allowed" });
+  return true;
+}
+
 /** @param {string} provided @param {string} expected */
 function sameToken(provided, expected) {
   const a = Buffer.from(provided);
@@ -77,11 +85,7 @@ export function registerAutopilotApi(app, {
   /** @param {(req:Request,res:Response)=>unknown} handler @returns {import("express").RequestHandler} */
   const route = (handler) => async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
-    if (!privateOriginAllowed(req.get("origin"))) {
-      res.removeHeader("Access-Control-Allow-Origin");
-      res.status(403).json({ error: "Only JobBored on this Mac can open your approvals.", code: "origin_not_allowed" });
-      return;
-    }
+    if (refusedRemotePage(req, res, "Only JobBored on this Mac can open your approvals.")) return;
     try {
       await handler(req, res);
     } catch (error) {

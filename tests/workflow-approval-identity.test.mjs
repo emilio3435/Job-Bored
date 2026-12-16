@@ -75,7 +75,7 @@ async function prepared(t, role) {
   assert.equal(dossier.status, "ready", JSON.stringify(service.get(sheetId, roleId)?.jobs?.research));
   await act("identity-applying", "applying");
   await waitFor(() => service.get(sheetId, roleId)?.applying?.form);
-  await act("identity-draft", "draft", { input: { dossierVersion: dossier.version } });
+  /* The move to Researching asked for the documents, so no draft is sent here. */
   const ready = await waitFor(() => {
     const current = service.get(sheetId, roleId);
     return current?.applying?.status === "ready-for-review" ? current : null;

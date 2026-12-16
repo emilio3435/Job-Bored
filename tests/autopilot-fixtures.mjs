@@ -119,7 +119,8 @@ export async function setupRun(t, { operations = fakeOperations(), clock = () =>
   };
   t.after(async () => {
     closeAll();
-    await rm(directory, { recursive: true, force: true });
+    // A stopped draft may still be writing its files.
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   return {
     directory, operations, logs,
