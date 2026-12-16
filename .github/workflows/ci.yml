@@ -61,7 +61,7 @@ jobs:
   # Hosted server images must pass auth, assets and real Chromium PDF checks.
   server-image-smoke:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -113,7 +113,7 @@ jobs:
           docker exec "$container" node --input-type=module -e "import {renderPdfIfPossible} from './materials-pdf.mjs'; import {readFileSync} from 'node:fs'; const p='/tmp/smoke.pdf'; const r=await renderPdfIfPossible('<h1>Hosted PDF smoke</h1>',p); if(r.skipped||readFileSync(p).subarray(0,5).toString()!=='%PDF-')process.exit(1)"
   contract-tests:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -141,7 +141,7 @@ jobs:
   test-shard:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     name: test-shard (${{ matrix.suite }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -192,7 +192,7 @@ jobs:
 
   lint:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -218,7 +218,7 @@ jobs:
   e2e-smoke:
     needs: changes
     if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     continue-on-error: true
     steps:
@@ -271,7 +271,7 @@ jobs:
   release-check-source:
     needs: changes
     if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     continue-on-error: true
     steps:
@@ -334,7 +334,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     name: e2e-visual (${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     continue-on-error: true
     strategy:
@@ -389,7 +389,7 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.run_advisory_e2e == 'true' }}
     name: e2e-journey (${{ matrix.shard }}/3)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     continue-on-error: true
     strategy:
@@ -442,7 +442,7 @@ jobs:
   # `coverage-report` artifact for the coverage-comment workflow.
   coverage:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -460,6 +460,19 @@ jobs:
           key: nm-${{ runner.os }}-node-24-${{ hashFiles('package-lock.json', 'server/package-lock.json') }}
       - if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
+      - name: Read installed Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       # The workflow PDF audit reads exports with Poppler (pdftotext, pdfinfo).
       - name: Install Poppler
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
@@ -477,7 +490,7 @@ jobs:
   # blocking prod-only gate is audit-prod below.
   audit-dev:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     continue-on-error: true
     steps:
@@ -492,7 +505,7 @@ jobs:
   # required status check, so the merge is held until they are resolved.
   audit-prod:
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
