@@ -131,6 +131,8 @@ jobs:
           key: nm-${{ runner.os }}-node-24-${{ hashFiles('package-lock.json', 'server/package-lock.json') }}
       - if: steps.nm-cache.outputs.cache-hit != 'true'
         run: npm ci
+      - name: Verify flake quarantine policy
+        run: node scripts/ci-maintenance.mjs --check-quarantine
       - run: npm run test:contract:all
 
   # Typecheck and browser-use discovery run as parallel shards; the full unit
