@@ -286,6 +286,10 @@
     }),
   ]);
 
+  /** Families a role's own documents can print in (PACKET_FAMILIES in
+   *  server/workflow-state.mjs); asked for any other, they print in Editorial. */
+  const ROLE_DOCUMENT_FAMILIES = Object.freeze(["editorial", "folio"]);
+
   /** @param {unknown} value */
   function normalizeMaterialsTemplate(value) {
     const id = String(value == null ? "" : value).trim();
@@ -1702,6 +1706,17 @@
     return merged;
   }
 
+  /** The template this browser's owner has saved and when ("" for one saved
+   *  before that was kept), or null when none ever was. */
+  async function getChosenMaterialsTemplate() {
+    const stored = await getSetting("preferences");
+    if (!stored || (stored.materialsTemplate == null && stored.visualThemeId == null)) return null;
+    return {
+      template: (await getPreferences()).materialsTemplate,
+      chosenAt: String(stored.materialsTemplateChosenAt || ""),
+    };
+  }
+
   async function savePreferences(partial) {
     const cur = await getPreferences();
     let mergePref =
@@ -1737,6 +1752,13 @@
     };
     /* The retired key is never written again, even when an old caller passes it. */
     delete next.visualThemeId;
+    /* A template picked on its own, or changed in the preferences form, is a
+       choice made now. Saving the form with the one it already showed is not.
+       Kept in the same record, so a template never pairs with another's time. */
+    if (partial && partial.materialsTemplate != null &&
+        (Object.keys(partial).length === 1 || next.materialsTemplate !== cur.materialsTemplate)) {
+      next.materialsTemplateChosenAt = new Date().toISOString();
+    }
     await setSetting("preferences", next);
     return next;
   }
@@ -1903,6 +1925,8 @@
     listGeneratedDraftsForJob,
     saveGeneratedDraft,
     getPreferences,
+    getChosenMaterialsTemplate,
+    ROLE_DOCUMENT_FAMILIES,
     savePreferences,
     DEFAULT_PREFERENCES,
     MATERIALS_TEMPLATE_FAMILIES,

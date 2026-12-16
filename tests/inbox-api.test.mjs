@@ -103,6 +103,7 @@ const privateRoutes = (base) => [
   { url: `${base}/api/workflow/autopilot/settings` },
   { url: `${base}/api/workflow/autopilot/settings`, method: "PUT", body: { maxRoles: 3 } },
   { url: `${base}/api/workflow/autopilot/health` },
+  { url: `${base}/api/workflow/preferences`, method: "PUT", body: { template: "folio", chosenAt: "2026-12-10T10:00:00.000Z" } },
   { url: `${base}/api/workflow/autopilot/health/probe`, method: "POST" },
 ];
 

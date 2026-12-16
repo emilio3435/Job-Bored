@@ -10,7 +10,7 @@ import {
   composeWorkflowHandoff, inspectWorkflowForm, validateWorkflowApproval, validateWorkflowReceipt,
 } from "./workflow-applying.mjs";
 import { loadWorkflowEvidence } from "./workflow-office-evidence.mjs";
-import { registerAutopilotApi } from "./autopilot-api.mjs";
+import { refusedRemotePage, registerAutopilotApi } from "./autopilot-api.mjs";
 
 /** @typedef {import("./workflow-types.d.mts").WorkflowOperations} WorkflowOperations */
 /** @typedef {import("./workflow-types.d.mts").WorkflowAction} WorkflowAction */
@@ -204,6 +204,11 @@ export async function registerWorkflowApi(app, { env = process.env, host, port, 
   app.get(`${PATH}/roles`, route((req, res) => res.json({ roles: service.list(req.query.sheetId) })));
   app.get(`${PATH}/roles/:roleId`, route((req, res) => res.json({ role: service.get(req.query.sheetId, req.params.roleId) })));
   app.post(`${PATH}/actions`, route(async (req, res) => res.json(await service.act(req.body))));
+  app.put(`${PATH}/preferences`, route((req, res) => {
+    if (refusedRemotePage(req, res, "Only JobBored on this Mac can change your template.")) return;
+    const body = /** @type {Record<string, unknown>} */ (req.body ?? {});
+    res.json(service.setTemplate(body.template, body.chosenAt));
+  }));
   app.get(`${PATH}/roles/:roleId/files/:version/:fileId`, route(async (req, res) => {
     const { roleId, version, fileId } = req.params;
     const file = await service.file(req.query.sheetId, roleId, version, fileId);

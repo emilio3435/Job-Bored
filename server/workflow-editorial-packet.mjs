@@ -7,6 +7,7 @@ import { openPdfSession } from "./materials-pdf.mjs";
 import { contactLink, renderDocument, validateRenderModel } from "./materials-render.mjs";
 import { resolveFamily, templateIdsFor } from "./materials-templates.mjs";
 import { applyWorkflowEditorialMarks } from "./workflow-editorial-marks.mjs";
+import { printedTemplate } from "./workflow-state.mjs";
 
 /** @typedef {import("./materials-render.mjs").RenderModel} RenderModel */
 /** @typedef {import("./materials-render.mjs").Entry} Entry */
@@ -32,16 +33,8 @@ const OUTPUTS = /** @type {const} */ ([
   { document: "coverLetter", name: "Cover-Letter.docx", format: "docx" },
 ]);
 const SCOPES = new Set(["employment", "project", "prior-project", "earlier-venture"]);
-/* Families whose every printed word the packet audit can map: approved
-   text, a structural label, or the chrome familyChrome lists. A draft that
-   asks for any other family prints Editorial. */
-const PACKET_FAMILIES = new Set(["editorial", "folio"]);
-
 /** @param {unknown} template */
-function packetFamily(template) {
-  const id = String(template || "").trim().toLowerCase();
-  return resolveFamily(PACKET_FAMILIES.has(id) ? id : "editorial");
-}
+const packetFamily = (template) => resolveFamily(printedTemplate(template));
 
 /**
  * Approved text a family prints a second time as page furniture, so the

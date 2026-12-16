@@ -804,7 +804,7 @@
 
   function wfNext(m, s) {
     var tab = function (target, label, extra) { return '<button type="button" class="case__btn case__btn--primary" data-case-tab="' + target + '"' + (extra || "") + ">" + esc(label) + "</button>"; };
-    if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
+    if (m.stage.current === "new") return { copy: "Start research to read the employer’s posting. The résumé and cover letter are drafted from it.", action: workflowButton("move-research", "Start research", ' data-tone="primary"') };
     var notes = function (label, field) {
       return '<button type="button" class="case__btn case__btn--primary" data-case-notes' + (field ? ' data-case-note-field="' + attr(field) + '"' : "") + '>' + esc(label) + "</button>";
     };
@@ -820,6 +820,8 @@
     if (!s.active) return { copy: status === "expired" ? "The posting expired. Keep the record for reference." : m.stage.terminal ? "This role is closed. Your notes and history stay on file." : "Track replies and follow-ups in your notes.", action: notes("Open notes") };
     if (s.applying) {
       var handoff = s.appView && s.appView.handoff || {};
+      if (s.researching) return { copy: "Reading the posting. The documents and checks follow.", action: tab("posting", "View posting") };
+      if (s.drafting) return { copy: "Drafting the résumé and cover letter. The checks finish after that.", action: tab("drafts", "View progress") };
       if (s.preparing) return { copy: "Checking the application form and documents.", action: tab("application", "View checks") };
       if (handoff.status === "ready-for-review" && !s.permitted) return { copy: "Give permission for the required steps under Needs your decision.", action: tab("application", "Review permission") };
       if (handoff.status === "ready-for-review") return { copy: "Permission recorded. Review the handoff before running it.", action: tab("application", "Review the handoff", " data-open-handoff") };

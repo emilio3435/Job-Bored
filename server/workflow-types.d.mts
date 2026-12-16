@@ -13,7 +13,7 @@ export type WorkflowReceipt = {
 export type ReceiptFile = { fieldId: string; id: string; sha256: string; filename: string };
 export type WorkflowAnswer = { fieldId: string; fieldSignature: string; version: string; value: string; evidenceRefs: string[] };
 export type ActionInput = {
-  undo?: boolean; sourceSnapshotRef?: string; description?: string; sourceUrl?: string; audience?: string;
+  undo?: boolean; applying?: boolean; sourceSnapshotRef?: string; description?: string; sourceUrl?: string; audience?: string;
   style?: string; template?: string; dossierVersion?: string; job?: JobKind; decision?: string; answers?: WorkflowAnswer[];
   grants?: string[]; version?: string; confirmationId?: string; confirmedAt?: string;
   destination?: string; files?: ReceiptFile[]; ownerConfirmed?: boolean; receiptId?: string;
@@ -54,6 +54,8 @@ export type StoredRole = RoleScope & {
   receipt: WorkflowReceipt | null; jobs: Record<JobKind, WorkflowJob | null>;
   /** Set by the unattended run; absent on roles saved before it existed. */
   prepare?: { runId: string; at: string } | null;
+  /** Documents this role's move asked for; kept until they land or fail, so a restart or a failed posting read doesn't lose them. */
+  autoDraft?: { actionId: string; at: string } | null;
   revision: number; createdAt: string; updatedAt: string;
 };
 export type OperationArgs = {

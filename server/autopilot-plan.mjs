@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { AGGREGATOR } from "./role-dossier.mjs";
 import { auditFailureMessage } from "./inbox-model.mjs";
+import { documentsOnTheWay, ownerEdited } from "./workflow-state.mjs";
 import { workflowError } from "./workflow-store.mjs";
 
 /** A role as the workflow service shows it; earlier packets are not needed here. @typedef {Omit<import("./workflow-types.d.mts").StoredRole,"packetHistory">} StoredRole */
@@ -338,6 +339,7 @@ export function nextStep(role, { runId, key, sent, drafting = { allowed: false, 
   if (role && role.stage !== "New" && role.stage !== "Researching") {
     return { outcome: "left_alone", detail: "It left New and Researching, so it was left alone." };
   }
+  if (role?.decision === "pass") return { outcome: "left_alone", detail: "You passed on it, so it was left alone." };
   if (ownerJobActive(role)) return { outcome: "left_alone", detail: "You are working on it, so it was left alone." };
   const research = role?.jobs.research ?? null;
   if (research && ACTIVE.has(research.status)) return { wait: true };
@@ -360,7 +362,11 @@ export function nextStep(role, { runId, key, sent, drafting = { allowed: false, 
   const dossier = /** @type {NonNullable<StoredRole["dossier"]>} */ (role.dossier);
   const draft = role.jobs.draft;
   if (draft && ACTIVE.has(draft.status)) return { wait: true };
+  if (documentsOnTheWay(role)) return { outcome: "left_alone", detail: "The documents you asked for are on their way, so it was left alone." };
   if (!currentPacket(role)) {
+    if (ownerEdited(role)) {
+      return { outcome: "needs_you", detail: "The posting changed since you edited these documents. Open the role to write them again." };
+    }
     const ourDraft = draft && (draft.actionId === draftId || draft.actionId === draft2Id) ? draft : null;
     if (ourDraft && (ourDraft.status === "failed" || ourDraft.status === "blocked")) {
       return { outcome: "needs_you", detail: ourDraft.error || "JobBored could not write the documents.", retryable: true };

@@ -297,11 +297,11 @@
     emit(sid);
   }
 
-  async function api(path, item) {
+  async function api(path, item, method = "POST") {
     const base = apiBase();
     if (base === null) throw new Error("Workflow is disabled.");
     const response = await apiFetch(base + "/api/workflow" + path, item ? {
-      method: "POST",
+      method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(item),
     } : { cache: "no-store" });
@@ -312,6 +312,28 @@
       throw error;
     }
     return response.json();
+  }
+
+  /* The helper prints in the owner's saved template when a draft names none
+     (one a move started, the board card's, the overnight run's). Sent before
+     the queued actions, once per change, with the time it was chosen: the
+     helper keeps the newest choice, so a browser holding an older one can't
+     undo it. A save that fails holds the actions back for the next sync. */
+  let sharedTemplate = "";
+  async function shareTemplate(sid, mine) {
+    const content = root.CommandCenterUserContent;
+    if (!content || typeof content.getChosenMaterialsTemplate !== "function") return;
+    let chosen = null;
+    try { chosen = await content.getChosenMaterialsTemplate(); } catch (_) {}
+    const key = chosen ? chosen.template + "@" + chosen.chosenAt : "";
+    if (!key || key === sharedTemplate || sheetId() !== sid || mine !== session) return;
+    try {
+      await api("/preferences", chosen, "PUT");
+    } catch (error) {
+      // An older helper has no such route, and a refused name stays refused: neither is asked again.
+      if (![400, 404].includes(error.status)) throw error;
+    }
+    if (mine === session) sharedTemplate = key;
   }
 
   async function deliver(sid, mine) {
@@ -377,6 +399,8 @@
     const mine = session;
     const run = Promise.resolve().then(async () => {
       try {
+        await shareTemplate(sid, mine);
+        if (sheetId() !== sid || mine !== session) return;
         await deliver(sid, mine);
         if (sheetId() !== sid || mine !== session || !sheetRead(sid)) return;
         const result = await api("/roles?sheetId=" + encodeURIComponent(sid));
@@ -413,7 +437,7 @@
     const failed = recent.find((e) => e.status === "failed");
     const preparing = applying
       ? applying.action.type === "applying" || (applying.action.type === "transition" && applying.action.to === "Researching" &&
-        !!(role && role.applying && role.applying.status !== "superseded"))
+        ((applying.action.input && applying.action.input.applying === true) || !!(role && role.applying && role.applying.status !== "superseded")))
       : !!(role && role.applying && role.applying.status !== "superseded");
     return {
       offline: enabled() && cache(sid).offline,
