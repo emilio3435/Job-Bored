@@ -1,0 +1,33 @@
+{
+  "tests/e2e-journey": {
+    "tests/e2e-journey/case-people-writeback.spec.mjs": 13.9,
+    "tests/e2e-journey/cdesk-modelui-settings.spec.mjs": 13.8,
+    "tests/e2e-journey/critical-journey.spec.mjs": 52.3,
+    "tests/e2e-journey/grade-versions.spec.mjs": 3.9,
+    "tests/e2e-journey/leads-journey.spec.mjs": 34.0,
+    "tests/e2e-journey/morning-page.spec.mjs": 43.6,
+    "tests/e2e-journey/scribe-edit-journey.spec.mjs": 310.3,
+    "tests/e2e-journey/scribe-pdf-save.spec.mjs": 11.7,
+    "tests/e2e-journey/scribe-v2-desk.spec.mjs": 119.4,
+    "tests/e2e-journey/session-end-reload.spec.mjs": 14.8,
+    "tests/e2e-journey/shell-today.spec.mjs": 86.3,
+    "tests/e2e-journey/ux01-f-states-settings.spec.mjs": 21.3
+  },
+  "tests/e2e-visual": {
+    "tests/e2e-visual/apply-checklist-strip.spec.mjs": 34.9,
+    "tests/e2e-visual/finale-burst.spec.mjs": 17.2,
+    "tests/e2e-visual/fuel-and-polish.spec.mjs": 13.2,
+    "tests/e2e-visual/grade-states.spec.mjs": 28.5,
+    "tests/e2e-visual/greenfield-b3-reload.spec.mjs": 12.0,
+    "tests/e2e-visual/inline-actions.spec.mjs": 17.2,
+    "tests/e2e-visual/leads.spec.mjs": 5.0,
+    "tests/e2e-visual/materials-mrev.spec.mjs": 66.1,
+    "tests/e2e-visual/materials-templates.spec.mjs": 20.6,
+    "tests/e2e-visual/materials-w2.spec.mjs": 53.6,
+    "tests/e2e-visual/runhist-fe.spec.mjs": 5.6,
+    "tests/e2e-visual/s0-structure.spec.mjs": 11.3,
+    "tests/e2e-visual/scribe-v2.spec.mjs": 118.3,
+    "tests/e2e-visual/settings-judge.spec.mjs": 5.9,
+    "tests/e2e-visual/shell-structure.spec.mjs": 38.9
+  }
+}
